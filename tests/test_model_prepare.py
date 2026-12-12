@@ -11,7 +11,14 @@ import spandrel.architectures.ESRGAN as E
 import torch
 
 from localsr.core.preparation import bounded_preparation, busy_slot
-from localsr.protocol.messages import LogMessage
+from localsr.protocol.messages import (
+    EngineStatus,
+    JobCancelled,
+    JobCompleted,
+    JobStarted,
+    LogMessage,
+)
+from localsr.worker import server as server_module
 from localsr.worker.prepare import ModelPreparer, request_key
 from localsr.worker.request_validation import InvalidRequest, validate_prepare_request
 from localsr.worker.server import PREPARE_EXIT_SECONDS, WorkerServer, _engine_features
@@ -352,11 +359,15 @@ class _Compiling:
 
     def __init__(self):
         self.cancel_event = None
+        self.status_callback = None
         self.compiling = threading.Event()
         self.compiled = threading.Event()
 
     def set_cancel_event(self, event):
         self.cancel_event = event
+
+    def set_status_callback(self, callback):
+        self.status_callback = callback
 
     def load_program(self):
         self.compiling.set()
@@ -367,18 +378,27 @@ class _Compiling:
             fallback="continues on the GPU",
             slot="test-model-prepare",
             cancel_event=self.cancel_event,
+            status=self.status_callback,
         )
 
 
 def _server_with_compiling_model(requests, model, emitted):
     server = WorkerServer(requests=requests)
     server.model_adapter = SimpleNamespace(
-        approved_checkpoint=None, status_callback=None, inspect=lambda _p: None, release=list
+        approved_checkpoint=None,
+        allow_unverified_checkpoints=False,
+        status_callback=None,
+        inspect=lambda _p: None,
+        release=list,
     )
+
+    def load_model(*_a, **_k):
+        model.set_status_callback(server.engine.status_callback)
+
     server.engine = SimpleNamespace(
         neural_engine_enabled=False,
         status_callback=None,
-        load_model=lambda *_a, **_k: None,
+        load_model=load_model,
         prepare_tiles=lambda *_a: None,
         loaded_entry=lambda _p: (model, None, None),
         take_notes=list,
@@ -502,3 +522,293 @@ def test_a_prepare_stopped_before_it_starts_loads_nothing(tmp_path, monkeypatch)
     stop.set()
     server._prepare_model(_request(str(model_file)), stop)
     assert loaded == []
+
+
+@pytest.mark.parametrize("tail", ["shutdown", "eof"])
+def test_no_prepare_starts_after_shutdown_or_eof(tmp_path, monkeypatch, tail):
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    started = []
+    start_calls = []
+    release = threading.Event()
+
+    def wait_until_reader_stopped(_data):
+        assert server.shutdown_event.wait(5)
+
+    lines = [
+        _line("model_speeds_request", {"request_id": 1}),
+        _line("prepare_request", _request(str(model_file))),
+    ]
+    if tail == "shutdown":
+        lines.append(_line("shutdown_request", {}))
+    server = WorkerServer(requests=lines)
+    server.preparer = ModelPreparer(
+        lambda data, _stop: (started.append(data["model_path"]), release.wait(5)),
+        lambda _m: None,
+        _plenty,
+    )
+    orig_start = server.preparer.start
+
+    def record_start(data):
+        start_calls.append(data["model_path"])
+        return orig_start(data)
+
+    monkeypatch.setattr(server.preparer, "start", record_start)
+    monkeypatch.setattr(server, "_answer_model_speeds", wait_until_reader_stopped)
+    t0 = time.monotonic()
+    server.run()
+    took = time.monotonic() - t0
+    release.set()
+    assert start_calls == [], "server must skip prepare_request when shutdown_event is set"
+    # Even if start() is called after the shutdown/EOF stop, the sticky closed state refuses it.
+    orig_start(_request(str(model_file)))
+    time.sleep(0.05)
+    assert started == []
+    assert not server.preparer.alive()
+    assert took < 2.0
+
+
+def test_a_prepare_started_right_after_stop_still_runs(tmp_path):
+    first = tmp_path / "a.pth"
+    second = tmp_path / "b.pth"
+    first.write_bytes(b"x")
+    second.write_bytes(b"x")
+    entered, release, overlap = threading.Event(), threading.Event(), []
+    active = [0]
+    loaded = []
+    emitted = Emitted()
+
+    def load(data, stop):
+        active[0] += 1
+        if active[0] > 1:
+            overlap.append(data["model_path"])
+        try:
+            loaded.append((data["model_path"], stop.is_set()))
+            if data["model_path"] == str(first):
+                entered.set()
+                assert release.wait(5)
+        finally:
+            active[0] -= 1
+
+    preparer = ModelPreparer(load, emitted, _plenty)
+    preparer.start(_request(str(first)))
+    assert entered.wait(5)
+    preparer.stop()
+    preparer.start(_request(str(second)))
+    release.set()
+    emitted.next()
+    emitted.next()
+    preparer.finish(request_key(_request(str(second))))
+    assert overlap == []
+    assert loaded == [(str(first), False), (str(second), False)]
+    assert "Stopped preparing" in emitted[0].message
+    assert "Prepared the model" in emitted[1].message
+    assert not preparer.alive()
+
+
+def _image_job(model_path: str, job_id: str, **extra) -> dict:
+    data = {
+        "job_id": job_id,
+        "image_path": "in.png",
+        "model_path": model_path,
+        "output_path": f"{job_id}.png",
+        "output_format": "png",
+        "device": "mps",
+        "tile_size": 256,
+        "halo": 16,
+        "precision": "fp32",
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": False,
+        "neural_engine": True,
+    }
+    data.update(extra)
+    return data
+
+
+def test_a_job_waiting_for_its_prepare_announces_start_and_status(tmp_path, monkeypatch):
+    import queue
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    model = _Compiling()
+    sent = []
+    started_event = threading.Event()
+    status_event = threading.Event()
+    done_event = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        if isinstance(msg, JobStarted) and msg.job_id == "job-1":
+            started_event.set()
+        if isinstance(msg, EngineStatus) and msg.job_id == "job-1" and msg.message:
+            status_event.set()
+        if isinstance(msg, JobCompleted) and msg.job_id == "job-1":
+            done_event.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    server = _server_with_compiling_model(requests(), model, Emitted())
+    ran_jobs = []
+    monkeypatch.setattr(
+        server,
+        "_run_job",
+        lambda job_id, _data: (
+            ran_jobs.append(job_id),
+            capture(JobCompleted(job_id=job_id, elapsed_seconds=0.1)),
+        ),
+    )
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert model.compiling.wait(5)
+        incoming.put(_line("job_request", _image_job(str(model_file), "job-1")))
+        assert started_event.wait(2), f"job_started was not sent while waiting: {sent}"
+        assert status_event.wait(2), f"engine_status was not sent while waiting: {sent}"
+        assert any(
+            isinstance(m, EngineStatus) and "Preparing the Neural Engine" in m.message for m in sent
+        ), sent
+        model.compiled.set()
+        assert done_event.wait(5), sent
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+        assert ran_jobs == ["job-1"]
+        assert sum(isinstance(m, JobStarted) and m.job_id == "job-1" for m in sent) == 1
+    finally:
+        _end_compile(model)
+        incoming.put("__EOF__")
+        runner.join(5)
+
+
+def test_a_stop_during_the_prepare_wait_cancels_the_job(tmp_path, monkeypatch):
+    import queue
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    model = _Compiling()
+    sent = []
+    started_event = threading.Event()
+    cancelled_event = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        if isinstance(msg, JobStarted) and msg.job_id == "job-1":
+            started_event.set()
+        if isinstance(msg, JobCancelled) and msg.job_id == "job-1":
+            cancelled_event.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    server = _server_with_compiling_model(requests(), model, Emitted())
+
+    def fake_run_job(job_id, _data):
+        if server.cancel_event.is_set():
+            capture(JobCancelled(job_id=job_id))
+            return
+        capture(JobCompleted(job_id=job_id, elapsed_seconds=0.1))
+
+    monkeypatch.setattr(server, "_run_job", fake_run_job)
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert model.compiling.wait(5)
+        incoming.put(_line("job_request", _image_job(str(model_file), "job-1")))
+        assert started_event.wait(2), f"job_started was not sent while waiting: {sent}"
+        incoming.put(_line("cancel_request", {"job_id": "job-1"}))
+        assert cancelled_event.wait(2), f"job_cancelled was not sent after cancel: {sent}"
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+        assert sum(isinstance(m, JobStarted) and m.job_id == "job-1" for m in sent) == 1
+    finally:
+        _end_compile(model)
+        incoming.put("__EOF__")
+        runner.join(5)
+
+
+def test_a_batch_waiting_for_its_prepare_announces_start_and_status(tmp_path, monkeypatch):
+    import queue
+
+    from localsr.worker import image_batch as image_batch_module
+
+    model_file = tmp_path / "m.pth"
+    model_file.write_bytes(b"x" * 100)
+    model = _Compiling()
+    sent = []
+    started_event = threading.Event()
+    status_event = threading.Event()
+    done_event = threading.Event()
+
+    def capture(msg):
+        sent.append(msg)
+        if isinstance(msg, JobStarted) and msg.job_id == "job-1":
+            started_event.set()
+        if isinstance(msg, EngineStatus) and msg.job_id == "job-1" and msg.message:
+            status_event.set()
+        if isinstance(msg, JobCompleted) and msg.job_id == "job-2":
+            done_event.set()
+
+    monkeypatch.setattr(server_module, "send_message", capture)
+    monkeypatch.setattr(image_batch_module.ImageBatchRunner, "_plan", lambda _self, _jobs: None)
+    prepared = _request(str(model_file), device="mps", neural_engine=True)
+    incoming: queue.Queue[str] = queue.Queue()
+    incoming.put(_line("prepare_request", prepared))
+
+    def requests():
+        while True:
+            item = incoming.get()
+            if item == "__EOF__":
+                return
+            yield item
+
+    server = _server_with_compiling_model(requests(), model, Emitted())
+    monkeypatch.setattr(
+        server,
+        "_run_job",
+        lambda job_id, _data: capture(JobCompleted(job_id=job_id, elapsed_seconds=0.1)),
+    )
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    try:
+        assert model.compiling.wait(5)
+        batch = {
+            "jobs": [
+                _image_job(str(model_file), "job-1", output_path="out1.png"),
+                _image_job(str(model_file), "job-2", output_path="out2.png"),
+            ]
+        }
+        incoming.put(_line("image_batch_request", batch))
+        assert started_event.wait(2), f"job_started was not sent while batch waited: {sent}"
+        assert status_event.wait(2), f"engine_status was not sent while batch waited: {sent}"
+        model.compiled.set()
+        assert done_event.wait(5), sent
+        incoming.put(_line("shutdown_request", {}))
+        runner.join(5)
+        assert not runner.is_alive()
+        assert sum(isinstance(m, JobStarted) and m.job_id == "job-1" for m in sent) == 1
+        assert sum(isinstance(m, JobStarted) and m.job_id == "job-2" for m in sent) == 1
+    finally:
+        _end_compile(model)
+        incoming.put("__EOF__")
+        runner.join(5)

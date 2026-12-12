@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -518,6 +518,7 @@ class ImageBatchRunner:
         clock: Callable[[], float] = time.monotonic,
         keep_partial: Callable[[str], bool] | None = None,
         stopped: Callable[[str], bool] | None = None,
+        announced: Iterable[str] = (),
     ) -> None:
         # Whether the stop of a photo (by its job id) keeps its finished part.
         self.keep_partial = keep_partial
@@ -539,7 +540,7 @@ class ImageBatchRunner:
         self.save_notes: dict[str, list[str]] = {}
         self.save_sha256: dict[str, str] = {}
         self.lane_notes: list[str] = []
-        self._announced: set[str] = set()
+        self._announced: set[str] = set(announced)
         self._focus = ""
         # The speed of all lanes together over the whole batch: a photo's remaining time is
         # its unfinished pixels at this speed, whichever lane reports last.

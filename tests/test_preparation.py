@@ -126,9 +126,237 @@ ALLOWED_WAITS = {
         "worker/image_job.py",
         "self._thread.join()",
     ): "the result's preview is computed from pixels in memory, and job_completed must follow it",
+    (
+        "worker/prepare.py",
+        "thread.join(timeout)",
+    ): "a job waits only for its own model's prepare, bounded by the read and Core ML budgets, and a stop ends it",
 }
 BOUNDED_CALLS = {"join", "wait", "communicate"}
 SUBPROCESS_CALLS = {"run", "check_output", "check_call", "call"}
+
+
+def _is_num_const(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    )
+
+
+def _ann_is_number(ann: ast.AST | None) -> bool:
+    return isinstance(ann, ast.Name) and ann.id in {"int", "float"}
+
+
+def _is_path_join(name: str, receiver: ast.AST) -> bool:
+    if name != "join":
+        return False
+    if isinstance(receiver, ast.Constant | ast.JoinedStr):
+        return True
+    if isinstance(receiver, ast.Attribute) and receiver.attr == "path":
+        return True
+    return isinstance(receiver, ast.Name) and receiver.id in {"ntpath", "posixpath"}
+
+
+def _collect_module_info(tree: ast.Module) -> tuple[set[str], set[str]]:
+    consts: set[str] = set()
+    dicts: set[str] = set()
+    bad: set[str] = set()
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            if _is_num_const(stmt.value):
+                if name not in bad:
+                    consts.add(name)
+            elif (
+                isinstance(stmt.value, ast.Dict)
+                and stmt.value.values
+                and all(_is_num_const(value) for value in stmt.value.values)
+            ):
+                if name not in bad:
+                    dicts.add(name)
+            else:
+                bad.add(name)
+                consts.discard(name)
+                dicts.discard(name)
+    return consts, dicts
+
+
+def _fn_bounded_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
+    args = fn.args
+    pos_args = list(args.posonlyargs) + list(args.args)
+    defaults = [None] * (len(pos_args) - len(args.defaults)) + list(args.defaults)
+    bounded: set[str] = set()
+    all_params: set[str] = set()
+    for arg, default in list(zip(pos_args, defaults, strict=True)) + list(
+        zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    ):
+        all_params.add(arg.arg)
+        if _ann_is_number(arg.annotation) or (
+            arg.annotation is None and default is not None and _is_num_const(default)
+        ):
+            bounded.add(arg.arg)
+    return bounded, all_params
+
+
+def _is_clock_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"monotonic", "perf_counter"}
+    )
+
+
+def _is_bounded_expr(
+    expr: ast.expr,
+    consts: set[str],
+    dicts: set[str],
+    fn_vars: set[str],
+    self_attrs: set[str],
+) -> bool:
+    if _is_num_const(expr):
+        return True
+    if isinstance(expr, ast.IfExp):
+        return _is_bounded_expr(expr.body, consts, dicts, fn_vars, self_attrs) and _is_bounded_expr(
+            expr.orelse, consts, dicts, fn_vars, self_attrs
+        )
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+        if expr.func.id == "min":
+            return any(_is_bounded_expr(a, consts, dicts, fn_vars, self_attrs) for a in expr.args)
+        if expr.func.id == "max":
+            return all(_is_bounded_expr(a, consts, dicts, fn_vars, self_attrs) for a in expr.args)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add | ast.Sub | ast.Mult | ast.Div):
+        return (
+            _is_clock_call(expr.left)
+            or _is_bounded_expr(expr.left, consts, dicts, fn_vars, self_attrs)
+        ) and (
+            _is_clock_call(expr.right)
+            or _is_bounded_expr(expr.right, consts, dicts, fn_vars, self_attrs)
+        )
+    if isinstance(expr, ast.Subscript) and isinstance(expr.value, ast.Name):
+        return expr.value.id in dicts
+    if isinstance(expr, ast.Name):
+        return expr.id in consts or expr.id in fn_vars
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "self"
+    ):
+        return expr.attr in self_attrs
+    return False
+
+
+def _class_bounded_attrs(cls: ast.ClassDef, consts: set[str], dicts: set[str]) -> set[str]:
+    attrs: set[str] = set()
+    bad: set[str] = set()
+    for item in cls.body:
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            fn_vars, _ = _fn_bounded_params(item)
+            for node in ast.walk(item):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id == "self"
+                        ):
+                            if (
+                                _is_bounded_expr(node.value, consts, dicts, fn_vars, set())
+                                and target.attr not in bad
+                            ):
+                                attrs.add(target.attr)
+                            else:
+                                bad.add(target.attr)
+                                attrs.discard(target.attr)
+        elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+            for node in ast.walk(item):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id == "self"
+                        ):
+                            bad.add(target.attr)
+                            attrs.discard(target.attr)
+    return attrs
+
+
+def scan_unbounded_waits_in_source(source: str, rel: str) -> set[tuple[str, str]]:
+    tree = ast.parse(source)
+    consts, dicts = _collect_module_info(tree)
+    lines = source.splitlines()
+    found: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, fn_vars: set[str], self_attrs: set[str]) -> None:
+        if isinstance(node, ast.ClassDef):
+            cls_attrs = _class_bounded_attrs(node, consts, dicts)
+            for child in node.body:
+                visit(child, set(), cls_attrs)
+            return
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            bounded_params, all_params = _fn_bounded_params(node)
+            local_vars = (fn_vars - all_params) | bounded_params
+            bad_vars: set[str] = set()
+            for stmt in node.body:
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Assign)
+                        and len(sub.targets) == 1
+                        and isinstance(sub.targets[0], ast.Name)
+                    ):
+                        var_name = sub.targets[0].id
+                        if var_name not in bad_vars and _is_bounded_expr(
+                            sub.value, consts, dicts, local_vars, self_attrs
+                        ):
+                            local_vars.add(var_name)
+                        else:
+                            bad_vars.add(var_name)
+                            local_vars.discard(var_name)
+                    elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                        var_name = sub.target.id
+                        if (
+                            var_name not in bad_vars
+                            and _ann_is_number(sub.annotation)
+                            and sub.value is not None
+                            and _is_bounded_expr(sub.value, consts, dicts, local_vars, self_attrs)
+                        ):
+                            local_vars.add(var_name)
+                        else:
+                            bad_vars.add(var_name)
+                            local_vars.discard(var_name)
+            for child in node.body:
+                visit(child, local_vars - bad_vars, self_attrs)
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            name, receiver = node.func.attr, node.func.value
+            kw_timeout = next((kw.value for kw in node.keywords if kw.arg == "timeout"), None)
+            is_sub = (
+                name in SUBPROCESS_CALLS
+                and isinstance(receiver, ast.Name)
+                and receiver.id == "subprocess"
+            )
+            if name in BOUNDED_CALLS and not _is_path_join(name, receiver):
+                timeout_expr = (
+                    kw_timeout if kw_timeout is not None else (node.args[0] if node.args else None)
+                )
+                if timeout_expr is None or not _is_bounded_expr(
+                    timeout_expr, consts, dicts, fn_vars, self_attrs
+                ):
+                    found.add((rel, lines[node.lineno - 1].strip()))
+            elif is_sub:
+                if kw_timeout is None or not _is_bounded_expr(
+                    kw_timeout, consts, dicts, fn_vars, self_attrs
+                ):
+                    found.add((rel, lines[node.lineno - 1].strip()))
+        for child in ast.iter_child_nodes(node):
+            visit(child, fn_vars, self_attrs)
+
+    visit(tree, set(), set())
+    return found
 
 
 def unbounded_waits() -> set[tuple[str, str]]:
@@ -137,24 +365,9 @@ def unbounded_waits() -> set[tuple[str, str]]:
     for path in sorted(root.rglob("*.py")):
         if "vendor" in path.parts:
             continue
-        source = path.read_text(encoding="utf-8")
-        lines = source.splitlines()
-        for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-                continue
-            name, receiver = node.func.attr, node.func.value
-            has_timeout = any(keyword.arg == "timeout" for keyword in node.keywords)
-            waits = name in BOUNDED_CALLS and not node.args and not has_timeout
-            if name == "join" and isinstance(receiver, ast.Constant | ast.JoinedStr):
-                waits = False
-            runs = (
-                name in SUBPROCESS_CALLS
-                and isinstance(receiver, ast.Name)
-                and receiver.id == "subprocess"
-                and not has_timeout
-            )
-            if waits or runs:
-                found.add((path.relative_to(root).as_posix(), lines[node.lineno - 1].strip()))
+        found |= scan_unbounded_waits_in_source(
+            path.read_text(encoding="utf-8"), path.relative_to(root).as_posix()
+        )
     return found
 
 
@@ -165,6 +378,31 @@ def test_the_engine_has_no_unbounded_wait_outside_the_helper():
     found = unbounded_waits()
     assert found - set(ALLOWED_WAITS) == set()
     assert set(ALLOWED_WAITS) - found == set(), "an allowed wait is gone: drop it from the list"
+
+
+def test_the_wait_scanner_flags_none_and_unproved_timeouts():
+    source = """
+import subprocess
+
+def f(t, ev, timeout: float | None = None, limit: float = 1.0):
+    t.join()
+    t.join(None)
+    t.join(timeout=None)
+    t.join(timeout)
+    ev.wait(unknown_var)
+    subprocess.run(["x"], timeout=None)
+    t.join(1.0)
+    ev.wait(limit)
+"""
+    found = scan_unbounded_waits_in_source(source, "sample.py")
+    assert found == {
+        ("sample.py", "t.join()"),
+        ("sample.py", "t.join(None)"),
+        ("sample.py", "t.join(timeout=None)"),
+        ("sample.py", "t.join(timeout)"),
+        ("sample.py", "ev.wait(unknown_var)"),
+        ("sample.py", 'subprocess.run(["x"], timeout=None)'),
+    }
 
 
 def test_a_checkpoint_that_cannot_be_read_stops_the_job_with_a_sentence(monkeypatch, tmp_path):

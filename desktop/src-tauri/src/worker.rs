@@ -1034,13 +1034,28 @@ pub fn apply_low_priority(state: &AppState, low_priority: bool) {
 
 pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
     let encoded = serde_json::to_string(message)?;
-    let guard = lock(&state.worker.sender)?;
-    let sender = guard
-        .as_ref()
-        .ok_or_else(|| AppError::Worker("the inference engine is not ready".into()))?;
-    sender
-        .send(encoded)
-        .map_err(|_| AppError::Worker("the inference engine connection closed".into()))
+    {
+        let guard = lock(&state.worker.sender)?;
+        let sender = guard
+            .as_ref()
+            .ok_or_else(|| AppError::Worker("the inference engine is not ready".into()))?;
+        sender
+            .send(encoded)
+            .map_err(|_| AppError::Worker("the inference engine connection closed".into()))?;
+    }
+    if matches!(
+        message["type"].as_str(),
+        Some(
+            "job_request"
+                | "image_batch_request"
+                | "video_job_request"
+                | "edit_job_request"
+                | "benchmark_request"
+        )
+    ) {
+        *lock(&state.worker.last_prepare)? = None;
+    }
+    Ok(())
 }
 
 /// The most queued photos one image batch request carries (the engine's limit too).

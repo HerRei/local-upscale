@@ -22,7 +22,8 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from localsr.protocol.messages import LogMessage, WorkerMessage
@@ -82,26 +83,89 @@ class ModelPreparer:
         self._memory = memory
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._thread_stop: threading.Event | None = None
         self._waiting: dict[str, Any] | None = None
         self._current: tuple | None = None
-        self._stop = threading.Event()
+        self._closed = False
+        self._status_sink: Callable[[str], None] | None = None
+        self._last_status: str | None = None
+        self._status_seq = 0
 
     def start(self, data: dict[str, Any]) -> None:
         """Prepare the model ``data`` names, after the one under way."""
         with self._lock:
+            if self._closed:
+                return
             self._waiting = dict(data)
             if self._thread is not None and self._thread.is_alive():
                 return
-            self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="model-prepare", daemon=True)
             self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, *, close: bool = False) -> None:
         """Drop a prepare that has not started and stop the one under way, without waiting:
-        a Stop or a shutdown, which may come while a job waits for the prepare."""
+        a Stop or a shutdown, which may come while a job waits for the prepare. Once closed
+        (shutdown or EOF), later ``start`` calls are refused."""
         with self._lock:
+            if close:
+                self._closed = True
             self._waiting = None
-            self._stop.set()
+            if self._thread_stop is not None:
+                self._thread_stop.set()
+
+    def report_status(self, message: str) -> None:
+        """Record the running prepare's latest status and forward it to any waiting job."""
+        with self._lock:
+            self._last_status = message or None
+            self._status_seq += 1
+            sink = self._status_sink
+        if sink is not None:
+            try:
+                sink(message)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @contextmanager
+    def wait_for(
+        self,
+        key: tuple | None,
+        on_wait: Callable[[], None],
+        on_status: Callable[[str], None],
+    ) -> Iterator[None]:
+        """While a job waits for its matching prepare, announce the job and forward status."""
+        matched = False
+        sent_fallback = False
+        start_seq = 0
+        with self._lock:
+            thread = self._thread
+            if (
+                thread is not None
+                and thread.is_alive()
+                and key is not None
+                and self._current == key
+            ):
+                matched = True
+                self._status_sink = on_status
+                last_status = self._last_status
+                start_seq = self._status_seq
+            else:
+                last_status = None
+        if matched:
+            on_wait()
+            if last_status:
+                on_status(last_status)
+            else:
+                sent_fallback = True
+                on_status("Preparing the selected model.")
+        try:
+            yield
+        finally:
+            if matched:
+                with self._lock:
+                    self._status_sink = None
+                    clear = sent_fallback and self._status_seq == start_seq
+                if clear:
+                    on_status("")
 
     def finish(self, key: tuple | None = None, timeout: float | None = None) -> bool:
         """Drop a prepare that has not started and end the one under way: the job with
@@ -110,8 +174,8 @@ class ModelPreparer:
         with self._lock:
             self._waiting = None
             thread = self._thread
-            if self._current is None or self._current != key:
-                self._stop.set()
+            if (self._current is None or self._current != key) and self._thread_stop is not None:
+                self._thread_stop.set()
         if thread is None:
             return True
         thread.join(timeout)
@@ -145,18 +209,24 @@ class ModelPreparer:
         while True:
             with self._lock:
                 data, self._waiting = self._waiting, None
-                if data is None or self._stop.is_set():
+                if data is None or self._closed:
                     self._thread = None
                     self._current = None
+                    self._thread_stop = None
+                    self._last_status = None
+                    self._status_sink = None
                     return
+                stop = threading.Event()
+                self._thread_stop = stop
                 self._current = request_key(data)
+                self._last_status = None
             reason = self._refusal(data)
             if reason:
                 self._emit(LogMessage(level="info", message=f"Not preparing the model: {reason}"))
                 continue
             started = time.monotonic()
             try:
-                self._load(data, self._stop)
+                self._load(data, stop)
             except InterruptedError:
                 pass  # stopped during a step that ends early; said below
             except Exception as error:  # noqa: BLE001 - the job reports a real failure itself
@@ -165,7 +235,10 @@ class ModelPreparer:
                     LogMessage(level="warning", message=f"The model was not prepared: {error}")
                 )
                 continue
-            done = "Stopped preparing the model" if self._stop.is_set() else "Prepared the model"
+            finally:
+                with self._lock:
+                    self._last_status = None
+            done = "Stopped preparing the model" if stop.is_set() else "Prepared the model"
             self._emit(
                 LogMessage(level="info", message=f"{done} in {time.monotonic() - started:.1f} s.")
             )

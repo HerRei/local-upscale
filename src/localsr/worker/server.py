@@ -609,6 +609,7 @@ class WorkerServer:
         self.last_capabilities: dict | None = None
         self._batch_save_pipeline = None
         self._batch_has_more = False
+        self._early_batch_announced: set[str] = set()
 
     @property
     def model_adapter(self):
@@ -674,9 +675,8 @@ class WorkerServer:
         try:
             self._check_approved_checkpoint(data)
             engine.neural_engine_enabled = bool(data["neural_engine"])
-            # Nothing reaches a job's status line or notes from here.
-            engine.status_callback = None
-            adapter.status_callback = None
+            engine.status_callback = self.preparer.report_status
+            adapter.status_callback = self.preparer.report_status
             info = adapter.inspect(path)
             engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
             if stop.is_set():
@@ -693,6 +693,8 @@ class WorkerServer:
                 finally:
                     model.set_cancel_event(None)
         finally:
+            engine.status_callback = None
+            adapter.status_callback = None
             adapter.release()
             adapter.approved_checkpoint = approved
             engine.take_notes()
@@ -880,9 +882,9 @@ class WorkerServer:
                     )
         finally:
             # On sys.stdin EOF (pipe closed), push shutdown_request so main loop exits cleanly
+            self.preparer.stop(close=True)
             self.shutdown_event.set()
             self.cancel_event.set()
-            self.preparer.stop()
             self.message_queue.put({"type": "shutdown_request"})
 
     def _read_line(self, line: str) -> None:
@@ -969,14 +971,14 @@ class WorkerServer:
 
                 set_low_priority(data["low_priority"])
             return
-        self.message_queue.put(msg)
         if request_type == "shutdown_request":
             with self.state_lock:
                 self.active_cancel_keep_partial = False
+            # The main loop may be waiting for a prepare (a job for its model): end it now
+            # and close the preparer before queueing shutdown_request.
+            self.preparer.stop(close=True)
             self.shutdown_event.set()
             self.cancel_event.set()
-            # The main loop may be waiting for a prepare (a job for its model): end it now.
-            self.preparer.stop()
         elif request_type == "cancel_request":
             # A Stop may be for the job that waits for a prepare; the job would load the
             # model itself, so a prepare is never worth keeping over a Stop.
@@ -989,6 +991,7 @@ class WorkerServer:
                 keep_partial=keep_partial if isinstance(keep_partial, bool) else False,
                 whole_batch=whole_batch is True,
             )
+        self.message_queue.put(msg)
 
     def _submit_diagnosis(self, data: object) -> None:
         """Hand a photo check to its service; a request the schema refuses is answered with
@@ -1261,7 +1264,12 @@ class WorkerServer:
                     self.shutdown_event.set()
                     self.running = False
                     break
-                if req_type not in LIGHT_REQUESTS:
+                announced_job = False
+                if req_type == "job_request" and isinstance(data, dict):
+                    announced_job = self._finish_prepare_for_job(data)
+                elif req_type == "image_batch_request" and isinstance(data, dict):
+                    self._finish_prepare_for_batch(data)
+                elif req_type not in LIGHT_REQUESTS:
                     # The engine's models are this request's alone from here on.
                     self.preparer.finish(self._prepared_for(data))
 
@@ -1430,21 +1438,22 @@ class WorkerServer:
                     if not _accepts(data, validate_prepare_request):
                         continue
                     with self.state_lock:
-                        busy = self.active_job_id is not None
+                        busy = self.active_job_id is not None or self.shutdown_event.is_set()
                     if not busy:
                         self.preparer.start(data)
 
                 elif req_type == "job_request":
-                    if not _accepts(data, validate_image_job):
-                        continue
-                    if self.active_job_id is not None:
-                        send_message(
-                            JobFailed(
-                                job_id=data["job_id"], error_message="A job is already running."
+                    if not announced_job:
+                        if not _accepts(data, validate_image_job):
+                            continue
+                        if self.active_job_id is not None:
+                            send_message(
+                                JobFailed(
+                                    job_id=data["job_id"], error_message="A job is already running."
+                                )
                             )
-                        )
-                        continue
-                    self._run_image_job(data)
+                            continue
+                    self._run_image_job(data, announced=announced_job)
 
                 elif req_type == "edit_job_request":
                     if not _accepts(data, validate_edit_job):
@@ -1606,6 +1615,75 @@ class WorkerServer:
         self.result_previews.close()
         self.compare_regions.close()
         self.diagnosis.close()
+
+    def _finish_prepare_for_job(self, data: dict) -> bool:
+        key = self._prepared_for(data)
+        wait_for = getattr(self.preparer, "wait_for", None)
+        if self.active_job_id is not None or not callable(wait_for):
+            self.preparer.finish(key)
+            return False
+        try:
+            validate_image_job(data)
+        except InvalidRequest:
+            self.preparer.finish(key)
+            return False
+        job_id = str(data["job_id"])
+        announced = False
+
+        def on_wait() -> None:
+            nonlocal announced
+            self._activate_job(job_id)
+            send_message(JobStarted(job_id=job_id))
+            announced = True
+
+        with wait_for(
+            key,
+            on_wait,
+            lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
+        ):
+            self.preparer.finish(key)
+        return announced
+
+    def _finish_prepare_for_batch(self, data: dict) -> None:
+        self._early_batch_announced.clear()
+        key = self._prepared_for(data)
+        jobs = data.get("jobs")
+        wait_for = getattr(self.preparer, "wait_for", None)
+        if (
+            not isinstance(jobs, list)
+            or not 2 <= len(jobs) <= MAX_BATCH_PHOTOS
+            or not callable(wait_for)
+        ):
+            self.preparer.finish(key)
+            return
+        ids: list[str] = []
+        for job in jobs:
+            job_id = usable_job_id(job) if isinstance(job, dict) else ""
+            if not job_id:
+                self.preparer.finish(key)
+                return
+            try:
+                validate_image_job(job)
+            except InvalidRequest:
+                self.preparer.finish(key)
+                return
+            ids.append(job_id)
+        if len(set(ids)) != len(ids):
+            self.preparer.finish(key)
+            return
+        first_id = ids[0]
+
+        def on_wait() -> None:
+            self._activate_batch(ids)
+            send_message(JobStarted(job_id=first_id))
+            self._early_batch_announced.add(first_id)
+
+        with wait_for(
+            key,
+            on_wait,
+            lambda message: send_message(EngineStatus(job_id=first_id, message=message)),
+        ):
+            self.preparer.finish(key)
 
     def _prepared_for(self, data: Any) -> tuple | None:
         """The prepare a request may wait for (``request_key``): none for a job asked to stop
@@ -2013,7 +2091,8 @@ class WorkerServer:
                     send_message(JobFailed(job_id=job_id, error_message=str(error)))
                 return
         terminal: set[str] = set()
-        started: set[str] = set()
+        started: set[str] = set(self._early_batch_announced)
+        self._early_batch_announced.clear()
 
         def emit(message) -> None:
             if isinstance(message, (JobCompleted, JobFailed, JobCancelled)):
@@ -2048,6 +2127,7 @@ class WorkerServer:
                     preview_factory=_latest_preview_encoder(),
                     keep_partial=self._keep_partial_for_job,
                     stopped=self._batch_member_stopped,
+                    announced=started,
                 ).run(remaining)
                 if remaining
                 else []

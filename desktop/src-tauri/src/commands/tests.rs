@@ -15654,3 +15654,97 @@ fn a_photo_selected_again_within_the_minute_reads_no_checkpoint() {
     prepare_next_photo_job(&state).unwrap();
     assert!(receiver.try_iter().next().is_none());
 }
+
+#[test]
+fn no_model_is_prepared_when_cleanup_uses_the_native_runtime() {
+    use crate::types::StepStageSelection;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    // Reflections (native_bundle step in cleanup) releases every model before the upscaler,
+    // even when the bundle and feature are present so the job itself would run.
+    let model_root = state.model_root();
+    let q2 = crate::editing::step_models_in(&model_root)
+        .unwrap()
+        .into_iter()
+        .find(|model| model.model_id == "windowseat_q2")
+        .expect("windowseat_q2 in editing catalog");
+    let q2_folder = model_root.join(&q2.family);
+    fs::create_dir_all(&q2_folder).unwrap();
+    for file in &q2.files {
+        fs::File::create(q2_folder.join(&file.filename))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("image_dereflect".into());
+    lock(&state.settings).unwrap().step_stages = vec![StepStageSelection {
+        step: "dereflect".into(),
+        model_id: Some("windowseat_q2".into()),
+        params: None,
+        mask_path: None,
+    }];
+    assert!(prepare_request(&state).unwrap().is_none());
+
+    // Classic and GAN Remove objects keep the upscaler; generative Remove releases every model.
+    let remove_selection = |method: &str| StepStageSelection {
+        step: "remove".into(),
+        model_id: None,
+        params: Some(serde_json::Map::from_iter([(
+            "remove_method".into(),
+            json!(method),
+        )])),
+        mask_path: None,
+    };
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("classic")];
+    assert!(prepare_request(&state).unwrap().is_some());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("gan")];
+    assert!(prepare_request(&state).unwrap().is_some());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("auto")];
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(REMOVE_GENERATIVE_FEATURE.into());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("generative")];
+    assert!(
+        prepare_request(&state).unwrap().is_none(),
+        "generative remove releases every model or refuses without a bundle"
+    );
+}
+
+#[test]
+fn sending_a_job_clears_last_prepare_so_selecting_again_prepares_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+
+    crate::worker::send(
+        &state,
+        &json!({
+            "type": "job_request",
+            "data": {"job_id": "job-1"},
+        }),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.last_prepare).unwrap().is_none());
+    let sent: Vec<String> = receiver.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
