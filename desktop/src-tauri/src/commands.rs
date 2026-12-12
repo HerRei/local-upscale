@@ -10307,19 +10307,24 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     crate::worker::send(state, &request)
 }
 
+const DEFAULT_TILE_SIZE: u32 = 256;
+const AUTO_LARGE_TILE_SIZE: u32 = 512;
+
+/// The tile a job gets when the person left it at 256 px: 512 px when its models have a
+/// catalog memory estimate and the device has the memory free (`large_tile_fits`). While a
+/// job runs or waits, the free memory now says nothing about a new job's turn: the job keeps
+/// 256 px here and gets its tile when it is sent (`tile_at_turn`, EQ H-6).
 fn apply_effective_tile_size(
     state: &AppState,
     input: &mut StartBatchInput,
     selection: &ModelSelection,
 ) -> AppResult<()> {
-    const DEFAULT_TILE_SIZE: u32 = 256;
-    const AUTO_LARGE_TILE_SIZE: u32 = 512;
-    const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-    const VRAM_MULTIPLIER: u64 = 4;
-    const COREML_MAX_SIDE: u32 = 576;
-    const COREML_ESRGAN_MAX_SIDE: u32 = 544;
-
     if input.tile_size != DEFAULT_TILE_SIZE || input.safe_memory {
+        return Ok(());
+    }
+    if !lock(&state.runtime)?.active_job_id.is_empty()
+        || lock(&state.database)?.has_inflight_jobs()?
+    {
         return Ok(());
     }
     let ModelSelection::Image {
@@ -10372,31 +10377,98 @@ fn apply_effective_tile_size(
         return Ok(());
     }
 
-    let mut max_vram_mb = 0u64;
     let is_coreml = input.neural_engine && input.device == "mps";
-    for model in stage_models {
+    if large_tile_fits(free_memory, is_coreml, input.halo, &stage_models) {
+        input.tile_size = AUTO_LARGE_TILE_SIZE;
+    }
+    Ok(())
+}
+
+/// Whether 512 px tiles fit: every model has a catalog memory estimate and no shared tile
+/// statistics, Core ML takes the tile with its halo, and `free_memory` is at least four times
+/// the largest estimate (4 GiB at least).
+fn large_tile_fits(
+    free_memory: u64,
+    is_coreml: bool,
+    halo: u32,
+    models: &[&crate::types::CatalogModel],
+) -> bool {
+    const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const VRAM_MULTIPLIER: u64 = 4;
+    const COREML_MAX_SIDE: u32 = 576;
+    const COREML_ESRGAN_MAX_SIDE: u32 = 544;
+
+    if free_memory == 0 || models.is_empty() {
+        return false;
+    }
+    let mut max_vram_mb = 0u64;
+    for model in models {
         if model.shared_tile_statistics || model.vram_estimate_mb == 0 {
-            return Ok(());
+            return false;
         }
         if is_coreml {
-            let eff_halo = input.halo.max(model.recommended_halo);
+            let eff_halo = halo.max(model.recommended_halo);
             let tile_side = AUTO_LARGE_TILE_SIZE.saturating_add(eff_halo.saturating_mul(2));
             let is_esrgan = matches!(model.architecture.as_str(), "ESRGAN" | "RealESRGAN");
             if (is_esrgan && tile_side > COREML_ESRGAN_MAX_SIDE) || tile_side > COREML_MAX_SIDE {
-                return Ok(());
+                return false;
             }
         }
         max_vram_mb = max_vram_mb.max(model.vram_estimate_mb);
     }
-
     let required_bytes = max_vram_mb
         .saturating_mul(1024 * 1024)
         .saturating_mul(VRAM_MULTIPLIER)
         .max(MIN_FREE_BYTES);
-    if free_memory >= required_bytes {
-        input.tile_size = AUTO_LARGE_TILE_SIZE;
+    free_memory >= required_bytes
+}
+
+/// A queued photo job's request with the tile picked when its turn comes (EQ H-6), or None
+/// when it stays as queued: a tile the person chose, safe memory, a model without a catalog
+/// estimate, or memory that is short. The rule is `apply_effective_tile_size`'s, read from
+/// the request: each stage's catalog model (a step's model only when the catalog has one),
+/// the device's free memory in the last report, Core ML and the halo.
+pub(crate) fn tile_at_turn(state: &AppState, request_json: &str) -> AppResult<Option<String>> {
+    let Ok(mut request) = serde_json::from_str::<Value>(request_json) else {
+        return Ok(None);
+    };
+    let data = &request["data"];
+    if request["type"] != "job_request"
+        || data["tile_size"].as_u64() != Some(u64::from(DEFAULT_TILE_SIZE))
+        || data["safe_memory"].as_bool() == Some(true)
+    {
+        return Ok(None);
     }
-    Ok(())
+    let device = data["device"].as_str().unwrap_or_default();
+    let free_memory = lock(&state.capabilities)?
+        .devices
+        .iter()
+        .find(|candidate| candidate.id == device)
+        .map_or(0, |candidate| candidate.free_memory);
+    let is_coreml = data["neural_engine"].as_bool() == Some(true) && device == "mps";
+    let halo = data["halo"]
+        .as_u64()
+        .and_then(|halo| u32::try_from(halo).ok())
+        .unwrap_or(0);
+    let fits = {
+        let catalog = lock(&state.catalog)?;
+        let mut models = Vec::new();
+        for stage in data["stages"].as_array().into_iter().flatten() {
+            let id = stage["model_id"].as_str().unwrap_or_default();
+            match catalog.models.iter().find(|model| model.model_id == id) {
+                Some(model) => models.push(model),
+                // A step without a catalog model of its own (a filter) adds no memory.
+                None if stage.get("step").is_some_and(Value::is_string) => {}
+                None => return Ok(None),
+            }
+        }
+        large_tile_fits(free_memory, is_coreml, halo, &models)
+    };
+    if !fits {
+        return Ok(None);
+    }
+    request["data"]["tile_size"] = json!(AUTO_LARGE_TILE_SIZE);
+    Ok(Some(request.to_string()))
 }
 
 fn build_job_message_for_engine(

@@ -2042,6 +2042,15 @@ impl Database {
 
     /// A job that ended stays as it ended, and one that is being cancelled stays so
     /// when a late start message arrives.
+    /// Replaces the request of a job that still waits: the tile picked at its turn (EQ H-6).
+    pub fn set_queued_request(&self, id: &str, request_json: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE jobs SET request_json=?2, updated_at=?3 WHERE id=?1 AND status='queued'",
+            params![id, request_json, now_millis()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_job_status(&self, id: &str, status: &str) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status=?2, updated_at=?3 WHERE id=?1

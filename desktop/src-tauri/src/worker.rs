@@ -1341,6 +1341,14 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         Some((index, _)) => window.truncate(index),
         None => {}
     }
+    // The tile is picked when a job is sent, from the memory free then (EQ H-6); the row keeps
+    // the tile that runs, so its time counts for that work.
+    for job in &mut window {
+        if let Some(retiled) = crate::commands::tile_at_turn(state, &job.request_json)? {
+            lock(&state.database)?.set_queued_request(&job.id, &retiled)?;
+            job.request_json = retiled;
+        }
+    }
     let dispatch = match &support {
         BatchSupport::None => next_dispatch_for(&window, BatchPolicy::CoreMlOnly, |_| false)?,
         BatchSupport::CoreMlOnly(paths) => {

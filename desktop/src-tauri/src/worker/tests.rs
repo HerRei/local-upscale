@@ -6877,6 +6877,137 @@ fn a_photo_replaced_after_it_was_queued_fails_its_job_unsent() {
     );
 }
 
+/// The device list the engine reports: the CPU, with `free` bytes free.
+fn cpu_with_free_memory(state: &AppState, free: u64) {
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        name: "CPU".into(),
+        total_memory: 64 << 30,
+        free_memory: free,
+        ..Default::default()
+    }];
+}
+
+/// EQ H-6: the tile size is picked when the job is sent, from the memory free then. A photo
+/// added while another job held the memory gets the tile an idle engine picks, and its row
+/// records the tile that ran, so its time counts for that work.
+#[test]
+fn a_photo_queued_while_memory_was_low_gets_the_tile_the_memory_at_its_turn_allows() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // The running job ended: its memory is free again when this one's turn comes.
+    cpu_with_free_memory(&state, 32 << 30);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &job.id))),
+    )
+    .unwrap();
+    assert_eq!(sent["data"]["tile_size"], 512, "{sent}");
+    let recorded: Value = serde_json::from_str(
+        &lock(&state.database)
+            .unwrap()
+            .job_for_cpu_retry(&job.id)
+            .unwrap()
+            .unwrap()
+            .request_json,
+    )
+    .unwrap();
+    assert_eq!(recorded["data"]["tile_size"], 512);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: low memory at the job's turn keeps the smaller tile; a tile the person chose is
+/// never changed.
+#[test]
+fn the_tile_at_a_jobs_turn_stays_small_when_memory_is_short_and_a_chosen_one_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut chosen = start_into(&root.join("out"));
+    chosen.tile_size = 384;
+    chosen.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, chosen).unwrap();
+    cpu_with_free_memory(&state, 32 << 30);
+    let first = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&first.id, "cancelled", "", "")
+        .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 384);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Short memory at the turn: the job keeps the small tile.
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: a photo added while a job runs keeps 256 px in the queue, whatever memory the last
+/// report showed then; its tile is picked at its turn.
+#[test]
+fn a_photo_added_while_a_job_runs_gets_its_tile_only_at_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    cpu_with_free_memory(&state, 32 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // At its turn the memory is short: it keeps 256 px.
+    cpu_with_free_memory(&state, 1 << 30);
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
 /// EQ H-2: the same photo can be queued again with other settings; the same job again is
 /// refused while it waits.
 #[test]
