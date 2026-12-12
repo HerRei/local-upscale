@@ -145,7 +145,7 @@ editing runtime has LocalSR's change. Photos only.
 
 ## Faces and other steps
 
-These details came from [Known limitations](../KNOWN_LIMITATIONS.md), which keeps only the
+These details came from [Known limitations](../../KNOWN_LIMITATIONS.md), which keeps only the
 limits most people meet.
 
 - **Unstable results.** NAFNet can produce unstable results on some scanned documents and, seen
