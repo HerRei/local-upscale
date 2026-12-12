@@ -333,16 +333,6 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
         if !interpolation.is_empty() && added > 0.0 {
             stages.push(work(interpolation, "interpolate", "frame", added, 1));
         }
-        let audio = text(data, "audio_denoise_model_id", "");
-        if data["audio_denoise"] == true && !audio.is_empty() && media.has_audio {
-            stages.push(work(
-                audio,
-                "audio_denoise",
-                "run",
-                media.duration_seconds.max(1.0),
-                1,
-            ));
-        }
     }
     stages
 }
@@ -844,6 +834,16 @@ impl<'a> Estimator<'a> {
         {
             return whole;
         }
+        let data = &request["data"];
+        if request["type"] == "video_job_request"
+            && data["audio_denoise"] == true
+            && data["fps"].is_null()
+            && data["slow_motion"] != true
+            && media.has_audio
+        {
+            // The engine denoises the source track before trimming. There is no stage rate for it.
+            return whole;
+        }
         let works = work_for(self.catalog, request, media);
         // Keep an old whole-job measurement until every stage has a fresh, direct rate.
         if whole.is_some()
@@ -855,7 +855,6 @@ impl<'a> Estimator<'a> {
         {
             return whole;
         }
-        let data = &request["data"];
         let safe = data["safe_memory"] == true;
         let mut parts = Vec::new();
         for work in works {

@@ -180,3 +180,33 @@ fn apxh_02_old_whole_job_yields_to_a_fresh_measured_breakdown() {
     assert!(!estimate.whole_job);
     assert!(estimate.parts.iter().all(|part| part.stale.is_none()));
 }
+
+#[test]
+fn apxh_07_video_audio_has_no_unmeasured_whole_job_estimate() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let capabilities = CapabilityInfo::default();
+    let media = MediaItem {
+        kind: "video".into(),
+        width: 1920,
+        height: 1080,
+        has_audio: true,
+        frame_count: 18_000,
+        fps: 30.0,
+        duration_seconds: 600.0,
+        ..photo()
+    };
+    let mut request = json!({"type":"video_job_request","data":{
+        "device":"cpu", "model_kind":"temporal", "video_model_id":"seedvr2",
+        "output_scale":2, "audio_denoise":true, "audio_denoise_model_id":"deepfilternet3",
+        "start_frame":30, "end_frame":89
+    }});
+    let estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    assert!(estimator
+        .job(&request, &media, &mut HashSet::new())
+        .is_none());
+    request["data"]["audio_denoise"] = json!(false);
+    assert!(estimator
+        .job(&request, &media, &mut HashSet::new())
+        .is_some());
+}
