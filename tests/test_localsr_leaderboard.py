@@ -951,3 +951,34 @@ def test_delete_says_not_finished_while_a_reader_holds_the_log_and_a_rerun_finis
     assert b"Busy Marker CPU" not in b"".join(
         Path(str(db) + x).read_bytes() for x in ("", "-wal", "-shm") if Path(str(db) + x).exists()
     )
+
+
+# ------------------------------------------------------------- the per-client limiter
+
+
+def test_ipv6_clients_share_a_budget_per_64_and_ipv4_counts_per_address():
+    lim = lb.Limits(per_client=2)
+    assert lim.allow("2001:db8:1:2::1", 0) and lim.allow("2001:db8:1:2:ffff::9", 1)
+    assert not lim.allow("2001:db8:1:2:abcd::77", 2)  # same /64, third run
+    assert lim.allow("2001:db8:1:3::1", 3)  # the next /64 has its own budget
+    assert lim.allow("192.0.2.1", 4) and lim.allow("192.0.2.1", 5)
+    assert not lim.allow("::ffff:192.0.2.1", 6)  # the same IPv4 address, mapped
+    assert lim.allow("192.0.2.2", 7)
+
+
+def test_the_limiter_table_has_a_hard_size_and_drops_expired_clients():
+    lim = lb.Limits(per_client=5, window=100.0, max_clients=50)
+    for i in range(1000):
+        lim.allow(f"2001:db8:{i:x}::1", float(i) / 100)
+    assert len(lim.hits) <= 50
+    lim.allow("192.0.2.9", 500.0)  # everyone else is past the window now
+    assert list(lim.hits) == ["192.0.2.9"]
+
+
+def test_the_limiter_keeps_only_the_ipv6_prefix_and_no_more_hits_than_it_needs():
+    lim = lb.Limits(per_client=3)
+    for t in range(10):
+        lim.allow("2001:db8:aa:bb:1:2:3:4", t)
+    (key,) = lim.hits
+    assert key == "2001:db8:aa:bb::/64"
+    assert len(lim.hits[key]) == 3

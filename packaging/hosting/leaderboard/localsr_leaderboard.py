@@ -29,7 +29,7 @@ import statistics
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -813,25 +813,55 @@ def render_page(
 # ------------------------------------------------------------------- limits
 
 
-class Limits:
-    """Per-client sliding windows, in memory only; nothing here is ever written down."""
+def client_key(address: str) -> str:
+    """What the limiter counts by: an IPv4 address, or the /64 network of an IPv6 address (one
+    home or phone gets a whole /64, so per-address keys would give it endless budgets)."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return "other"  # never from Caddy; one shared bucket keeps junk from growing the table
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.version == 4:
+        return str(ip)
+    return str(ipaddress.IPv6Network((ip, 64), strict=False))
 
-    def __init__(self, per_client=5, per_hour_global=300, window=3600.0):
+
+class Limits:
+    """Per-client sliding windows, in memory only; nothing here is ever written down.
+
+    The table is ordered by last hit, so expired clients are dropped from the front in O(1)
+    each, and past `max_clients` the least recently seen client is forgotten (it then starts
+    with a fresh budget, which only an attacker with that many networks can arrange)."""
+
+    def __init__(self, per_client=5, per_hour_global=300, window=3600.0, max_clients=20_000):
         self.per_client, self.per_hour_global, self.window = per_client, per_hour_global, window
-        self.hits: dict[str, deque] = {}
+        self.max_clients = max_clients
+        self.hits: OrderedDict[str, deque] = OrderedDict()
         self.lock = threading.Lock()
 
     def allow(self, client: str, now: float) -> bool:
+        key = client_key(client)
         with self.lock:
-            if len(self.hits) > 50_000:
-                for k in [k for k, q in self.hits.items() if not q or q[-1] < now - self.window]:
-                    del self.hits[k]
-            q = self.hits.setdefault(client, deque())
+            hits = self.hits
+            while hits:
+                oldest = next(iter(hits.values()))
+                if oldest and oldest[-1] >= now - self.window:
+                    break
+                hits.popitem(last=False)
+            q = hits.get(key)
+            if q is None:
+                while len(hits) >= self.max_clients:
+                    hits.popitem(last=False)
+                q = hits[key] = deque()  # never longer than per_client: refused hits are not kept
             while q and q[0] < now - self.window:
                 q.popleft()
             if len(q) >= self.per_client:
+                if not q:
+                    del hits[key]
                 return False
             q.append(now)
+            hits.move_to_end(key)  # the order stays by last hit, which the expiry loop relies on
             return True
 
 
