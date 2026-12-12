@@ -112,7 +112,7 @@ def test_non_macos_handshake_builds_video_engines_without_importing_torch(tmp_pa
         encoding="utf-8",
     )
     code = f"""
-import importlib.metadata, json, platform, sys
+import importlib.metadata, json, sys
 from types import SimpleNamespace
 from localsr.core import video_engines
 from localsr.worker import server
@@ -131,8 +131,12 @@ cases = [
 ]
 results = []
 for plat, arch, versions, torch_dir in cases:
-    sys.platform = plat
-    platform.machine = lambda a=arch: a
+    # Only video_engines sees the other system: faking sys.platform for the whole
+    # process sent every later import down the wrong branch on a real Windows.
+    video_engines.sys = SimpleNamespace(
+        platform=plat, modules=sys.modules, executable=sys.executable
+    )
+    video_engines.platform = SimpleNamespace(machine=lambda a=arch: a)
     video_engines.version = lambda name, v=versions: v[name] if name in v else real_version(name)
     if torch_dir is not None:
         video_engines.find_spec = (
@@ -162,8 +166,9 @@ print(json.dumps(results))
         encoding="utf-8",
         env=_worker_env(),
         timeout=60,
-        check=True,
+        check=False,
     )
+    assert completed.returncode == 0, completed.stderr[-4000:]
     results = json.loads(completed.stdout.strip().splitlines()[-1])
     for row in results:
         assert row["torch_loaded"] == [], f"torch imported on {row}: {row['torch_loaded']}"
