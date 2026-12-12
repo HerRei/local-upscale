@@ -590,7 +590,20 @@ def test_rocm_sysfs_collector_on_mock_tree(tmp_path):
     assert "4242:python:256" in snap["kfd_vram"]
 
 
-def test_onnx_ep_wrapper_retains_ort_profile(tmp_path):
+def test_onnx_ep_wrapper_retains_ort_profile(tmp_path, monkeypatch):
+    # The backend runs in this test process: its audit hook can never be removed again and its
+    # cache variables would outlive tmp_path, so both stay inside this test. The hook itself is
+    # tested in a child process above.
+    for key in (
+        "LOCALSR_COREML_CACHE",
+        "LOCALSR_ONNX_GATE_CACHE",
+        "LOCALSR_WORK_DIR",
+        "LOCALSR_SPEED_TABLE",
+        "LOCALSR_MODEL_DIR",
+    ):
+        monkeypatch.setenv(key, "")
+    hooks: list[str] = []
+    monkeypatch.setattr(onnx_ep, "install_audit_hook", lambda: hooks.append("installed"))
     out_dir = workload.validate_out_dir(tmp_path / "onnx")
     workload.redirect_cache_env(out_dir)
     summary = onnx_ep.run_onnx_backend(
@@ -610,6 +623,7 @@ def test_onnx_ep_wrapper_retains_ort_profile(tmp_path):
     assert (out_dir / "trace.json.gz").is_file()
     assert (out_dir / "placement.json").is_file()
     assert list((out_dir / "raw").glob("ort_profile_*.json"))
+    assert hooks == ["installed"]
 
 
 def test_apple_mps_reduction_workaround_and_default_off(monkeypatch):

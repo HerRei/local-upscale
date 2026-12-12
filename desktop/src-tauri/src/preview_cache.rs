@@ -47,7 +47,9 @@ pub(crate) fn png_base64_has_alpha(encoded: &str) -> bool {
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(head) else {
         return false;
     };
-    bytes.starts_with(PNG_SIGNATURE) && &bytes[12..16] == b"IHDR" && matches!(bytes[25], 4 | 6)
+    bytes.starts_with(PNG_SIGNATURE)
+        && bytes.get(12..16) == Some(b"IHDR".as_slice())
+        && matches!(bytes.get(25), Some(4 | 6))
 }
 
 pub(crate) fn save_png_base64(preview_root: &Path, encoded: &str) -> AppResult<String> {
@@ -545,6 +547,35 @@ mod tests {
         ));
         assert!(!png_base64_has_alpha("iVBORw0KGgo"));
         assert!(!png_base64_has_alpha(""));
+    }
+
+    #[test]
+    fn png_alpha_handles_25_byte_base64_head_without_panicking() {
+        let mut head_25 = Vec::from(PNG_SIGNATURE);
+        head_25.extend_from_slice(&13u32.to_be_bytes());
+        head_25.extend_from_slice(b"IHDR");
+        head_25.extend_from_slice(&2u32.to_be_bytes());
+        head_25.extend_from_slice(&2u32.to_be_bytes());
+        head_25.push(8); // bit depth; colour type (byte 25) is missing
+        assert_eq!(head_25.len(), 25);
+        let encoded_25 = base64::engine::general_purpose::STANDARD.encode(&head_25);
+        assert_eq!(encoded_25.len(), 36);
+        assert!(encoded_25.ends_with("=="));
+        assert!(!png_base64_has_alpha(&encoded_25));
+
+        let mut rgb_png = head_25.clone();
+        rgb_png.extend_from_slice(&[2, 0, 0, 0]); // colour type 2 (RGB) + CRC placeholder
+        rgb_png.extend_from_slice(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+        assert!(!png_base64_has_alpha(
+            &base64::engine::general_purpose::STANDARD.encode(&rgb_png)
+        ));
+
+        let mut rgba_png = head_25;
+        rgba_png.extend_from_slice(&[6, 0, 0, 0]); // colour type 6 (RGBA) + CRC placeholder
+        rgba_png.extend_from_slice(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+        assert!(png_base64_has_alpha(
+            &base64::engine::general_purpose::STANDARD.encode(&rgba_png)
+        ));
     }
 
     #[test]
