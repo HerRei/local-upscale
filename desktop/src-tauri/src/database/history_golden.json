@@ -1076,7 +1076,7 @@
           "references": 0,
           "scale": 2,
           "section": false,
-          "size_bytes": 96,
+          "size_bytes": "{FOLDER}",
           "stages": [
             {
               "kind": "video",
@@ -4240,7 +4240,7 @@
           "references": 0,
           "scale": 2,
           "section": false,
-          "size_bytes": 96,
+          "size_bytes": "{FOLDER}",
           "stages": [
             {
               "kind": "video",

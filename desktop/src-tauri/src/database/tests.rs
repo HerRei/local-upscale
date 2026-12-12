@@ -2085,9 +2085,37 @@ fn history_snapshot(db: &Database, root: &Path, media_count: usize) -> String {
         }
     }
     all["pages"] = pages.into();
+    portable_paths(&mut all, &root.display().to_string());
     serde_json::to_string_pretty(&all)
         .unwrap()
         .replace(&root.display().to_string(), "{DIR}")
+}
+
+/// The golden file must match on every OS: paths become "{DIR}/name" (Windows writes backslashes, which JSON
+/// escapes, so a plain text replace misses them), and a folder's own size (96 bytes on APFS, 4096 on ext4) becomes
+/// "{FOLDER}".
+fn portable_paths(value: &mut serde_json::Value, root: &str) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(rest) = text.strip_prefix(root) {
+                *text = format!("{{DIR}}{}", rest.replace('\\', "/"));
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| portable_paths(item, root)),
+        serde_json::Value::Object(map) => {
+            let folder = map
+                .get("output_path")
+                .and_then(|path| path.as_str())
+                .is_some_and(|path| Path::new(path).is_dir());
+            if folder {
+                if let Some(size) = map.get_mut("size_bytes") {
+                    *size = serde_json::json!("{FOLDER}");
+                }
+            }
+            map.values_mut().for_each(|item| portable_paths(item, root));
+        }
+        _ => {}
+    }
 }
 
 #[test]
