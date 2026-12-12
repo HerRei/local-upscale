@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
+import io
 import json
 import math
 import os
@@ -34,6 +35,10 @@ from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 16 * 1024
 SOCKET_TIMEOUT = 10
+# The request line, the headers and the body must all arrive within this many seconds.
+REQUEST_DEADLINE = 15.0
+# Connections handled at once; past this a connection gets a quick 503 and no thread.
+MAX_HANDLERS = 32
 PUBLIC_URL = "https://leaderboard.localsr.com/"
 OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
 BUCKETS = ("overall", "gpu", "cpu", "npu")
@@ -720,11 +725,78 @@ class App:
         return self.cache[1]
 
 
+class _DeadlineReader(io.RawIOBase):
+    """Socket reads that give up at one absolute deadline, however slowly the bytes arrive."""
+
+    def __init__(self, sock, deadline: float):
+        self.sock, self.deadline = sock, deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf) -> int:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("request deadline")
+        self.sock.settimeout(min(SOCKET_TIMEOUT, left))
+        return self.sock.recv_into(buf)
+
+
+BUSY = json.dumps({"message": "The leaderboard is busy. Try again in a minute."}).encode()
+BUSY_RESPONSE = (
+    b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+    b"Cache-Control: no-store\r\nRetry-After: 30\r\nConnection: close\r\n"
+    b"Content-Length: " + str(len(BUSY)).encode() + b"\r\n\r\n" + BUSY
+)
+
+
+class Server(ThreadingHTTPServer):
+    """At most `max_handlers` connections at once; the rest get a 503 without a thread."""
+
+    daemon_threads = True
+
+    def __init__(self, address, handler, max_handlers: int = MAX_HANDLERS):
+        self.slots = threading.BoundedSemaphore(max_handlers)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.settimeout(1.0)
+                request.sendall(BUSY_RESPONSE)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "localsr-leaderboard"
         sys_version = ""
         timeout = SOCKET_TIMEOUT
+
+        def setup(self):
+            super().setup()
+            self.rfile.close()
+            reader = _DeadlineReader(self.connection, time.monotonic() + REQUEST_DEADLINE)
+            self.rfile = io.BufferedReader(reader)
+
+        def send_response(self, code, message=None):
+            # Reading may have shortened the timeout; a response gets the normal one.
+            self.connection.settimeout(SOCKET_TIMEOUT)
+            super().send_response(code, message)
 
         def log_message(self, *args):  # no request log: it would carry client addresses
             pass
@@ -868,8 +940,7 @@ def serve(args) -> None:
         args.per_client,
         args.per_hour,
     )
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
-    server.daemon_threads = True
+    server = Server((args.host, args.port), make_handler(app), args.max_handlers)
     print(f"localsr-leaderboard on {args.host}:{args.port}", file=sys.stderr, flush=True)
     server.serve_forever()
 
@@ -882,6 +953,9 @@ def main(argv=None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8794)
     s.add_argument("--read-only-file", help="while this file exists, submissions are refused")
+    s.add_argument(
+        "--max-handlers", type=int, default=MAX_HANDLERS, help="connections handled at once"
+    )
     s.add_argument("--per-client", type=int, default=5, help="submissions per client and hour")
     s.add_argument(
         "--per-hour", type=int, default=300, help="accepted submissions per clock hour, all clients"
