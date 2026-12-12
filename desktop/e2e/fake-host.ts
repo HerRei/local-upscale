@@ -76,6 +76,10 @@ export interface Scenario {
   routeFiles?: Record<string, string>;
   /** With `running`: the host can keep the finished part of the photo that runs. */
   keepPartial?: boolean;
+  /** With `running`: what the running job is, as a host that names it sends (`kind`, `label`, `model_name`). */
+  jobKind?: 'upscale' | 'restore' | 'edit' | 'video';
+  jobLabel?: string;
+  jobModelName?: string;
   /** With `running`: multi-step job entries for `runtime.job_steps`. */
   jobSteps?: {
     kind: string;
@@ -392,6 +396,13 @@ function hostScript(scenario: Scenario): void {
   let snapshot: Json | null = null;
   let compareGeneration = 0;
   let editRuns = 0;
+  /** What the host puts in a job's `label`: the instruction's first 40 characters. */
+  const editLabel = (prompt: unknown): string => {
+    const text = String(prompt ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+  };
   let appended = 0;
   const idlePatch = (): Json => ({
     state: 'idle',
@@ -1207,6 +1218,13 @@ function hostScript(scenario: Scenario): void {
         output_path: '',
         error: '',
         created_at: 1794160000, // one enqueue: a batch's jobs are created together
+        ...(scenario.jobKind && index === 0
+          ? {
+              kind: scenario.jobKind,
+              label: scenario.jobLabel ?? '',
+              ...(scenario.jobModelName ? { model_name: scenario.jobModelName } : {}),
+            }
+          : {}),
       }));
     }
     if (scenario.finished) {
@@ -2200,9 +2218,6 @@ function hostScript(scenario: Scenario): void {
               throw 'This edit is already in the queue.';
             }
           }
-          const text = String(input.prompt ?? '')
-            .replace(/\s+/g, ' ')
-            .trim();
           const added = ids.map((id) => {
             const media = snapshot.media.find((item: Json) => item.id === id);
             return {
@@ -2219,7 +2234,7 @@ function hostScript(scenario: Scenario): void {
               model_label: 'Qwen Image Edit 2511',
               created_at: 1794160000 + appended,
               kind: 'edit',
-              label: text.length > 40 ? `${text.slice(0, 40)}…` : text,
+              label: editLabel(input.prompt),
               request_key: key,
             };
           });
@@ -2252,6 +2267,8 @@ function hostScript(scenario: Scenario): void {
             error: '',
             model_id: input.model_id,
             model_label: 'Qwen Image Edit 2511',
+            kind: 'edit',
+            label: editLabel(input.prompt),
             created_at: 1794170000 + run,
             // Two measured edits of this size give each one its typical time.
             ...(scenario.editMeasured && scenario.estimateEditSeconds

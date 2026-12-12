@@ -536,6 +536,7 @@
                 >{/if}
               {#if run.lines.length}{#each run.lines as line, index (index)}<small
                     class="queue-state"
+                    class:waiting={line.text.startsWith('Waiting') || line.text.startsWith('and ')}
                     title={line.title || undefined}>{line.text}</small
                   >{/each}{:else if run.text}<small
                   class="queue-state"
