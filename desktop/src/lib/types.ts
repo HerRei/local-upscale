@@ -840,16 +840,48 @@ export interface AutopilotChange {
   video_deflicker?: boolean;
 }
 
+/** One rejected option in a plan decision. */
+export interface AutopilotRejected {
+  id: string;
+  reason: AutopilotReason;
+}
+
+/** One decision in the plan, in panel order. */
+export interface AutopilotExplainItem {
+  element: string;
+  action: string;
+  chosen?: string;
+  because: AutopilotReason[];
+  rejected: AutopilotRejected[];
+  estimate?: Estimate;
+}
+
+/** A complete alternative to the main plan, with comparable job times. */
+export interface AutopilotAlternative {
+  kind: string;
+  plan_id: string;
+  change: AutopilotChange;
+  estimate: Estimate;
+  main_estimate: Estimate;
+  saved_seconds: number;
+  download_bytes: number;
+  sets_preset?: string;
+  notes: AutopilotReason[];
+}
+
 /** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
 export interface AutopilotApplied {
   media_id: string;
   plan_id: string;
+  kind?: string;
   fields: Record<string, unknown>;
 }
 
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
   estimate?: Estimate | null;
+  explain?: AutopilotExplainItem[];
+  alternatives?: AutopilotAlternative[];
   plan_id: string;
   media_id: string;
   quality: string;
