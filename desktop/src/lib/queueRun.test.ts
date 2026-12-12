@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { addLabels, editJobLabel, jobCountText, queueMatch } from './queueRun';
+import {
+  addLabels,
+  editJobLabel,
+  jobCountText,
+  photoJobLabel,
+  queueMatch,
+  type WantedJob,
+} from './queueRun';
 import type { JobRecord } from './types';
 
 const job = (over: Partial<JobRecord>): JobRecord => ({
@@ -17,48 +24,59 @@ const job = (over: Partial<JobRecord>): JobRecord => ({
 
 describe('queueMatch', () => {
   const none = new Map<string, Set<string>>();
-  it('trusts the host when it says what matches', () => {
-    expect(
-      queueMatch({ id: 'p1', kind: 'image', queue_match: 'waiting' }, [], none, 'k', 'edit', ''),
-    ).toBe('waiting');
-    expect(
-      queueMatch({ id: 'p1', kind: 'image', queue_match: null }, [job({})], none, 'k', 'edit', ''),
-    ).toBeNull();
+  const wanted = (over: Partial<WantedJob> = {}): WantedJob => ({
+    label: 'Upscale 4×',
+    exact: true,
+    model: 'RealPLKSR Photo',
+    ...over,
   });
   it('knows a job the window queued by its recipe key', () => {
     const recorded = new Map([['p1', new Set(['a'])]]);
     const open = [job({ status: 'running' })];
-    expect(queueMatch({ id: 'p1', kind: 'image' }, open, recorded, 'a', 'upscale', '')).toBe(
-      'running',
-    );
-    expect(queueMatch({ id: 'p1', kind: 'image' }, open, recorded, 'b', 'upscale', '')).toBeNull();
+    expect(queueMatch('p1', open, recorded, 'a', 'upscale', wanted())).toBe('running');
+    expect(queueMatch('p1', open, recorded, 'b', 'upscale', wanted())).toBeNull();
   });
   it('does not count an ended job', () => {
     expect(
-      queueMatch(
-        { id: 'p1', kind: 'image' },
-        [job({ status: 'completed' })],
-        none,
-        'a',
-        'upscale',
-        '',
-      ),
+      queueMatch('p1', [job({ status: 'completed' })], none, 'a', 'upscale', wanted()),
     ).toBeNull();
   });
-  it('matches an unknown job by its kind, an edit also by its label', () => {
+  it('matches an edit by its kind and label, never by a cut label', () => {
     const edit = job({ kind: 'edit', label: 'Make the sky warmer' });
-    expect(
-      queueMatch({ id: 'p1', kind: 'image' }, [edit], none, 'a', 'edit', 'Make the sky warmer'),
-    ).toBe('waiting');
-    expect(
-      queueMatch({ id: 'p1', kind: 'image' }, [edit], none, 'a', 'edit', 'Remove the cable'),
-    ).toBeNull();
-    expect(queueMatch({ id: 'p1', kind: 'image' }, [edit], none, 'a', 'upscale', '')).toBeNull();
-    // An older host sends no kind: an edit is never matched by a job of unknown kind.
-    expect(queueMatch({ id: 'p1', kind: 'image' }, [job({})], none, 'a', 'edit', 'x')).toBeNull();
-    expect(queueMatch({ id: 'p1', kind: 'image' }, [job({})], none, 'a', 'upscale', '')).toBe(
-      'waiting',
+    const same = wanted({ label: 'Make the sky warmer' });
+    expect(queueMatch('p1', [edit], none, 'a', 'edit', same)).toBe('waiting');
+    expect(queueMatch('p1', [edit], none, 'a', 'edit', wanted({ label: 'Remove the cable' }))).toBe(
+      null,
     );
+    expect(queueMatch('p1', [edit], none, 'a', 'upscale', wanted())).toBeNull();
+    const cut = job({ kind: 'edit', label: 'A very long instruction about the whole sky…' });
+    expect(
+      queueMatch('p1', [cut], none, 'a', 'edit', wanted({ label: cut.label, exact: false })),
+    ).toBeNull();
+  });
+  it('sees a photo job for another size or another model as a different job', () => {
+    const open = job({ kind: 'upscale', label: 'Upscale 4×', model_name: 'RealPLKSR Photo' });
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted())).toBe('waiting');
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ label: 'Upscale 2×' }))).toBe(
+      null,
+    );
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ model: 'Other model' }))).toBe(
+      null,
+    );
+    // Not knowing the model of either side proves nothing against the match.
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ model: '' }))).toBe('waiting');
+  });
+  it('treats an older host that names no kind as before', () => {
+    expect(queueMatch('p1', [job({})], none, 'a', 'edit', wanted({ label: 'x' }))).toBeNull();
+    expect(queueMatch('p1', [job({})], none, 'a', 'upscale', wanted())).toBe('waiting');
+  });
+});
+
+describe('photoJobLabel', () => {
+  it('words a job the way the host does', () => {
+    expect(photoJobLabel('upscale', 4)).toBe('Upscale 4×');
+    expect(photoJobLabel('upscale', 1)).toBe('Upscale');
+    expect(photoJobLabel('restore', 1)).toBe('Restore');
   });
 });
 

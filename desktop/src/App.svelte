@@ -62,9 +62,11 @@
     editJobLabel,
     jobCountText,
     mediaInRun,
+    photoJobLabel,
     queueMatch,
     queueRunSince,
     type QueueTask,
+    type WantedJob,
   } from './lib/queueRun';
   import {
     CANNOT_REMOVE,
@@ -1784,13 +1786,27 @@
       plan,
     ],
     recipeKey());
-  $: wantedLabel = editJobLabel(editPrompt);
+  // What the panel would queue now, in the words a job record carries.
+  $: wantedJob = {
+    label:
+      queueTask === 'edit'
+        ? editJobLabel(editPrompt)
+        : photoJobLabel(queueTask, settings.output_scale),
+    exact: queueTask !== 'edit' || editPrompt.replace(/\s+/g, ' ').trim().length <= 40,
+    model:
+      queueTask === 'edit'
+        ? ''
+        : modelDisplayName(
+            snapshot,
+            queueTask === 'video' ? settings.selected_video_model_id : settings.selected_model_id,
+          ),
+  } satisfies WantedJob;
   $: queueMatches =
     (void queuedKeysVersion,
     new Map(
       snapshot.media.map((media) => [
         media.id,
-        queueMatch(media, snapshot.jobs, queuedKeys, currentKey, queueTask, wantedLabel),
+        queueMatch(media.id, snapshot.jobs, queuedKeys, currentKey, queueTask, wantedJob),
       ]),
     ));
   // Another job of the file is no obstacle; a job that equals the one the panel would queue is.
@@ -1875,7 +1891,11 @@
       await addToQueue(false);
       return;
     }
-    addNote = addReason(true);
+    noteAdd(addReason(true));
+  }
+  /** A line in the status bar for four seconds: why an add did nothing, or the host's refusal. */
+  function noteAdd(text: string): void {
+    addNote = text;
     clearTimeout(addNoteTimer);
     addNoteTimer = setTimeout(() => (addNote = ''), 4000);
   }
@@ -7638,7 +7658,8 @@
       await refresh();
       return true;
     } catch (error) {
-      showModal('Could not start', String(error));
+      if (adding) noteAdd(String(error));
+      else showModal('Could not start', String(error));
       return false;
     } finally {
       startingJob = false;
@@ -7720,7 +7741,8 @@
       await refresh();
       return true;
     } catch (error) {
-      showModal('Could not start the edit', String(error));
+      if (adding) noteAdd(String(error));
+      else showModal('Could not start the edit', String(error));
       return false;
     } finally {
       startingJob = false;

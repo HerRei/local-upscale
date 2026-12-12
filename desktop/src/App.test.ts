@@ -24368,6 +24368,50 @@ describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
     expect(screen.getByRole('button', { name: 'Edit' }).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('sends a second setting of a photo that already has a job, and shows the host refusal as a note', async () => {
+    // The job carries another size than the panel's: it is different work, so it is offered.
+    const snapshot = during(
+      'upscale',
+      [image('p1', true)],
+      [runJob('p1', { kind: 'upscale', label: 'Upscale 2×', model_name: 'Another model' })],
+    );
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    const add = () => screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    await waitFor(() => expect(add().disabled).toBe(false));
+    api.startJobs.mockRejectedValueOnce('This file is already in the queue with these settings.');
+    await user.click(add());
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-note')?.textContent).toContain(
+        'This file is already in the queue with these settings.',
+      ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('sends a second edit of a photo with a running edit when the instruction differs', async () => {
+    const snapshot = during(
+      'edit',
+      [image('p1', true)],
+      [runJob('p1', { kind: 'edit', label: 'Make the sky warmer' })],
+    );
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Remove the cable');
+    const add = () => screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    await waitFor(() => expect(add().disabled).toBe(false));
+    api.startEdit.mockRejectedValueOnce('This edit is already in the queue.');
+    await user.click(add());
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(document.querySelector('.status-note')?.textContent).toContain(
+        'This edit is already in the queue.',
+      ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('Ctrl+R adds during a run and names the reason when it cannot', async () => {
     const snapshot = during(
       'upscale',

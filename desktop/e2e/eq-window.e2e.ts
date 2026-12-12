@@ -118,3 +118,27 @@ test('the Add button keeps the bar its width when a setting changes', async ({ p
   await page.getByLabel('What to change', { exact: true }).fill('A');
   expect((await add.boundingBox())!.width).toBe(width);
 });
+
+test('a photo is added again with another setting while a job runs', async ({ page }) => {
+  await openApp(page, { ...ready, photos: 3, running: true, jobPhotos: 1, selected: 2 });
+  await showPane(page, 'enhance');
+  const addOne = bar(page).getByRole('button', { name: 'Add this one' });
+  await addOne.click();
+  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+  // The same photo with the same settings is offered once.
+  await expect(addOne).toBeDisabled();
+  await expect(addOne).toHaveAttribute(
+    'title',
+    'This file is already in the queue with these settings.',
+  );
+  await page.getByRole('radio', { name: '2×', exact: true }).click();
+  await expect(addOne).toBeEnabled();
+  await addOne.click();
+  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
+  const sent = (await hostCalls(page, 'start_jobs')).map(
+    (call) => (call.args as { input: { media_ids: string[] } }).input.media_ids,
+  );
+  expect(sent).toEqual([['photo-2'], ['photo-2']]);
+  await showPane(page, 'media');
+  await expect(lines(page, 1)).toHaveCount(2);
+});

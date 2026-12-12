@@ -2818,6 +2818,19 @@ function hostScript(scenario: Scenario): void {
           const input = (args.input ?? {}) as Json;
           const { media_ids: pictures = [], ...recipe } = input;
           const key = JSON.stringify(recipe);
+          // The host refuses a job that equals a waiting or running one apart from ids.
+          for (const id of pictures as string[]) {
+            if (
+              snapshot.jobs.some(
+                (job: Json) =>
+                  job.media_id === id &&
+                  ['queued', 'starting', 'running'].includes(job.status) &&
+                  job.request_key === key,
+              )
+            ) {
+              throw 'This file is already in the queue with these settings.';
+            }
+          }
           const added = (pictures as string[]).map((id) => {
             const media = snapshot.media.find((item: Json) => item.id === id);
             return {
@@ -2837,7 +2850,14 @@ function hostScript(scenario: Scenario): void {
                   : input.task === 'denoise'
                     ? 'restore'
                     : 'upscale',
-              label: '',
+              label:
+                media?.kind === 'video'
+                  ? 'Video'
+                  : input.task === 'denoise'
+                    ? 'Restore'
+                    : input.output_scale >= 2
+                      ? `Upscale ${input.output_scale}×`
+                      : 'Upscale',
               request_key: key,
             };
           });
