@@ -52,6 +52,8 @@ mod native_menu;
 mod output_names;
 mod patch_preview;
 mod paths;
+#[cfg(test)]
+mod perf_bench;
 mod pipe_lines;
 mod plugin_token;
 mod portable_copy;
