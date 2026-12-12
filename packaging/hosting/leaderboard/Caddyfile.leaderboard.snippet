@@ -1,0 +1,39 @@
+# leaderboard.localsr.com: the public benchmark leaderboard (localsr_leaderboard.py on 127.0.0.1:8794).
+# A site block for the mini's SHARED Caddy, appended to its Caddyfile like the backend snippet.
+# It has no global options on purpose: those would change every site of the shared Caddy.
+# No `log` directive: no access log for this host, so no visitor address is written.
+http://leaderboard.localsr.com {
+	redir https://{host}{uri} permanent
+}
+
+leaderboard.localsr.com {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	request_body {
+		max_size 16KB
+	}
+
+	@write not method GET HEAD POST
+	respond @write 405
+	@paths not path / /healthz /v1/leaderboard /v1/submissions
+	respond @paths 404
+
+	reverse_proxy 127.0.0.1:8794 {
+		# The visitor's own address (the PROXY header from the relay), replacing any
+		# X-Forwarded-For the visitor sent. The service uses it only for its in-memory rate limit.
+		header_up X-Forwarded-For {remote_host}
+		header_up -X-Real-IP
+		# Caddy reads the whole (small) body before it opens the upstream request, so slow
+		# senders tie up Caddy, not one of the service's few threads.
+		request_buffers 16KB
+		transport http {
+			read_timeout 15s
+			write_timeout 15s
+		}
+	}
+}

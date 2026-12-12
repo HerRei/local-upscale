@@ -21,9 +21,19 @@ sudo systemctl daemon-reload && sudo systemctl enable --now localsr-leaderboard
 curl -s http://127.0.0.1:8794/healthz
 ```
 
-Caddy: use `Caddyfile` (listens on 127.0.0.1:8793, 16 KB body limit, no access log, runtime
-log discarded) and point the TLS front hop for `leaderboard.localsr.com` at it. Check that the
-front hop writes no access log for this host either; the address would otherwise be recorded there.
+Caddy: `Caddyfile.leaderboard.snippet` is a site block for the mini's shared Caddy (the one
+that terminates TLS for the relay), not a Caddy of its own. Append it to that Caddyfile like the
+backend snippet, then `caddy validate` and `systemctl reload caddy`. It has no global options on
+purpose. It proxies to `127.0.0.1:8794`, caps bodies at 16 KB, reads each body completely before
+it opens the upstream request (`request_buffers`), and has no `log` directive, so there is no
+access log for this host.
+
+Before going live, check the hop in front of the service:
+- It must overwrite `X-Forwarded-For` with the visitor's address (`header_up X-Forwarded-For
+  {remote_host}` in the snippet), never append to what the visitor sent. If the shared Caddy
+  trusts proxies (`trusted_proxies` in its global `servers` block), add `trusted_proxies_strict`.
+- It must keep no access log and no runtime log line with client addresses for this host (the
+  shared Caddy's global log filter must drop the request fields).
 
 ## Undo
 

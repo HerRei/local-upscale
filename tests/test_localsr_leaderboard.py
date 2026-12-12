@@ -453,3 +453,18 @@ def test_port_is_its_own_and_the_same_in_unit_proxy_cli_and_readme(monkeypatch):
     ]
     clashes = [p.name for p in others if re.search(rf"\b{port}\b", p.read_text(errors="ignore"))]
     assert clashes == []
+
+
+def test_proxy_config_is_a_site_block_for_the_shared_caddy():
+    files = sorted(LB_DIR.glob("Caddyfile*"))
+    assert [p.name for p in files] == ["Caddyfile.leaderboard.snippet"]
+    code = "\n".join(line.split("#", 1)[0] for line in files[0].read_text().splitlines())
+    # No global options: they would change the whole shared Caddy (admin API, logs, client IPs).
+    assert not re.match(r"\s*\{", code)
+    for word in ("admin", "auto_https", "servers", "client_ip_headers", "{client_ip}"):
+        assert word not in code
+    # The visitor's address from the connection, never a forwarded header the visitor sent.
+    assert "header_up X-Forwarded-For {remote_host}" in code
+    # Slow uploads are read by Caddy, not by one of the service's few threads.
+    assert re.search(r"request_buffers\s+16KB", code) and re.search(r"max_size\s+16KB", code)
+    assert not re.search(r"^\s*log\b", code, re.M)  # no access log for this host
