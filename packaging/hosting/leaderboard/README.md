@@ -94,9 +94,14 @@ sudo rm    /var/lib/localsr-leaderboard/READONLY     # back to normal
 
 ## Limits
 
-Body at most 16 KB (Caddy and the service), JSON only, 5 submissions per client and hour (in
-memory, lost on restart, never written down), 300 accepted submissions per clock hour overall,
-identical results are stored once for 7 days. Tune with `--per-client` and `--per-hour`.
+Body at most 16 KB (Caddy and the service), JSON only, 5 submissions per client and hour, 300
+accepted submissions per clock hour overall, identical results are stored once for 7 days. Tune
+with `--per-client` and `--per-hour`. A client is an IPv4 address or an IPv6 /64 (one home gets
+a whole /64); the service keeps only that key and the times of its last hits, in memory, for at
+most 20000 clients, lost on restart and never written down.
+
+At most 32 connections are handled at once (`--max-handlers`); more get a quick 503. A request
+must arrive in full within 15 seconds. Caddy reads the whole body before it passes a request on.
 
 At most 5000 stored runs, hidden ones included (`--max-rows`). Past that, new runs get 503 "full"
 and the board stays as it is. Memory grows with the number of distinct machines; 5000 of them
