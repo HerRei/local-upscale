@@ -3,10 +3,16 @@ name: Dependabot auto-merge
 # Arms GitHub's auto-merge on Dependabot "dev-tools" PRs that pass
 # scripts/dependabot_automerge.py, and disarms it on any PR that stops qualifying
 # (for example after someone else pushes a commit). The merge itself still waits for the
-# "Required checks" status. pull_request_target runs main's copy of this file; the PR's
-# code is never checked out or run here.
+# "Required checks" status.
+#
+# Trigger: pull_request, the one GitHub documents for Dependabot auto-merge. GitHub blocks
+# pull_request_target on public repositories by default, so with it every run failed at
+# startup. Only PRs opened by Dependabot run the job; all other PRs skip it. The YAML comes
+# from the PR branch, but the decision script is checked out from main and the PR's code is
+# never checked out or run. A Dependabot PR that changes anything besides the expected
+# manifest and lock files (this file included) is never armed.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
     branches: [main]
 
