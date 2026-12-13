@@ -699,4 +699,314 @@ describe('Suggestions in YOUR PHOTO', () => {
       expect(screen.getByText(/No noise, blur or compression issues detected/)).toBeTruthy();
     });
   });
+
+  describe('Look control (W7) and More detail alternative (W4)', () => {
+    const estimate = (seconds: number, source: 'probe' | 'anchor' | 'catalog' = 'anchor') => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source,
+      measured_at: null,
+      parts: [],
+    });
+    const quickerAlt = {
+      kind: 'quicker',
+      plan_id: 'q1',
+      change: found.change!,
+      estimate: estimate(120, 'probe'),
+      main_estimate: estimate(540, 'probe'),
+      saved_seconds: 420,
+      download_bytes: 0,
+      sets_preset: 'quick',
+      notes: [],
+    };
+    const moreDetailAlt = {
+      kind: 'more_detail',
+      plan_id: 'md1',
+      change: {
+        fix: '',
+        model_id: '',
+        strength: 1,
+        upscaler_model_id: 'kandinsky_imagesr_2_q8',
+      },
+      estimate: estimate(840, 'anchor'),
+      main_estimate: estimate(540, 'probe'),
+      saved_seconds: -300,
+      download_bytes: 4_400_000_000,
+      generative: { model_id: 'kandinsky_imagesr_2_q8', creativity: 'faithful' as const },
+      notes: [],
+    };
+
+    it('Look is Natural by default, saves More detail, shows Updating… and announces result', async () => {
+      const user = userEvent.setup();
+      const updateSettings = vi.fn();
+      const start = props(
+        plan({ ...found, look_available: true, estimate: estimate(180, 'probe') }),
+      );
+      const view = render(SuggestionRows, { ...start, card: true, updateSettings });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      const group = await screen.findByRole('radiogroup', { name: 'Look' });
+      const natural = screen.getByRole('radio', { name: 'Natural' });
+      const moreDetail = screen.getByRole('radio', { name: 'More detail' });
+      expect(natural.getAttribute('aria-checked')).toBe('true');
+      expect(moreDetail.getAttribute('aria-checked')).toBe('false');
+      expect(group).toBeTruthy();
+
+      await user.click(moreDetail);
+      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ suggest_look: 'more_detail' });
+      expect(await screen.findByText('Updating…')).toBeTruthy();
+
+      const updated = props(
+        plan({
+          ...found,
+          plan_id: 'p2',
+          look_available: true,
+          estimate: estimate(180, 'probe'),
+          alternatives: [moreDetailAlt],
+        }),
+        { suggest_look: 'more_detail' },
+      );
+      await view.rerender({ ...updated, card: true, updateSettings });
+      expect(screen.queryByText('Updating…')).toBeNull();
+      expect(screen.getByText('Look: More detail. The suggestion was updated.')).toBeTruthy();
+
+      await user.click(screen.getByRole('radio', { name: 'Natural' }));
+      expect(updateSettings).toHaveBeenLastCalledWith({ suggest_look: 'natural' });
+      const unchanged = props(
+        plan({
+          ...found,
+          plan_id: 'p3',
+          look_available: true,
+          estimate: estimate(180, 'probe'),
+          alternatives: [moreDetailAlt],
+        }),
+        { suggest_look: 'natural' },
+      );
+      await view.rerender({ ...unchanged, card: true, updateSettings });
+      expect(screen.getByText('Look: Natural. The suggestion is the same.')).toBeTruthy();
+    });
+
+    it('arrow keys change Look between Natural and More detail', async () => {
+      const user = userEvent.setup();
+      const updateSettings = vi.fn();
+      const start = props(plan({ ...found, look_available: true }));
+      const view = render(SuggestionRows, { ...start, card: true, updateSettings });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      const natural = await screen.findByRole('radio', { name: 'Natural' });
+      natural.focus();
+      await user.keyboard('{ArrowRight}');
+      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ suggest_look: 'more_detail' });
+    });
+
+    it('hides Look for video, unchecked photo, absent look_available, and look_available false', async () => {
+      const hiddenCases: Array<{
+        label: string;
+        planFields: Partial<AutopilotPlan>;
+        isVideo?: boolean;
+      }> = [
+        { label: 'old host (absent)', planFields: { ...found } },
+        { label: 'measured-no-rule (false)', planFields: { ...found, look_available: false } },
+        { label: 'unchecked', planFields: { check: 'not_checked', look_available: true } },
+        { label: 'video', planFields: { ...found, look_available: true }, isVideo: true },
+      ];
+      for (const item of hiddenCases) {
+        const start = props(plan(item.planFields), item.isVideo ? { task: 'video' } : undefined);
+        if (item.isVideo)
+          start.selectedMedia = { ...start.selectedMedia, kind: 'video' } as MediaItem;
+        const view = render(SuggestionRows, { ...start, card: true });
+        (
+          view.component as unknown as { triggerAutoRecipe: (id?: string) => void }
+        ).triggerAutoRecipe('a');
+        expect(screen.queryByRole('radiogroup', { name: 'Look' }), item.label).toBeNull();
+        cleanup();
+      }
+    });
+
+    it('shows Quick sentence in Look tip only at Quick, and shows over-20-minute tip in the right HelpTip', async () => {
+      const slowEstimate = estimate(42 * 60, 'anchor');
+      const quickStart = props(
+        plan({ ...found, look_available: true, more_detail_too_slow: slowEstimate }),
+        { quality: 'quick', suggest_look: 'more_detail' },
+      );
+      const quickView = render(SuggestionRows, { ...quickStart, card: true, qualityName: 'Quick' });
+      (
+        quickView.component as unknown as { triggerAutoRecipe: (id?: string) => void }
+      ).triggerAutoRecipe('a');
+      const quickLookTip = document.querySelector('#help-look') as HTMLElement;
+      expect(quickLookTip.textContent).toContain(
+        'Plans that redraw detail are offered with Preset on Best.',
+      );
+      expect(quickLookTip.textContent).toContain(
+        'A plan with more detail would take about 42 min here, so it is not offered.',
+      );
+      cleanup();
+
+      const bestWithQuicker = props(
+        plan({
+          ...found,
+          look_available: true,
+          more_detail_too_slow: slowEstimate,
+          alternatives: [quickerAlt],
+        }),
+        { quality: 'best', suggest_look: 'more_detail' },
+      );
+      const bestView = render(SuggestionRows, { ...bestWithQuicker, card: true });
+      (
+        bestView.component as unknown as { triggerAutoRecipe: (id?: string) => void }
+      ).triggerAutoRecipe('a');
+      const bestLookTip = document.querySelector('#help-look') as HTMLElement;
+      const insteadTip = document.querySelector('#help-instead') as HTMLElement;
+      expect(bestLookTip.textContent).not.toContain('offered with Preset on Best');
+      expect(bestLookTip.textContent).not.toContain('about 42 min');
+      expect(insteadTip.textContent).toContain(
+        'A plan with more detail would take about 42 min here, so it is not offered.',
+      );
+    });
+
+    it('renders Quicker and More detail independently with Labs pill, Fable warning, Use, applied card, and Undo', async () => {
+      const user = userEvent.setup();
+      const preview = vi.fn();
+      const start = props(
+        plan({
+          ...found,
+          look_available: true,
+          alternatives: [quickerAlt, moreDetailAlt],
+        }),
+        { quality: 'best', suggest_look: 'more_detail' },
+      );
+      const view = render(SuggestionRows, {
+        ...start,
+        card: true,
+        previewOffered: true,
+        preview,
+      });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+
+      expect(
+        await screen.findByText(/More detail · about 14 min · estimate · 4\.4 GB download/),
+      ).toBeTruthy();
+      expect(screen.getByText('Labs').classList.contains('pill')).toBe(true);
+      const warning = screen.getByText(
+        /Kandinsky ImageSR 2\.0 Q8 redraws fine detail\. It is not recovered from the photo\./,
+      );
+      expect(warning).toBeTruthy();
+
+      const useMoreDetail = screen.getByRole('button', { name: 'Use the plan with more detail' });
+      expect(useMoreDetail.getAttribute('aria-describedby')).toBe(warning.id);
+      expect(useMoreDetail.getAttribute('title')).toBe(
+        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.",
+      );
+      expect(start.download).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: 'Preview the plan with more detail' }));
+      expect(preview).toHaveBeenCalledWith(expect.objectContaining({ plan_id: 'md1' }));
+
+      await user.click(useMoreDetail);
+      expect(start.use).toHaveBeenCalledExactlyOnceWith('md1');
+      expect(start.download).not.toHaveBeenCalled();
+
+      const applied = props(
+        plan({
+          ...found,
+          state: 'matches',
+          look_available: false,
+          applied: { media_id: 'a', plan_id: 'md1', kind: 'more_detail', fields: {} },
+        }),
+      );
+      await view.rerender({ ...applied, card: true });
+      expect(await screen.findByText('In use')).toBeTruthy();
+      expect(screen.getByText('More detail in use · redraws fine detail')).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(applied.undo).toHaveBeenCalledOnce();
+    });
+
+    it('reports CHANGED refusal and disabled reasons when locked', async () => {
+      const user = userEvent.setup();
+      const start = props(
+        plan({
+          ...found,
+          look_available: true,
+          alternatives: [moreDetailAlt],
+        }),
+        { quality: 'best', suggest_look: 'more_detail' },
+      );
+      start.use.mockRejectedValueOnce(new Error('The photo or the settings changed.'));
+      const view = render(SuggestionRows, {
+        ...start,
+        card: true,
+        previewOffered: true,
+      });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      await user.click(
+        await screen.findByRole('button', { name: 'Use the plan with more detail' }),
+      );
+      expect(await screen.findByText('Not used: the photo or the settings changed.')).toBeTruthy();
+
+      await view.rerender({
+        ...start,
+        card: true,
+        previewOffered: true,
+        locked: true,
+        lockedTitle: 'Finish or cancel the run to change settings.',
+      });
+      expect(
+        (screen.getByRole('radio', { name: 'More detail' }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: 'Use the plan with more detail' }) as HTMLButtonElement)
+          .title,
+      ).toBe('Finish or cancel the run to change settings.');
+      expect(
+        (
+          screen.getByRole('button', {
+            name: 'Preview the plan with more detail',
+          }) as HTMLButtonElement
+        ).title,
+      ).toBe('Available when the job finishes.');
+    });
+
+    it('shows Look in matches, nothing_at_quality and none when look_available is true, and renders at most two Instead rows', async () => {
+      for (const state of ['matches', 'nothing_at_quality', 'none'] as const) {
+        const start = props(
+          plan({
+            ...found,
+            state,
+            change: state === 'matches' ? found.change : undefined,
+            reason:
+              state === 'none'
+                ? { code: 'no_confident_finding', args: {} }
+                : state === 'nothing_at_quality'
+                  ? { code: 'no_extra_fix', args: { why: 'time', best_would: 'noise' } }
+                  : found.reason!,
+            look_available: true,
+            alternatives: [
+              quickerAlt,
+              moreDetailAlt,
+              { ...moreDetailAlt, plan_id: 'md2' },
+              { ...quickerAlt, plan_id: 'q2' },
+            ],
+          }),
+        );
+        const view = render(SuggestionRows, { ...start, card: true });
+        (
+          view.component as unknown as { triggerAutoRecipe: (id?: string) => void }
+        ).triggerAutoRecipe('a');
+        expect(await screen.findByRole('radiogroup', { name: 'Look' }), state).toBeTruthy();
+        if (state === 'matches') {
+          expect(screen.getAllByRole('button', { name: /^Use the / })).toHaveLength(2);
+        } else {
+          expect(screen.queryByText('Instead')).toBeNull();
+        }
+        cleanup();
+      }
+    });
+  });
 });

@@ -7,7 +7,7 @@
   import { tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import WhyPlan from './WhyPlan.svelte';
-  import { quickerText } from './lib/explainPlan';
+  import { keepUnits, moreDetailText, quickerText } from './lib/explainPlan';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import { timeText } from './lib/timeText';
   import { modelDisplayName } from './lib/modelNames';
@@ -28,11 +28,39 @@
   import { FIX_LABELS } from './lib/steps';
   import type {
     AppSnapshot,
+    AutopilotAlternative,
     AutopilotPlan,
     MediaItem,
     ModelDownloadStatus,
     UiSettings,
   } from './lib/types';
+
+  function defaultRadioGroupKeydown(event: KeyboardEvent): void {
+    const step =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (!step && event.key !== 'Home' && event.key !== 'End') return;
+    const button = event.currentTarget as HTMLButtonElement;
+    const group = button.closest('[role="radiogroup"]');
+    if (!group) return;
+    const buttons = Array.from(
+      group.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'),
+    );
+    if (!buttons.length) return;
+    event.preventDefault();
+    const current = buttons.indexOf(button);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? buttons.length - 1
+          : ((current < 0 ? 0 : current) + step + buttons.length) % buttons.length;
+    buttons[nextIndex].focus();
+    buttons[nextIndex].click();
+  }
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -65,6 +93,10 @@
   export let onMakePhotoPreset: (() => Promise<void> | void) | undefined = undefined;
   /** This computer's measured speeds, for the time a change adds. */
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
+  /** Updates remembered settings such as `suggest_look`. */
+  export let updateSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  /** Keyboard navigation for radio groups (`Natural` / `More detail`). */
+  export let radioGroupKeydown: (event: KeyboardEvent) => void = defaultRadioGroupKeydown;
 
   let dismissedPlanId = '';
   let revealed = false;
@@ -72,10 +104,21 @@
   /** The plan a `Switch … & suggest` click answered; a new plan that is still not offered ends the wait. */
   let pendingFromPlanId = '';
   let seenMediaId = '';
+  type LookChoice = 'natural' | 'more_detail';
+  let lookPending: {
+    target: LookChoice;
+    prevPlan: AutopilotPlan | undefined;
+    prevPlanId: string;
+    prevMediaId: string;
+    prevSignature: string;
+  } | null = null;
+  let lookAnnouncement = '';
   $: if ((selectedMedia?.id ?? '') !== seenMediaId) {
     seenMediaId = selectedMedia?.id ?? '';
     revealed = false;
     pendingCheckMediaId = '';
+    lookPending = null;
+    lookAnnouncement = '';
   }
   $: if (
     pendingCheckMediaId &&
@@ -390,19 +433,126 @@
   });
 
   $: suggested = view?.suggested;
-  $: quicker =
+  $: suggestLook = (
+    settings.suggest_look === 'more_detail' ? 'more_detail' : 'natural'
+  ) as LookChoice;
+  $: appliedHere = Boolean(plan?.applied && plan.applied.media_id === plan.media_id);
+  $: showLook = Boolean(
+    !isVideo && plan?.check === 'checked' && plan.look_available && !appliedHere,
+  );
+  $: canShowAlternatives = Boolean(
     !isVideo &&
     plan?.check === 'checked' &&
     ['suggest', 'matches'].includes(plan.state) &&
-    !plan.applied
-      ? plan.alternatives?.find(
-          (entry) =>
-            entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
-        )
-      : undefined;
+    !appliedHere,
+  );
+  $: quicker = canShowAlternatives
+    ? plan?.alternatives?.find(
+        (entry) =>
+          entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
+      )
+    : undefined;
+  $: moreDetail = canShowAlternatives
+    ? plan?.alternatives?.find(
+        (entry) => entry.kind === 'more_detail' && entry.estimate.seconds > 0,
+      )
+    : undefined;
+  $: deviceName = snapshot.capabilities.devices.find(
+    (entry) => entry.id === settings.device_id,
+  )?.name;
   $: quickerCopy = quicker
     ? quickerText(quicker, (id) => modelDisplayName(snapshot, id, true))
     : undefined;
+  $: moreDetailCopy = moreDetail
+    ? moreDetailText(moreDetail, (id) => modelDisplayName(snapshot, id, true), deviceName)
+    : undefined;
+  $: insteadShown = Boolean((quicker && quickerCopy) || (moreDetail && moreDetailCopy));
+  $: moreDetailSlowText = plan?.more_detail_too_slow
+    ? timeText(plan.more_detail_too_slow, { form: 'line', deviceName }).text
+    : '';
+  $: slowSentence = moreDetailSlowText
+    ? `A plan with more detail would take ${moreDetailSlowText} here, so it is not offered.`
+    : '';
+  $: lookTip = [
+    'Natural keeps to what is in the photo. More detail prefers a crisper result and may offer a model that redraws fine detail. LocalSR remembers your choice.',
+    settings.quality === 'quick' ? 'Plans that redraw detail are offered with Preset on Best.' : '',
+    slowSentence && !insteadShown ? slowSentence : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  $: insteadTip = [
+    'Other plans for this photo. Use takes one in place of the suggestion; Undo brings your settings back.',
+    slowSentence,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  $: canPreviewMain = Boolean(
+    previewOffered &&
+    !(
+      plan?.change?.output_scale === 1 &&
+      !plan.change.fix &&
+      !plan.change.fixes?.length &&
+      !plan.change.steps?.length &&
+      !plan.change.upscaler_model_id
+    ),
+  );
+  function canPreviewAlternative(alt: AutopilotAlternative): boolean {
+    return Boolean(
+      previewOffered &&
+      !(
+        alt.change.output_scale === 1 &&
+        !alt.change.fix &&
+        !alt.change.fixes?.length &&
+        !alt.change.steps?.length &&
+        !alt.generative
+      ),
+    );
+  }
+  function planSignature(value: AutopilotPlan | undefined): string {
+    if (!value) return '';
+    return JSON.stringify({
+      state: value.state,
+      change: value.change ?? null,
+      alternatives: (value.alternatives ?? []).map((entry) => ({
+        kind: entry.kind,
+        plan_id: entry.plan_id,
+        change: entry.change,
+      })),
+      slow: value.more_detail_too_slow?.seconds ?? null,
+    });
+  }
+  function setLook(next: LookChoice): void {
+    if (locked || suggestLook === next) return;
+    lookAnnouncement = '';
+    lookPending = {
+      target: next,
+      prevPlan: snapshot.runtime.autopilot,
+      prevPlanId: plan?.plan_id ?? '',
+      prevMediaId: plan?.media_id ?? '',
+      prevSignature: planSignature(plan),
+    };
+    updateSettings?.({ suggest_look: next });
+  }
+  $: if (lookPending) {
+    const incoming = snapshot.runtime.autopilot;
+    if (
+      !incoming ||
+      incoming.media_id !== lookPending.prevMediaId ||
+      incoming.check !== 'checked'
+    ) {
+      lookPending = null;
+    } else if (
+      incoming !== lookPending.prevPlan &&
+      (incoming.plan_id !== lookPending.prevPlanId ||
+        planSignature(incoming) !== lookPending.prevSignature ||
+        suggestLook === lookPending.target)
+    ) {
+      const changed = planSignature(incoming) !== lookPending.prevSignature;
+      const label = lookPending.target === 'more_detail' ? 'More detail' : 'Natural';
+      lookAnnouncement = `Look: ${label}. ${changed ? 'The suggestion was updated.' : 'The suggestion is the same.'}`;
+      lookPending = null;
+    }
+  }
   $: planTime =
     plan && 'estimate' in plan
       ? timeText(plan.estimate, {
@@ -622,10 +772,39 @@
               on:click={() => {
                 dismissedPlanId = plan?.plan_id ?? '';
                 revealed = false;
+                lookPending = null;
+                lookAnnouncement = '';
                 dismiss?.();
               }}>Dismiss</button
             >
           </div>
+          {#if showLook}
+            <div class="panel-row look-row">
+              <div class="panel-key">
+                <span class="panel-label" id="suggest-look-label">Look</span><HelpTip
+                  label="Look"
+                  text={lookTip}
+                />
+              </div>
+              <div
+                class="seg-inline look-switch"
+                role="radiogroup"
+                aria-labelledby="suggest-look-label"
+              >
+                {#each [['natural', 'Natural'], ['more_detail', 'More detail']] as [value, label] (value)}<button
+                    type="button"
+                    role="radio"
+                    aria-checked={suggestLook === value}
+                    tabindex={suggestLook === value ? 0 : -1}
+                    class:active={suggestLook === value}
+                    disabled={locked}
+                    title={locked ? lockedTitle : undefined}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => setLook(value as LookChoice)}>{label}</button
+                  >{/each}
+              </div>
+            </div>
+          {/if}
           <div class="recipe-draft-finding">
             <span>Found: {view.found.text}</span>{#if view.found.tip}<HelpTip
                 label="Found"
@@ -642,7 +821,9 @@
           {:else}
             <span class="suggestion-text">{suggested.change}</span>
           {/if}
-          {#if planCost || plan?.estimate?.improve}<div class="suggestion-cost estimate-cost">
+          {#if lookPending}
+            <div class="suggestion-cost estimate-cost"><span>Updating…</span></div>
+          {:else if planCost || plan?.estimate?.improve}<div class="suggestion-cost estimate-cost">
               {#if !ownsProbe}<span
                   title={planTitle}
                   aria-describedby="suggest-estimate-description"
@@ -667,7 +848,7 @@
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
           <div class="suggestion-buttons">
-            {#if previewOffered}<button
+            {#if canPreviewMain}<button
                 type="button"
                 class="button compact"
                 disabled={locked}
@@ -688,7 +869,9 @@
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
             <span class="recipe-draft-title"
-              >{plan?.applied?.kind === 'quicker' ? 'In use' : 'Custom recipe active'}</span
+              >{plan?.applied?.kind === 'quicker' || plan?.applied?.kind === 'more_detail'
+                ? 'In use'
+                : 'Custom recipe active'}</span
             >
             <div class="recipe-draft-links">
               {#if onSaveRecipe}<button
@@ -708,7 +891,11 @@
           </div>
           <div class="recipe-draft-finding">
             <span
-              >{plan?.applied?.kind === 'quicker' ? 'Quicker plan in use' : view.found.text}</span
+              >{plan?.applied?.kind === 'quicker'
+                ? 'Quicker plan in use'
+                : plan?.applied?.kind === 'more_detail'
+                  ? 'More detail in use · redraws fine detail'
+                  : view.found.text}</span
             >{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
           </div>
         {:else}
@@ -724,10 +911,39 @@
                 on:click={() => {
                   revealed = false;
                   pendingCheckMediaId = '';
+                  lookPending = null;
+                  lookAnnouncement = '';
                 }}>Close</button
               >
             {/if}
           </div>
+          {#if showLook}
+            <div class="panel-row look-row">
+              <div class="panel-key">
+                <span class="panel-label" id="suggest-look-label">Look</span><HelpTip
+                  label="Look"
+                  text={lookTip}
+                />
+              </div>
+              <div
+                class="seg-inline look-switch"
+                role="radiogroup"
+                aria-labelledby="suggest-look-label"
+              >
+                {#each [['natural', 'Natural'], ['more_detail', 'More detail']] as [value, label] (value)}<button
+                    type="button"
+                    role="radio"
+                    aria-checked={suggestLook === value}
+                    tabindex={suggestLook === value ? 0 : -1}
+                    class:active={suggestLook === value}
+                    disabled={locked}
+                    title={locked ? lockedTitle : undefined}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => setLook(value as LookChoice)}>{label}</button
+                  >{/each}
+              </div>
+            </div>
+          {/if}
           {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
             <div class="suggestion-line" role="status">
               <span class="suggestion-text">Checking {isVideo ? 'video' : 'photo'} for issues…</span
@@ -794,56 +1010,101 @@
               </div>
             {/if}
           {/if}
+          {#if lookPending}<div class="suggestion-cost estimate-cost">
+              <span>Updating…</span>
+            </div>{/if}
           {#if plan?.check === 'checked' && (plan.state === 'matches' || plan.state === 'nothing_at_quality')}<WhyPlan
               {plan}
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
         {/if}
       {/if}
-      {#if quicker && quickerCopy && plan}
+      {#if insteadShown && plan}
         <div class="instead">
           <div class="instead-head">
-            Instead <HelpTip
-              label="Instead"
-              text="Other plans for this photo. Use takes one in place of the suggestion; Undo brings your settings back."
-            />
+            Instead <HelpTip label="Instead" text={insteadTip} />
           </div>
-          <div class="instead-row">
-            <span
-              >Quicker · {quickerCopy.time.replace(
-                /(\d(?:\.\d+)?) (s|min|h)\b/g,
-                '$1\u00a0$2',
-              )}</span
-            ><span class="instead-actions">
-              {#if previewOffered}<button
-                  type="button"
-                  class="link-button"
-                  disabled={locked}
-                  aria-label="Preview the quicker plan"
-                  on:click={() =>
-                    plan &&
-                    preview({
-                      ...plan,
-                      plan_id: quicker.plan_id,
-                      change: quicker.change,
-                      state: 'suggest',
-                    })}>Preview</button
-                >{/if}
-              <button
-                type="button"
-                class="button compact"
-                disabled={locked}
-                aria-label="Use the quicker plan"
-                title={quicker.sets_preset === 'quick'
-                  ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
-                  : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
-                on:click={() => void doUse(quicker.plan_id)}>Use</button
-              >
-            </span>
-          </div>
-          {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
+          {#if quicker && quickerCopy}
+            <div class="instead-item">
+              <div class="instead-row">
+                <span>Quicker · {keepUnits(quickerCopy.time)}</span><span class="instead-actions">
+                  {#if canPreviewAlternative(quicker)}<button
+                      type="button"
+                      class="link-button"
+                      disabled={locked}
+                      aria-label="Preview the quicker plan"
+                      title={locked ? 'Available when the job finishes.' : undefined}
+                      on:click={() =>
+                        plan &&
+                        preview({
+                          ...plan,
+                          plan_id: quicker.plan_id,
+                          change: quicker.change,
+                          state: 'suggest',
+                        })}>Preview</button
+                    >{/if}
+                  <button
+                    type="button"
+                    class="button compact"
+                    disabled={locked}
+                    aria-label="Use the quicker plan"
+                    title={locked
+                      ? lockedTitle
+                      : quicker.sets_preset === 'quick'
+                        ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
+                        : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
+                    on:click={() => void doUse(quicker.plan_id)}>Use</button
+                  >
+                </span>
+              </div>
+              {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
+            </div>
+          {/if}
+          {#if moreDetail && moreDetailCopy}
+            <div class="instead-item">
+              <div class="instead-row">
+                <span class="instead-copy">
+                  <span title={moreDetailCopy.title || undefined}
+                    >More detail · {keepUnits(moreDetailCopy.time)}{moreDetail.download_bytes > 0
+                      ? ` · ${formatBytes(moreDetail.download_bytes).replace(/ (\S+)$/, '\u00a0$1')}\u00a0download`
+                      : ''}</span
+                  ><span class="pill labs">Labs</span>
+                </span>
+                <span class="instead-actions">
+                  {#if canPreviewAlternative(moreDetail)}<button
+                      type="button"
+                      class="link-button"
+                      disabled={locked}
+                      aria-label="Preview the plan with more detail"
+                      title={locked ? 'Available when the job finishes.' : undefined}
+                      on:click={() =>
+                        plan &&
+                        preview({
+                          ...plan,
+                          plan_id: moreDetail.plan_id,
+                          change: moreDetail.change,
+                          state: 'suggest',
+                        })}>Preview</button
+                    >{/if}
+                  <button
+                    type="button"
+                    class="button compact"
+                    disabled={locked}
+                    aria-label="Use the plan with more detail"
+                    aria-describedby="instead-more-detail-warning"
+                    title={locked ? lockedTitle : moreDetailCopy.useTitle}
+                    on:click={() => void doUse(moreDetail.plan_id)}>Use</button
+                  >
+                </span>
+              </div>
+              <div class="instead-detail" id="instead-more-detail-warning">
+                {moreDetailCopy.warning}
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
+      <span class="visually-hidden" role="status" aria-live="polite">{lookAnnouncement}</span>
       {#if problem}
         <div class="suggestion-line" role="status">
           {#if problem.where === 'check'}
@@ -970,12 +1231,33 @@
   </div>{/if}
 
 <style>
+  .look-row {
+    grid-template-columns: minmax(64px, auto) minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .look-row .panel-key {
+    gap: var(--space-2);
+    padding-right: 0;
+  }
+  .look-switch {
+    grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  }
+  .look-switch button {
+    min-height: calc(var(--control-h-compact) * var(--ui-scale));
+    padding: 0 var(--space-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
   .instead {
     font-size: var(--text-md);
     border-top: 1px solid var(--section-divider);
     padding-top: var(--space-2);
   }
+  .instead-item + .instead-item {
+    margin-top: var(--space-3);
+  }
   .instead-head {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -987,10 +1269,19 @@
     align-items: center;
     gap: var(--space-2);
   }
+  .instead-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
   .instead-actions {
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    flex-shrink: 0;
   }
   .instead-detail {
     color: var(--secondary);

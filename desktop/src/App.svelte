@@ -6567,9 +6567,20 @@
     const renewed = Boolean(pickKey) && pickKey !== patchSeen.pick;
     patchSeen.pick = pickKey;
     const bInstalled = suggestionPick
-      ? snapshot.catalog.models.some(
-          (model) => model.model_id === suggestionPick?.change.model_id && model.installed,
-        )
+      ? [
+          suggestionPick.change.model_id,
+          suggestionPick.change.upscaler_model_id,
+          ...(suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
+          ...(suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
+        ]
+          .filter(Boolean)
+          .every(
+            (id) =>
+              snapshot.catalog.models.some((model) => model.model_id === id && model.installed) ||
+              (snapshot.catalog.photo_models ?? []).some(
+                (model) => model.model_id === id && model.installed,
+              ),
+          )
         ? '1'
         : '0'
       : '';
@@ -6705,10 +6716,10 @@
   $: if (!patchBPick && !suggestionPick) patchSide = 'a';
   $: suggestionModelName = suggestionPick
     ? (() => {
-        const model = snapshot.catalog.models.find(
-          (entry) => entry.model_id === suggestionPick?.change.model_id,
-        );
-        return model ? displayName(model) : suggestionPick.change.model_id;
+        const id = suggestionPick.change.model_id || suggestionPick.change.upscaler_model_id || '';
+        if (!id) return '';
+        const name = modelDisplayName(snapshot, id, true);
+        return name === 'a model' ? id : name;
       })()
     : '';
   $: patchCompare =
@@ -6741,8 +6752,8 @@
               suggestionPick.change,
               suggestionModelName,
               (id) => {
-                const found = snapshot.catalog.models.find((entry) => entry.model_id === id);
-                return found ? displayName(found) : id;
+                const name = modelDisplayName(snapshot, id, true);
+                return name === 'a model' ? id : name;
               },
             ),
           }

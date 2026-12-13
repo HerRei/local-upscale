@@ -689,11 +689,15 @@ export function suggestionView(
   }
 
   // An alternative remains undoable even when the refreshed main recommendation differs.
-  if (applied?.kind === 'quicker' && applied.media_id === plan.media_id) {
-    return view(
-      { text: 'Quicker plan in use', tip: '' },
-      { text: 'Quicker plan in use', undo: true },
-    );
+  if (
+    (applied?.kind === 'quicker' || applied?.kind === 'more_detail') &&
+    applied.media_id === plan.media_id
+  ) {
+    const text =
+      applied.kind === 'more_detail'
+        ? 'More detail in use · redraws fine detail'
+        : 'Quicker plan in use';
+    return view({ text, tip: '' }, { text, undo: true });
   }
 
   // Checked.
@@ -960,7 +964,9 @@ export function suggestedEntries(
           name:
             change.output_scale && change.output_scale > 1
               ? `Upscale ${change.output_scale}×`
-              : (fromA?.name ?? 'Upscale'),
+              : change.output_scale === 1
+                ? 'Upscale Same'
+                : (fromA?.name ?? 'Upscale'),
           modelName: resolveName(change.upscaler_model_id) ?? fromA?.modelName,
           key: 'upscale',
           modelId: change.upscaler_model_id,
@@ -987,14 +993,13 @@ export function suggestedEntries(
   }
 
   let next = [...entriesA];
-  if (change.output_scale === 1) {
+  if (change.output_scale === 1 && !change.upscaler_model_id) {
     next = next.filter((entry) => entry.key !== 'upscale');
   } else if (change.upscaler_model_id || (change.output_scale && change.output_scale > 1)) {
     const upIdx = next.findIndex((entry) => entry.key === 'upscale');
+    const scaleLabel = change.output_scale === 1 ? 'Same' : `${change.output_scale}×`;
     const upEntry: PatchPlanEntry = {
-      name: change.output_scale
-        ? `Upscale ${change.output_scale}×`
-        : (next[upIdx]?.name ?? 'Upscale'),
+      name: change.output_scale ? `Upscale ${scaleLabel}` : (next[upIdx]?.name ?? 'Upscale'),
       modelName: change.upscaler_model_id
         ? resolveName(change.upscaler_model_id)
         : next[upIdx]?.modelName,

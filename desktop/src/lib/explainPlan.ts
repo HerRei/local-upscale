@@ -164,6 +164,9 @@ export function explainPlan(plan: AutopilotPlan, modelName: (id: string) => stri
   });
 }
 
+export const keepUnits = (text: string): string =>
+  text.replace(/(\d(?:\.\d+)?) (s|min|h)\b/g, '$1\u00a0$2');
+
 export function quickerText(alt: AutopilotAlternative, modelName: (id: string) => string) {
   const rough = alt.estimate.source === 'catalog' || alt.main_estimate.source === 'catalog';
   const time = rough
@@ -178,4 +181,21 @@ export function quickerText(alt: AutopilotAlternative, modelName: (id: string) =
     return [];
   });
   return { time, detail: changes.join(' · ') };
+}
+
+export function moreDetailText(
+  alt: AutopilotAlternative,
+  modelName: (id: string) => string,
+  deviceName?: string,
+) {
+  const estimate = timeText(alt.estimate, { form: 'line', modelName, deviceName });
+  const modelId = alt.generative?.model_id ?? alt.change.upscaler_model_id ?? '';
+  const resolved = modelId ? modelName(modelId) : '';
+  const name = resolved && resolved !== 'a model' ? resolved : 'Kandinsky ImageSR';
+  return {
+    time: `${estimate.text}${estimate.label ? ` · ${estimate.label}` : ''}`,
+    title: estimate.title,
+    warning: `${name} redraws fine detail. It is not recovered from the photo.`,
+    useTitle: `Uses ${name} for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.`,
+  };
 }

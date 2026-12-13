@@ -5,6 +5,7 @@ import type { Page } from '@playwright/test';
 import type {
   AutopilotAlternative,
   AutopilotExplainItem,
+  AutopilotReason,
   Estimate,
   ModelTimeAnswer,
   BenchmarkPlanAnswer,
@@ -330,6 +331,11 @@ export interface Scenario {
     estimate?: Estimate | null;
     explain?: AutopilotExplainItem[];
     alternatives?: AutopilotAlternative[];
+    lookAvailable?: boolean;
+    moreDetail?: AutopilotAlternative;
+    moreDetailTooSlow?: Estimate;
+    notes?: AutopilotReason[];
+    lookDelayMs?: number;
     /** Checked regions to return instead of the default (0, 0) grid. */
     regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
   };
@@ -2046,6 +2052,7 @@ function hostScript(scenario: Scenario): void {
       settings.quality,
       settings.content,
       settings.output_scale,
+      settings.suggest_look ?? 'natural',
     ]);
     const refuse = (code: string, args: Json = {}) => {
       plan.reason = { code, args };
@@ -2116,8 +2123,45 @@ function hostScript(scenario: Scenario): void {
       return plan;
     }
     plan.check = 'checked';
+    if (
+      !forUse &&
+      suggestion.applied?.kind === 'more_detail' &&
+      suggestion.applied.media_id === plan.media_id &&
+      settings.task === 'upscale' &&
+      settings.selected_model_id === suggestion.applied.writtenUpscaler &&
+      suggestion.applied.lookCard
+    ) {
+      return {
+        ...structuredClone(suggestion.applied.lookCard),
+        applied: {
+          media_id: suggestion.applied.media_id,
+          plan_id: suggestion.applied.plan_id,
+          fields: suggestion.applied.fields,
+          kind: suggestion.applied.kind,
+        },
+      };
+    }
     if (config.explain) plan.explain = config.explain;
-    if (config.alternatives && !suggestion.applied) plan.alternatives = config.alternatives;
+    if (config.lookAvailable !== undefined) plan.look_available = config.lookAvailable;
+    const builtAlternatives: Json[] = config.alternatives
+      ? structuredClone(config.alternatives)
+      : [];
+    const moreDetailRequested =
+      selected[0]?.kind !== 'video' &&
+      settings.quality === 'best' &&
+      (settings.suggest_look ?? 'natural') === 'more_detail';
+    if (
+      config.moreDetail &&
+      moreDetailRequested &&
+      !config.moreDetailTooSlow &&
+      !builtAlternatives.some((entry) => entry.kind === 'more_detail')
+    ) {
+      builtAlternatives.push(structuredClone(config.moreDetail));
+    }
+    if (builtAlternatives.length && !suggestion.applied) plan.alternatives = builtAlternatives;
+    if (config.moreDetailTooSlow && moreDetailRequested && !suggestion.applied) {
+      plan.more_detail_too_slow = structuredClone(config.moreDetailTooSlow);
+    }
     const kind = config.finding ?? 'noise';
     plan.findings = [
       finding('noise', kind === 'noise' || kind === 'both' ? 'strong' : 'none'),
@@ -2164,6 +2208,13 @@ function hostScript(scenario: Scenario): void {
     plan.change = { fix, model_id: modelId, strength: 1 };
     if (kind === 'both')
       plan.notes = [{ code: 'also_found', args: { defect: 'jpeg', level: 'strong' } }];
+    if (plan.more_detail_too_slow) {
+      plan.notes.push({
+        code: 'more_detail_too_slow',
+        args: { seconds: plan.more_detail_too_slow.seconds, limit_seconds: 1200 },
+      });
+    }
+    if (config.notes?.length) plan.notes.push(...structuredClone(config.notes));
     const row = stages.find((stage: Json) => stage.fix === fix);
     const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
     plan.state = same ? 'matches' : 'suggest';
@@ -2186,17 +2237,46 @@ function hostScript(scenario: Scenario): void {
     const settings = snapshot!.settings;
     const previousQuality = settings.quality;
     const previousUpscaler = settings.selected_model_id;
+    const previousScale = settings.output_scale;
+    const previousTask = settings.task;
+    const previousTargetSize = structuredClone(settings.target_size ?? null);
+    const previousPrimaryParams = structuredClone(settings.primary_params ?? null);
+    let lookCard: Json | undefined;
+    if (alternative?.kind === 'more_detail') {
+      lookCard = structuredClone(plan);
+      lookCard.state = 'matches';
+      lookCard.look_available = false;
+      delete lookCard.alternatives;
+      delete lookCard.more_detail_too_slow;
+    }
     if (alternative) {
       plan.change = alternative.change;
       if (alternative.sets_preset) settings.quality = alternative.sets_preset;
       if (alternative.change.upscaler_model_id)
         settings.selected_model_id = alternative.change.upscaler_model_id;
+      if (alternative.change.output_scale !== undefined) {
+        settings.output_scale = alternative.change.output_scale;
+        settings.target_size = null;
+        settings.task =
+          alternative.change.output_scale === 1 && !alternative.generative ? 'denoise' : 'upscale';
+      }
+      if (alternative.generative) {
+        settings.task = 'upscale';
+        settings.primary_params = {
+          ...(settings.primary_params ?? {}),
+          creativity: alternative.generative.creativity === 'balanced' ? 4 : 0,
+        };
+      }
     }
     const stages: Json[] = (settings.fix_stages ??= []);
-    const found = stages.find((stage: Json) => stage.fix === plan.change.fix);
+    const found = plan.change.fix
+      ? stages.find((stage: Json) => stage.fix === plan.change.fix)
+      : undefined;
     const before = found ? structuredClone(found) : null;
-    if (found) found.model_id = plan.change.model_id;
-    else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    if (plan.change.fix && plan.change.model_id) {
+      if (found) found.model_id = plan.change.model_id;
+      else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    }
     suggestion.seq += 1;
     suggestion.applied = {
       media_id: plan.media_id,
@@ -2204,7 +2284,19 @@ function hostScript(scenario: Scenario): void {
       kind: alternative?.kind,
       previousQuality,
       previousUpscaler,
+      previousScale,
+      previousTask,
+      previousTargetSize,
+      previousPrimaryParams,
+      writtenScale: alternative?.change.output_scale,
+      writtenTask: alternative ? settings.task : undefined,
       writtenUpscaler: alternative?.change.upscaler_model_id,
+      writtenCreativity: alternative?.generative
+        ? alternative.generative.creativity === 'balanced'
+          ? 4
+          : 0
+        : undefined,
+      lookCard,
       fields: {
         fix: plan.change.fix,
         tick: before === null,
@@ -2219,15 +2311,31 @@ function hostScript(scenario: Scenario): void {
     if (!applied) return;
     const settings = snapshot!.settings;
     const stages: Json[] = settings.fix_stages ?? [];
-    const row = stages.find((stage: Json) => stage.fix === applied.fields.fix);
-    if (row && row.model_id === applied.fields.model_id) {
-      if (applied.fields.tick) settings.fix_stages = stages.filter((stage: Json) => stage !== row);
-      else row.model_id = applied.fields.previous_model;
+    if (applied.fields.fix) {
+      const row = stages.find((stage: Json) => stage.fix === applied.fields.fix);
+      if (row && row.model_id === applied.fields.model_id) {
+        if (applied.fields.tick)
+          settings.fix_stages = stages.filter((stage: Json) => stage !== row);
+        else row.model_id = applied.fields.previous_model;
+      }
     }
     if (applied.kind === 'quicker' && settings.quality === 'quick')
       settings.quality = applied.previousQuality;
     if (applied.writtenUpscaler && settings.selected_model_id === applied.writtenUpscaler)
       settings.selected_model_id = applied.previousUpscaler;
+    if (applied.writtenScale !== undefined && settings.output_scale === applied.writtenScale) {
+      settings.output_scale = applied.previousScale;
+      settings.target_size = applied.previousTargetSize;
+    }
+    if (applied.writtenTask !== undefined && settings.task === applied.writtenTask)
+      settings.task = applied.previousTask;
+    if (
+      applied.writtenCreativity !== undefined &&
+      settings.primary_params?.creativity === applied.writtenCreativity
+    ) {
+      if (applied.previousPrimaryParams === null) delete settings.primary_params;
+      else settings.primary_params = applied.previousPrimaryParams;
+    }
     suggestion.applied = null;
     suggestion.seq += 1;
   }
@@ -2465,9 +2573,23 @@ function hostScript(scenario: Scenario): void {
       case 'dismiss_gpu_download_notice':
         snapshot.settings.gpu_download_notice_dismissed = true;
         return null;
-      case 'save_settings':
+      case 'save_settings': {
+        if (
+          scenario.suggestions?.lookDelayMs &&
+          args.settings?.suggest_look !== snapshot.settings.suggest_look
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.suggestions!.lookDelayMs));
+        }
         snapshot.settings = structuredClone(args.settings);
+        if (
+          suggestion.applied?.kind === 'more_detail' &&
+          (snapshot.settings.task !== 'upscale' ||
+            snapshot.settings.selected_model_id !== suggestion.applied.writtenUpscaler)
+        ) {
+          suggestion.applied = null;
+        }
         return null;
+      }
       case 'plan_job': {
         if (scenario.plan === 'error') throw new Error('Plan failed in fixture');
         if (typeof scenario.plan === 'object' && scenario.plan?.delayMs) {
@@ -2842,7 +2964,7 @@ function hostScript(scenario: Scenario): void {
             (altPlan.plan_id !== args.alternative && !selectedAlternative) ||
             altPlan.media_id !== args.mediaId ||
             !['suggest', 'matches'].includes(altPlan.state) ||
-            !altPlan.change
+            (!altPlan.change && !selectedAlternative)
           ) {
             throw 'The photo or the settings changed.';
           }
@@ -2851,20 +2973,30 @@ function hostScript(scenario: Scenario): void {
           const stages: Json[] = (next.fix_stages ??= []);
           const change = selectedAlternative?.change ?? altPlan.change;
           if (change.upscaler_model_id) next.model_id = change.upscaler_model_id;
-          const existing = stages.find((stage: Json) => stage.fix === change.fix);
-          const params = change.strength < 1 - 0.005 ? { strength: change.strength } : undefined;
-          if (existing) {
-            existing.model_id = change.model_id;
-            if (params) existing.params = { ...(existing.params ?? {}), ...params };
-            else if (existing.params) delete existing.params.strength;
-          } else {
-            const rank = FIX_ORDER.indexOf(change.fix);
-            const at = stages.findIndex((stage: Json) => FIX_ORDER.indexOf(stage.fix) > rank);
-            const stage: Json = { fix: change.fix, model_id: change.model_id };
-            if (params) stage.params = params;
-            stages.splice(at < 0 ? stages.length : at, 0, stage);
+          if (change.output_scale !== undefined) next.output_scale = change.output_scale;
+          if (selectedAlternative?.generative) {
+            next.task = 'upscale';
+            next.primary_params = {
+              ...(next.primary_params ?? {}),
+              creativity: selectedAlternative.generative.creativity === 'balanced' ? 4 : 0,
+            };
           }
-          if (next.task === 'denoise') {
+          if (change.fix && change.model_id) {
+            const existing = stages.find((stage: Json) => stage.fix === change.fix);
+            const params = change.strength < 1 - 0.005 ? { strength: change.strength } : undefined;
+            if (existing) {
+              existing.model_id = change.model_id;
+              if (params) existing.params = { ...(existing.params ?? {}), ...params };
+              else if (existing.params) delete existing.params.strength;
+            } else {
+              const rank = FIX_ORDER.indexOf(change.fix);
+              const at = stages.findIndex((stage: Json) => FIX_ORDER.indexOf(stage.fix) > rank);
+              const stage: Json = { fix: change.fix, model_id: change.model_id };
+              if (params) stage.params = params;
+              stages.splice(at < 0 ? stages.length : at, 0, stage);
+            }
+          }
+          if (next.task === 'denoise' && !selectedAlternative?.generative) {
             next.model_id = stages.at(-1)?.model_id ?? '';
           }
           effectiveInput = next;

@@ -867,4 +867,41 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
       use: true,
     });
   });
+
+  it('retains the applied card wording for More detail and preserves 1x upscaler entries in preview', () => {
+    const applied = suggestionView(
+      plan({
+        state: 'matches',
+        applied: { media_id: 'a', plan_id: 'md1', kind: 'more_detail', fields: {} },
+      }),
+      recipeContext(),
+    )!;
+    expect(applied.found.text).toBe('More detail in use · redraws fine detail');
+    expect(applied.suggested).toEqual({
+      text: 'More detail in use · redraws fine detail',
+      undo: true,
+    });
+
+    const entriesA: PatchPlanEntry[] = [
+      { name: '4×', key: 'upscale', modelId: 'realplksr_nomoswebphoto_x4' },
+    ];
+    const sameSizeChange = {
+      fix: '',
+      model_id: '',
+      strength: 1,
+      output_scale: 1,
+      upscaler_model_id: 'kandinsky_imagesr_2_q8',
+    };
+    const entriesB = suggestedEntries(entriesA, undefined, sameSizeChange, undefined, (id) =>
+      id === 'kandinsky_imagesr_2_q8' ? 'Kandinsky ImageSR 2.0 Q8' : id,
+    );
+    expect(entriesB).toEqual([
+      {
+        name: 'Upscale Same',
+        modelName: 'Kandinsky ImageSR 2.0 Q8',
+        key: 'upscale',
+        modelId: 'kandinsky_imagesr_2_q8',
+      },
+    ]);
+  });
 });

@@ -746,6 +746,294 @@ test('Quicker is hidden for video even when an old or malformed host offers it',
   await expect(card(page).getByRole('button', { name: 'Use the quicker plan' })).toHaveCount(0);
 });
 
+test('Look is hidden for old host, measured no-rule, and video', async ({ page }) => {
+  await open(page, scenario());
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
+
+  await open(page, scenario({ lookAvailable: false }));
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
+
+  await open(page, { ...scenario({ lookAvailable: true }), video: true, task: 'video' });
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
+});
+
+test('Look negatives from the host report hide Look and offer no More detail row', async ({
+  page,
+}) => {
+  const negativeNotes = [
+    { code: 'faces', args: { count: 1 } },
+    { code: 'text', args: { level: 'clear', line_count: 2, source: 'dbnet' } },
+    { code: 'film_grain', args: {} },
+    { code: 'old_scan', args: {} },
+    { code: 'monochrome', args: {} },
+    { code: 'bright', args: { median_luma: 220 } },
+    { code: 'astro', args: { dark_share: 0.7, blurred_crops: 6, sharp_crops: 0 } },
+    { code: 'device', args: { device: 'cpu' } },
+    { code: 'memory', args: { needs_mb: 16384, has_mb: 8192, shared_memory: true } },
+    { code: 'face_detector_missing', args: { source: 'haar' } },
+    { code: 'text_detector_missing', args: {} },
+    { code: 'look_evidence_missing', args: { field: 'lowlight' } },
+  ];
+  await open(page, {
+    ...scenario({ lookAvailable: false, notes: negativeNotes }),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
+  await expect(
+    card(page).getByRole('button', { name: 'Use the plan with more detail' }),
+  ).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
+});
+
+test('Look More detail at Best remembers setting, shows Updating…, Labs warning, Use without download, applied card, and Undo', async ({
+  page,
+}) => {
+  const { moreDetail, quicker } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({
+      lookAvailable: true,
+      alternatives: [quicker],
+      moreDetail,
+      lookDelayMs: 120,
+    }),
+    features: [
+      ...(ready.features ?? []),
+      'diagnosis',
+      'fix_strength',
+      'stage_params_and_masks',
+      'image_kandinsky_sr',
+    ],
+    settings: {
+      ...ready.settings,
+      selected_model_id: 'realplksr_nomoswebphoto_x4',
+      quality: 'best',
+      suggestions: true,
+    },
+  });
+  await suggestButton(page).click();
+  const look = card(page).getByRole('radiogroup', { name: 'Look' });
+  await expect(look.getByRole('radio', { name: 'Natural' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(card(page).getByRole('button', { name: 'Use the quicker plan' })).toBeVisible();
+  await expect(
+    card(page).getByRole('button', { name: 'Use the plan with more detail' }),
+  ).toHaveCount(0);
+
+  await look.getByRole('radio', { name: 'More detail' }).click();
+  await expect(card(page).getByText('Updating…')).toBeVisible();
+  await expect(look.getByRole('radio', { name: 'More detail' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(card(page).getByText('Updating…')).toHaveCount(0);
+  await expect(card(page)).toContainText('More detail · about 14 min · estimate · 4.4 GB download');
+  await expect(card(page).locator('.instead .pill.labs')).toHaveText('Labs');
+  await expect(card(page)).toContainText(
+    'Kandinsky ImageSR 2.0 Q8 redraws fine detail. It is not recovered from the photo.',
+  );
+  expect(await hostCalls(page, 'download_model')).toHaveLength(0);
+
+  const saves = await hostCalls(page, 'save_settings');
+  expect(
+    (saves.at(-1)?.args as { settings: { suggest_look?: string } }).settings.suggest_look,
+  ).toBe('more_detail');
+
+  // Independent alternative selection: Quicker and More detail sit in order under Instead.
+  const altButtons = card(page)
+    .locator('.instead')
+    .getByRole('button', { name: /^Use the / });
+  await expect(altButtons).toHaveCount(2);
+  await expect(altButtons.nth(0)).toHaveAccessibleName('Use the quicker plan');
+  await expect(altButtons.nth(1)).toHaveAccessibleName('Use the plan with more detail');
+
+  await card(page).getByRole('button', { name: 'Use the plan with more detail' }).click();
+  expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('more-detail-1');
+  expect(await hostCalls(page, 'download_model')).toHaveLength(0);
+  await expect(card(page).getByText('In use')).toBeVisible();
+  await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
+  await expect(
+    page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw' }),
+  ).toHaveAttribute('aria-checked', 'true');
+  await expect(
+    page.getByRole('radiogroup', { name: 'Creativity' }).getByRole('radio', { name: 'Faithful' }),
+  ).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('button', { name: /Download 4\.4 GB, then upscale/ })).toBeVisible();
+
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(card(page).getByText('More detail in use · redraws fine detail')).toHaveCount(0);
+  await expect(
+    page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Faithful' }),
+  ).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.upscale-model-name-text')).toContainText('NomosWebPhoto');
+});
+
+test('More detail supports Preview before Use and retains Preview after Use', async ({ page }) => {
+  const { moreDetail, quicker } = await import('./apx-fixture');
+  await open(page, {
+    ...patchScenario({
+      lookAvailable: true,
+      alternatives: [quicker],
+      moreDetail,
+    }),
+    features: [
+      ...(ready.features ?? []),
+      'diagnosis',
+      'fix_strength',
+      'stage_params_and_masks',
+      'patch_preview',
+      'image_kandinsky_sr',
+    ],
+    installed: [...(ready.installed ?? []), NAFNET, 'fbcnn_color', 'kandinsky_imagesr_2_q8'],
+    settings: {
+      ...ready.settings,
+      selected_model_id: 'realplksr_nomoswebphoto_x4',
+      quality: 'best',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview the plan with more detail' }).click();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'request_patch_preview')).some(
+        (call) => call.args.slot === 'b' && call.args.alternative === 'more-detail-1',
+      ),
+    )
+    .toBe(true);
+
+  await showPane(page, 'enhance');
+  await card(page).getByRole('button', { name: 'Use the plan with more detail' }).click();
+  await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
+  const seeOnPhoto = page.getByRole('button', { name: 'See it on this photo' });
+  await expect(seeOnPhoto).toBeVisible();
+  await seeOnPhoto.click();
+  await expect(squareControls(page)).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'request_patch_preview')).some(
+        (call) =>
+          call.args.slot === 'a' &&
+          !call.args.alternative &&
+          (call.args.input as { model_id?: string }).model_id === 'kandinsky_imagesr_2_q8',
+      ),
+    )
+    .toBe(true);
+});
+
+test('More detail refuses a stale ID and refreshes the plan', async ({ page }) => {
+  const { moreDetail } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({ lookAvailable: true, moreDetail, refuseUse: true }),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  const before = (await hostCalls(page, 'get_snapshot_changes')).length;
+  await card(page).getByRole('button', { name: 'Use the plan with more detail' }).click();
+  await expect(card(page).getByText('Not used: the photo or the settings changed.')).toBeVisible();
+  expect((await hostCalls(page, 'get_snapshot_changes')).length).toBeGreaterThan(before);
+});
+
+test('Look at Quick hides More detail row and notes Best requirement in Look tip; over-20-minute tip adapts', async ({
+  page,
+}) => {
+  const { slowMoreDetail, quicker } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({ lookAvailable: true, moreDetailTooSlow: slowMoreDetail }),
+    settings: {
+      ...ready.settings,
+      quality: 'quick',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByRole('button', { name: 'Use the plan with more detail' }),
+  ).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'About Look' }).click();
+  await expect(card(page).locator('#help-look')).toContainText(
+    'Plans that redraw detail are offered with Preset on Best.',
+  );
+
+  await open(page, {
+    ...scenario({
+      lookAvailable: true,
+      alternatives: [quicker],
+      moreDetailTooSlow: slowMoreDetail,
+    }),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByRole('button', { name: 'Use the plan with more detail' }),
+  ).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'About Instead' }).click();
+  await expect(card(page).locator('#help-instead')).toContainText(
+    'A plan with more detail would take about 42 min here, so it is not offered.',
+  );
+
+  await open(page, {
+    ...scenario({ lookAvailable: true, moreDetailTooSlow: slowMoreDetail }),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      suggest_look: 'more_detail',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(card(page).locator('.instead')).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'About Look' }).click();
+  await expect(card(page).locator('#help-look')).toContainText(
+    'A plan with more detail would take about 42 min here, so it is not offered.',
+  );
+});
+
+test('Look keyboard navigation switches options with arrow keys and reaches More detail Use', async ({
+  page,
+}) => {
+  const { moreDetail } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({ lookAvailable: true, moreDetail }),
+    settings: { ...ready.settings, quality: 'best', suggestions: true },
+  });
+  await suggestButton(page).click();
+  const natural = card(page).getByRole('radio', { name: 'Natural' });
+  await natural.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(card(page).getByRole('radio', { name: 'More detail' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  const useMoreDetail = card(page).getByRole('button', { name: 'Use the plan with more detail' });
+  await expect(useMoreDetail).toBeVisible();
+  await useMoreDetail.focus();
+  await page.keyboard.press('Enter');
+  await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
+});
+
 for (const appearance of ['light', 'dark'] as const) {
   test(`Why and Quicker in ${appearance} @visual`, async ({ page }, testInfo) => {
     const { explanation, quicker } = await import('./apx-fixture');
@@ -765,5 +1053,58 @@ for (const appearance of ['light', 'dark'] as const) {
       `suggest-instead-quicker-${appearance}.png`,
     );
     await shot(page, `suggest-instead-quicker-${appearance}`, testInfo);
+  });
+
+  test(`Look More detail and both Instead rows in ${appearance} @visual`, async ({
+    page,
+  }, testInfo) => {
+    const { explanation, moreDetail, quicker } = await import('./apx-fixture');
+    await open(page, {
+      ...scenario({
+        explain: explanation,
+        lookAvailable: true,
+        alternatives: [quicker],
+        moreDetail,
+      }),
+      settings: {
+        ...ready.settings,
+        quality: 'best',
+        suggestions: true,
+        suggest_look: 'more_detail',
+        appearance,
+      },
+    });
+    await suggestButton(page).click();
+    await expect(card(page)).toHaveScreenshot(`suggest-look-more-detail-${appearance}.png`);
+    await shot(page, `suggest-look-more-detail-${appearance}`, testInfo);
+    await expect(card(page).locator('.instead')).toHaveScreenshot(
+      `suggest-instead-both-${appearance}.png`,
+    );
+    await shot(page, `suggest-instead-both-${appearance}`, testInfo);
+  });
+
+  test(`Both Instead rows in colour-blind ${appearance} @visual`, async ({ page }, testInfo) => {
+    const { explanation, moreDetail, quicker } = await import('./apx-fixture');
+    await open(page, {
+      ...scenario({
+        explain: explanation,
+        lookAvailable: true,
+        alternatives: [quicker],
+        moreDetail,
+      }),
+      settings: {
+        ...ready.settings,
+        quality: 'best',
+        suggestions: true,
+        suggest_look: 'more_detail',
+        appearance,
+        colour_blind_palette: true,
+      },
+    });
+    await suggestButton(page).click();
+    await expect(card(page).locator('.instead')).toHaveScreenshot(
+      `suggest-instead-both-cb-${appearance}.png`,
+    );
+    await shot(page, `suggest-instead-both-cb-${appearance}`, testInfo);
   });
 }

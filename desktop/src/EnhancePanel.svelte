@@ -1349,17 +1349,13 @@
               {downloadFailures}
               use={useSuggestion}
               undo={undoSuggestion}
-              previewOffered={patchLink === 'photo' &&
-                !(
-                  snapshot.runtime.autopilot?.change?.output_scale === 1 &&
-                  !snapshot.runtime.autopilot.change.fix &&
-                  !snapshot.runtime.autopilot.change.fixes?.length &&
-                  !snapshot.runtime.autopilot.change.steps?.length
-                )}
+              previewOffered={patchLink === 'photo'}
               previewing={suggestionPreviewing}
               preview={previewSuggestion}
               dismiss={dismissSuggestion}
               {loadSpeeds}
+              {updateSettings}
+              {radioGroupKeydown}
             />{/if}
         {/if}
       </section>
