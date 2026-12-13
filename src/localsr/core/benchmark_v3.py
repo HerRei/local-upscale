@@ -52,7 +52,7 @@ from .model_catalog import (
 from .presets import PresetMode, select_model_for_preset
 from .speed_probe import FIXED_SIDE, CheckpointIdentity, ProbeItem
 
-WORKLOAD_VERSION = "localsr-benchmark-v3"
+WORKLOAD_VERSION = "localsr-benchmark-v3.1"
 PRECISION = "fp32"
 HALO = 16
 FALLBACK_PSNR_DB = 45.0
@@ -892,7 +892,7 @@ def run_benchmark_v3(
     speed_precision: str = "auto",
     speed_tile: int = 256,
 ) -> BenchmarkV3Result:
-    """Run localsr-benchmark-v3 across every available device and installed preset model.
+    """Run localsr-benchmark-v3.1 across every available device and installed preset model.
 
     ``include_model_speeds`` adds the unscored phase that times every installed model (and
     Kandinsky with ``include_kandinsky``) at ``speed_precision`` and ``speed_tile``."""

@@ -7,6 +7,9 @@ import type {
   AutopilotExplainItem,
   Estimate,
   ModelTimeAnswer,
+  BenchmarkPlanAnswer,
+  BenchmarkSpeedRow,
+  LeaderboardModelSpeed,
 } from '../src/lib/types';
 
 /**
@@ -61,6 +64,11 @@ export interface Scenario {
    * began (or the app's own `start_benchmark` call).
    */
   benchmark?: 'finished' | 'idle';
+  benchmarkWindow?: {
+    plan: BenchmarkPlanAnswer;
+    rows: BenchmarkSpeedRow[];
+    shared: LeaderboardModelSpeed[];
+  };
   /**
    * The public leaderboard the host reaches: the entries as the server lists them. Without it
    * the build has no leaderboard (`not_configured`). A share adds the result as a new row.
@@ -1045,6 +1053,44 @@ function hostScript(scenario: Scenario): void {
     }
     emit('state-changed', null);
   }
+  let benchmarkStep = 0;
+  let benchmarkEnabled = true;
+  let benchmarkRows: BenchmarkSpeedRow[] = structuredClone(scenario.benchmarkWindow?.rows ?? []);
+  function advanceBenchmark(): void {
+    benchmarkStep += 1;
+    snapshot.runtime.benchmark = {
+      phase: 'model_speeds',
+      phases: [
+        { id: 'quick', state: 'done' },
+        { id: 'best', state: 'done' },
+        { id: 'cleanup', state: 'done' },
+        { id: 'model_speeds', state: 'running' },
+      ],
+      model_index: benchmarkStep,
+      model_total: benchmarkRows.length,
+    };
+    if (benchmarkStep === 1 && benchmarkRows.length) benchmarkRows[0].state = 'running';
+    else if (benchmarkStep === 2 && benchmarkRows.length) {
+      const row = benchmarkRows[0];
+      row.state = 'measured';
+      row.estimate = {
+        seconds: 4,
+        low: 4,
+        high: 4,
+        source: 'benchmark',
+        measured_at: Math.floor(Date.now() / 1000),
+        parts: [],
+      };
+      emit('worker-message', {
+        type: 'benchmark_model_speed',
+        data: {
+          job_id: 'benchmark-1',
+          measurement: { model_id: row.model_id, device: row.device_id, neural_engine: false },
+        },
+      });
+    }
+    emit('state-changed', null);
+  }
   win.__fakeHost = {
     calls,
     events,
@@ -1053,6 +1099,7 @@ function hostScript(scenario: Scenario): void {
     answers,
     emit,
     advanceSpeedProbe,
+    advanceBenchmark,
     finishDownload,
     failDownload,
     progressDownload,
@@ -1061,12 +1108,39 @@ function hostScript(scenario: Scenario): void {
     failSave: (message: string) => endSave({ fail: message }),
     setPlan: (plan: Scenario['plan']) => (scenario.plan = plan),
     startBenchmark: () => {
+      benchmarkEnabled = true;
       snapshot.runtime.active_job_id = 'benchmark-1';
+      if (scenario.benchmarkWindow)
+        snapshot.runtime.benchmark = {
+          phase: 'quick',
+          phases: [
+            { id: 'quick', state: 'running' },
+            { id: 'best', state: 'waiting' },
+            { id: 'cleanup', state: 'waiting' },
+            { id: 'model_speeds', state: 'waiting' },
+          ],
+        };
       emit('state-changed', null);
     },
     finishBenchmark: () => {
       snapshot.latest_benchmark = benchmarkResult();
+      if (scenario.benchmarkWindow) {
+        snapshot.latest_benchmark.workload_version = 'localsr-benchmark-v3.1';
+        if (benchmarkEnabled)
+          snapshot.latest_benchmark.model_speeds = [
+            ...scenario.benchmarkWindow.shared,
+            {
+              model_id: 'private_custom_model',
+              device_type: 'mps',
+              precision: 'float16',
+              unit: 'run',
+              seconds: 2,
+              cv_percent: 1,
+            },
+          ];
+      }
       snapshot.runtime.active_job_id = '';
+      snapshot.runtime.benchmark = undefined;
       emit('state-changed', null);
     },
   };
@@ -3305,7 +3379,43 @@ function hostScript(scenario: Scenario): void {
         return scenario.outputPick ?? null;
       case 'choose_custom_model':
       case 'start_benchmark':
+        benchmarkEnabled = args.input?.model_speeds !== false;
         snapshot.runtime.active_job_id = 'benchmark-1';
+        if (scenario.benchmarkWindow)
+          snapshot.runtime.benchmark = {
+            phase: 'quick',
+            phases: [
+              { id: 'quick', state: 'running' },
+              { id: 'best', state: 'waiting' },
+              { id: 'cleanup', state: 'waiting' },
+              {
+                id: 'model_speeds',
+                state: args.input?.model_speeds === false ? 'skipped' : 'waiting',
+              },
+            ],
+          };
+        emit('state-changed', null);
+        return null;
+      case 'benchmark_plan':
+        return scenario.benchmarkWindow?.plan ?? null;
+      case 'speed_rows':
+        return structuredClone(benchmarkRows);
+      case 'benchmark_share_model_speeds':
+        return structuredClone(benchmarkEnabled ? (scenario.benchmarkWindow?.shared ?? []) : []);
+      case 'forget_speeds':
+        benchmarkRows = benchmarkRows.map((row) => ({
+          ...row,
+          state: 'idle',
+          estimate: {
+            seconds: 10,
+            low: 10,
+            high: 10,
+            source: 'catalog',
+            measured_at: null,
+            parts: [],
+          },
+        }));
+        snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
         emit('state-changed', null);
         return null;
       case 'benchmark_leaderboard_configured':
@@ -3473,6 +3583,15 @@ function hostScript(scenario: Scenario): void {
       case 'retry_job_on_cpu':
         return null;
       case 'cancel_jobs': {
+        if (
+          scenario.benchmarkWindow &&
+          String(snapshot.runtime.active_job_id).startsWith('benchmark-')
+        ) {
+          snapshot.runtime.active_job_id = '';
+          snapshot.runtime.benchmark = undefined;
+          emit('state-changed', null);
+          return null;
+        }
         for (const job of snapshot.jobs) {
           if (job.status === 'queued') job.status = 'cancelled';
           else if (job.id === snapshot.runtime.active_job_id) job.status = 'cancelling';
@@ -3924,6 +4043,7 @@ export async function hostCalls(page: Page, command: string): Promise<HostCall[]
 
 type FakeHostControls = {
   advanceSpeedProbe: () => void;
+  advanceBenchmark: () => void;
   events: HostEvent[];
   playSave: () => Promise<void>;
   finishSave: () => Promise<void>;
@@ -4087,3 +4207,10 @@ export const dropFilesAt = (
   paths: string[],
   position: { x: number; y: number },
 ): Promise<void> => emit(page, 'tauri://drag-drop', { paths, position });
+
+/** Advances a scripted benchmark model-speed phase. */
+export async function advanceBenchmark(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.advanceBenchmark(),
+  );
+}

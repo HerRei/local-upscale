@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LocalSR public benchmark leaderboard.
 
-Accepts the anonymised result the app uploads after the user agrees (schema_version 1,
+Accepts the anonymised result the app uploads after the user agrees (schema versions 1 and 2,
 desktop/src/lib/benchmarkScore.ts `LeaderboardSubmission`), keeps it in its own SQLite
 file and publishes it as JSON (the app) and as a plain HTML page (people).
 
@@ -48,9 +48,12 @@ MAX_HANDLERS = 32
 PUBLIC_URL = "https://leaderboard.localsr.com/"
 OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
 BUCKETS = ("overall", "gpu", "cpu", "npu")
-# Seconds per input megapixel at score 1000 (an Apple M1 Pro); the app's
-# BENCHMARK_REF_SEC_PER_MP. The page and the scoring check use the same numbers.
+# Seconds per input megapixel at the fixed reference score, keyed by workload version.
 REF_SEC_PER_MP = {"quick": 0.48, "best": 1.85, "cleanup": 0.35, "restoration": 1.2}
+REFERENCES = {
+    "localsr-benchmark-v3": REF_SEC_PER_MP,
+    "localsr-benchmark-v3.1": {"quick": 0.3591, "best": 6.3049, "cleanup": 0.047743},
+}
 PRESET_WEIGHTS = {"quick": 0.42, "best": 0.43, "cleanup": 0.15}
 PRESET_LABELS = {
     "quick": "Quick",
@@ -191,8 +194,8 @@ def bucket_of(device_type: str) -> str:
     return "gpu"
 
 
-def task_score(preset: str, seconds: float) -> int:
-    return max(1, round(1000 * REF_SEC_PER_MP.get(preset, 1.0) / seconds))
+def task_score(preset: str, seconds: float, version="localsr-benchmark-v3") -> int:
+    return max(1, round(1000 * REFERENCES[version][preset] / seconds))
 
 
 def weighted_geomean(pairs):
@@ -218,20 +221,23 @@ def _close(a: int, b: int) -> bool:
 
 def validate(data) -> dict:
     """Return the submission as a canonical dict, or raise Invalid."""
+    schema = data.get("schema_version") if isinstance(data, dict) else None
+    if type(schema) is not int or schema not in (1, 2):
+        raise Invalid("schema_version must be 1 or 2")
+    fields = "schema_version benchmark_version app_version suite_tier hardware_combo hardware scores workloads integrity"
+    if schema == 2:
+        fields += " model_speeds"
     top = _obj(
         data,
-        dict.fromkeys(
-            "schema_version benchmark_version app_version suite_tier hardware_combo hardware "
-            "scores workloads integrity".split()
-        ),
+        dict.fromkeys(fields.split()),
         "submission",
     )
-    if top["schema_version"] != 1 or isinstance(top["schema_version"], bool):
-        raise Invalid("schema_version must be 1")
-    out: dict = {"schema_version": 1}
+    out: dict = {"schema_version": schema}
     out["benchmark_version"] = _text(
         top["benchmark_version"], "benchmark_version", 32, BENCH_VERSION
     )
+    if out["benchmark_version"] not in REFERENCES:
+        raise Invalid("unsupported benchmark_version")
     out["app_version"] = _text(top["app_version"], "app_version", 24, APP_VERSION)
     tier = top["suite_tier"]
     if not isinstance(tier, str) or tier not in ("standard", "quick"):
@@ -302,7 +308,10 @@ def validate(data) -> dict:
             f"workloads[{i}]",
         )
         # A dict lookup with a list or object would raise TypeError: check the type first.
-        if not isinstance(w["preset"], str) or w["preset"] not in REF_SEC_PER_MP:
+        if (
+            not isinstance(w["preset"], str)
+            or w["preset"] not in REFERENCES[out["benchmark_version"]]
+        ):
             raise Invalid(f"workloads[{i}].preset is unknown")
         device = _text(
             w["device_type"], f"workloads[{i}].device_type", 24, re.compile(r"[a-z0-9_.-]{1,24}")
@@ -311,7 +320,7 @@ def validate(data) -> dict:
             w["seconds_per_input_mp"], f"workloads[{i}].seconds_per_input_mp", 0.005, 10_000
         )
         score = _num(w["score"], f"workloads[{i}].score", 1, 999_999, integer=True)
-        if not _close(score, task_score(w["preset"], seconds)):
+        if not _close(score, task_score(w["preset"], seconds, out["benchmark_version"])):
             raise Invalid(f"workloads[{i}].score does not match seconds_per_input_mp")
         psnr = _num(w["psnr_db"], f"workloads[{i}].psnr_db", 0, 200, nullable=True)
         # A null PSNR means the output was bit-identical; a measured one must pass the accuracy gate.
@@ -373,6 +382,38 @@ def validate(data) -> dict:
         "thermal_state": thermal,
         "elapsed_seconds": _num(ig["elapsed_seconds"], "integrity.elapsed_seconds", 0, 7200),
     }
+    if schema == 2:
+        rows = top["model_speeds"]
+        if not isinstance(rows, list) or len(rows) > 40:
+            raise Invalid("model_speeds must hold at most 40 entries")
+        out["model_speeds"] = []
+        for i, item in enumerate(rows):
+            where = f"model_speeds[{i}]"
+            row = _obj(
+                item,
+                dict.fromkeys("model_id device_type precision unit seconds cv_percent".split()),
+                where,
+            )
+            unit = row["unit"]
+            if not isinstance(unit, str) or unit not in ("out_mp", "run", "tile1024"):
+                raise Invalid(f"{where}.unit is unknown")
+            out["model_speeds"].append(
+                {
+                    "model_id": _text(row["model_id"], f"{where}.model_id", 64, MODEL_ID),
+                    "device_type": _text(
+                        row["device_type"],
+                        f"{where}.device_type",
+                        24,
+                        re.compile(r"[a-z0-9_.-]{1,24}"),
+                    ),
+                    "precision": _text(
+                        row["precision"], f"{where}.precision", 24, re.compile(r"[a-z0-9_.-]{1,24}")
+                    ),
+                    "unit": unit,
+                    "seconds": _num(row["seconds"], f"{where}.seconds", 0.000001, 7200),
+                    "cv_percent": _num(row["cv_percent"], f"{where}.cv_percent", 0, 100),
+                }
+            )
     return out
 
 
@@ -397,6 +438,11 @@ def group_key(sub: dict) -> str:
             "u" if hw["unified_memory"] else "d",
             hw["os"].lower(),
             sub["suite_tier"],
+            *(
+                []
+                if sub["benchmark_version"] == "localsr-benchmark-v3"
+                else [sub["benchmark_version"]]
+            ),
         ]
     )
 
@@ -542,6 +588,7 @@ class Store:
                 "hardware": payloads[labels[key]]["hardware"],
                 "workloads": full["workloads"],
                 "suite_tier": full["suite_tier"],
+                "benchmark_version": full.get("benchmark_version", "localsr-benchmark-v3"),
             }
             out.append(
                 {
@@ -663,6 +710,7 @@ def entry_json(g: dict) -> dict:
         "id": g["id"],
         "hardware_combo": combo_of(hw),
         "suite_tier": sub["suite_tier"],
+        "benchmark_version": sub.get("benchmark_version", "localsr-benchmark-v3"),
         "hardware": {
             "cpu": {"name": hw["cpu"]["name"]},
             "gpu": hw["gpu"]
@@ -684,7 +732,12 @@ def board_payload(groups: list[dict], now: float) -> dict:
     """Return all groups so the app can filter and rank the complete board."""
     ranked = sorted(
         groups,
-        key=lambda g: (-g["overall"], combo_of(g["sub"]["hardware"]).lower(), g["id"]),
+        key=lambda g: (
+            g["sub"].get("benchmark_version", "localsr-benchmark-v3"),
+            -g["overall"],
+            combo_of(g["sub"]["hardware"]).lower(),
+            g["id"],
+        ),
     )
     return {
         "message": ""
@@ -699,7 +752,14 @@ def board_payload(groups: list[dict], now: float) -> dict:
 
 
 def placement(groups: list[dict], group_id: str) -> dict:
-    ranked = rank_groups(groups, "overall")
+    candidate = next((g for g in groups if g["id"] == group_id), None)
+    version = (
+        candidate["sub"].get("benchmark_version", "localsr-benchmark-v3") if candidate else None
+    )
+    ranked = rank_groups(
+        [g for g in groups if g["sub"].get("benchmark_version", "localsr-benchmark-v3") == version],
+        "overall",
+    )
     mine = next((g for g in ranked if g["id"] == group_id), None)
     total = len(ranked)
     rank = mine["rank"] if mine else None
@@ -753,8 +813,9 @@ def render_page(
         f"<style>{CSS}</style></head><body><main>",
         "<h1>LocalSR benchmark leaderboard</h1>",
         '<p class="mut">Results that people chose to share from the Benchmark panel in LocalSR. '
-        "Nothing here is a demo or an estimate. The score is speed: <strong>higher is better</strong>, "
-        "and 1000 points equals the speed of an Apple M1 Pro. Seconds per megapixel (s/MP) is the time to "
+        "Nothing here is a demo or an estimate. The score is speed: <strong>higher is better</strong>. "
+        "1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test. "
+        "Seconds per megapixel (s/MP) is the time to "
         "process one megapixel of input: <strong>lower is better</strong>. Each row is one hardware "
         "combination with the median of its runs.</p>",
         f'<nav aria-label="Operating system">{nav}</nav>',
@@ -765,45 +826,55 @@ def render_page(
         out.append(
             f'<p class="mut">{len(groups):,} hardware combination{"" if len(groups) == 1 else "s"} from {total_runs:,} run{"" if total_runs == 1 else "s"}.</p>'
         )
-    for bucket in BUCKETS:
-        ranked = rank_groups(groups, bucket, os_name)
-        title = "Overall" if bucket == "overall" else bucket.upper()
-        out.append(f"<h2>{title}</h2>")
-        if not ranked:
-            out.append('<p class="mut">No results in this category yet.</p>')
-            continue
-        out.append(
-            '<div class="wrap"><table><thead><tr><th class="num">#</th><th>Hardware</th><th>System</th>'
-            '<th class="num">Score</th><th>Seconds per MP (lower is better)</th>'
-            '<th>LocalSR</th><th class="num">Runs</th></tr></thead><tbody>'
-        )
-        for g in ranked[:top]:
-            hw = g["sub"]["hardware"]
-            label = _clip(combo_of(hw), 140)
-            times = "; ".join(
-                f"{_e(PRESET_LABELS[w['preset']])} {w['seconds_per_input_mp']:.3g} "
-                f'<span class="mut">({_e(_clip(w["model_id"], 28))})</span>'
-                for w in time_summary(g["sub"], bucket)
-            )
-            spread = (
-                f' <span class="mut">({g["min"]:,}-{g["max"]:,} overall)</span>'
-                if g["runs"] > 1 and g["min"] != g["max"]
-                else ""
-            )
+    for version in sorted(
+        {g["sub"].get("benchmark_version", "localsr-benchmark-v3") for g in groups}
+    ):
+        out.append(f"<h2>Benchmark {_e(version.removeprefix('localsr-benchmark-'))}</h2>")
+        version_groups = [
+            g
+            for g in groups
+            if g["sub"].get("benchmark_version", "localsr-benchmark-v3") == version
+        ]
+        for bucket in BUCKETS:
+            ranked = rank_groups(version_groups, bucket, os_name)
+            title = "Overall" if bucket == "overall" else bucket.upper()
+            out.append(f"<h2>{title}</h2>")
+            if not ranked:
+                out.append('<p class="mut">No results in this category yet.</p>')
+                continue
             out.append(
-                f'<tr><td class="num">{g["rank"]}</td><td>{_e(label)}</td>'
-                f"<td>{_e(hw['os'])}{_e(' ' + hw['arch']) if hw['arch'] else ''}</td>"
-                f'<td class="num">{g[bucket]:,}{spread if bucket == "overall" else ""}</td>'
-                f"<td>{times}</td><td>{_e(g['app_version'])}</td>"
-                f'<td class="num">{g["runs"]:,}</td></tr>'
+                '<div class="wrap"><table><thead><tr><th class="num">#</th><th>Hardware</th><th>System</th>'
+                '<th class="num">Score</th><th>Seconds per MP (lower is better)</th>'
+                '<th>LocalSR</th><th class="num">Runs</th></tr></thead><tbody>'
             )
-        out.append("</tbody></table></div>")
-        if len(ranked) > top:
-            out.append(f'<p class="mut">Top {top} of {len(ranked):,} shown.</p>')
+            for g in ranked[:top]:
+                hw = g["sub"]["hardware"]
+                label = _clip(combo_of(hw), 140)
+                times = "; ".join(
+                    f"{_e(PRESET_LABELS[w['preset']])} {w['seconds_per_input_mp']:.3g} "
+                    f'<span class="mut">({_e(_clip(w["model_id"], 28))})</span>'
+                    for w in time_summary(g["sub"], bucket)
+                )
+                spread = (
+                    f' <span class="mut">({g["min"]:,}-{g["max"]:,} overall)</span>'
+                    if g["runs"] > 1 and g["min"] != g["max"]
+                    else ""
+                )
+                out.append(
+                    f'<tr><td class="num">{g["rank"]}</td><td>{_e(label)}</td>'
+                    f"<td>{_e(hw['os'])}{_e(' ' + hw['arch']) if hw['arch'] else ''}</td>"
+                    f'<td class="num">{g[bucket]:,}{spread if bucket == "overall" else ""}</td>'
+                    f"<td>{times}</td><td>{_e(g['app_version'])}</td>"
+                    f'<td class="num">{g["runs"]:,}</td></tr>'
+                )
+            out.append("</tbody></table></div>")
+            if len(ranked) > top:
+                out.append(f'<p class="mut">Top {top} of {len(ranked):,} shown.</p>')
     out.append(
         '<p class="mut">Updated '
         + _e(time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now)))
         + ". Uploads are optional, anonymous and only happen when a user presses the share button. "
+        "Model speeds include the model, device, precision, unit, time and variation for matching catalog checkpoints. "
         "Machine data is self-reported by the app and not independently verified.</p>"
         '<p class="mut">The service stores the submission and time rounded to the hour, '
         "but no IP address or other information about the sender. To request removal, "

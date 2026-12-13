@@ -263,7 +263,7 @@ def test_the_phase_times_installed_models_on_the_recommended_device_and_the_neur
         assert "job_id" not in row
         assert {"unit", "seconds", "samples", "cv_percent", "load_seconds", "precision"} <= set(row)
     # Not part of the score, and the scored workload keeps its name.
-    assert payload["workload_version"] == "localsr-benchmark-v3"
+    assert payload["workload_version"] == "localsr-benchmark-v3.1"
     scored = {d["preset"] for d in payload["device_results"]}
     assert scored == {"quick"}
     json.dumps(payload, allow_nan=False)

@@ -24,6 +24,8 @@
     PortableInfo,
     SettingsSection,
     UiSettings,
+    WorkerEnvelope,
+    BenchmarkRender,
   } from './lib/types';
   import { refreshUpdateStatus, updateState } from './lib/updates';
 
@@ -31,6 +33,8 @@
   export let capabilities: CapabilityInfo;
   export let snapshot: AppSnapshot | undefined = undefined;
   export let benchmarkRunning = false;
+  export let benchmarkTile: WorkerEnvelope | undefined = undefined;
+  export let benchmarkRenders: BenchmarkRender[] = [];
   export let benchmarkBusy = false;
   export let benchmarkBlockReason = '';
   export let benchmarkError = '';
@@ -897,6 +901,8 @@
           {#if snapshot}
             <BenchmarkPanel
               {snapshot}
+              tileMessage={benchmarkTile}
+              renders={benchmarkRenders}
               running={benchmarkRunning}
               busy={benchmarkBusy}
               blockReason={benchmarkBlockReason}

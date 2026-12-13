@@ -149,6 +149,18 @@ function sampleV3Result(): BenchmarkResult {
 }
 
 describe('benchmarkScore', () => {
+  it('uses the calibration for each workload version without changing stored v3 scores', () => {
+    const old = sampleV3Result();
+    const calibrated = { ...sampleV3Result(), workload_version: 'localsr-benchmark-v3.1' };
+    const oldSummary = summarizeBenchmark(old, MAC_CAPS)!;
+    const newSummary = summarizeBenchmark(calibrated, MAC_CAPS)!;
+    expect(oldSummary.tasks.find((task) => task.preset === 'best')?.score).toBe(1000);
+    expect(newSummary.tasks.find((task) => task.preset === 'best')?.score).toBe(3408);
+    expect(
+      summarizeBenchmark({ ...old, workload_version: 'localsr-benchmark-v3.2' }, MAC_CAPS),
+    ).toBeNull();
+  });
+
   it('computes reference-invariant geometric mean scores', () => {
     expect(scoreForTask('quick', 0.48)).toBe(1000);
     expect(scoreForTask('quick', 0.24)).toBe(2000);
@@ -513,4 +525,31 @@ it('keeps every returned community group beyond 1200', () => {
     hardware: { ...row.hardware, cpu: { name: `Chip ${i}` } },
   }));
   expect(parseCommunityEntries(rows)).toHaveLength(1201);
+});
+
+it('keeps leaderboard comparisons within the benchmark version', () => {
+  const first = serverAnswer.board.entries[0];
+  const entries = parseCommunityEntries([
+    { ...first, id: 'old', benchmark_version: 'localsr-benchmark-v3' },
+    {
+      ...first,
+      id: 'new',
+      benchmark_version: 'localsr-benchmark-v3.1',
+      scores: { ...first.scores, overall: 8000 },
+    },
+  ]);
+  expect(entries).toHaveLength(2);
+  const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+  const placement = computePlacement(summary, 'overall', { communityEntries: entries });
+  expect(placement.total).toBe(1);
+  expect(placement.entries.every((entry) => entry.isCurrent || entry.id === 'old')).toBe(true);
+});
+
+it('agrees with the shared version and calibration fixture', async () => {
+  const fixture = await import('./benchmark-versions.fixture.json');
+  expect(benchmarkScoreModule.BENCHMARK_REFERENCES).toEqual(fixture.references);
+  expect(
+    benchmarkScoreModule.scoreForTask('restoration', 1, fixture.engine_workload_version),
+  ).toBeNull();
+  expect(benchmarkScoreModule.scoreForTask('restoration', 1, 'localsr-benchmark-v3')).toBe(1200);
 });

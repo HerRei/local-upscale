@@ -6,6 +6,7 @@ import BenchmarkPanel from './BenchmarkPanel.svelte';
 import { demoSnapshot } from './lib/demo';
 import serverAnswer from './lib/leaderboard-server-answer.json';
 import { forgetBenchmarkAsks } from './lib/leaderboardShare';
+import { choosePresetModel } from './lib/plan';
 import type { AppSnapshot, BenchmarkResult } from './lib/types';
 
 function makeSnapshot(withBenchmark = false): AppSnapshot {
@@ -161,6 +162,350 @@ async function finishedRun(props: Record<string, unknown> = {}) {
 beforeEach(() => {
   localStorage.clear();
   forgetBenchmarkAsks();
+});
+
+describe('benchmark model timing controls', () => {
+  it('shows model speed rows with accessible measured and estimate descriptions', async () => {
+    const estimate = (seconds: number, source: 'benchmark' | 'catalog') => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source,
+      measured_at: 1797040000,
+      parts: [],
+    });
+    const rows = [
+      {
+        model_id: 'one',
+        name: 'One',
+        group: 'upscale' as const,
+        role: 'Quick',
+        device_id: 'mps',
+        device_name: 'Apple GPU',
+        estimate: estimate(10, 'benchmark'),
+        state: 'measured' as const,
+      },
+      {
+        model_id: 'two',
+        name: 'Two',
+        group: 'fix' as const,
+        role: 'Noise',
+        device_id: 'mps',
+        device_name: 'Apple GPU',
+        estimate: estimate(100, 'catalog'),
+        state: 'idle' as const,
+      },
+    ];
+    render(BenchmarkPanel, { snapshot: makeSnapshot(), onRows: async () => rows });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByRole('rowheader', { name: 'One' })).toBeTruthy();
+    expect(within(table).getByText(/measured/)).toBeTruthy();
+    expect(within(table).getByText('rough estimate')).toBeTruthy();
+  });
+
+  it('marks Kandinsky skipped when it was not opted in', async () => {
+    const row = {
+      model_id: 'kandinsky_imagesr_2_q8',
+      name: 'Kandinsky',
+      group: 'redraw' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate: {
+        seconds: 80,
+        low: 80,
+        high: 80,
+        source: 'catalog' as const,
+        measured_at: null,
+        parts: [],
+      },
+      state: 'waiting' as const,
+    };
+    render(BenchmarkPanel, { snapshot: makeSnapshot(), running: true, onRows: async () => [row] });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByText('skipped')).toBeTruthy();
+  });
+
+  it('keeps row order when the panel opens during a run and new measurements arrive', async () => {
+    const snap = makeSnapshot();
+    const estimate = (seconds: number) => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source: 'benchmark' as const,
+      measured_at: null,
+      parts: [],
+    });
+    let rows = [10, 20].map((seconds, i) => ({
+      model_id: `model_${i}`,
+      name: `Model ${i}`,
+      group: 'upscale' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate: estimate(seconds),
+      state: 'measured' as const,
+    }));
+    const view = render(BenchmarkPanel, {
+      snapshot: snap,
+      running: true,
+      onRows: async () => rows,
+    });
+    await screen.findByRole('rowheader', { name: 'Model 1' });
+    const names = () =>
+      [...view.container.querySelectorAll('th[scope=row]')].map((node) => node.textContent?.trim());
+    expect(names()).toEqual(['Model 0', 'Model 1']);
+    rows = [
+      { ...rows[0], estimate: estimate(50) },
+      { ...rows[1], estimate: estimate(1) },
+    ];
+    await view.rerender({ snapshot: { ...snap, runtime: { ...snap.runtime, speed_revision: 1 } } });
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll('.speed-bar')].some((bar) =>
+          bar.getAttribute('style')?.includes('84.9'),
+        ),
+      ).toBe(true),
+    );
+    expect(names()).toEqual(['Model 0', 'Model 1']);
+  });
+
+  it('uses the preset role rather than the catalog description in the speed table', async () => {
+    const snap = makeSnapshot();
+    const model = choosePresetModel(snap, 'upscale', 'quick', 'photo', {})!;
+    const row = {
+      model_id: model.model_id,
+      name: model.name,
+      group: 'upscale' as const,
+      role: 'Everyday photos',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate: {
+        seconds: 5,
+        low: 5,
+        high: 5,
+        source: 'benchmark' as const,
+        measured_at: null,
+        parts: [],
+      },
+      state: 'measured' as const,
+    };
+    render(BenchmarkPanel, { snapshot: snap, onRows: async () => [row] });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByText('Quick')).toBeTruthy();
+    expect(within(table).queryByText('Everyday photos')).toBeNull();
+  });
+
+  it('announces only phases during a run even without a leaderboard', async () => {
+    const snap = makeSnapshot();
+    snap.runtime.benchmark = { phase: 'quick', phases: [{ id: 'quick', state: 'running' }] };
+    render(BenchmarkPanel, { snapshot: snap, running: true, onCheckConfigured: async () => false });
+    await screen.findByText('This build has no leaderboard.');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status').textContent).toContain('Quick running');
+  });
+
+  it('keeps unmeasured models visible when forgetting removes the only estimate', async () => {
+    let known = true;
+    const onRows = async () => [
+      {
+        model_id: 'one',
+        name: 'One',
+        group: 'upscale' as const,
+        role: '',
+        device_id: 'mps',
+        device_name: 'GPU',
+        estimate: known
+          ? {
+              seconds: 5,
+              low: 5,
+              high: 5,
+              source: 'benchmark' as const,
+              measured_at: null,
+              parts: [],
+            }
+          : null,
+        state: known ? ('measured' as const) : ('idle' as const),
+      },
+    ];
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(),
+      onRows,
+      onForget: async () => {
+        known = false;
+      },
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Forget measured speeds…' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Forget' }));
+    await screen.findByText('Measured speeds forgotten.');
+    const table = screen.getByRole('table', { name: 'How long models take on this computer' });
+    expect(within(table).getByRole('rowheader', { name: 'One' })).toBeTruthy();
+    expect(within(table).getByText('not measured')).toBeTruthy();
+  });
+
+  it('allows forgetting after a probe has finished', async () => {
+    const snap = makeSnapshot();
+    snap.runtime.speed_probe = {
+      state: 'done',
+      scope_key: 'test',
+      done: 1,
+      total: 1,
+      fraction: 1,
+      current_model_id: '',
+      items: [],
+    };
+    const row = {
+      model_id: 'one',
+      name: 'One',
+      group: 'upscale' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate: {
+        seconds: 5,
+        low: 5,
+        high: 5,
+        source: 'benchmark' as const,
+        measured_at: null,
+        parts: [],
+      },
+      state: 'measured' as const,
+    };
+    render(BenchmarkPanel, { snapshot: snap, onRows: async () => [row] });
+    const button = await screen.findByRole('button', { name: 'Forget measured speeds…' });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows a version-specific empty state when only older board results exist', async () => {
+    const snap = makeSnapshot(true);
+    snap.latest_benchmark!.workload_version = 'localsr-benchmark-v3.1';
+    render(BenchmarkPanel, { snapshot: snap, initialCommunityEntries: serverAnswer.board.entries });
+    expect(await screen.findByText('No results yet for Benchmark v3.1')).toBeTruthy();
+  });
+
+  it('dates speeds learned from jobs', async () => {
+    const estimate = {
+      seconds: 5,
+      low: 5,
+      high: 5,
+      source: 'job' as const,
+      measured_at: Math.floor(Date.now() / 1000) - 86400,
+      parts: [
+        {
+          model_id: 'one',
+          stage: 'upscale',
+          seconds: 5,
+          source: 'job' as const,
+          measured_at: Math.floor(Date.now() / 1000) - 86400,
+          samples: 2,
+        },
+      ],
+    };
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(),
+      onRows: async () => [
+        {
+          model_id: 'one',
+          name: 'One',
+          group: 'upscale',
+          role: '',
+          device_id: 'mps',
+          device_name: 'GPU',
+          estimate,
+          state: 'measured',
+        },
+      ],
+    });
+    expect(await screen.findByText(/in your jobs, /)).toBeTruthy();
+  });
+
+  it('uses equal logarithmic steps and keeps progress out of the live phase line', async () => {
+    const snap = makeSnapshot();
+    snap.runtime.progress = 42;
+    snap.runtime.benchmark = {
+      phase: 'best',
+      phases: [
+        { id: 'quick', state: 'done' },
+        { id: 'best', state: 'running' },
+        { id: 'cleanup', state: 'waiting' },
+        { id: 'model_speeds', state: 'waiting' },
+      ],
+    };
+    const rows = [1, 10, 100].map((seconds) => ({
+      model_id: `model_${seconds}`,
+      name: `Model ${seconds}`,
+      group: 'upscale' as const,
+      role: '',
+      device_id: 'mps',
+      device_name: 'GPU',
+      estimate: {
+        seconds,
+        low: seconds,
+        high: seconds,
+        source: 'benchmark' as const,
+        measured_at: null,
+        parts: [],
+      },
+      state: 'measured' as const,
+    }));
+    const view = render(BenchmarkPanel, {
+      snapshot: snap,
+      running: true,
+      onRows: async () => rows,
+    });
+    await screen.findByRole('rowheader', { name: 'Model 100' });
+    const widths = [...view.container.querySelectorAll<HTMLElement>('.speed-bar')].map((bar) =>
+      parseFloat(bar.style.width),
+    );
+    expect(widths[0]).toBe(0);
+    expect(widths[1] - widths[0]).toBeCloseTo(widths[2] - widths[1], 4);
+    expect(widths[2]).toBeCloseTo(200 / 3, 4);
+    const status = screen.getAllByRole('status');
+    expect(status).toHaveLength(1);
+    expect(status[0].textContent).toContain('Best running');
+    expect(status[0].textContent).not.toContain('42');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('42');
+  });
+
+  it('refreshes the plan after installed models change', async () => {
+    const snap = makeSnapshot();
+    const onPlan = vi.fn().mockResolvedValue(null);
+    const view = render(BenchmarkPanel, { snapshot: snap, onPlan });
+    await waitFor(() => expect(onPlan).toHaveBeenCalledTimes(1));
+    await view.rerender({ snapshot: { ...snap, catalog: { ...snap.catalog } } });
+    await waitFor(() => expect(onPlan).toHaveBeenCalledTimes(2));
+  });
+
+  it('the time before Run follows the two ticks', async () => {
+    const estimate = (seconds: number) => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source: 'catalog' as const,
+      measured_at: null,
+      parts: [],
+    });
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(),
+      onPlan: async () => ({
+        score: estimate(180),
+        model_speeds: { models: 4, estimate: estimate(120) },
+        kandinsky: { installed: true, estimate: estimate(60) },
+      }),
+    });
+    await screen.findByText(/Takes about 5 min/);
+    await fireEvent.click(screen.getByLabelText('Include Kandinsky'));
+    expect(screen.getByText(/Takes about 6 min/)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('Time each installed model'));
+    expect(screen.getByText(/Takes about 3 min/)).toBeTruthy();
+    expect(screen.queryByLabelText('Include Kandinsky')).toBeNull();
+  });
 });
 
 describe('BenchmarkPanel', () => {
@@ -349,7 +694,7 @@ describe('sharing a result', () => {
     const dialog = screen.getByRole('dialog', {
       name: 'Share this result on the public leaderboard?',
     });
-    expect(dialog.textContent).toContain('Nothing has been sent.');
+    expect(dialog.textContent).toContain('Nothing has been sent. If you share');
     expect(dialog.textContent).toContain('leaderboard.localsr.com');
     const buttons = within(dialog)
       .getAllByRole('button')
@@ -408,6 +753,29 @@ describe('sharing a result', () => {
     ).toBeTruthy();
   });
 
+  it('does not share if the result changes while model speeds are loading', async () => {
+    let resolveRows!: (value: []) => void;
+    const onShareSpeeds = () =>
+      new Promise<[]>((resolve) => {
+        resolveRows = resolve;
+      });
+    const onSubmitLeaderboard = vi.fn(async () => uploaded());
+    const original = makeSnapshot(true);
+    const view = render(BenchmarkPanel, { snapshot: original, onShareSpeeds, onSubmitLeaderboard });
+    await fireEvent.click(screen.getByRole('button', { name: 'Share this result…' }));
+    const updated = makeSnapshot(true);
+    updated.latest_benchmark!.completed_at_unix! += 1;
+    await view.rerender({ snapshot: updated });
+    resolveRows([]);
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not prepare the data to share.',
+    );
+    expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(onSubmitLeaderboard).not.toHaveBeenCalled();
+  });
+
   it('the readable list is built from the submission and the exact data is what is sent', async () => {
     const onSubmitLeaderboard = vi.fn(async (_body: string) => uploaded());
     await finishedRun({ onSubmitLeaderboard });
@@ -427,7 +795,8 @@ describe('sharing a result', () => {
     }
     await fireEvent.click(within(dialog).getByRole('button', { name: /Show the exact data/ }));
     const shown = dialog.querySelector('pre')!.textContent!;
-    expect(JSON.parse(shown).schema_version).toBe(1);
+    expect(JSON.parse(shown).schema_version).toBe(2);
+    expect(JSON.parse(shown).model_speeds).toEqual([]);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Share' }));
     expect(onSubmitLeaderboard).toHaveBeenCalledTimes(1);
     expect(onSubmitLeaderboard.mock.calls[0][0]).toBe(shown);

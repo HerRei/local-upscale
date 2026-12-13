@@ -12,6 +12,18 @@ devices, scores that match the times, a workload behind every score), not proven
 send a made-up result that adds up. Hiding or deleting it is the remedy (see Owner commands).
 The service keeps no IP address, no hash of one, no cookie and no request log.
 
+Submissions use format 1 or 2. Format 2 additionally carries up to 40 model-speed
+measurements: the catalog model ID, device type, precision, unit, seconds and variation.
+The app includes only models whose measured checkpoint matches its catalog. Units distinguish
+seconds per output megapixel, per run and per 1024-pixel tile. A share can contain an empty list.
+The service stores these measurements with the submitted result; it does not publish a table
+of shared model-speed medians.
+
+Benchmark v3 and v3.1 have different reference times and are grouped and ranked separately.
+The page shows each version in its own section; the app compares a result only with the same
+version. A score of 1,000 is a fixed reference score; 2,000 means twice the speed on that test.
+Existing v3 results retain their original scoring constants and remain supported.
+
 ## Install (not run yet)
 
 ```sh

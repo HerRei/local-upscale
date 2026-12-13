@@ -261,3 +261,11 @@ describe('BenchmarkStudio after a run without output', () => {
     await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
   });
 });
+
+it('presents the running canvas without a header, footer or paragraph', () => {
+  const view = render(BenchmarkStudio, { running: true });
+  expect(view.container.querySelector('header')).toBeNull();
+  expect(view.container.querySelector('footer')).toBeNull();
+  expect(view.container.querySelector('p')).toBeNull();
+  expect(screen.getByLabelText('Benchmark tiles as they are made')).toBeTruthy();
+});

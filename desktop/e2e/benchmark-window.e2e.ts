@@ -1,0 +1,234 @@
+import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { openApp, openUpscalerLibrary, showPane } from './app';
+import { advanceBenchmark, benchmarkRun, emit, hostCalls, type Scenario } from './fake-host';
+import { ready } from './fixtures';
+
+const estimate = (seconds: number, source: 'catalog' | 'benchmark' = 'catalog') => ({
+  seconds,
+  low: seconds,
+  high: seconds,
+  source,
+  measured_at: null,
+  parts: [],
+});
+const scenario: Scenario = {
+  ...ready,
+  benchmark: 'idle' as const,
+  leaderboard: { entries: [] },
+  benchmarkWindow: {
+    plan: {
+      score: estimate(180),
+      model_speeds: { models: 2, estimate: estimate(120) },
+      kandinsky: { installed: true, estimate: estimate(60) },
+    },
+    rows: [
+      {
+        model_id: 'localsr_quick_x4_v1',
+        name: 'Quick Model',
+        group: 'upscale',
+        role: 'Quick',
+        device_id: 'mps',
+        device_name: 'Apple GPU',
+        estimate: estimate(10),
+        state: 'idle',
+      },
+      {
+        model_id: 'nafnet_sidd_width64',
+        name: 'NAFNet',
+        group: 'fix',
+        role: 'Noise',
+        device_id: 'mps',
+        device_name: 'Apple GPU',
+        estimate: estimate(40),
+        state: 'idle',
+      },
+    ],
+    shared: [
+      {
+        model_id: 'localsr_quick_x4_v1',
+        device_type: 'mps',
+        precision: 'float16',
+        unit: 'out_mp',
+        seconds: 1.5,
+        cv_percent: 2,
+      },
+    ],
+  },
+};
+async function panel(page: Page) {
+  await emit(page, 'native-menu-action', 'app.settings');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('tab', { name: 'Benchmark' }).click();
+  return settings;
+}
+
+test('the time before Run follows the ticks and sends the selected options', async ({ page }) => {
+  await openApp(page, scenario);
+  const settings = await panel(page);
+  await expect(settings.getByText(/Takes about 5 min/)).toBeVisible();
+  await settings.getByLabel('Include Kandinsky').check();
+  await expect(settings.getByText(/Takes about 6 min/)).toBeVisible();
+  await settings.getByRole('button', { name: 'Run with what is installed' }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
+  const call = (await hostCalls(page, 'start_benchmark'))[0];
+  expect(call.args).toMatchObject({ input: { model_speeds: true, kandinsky: true } });
+});
+
+test('the benchmark table and model library show the same reference time', async ({ page }) => {
+  const reference = scenario.benchmarkWindow!.rows[0].estimate;
+  await openApp(page, {
+    ...scenario,
+    modelTimes: [{ model_id: 'localsr_quick_x4_v1', estimate: reference }],
+  });
+  const settings = await panel(page);
+  const table = settings.getByRole('table', { name: 'How long models take on this computer' });
+  const time = await table.getByText('≈ 10 s').textContent();
+  await settings.getByRole('button', { name: 'Done' }).click();
+  await showPane(page, 'enhance');
+  await openUpscalerLibrary(page);
+  await expect(
+    page.getByRole('dialog', { name: 'Model library' }).getByText(time!, { exact: true }).first(),
+  ).toBeVisible();
+});
+
+test('share lists the model speeds and sends the exact displayed bytes', async ({ page }) => {
+  await openApp(page, scenario);
+  await panel(page);
+  await benchmarkRun(page, 'start');
+  await page.waitForTimeout(300);
+  await benchmarkRun(page, 'finish');
+  const dialog = page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
+  await expect(dialog.getByText('Model speeds', { exact: true })).toBeVisible();
+  await expect(dialog).toContainText('1 model:');
+  await dialog.getByRole('button', { name: /Show the exact data/ }).click();
+  const shown = (await dialog.locator('pre').textContent()) ?? '';
+  expect(JSON.parse(shown).model_speeds).toEqual(scenario.benchmarkWindow!.shared);
+  expect(shown).not.toContain('private_custom_model');
+  await dialog.getByRole('button', { name: 'Share', exact: true }).click();
+  const calls = await hostCalls(page, 'submit_benchmark_leaderboard');
+  expect(calls).toHaveLength(1);
+  expect((calls[0].args as { body: string }).body).toBe(shown);
+});
+
+test('live rows fill and cancel keeps completed measurements without saving a score', async ({
+  page,
+}) => {
+  await openApp(page, scenario);
+  const settings = await panel(page);
+  await benchmarkRun(page, 'start');
+  const table = settings.getByRole('table', { name: 'How long models take on this computer' });
+  await expect(table.getByText('waiting')).toHaveCount(2);
+  await table.scrollIntoViewIfNeeded();
+  const before = (await table.getByRole('rowheader', { name: 'NAFNet' }).boundingBox())!.y;
+  await advanceBenchmark(page);
+  await expect(table.getByText('measuring…')).toBeVisible();
+  await advanceBenchmark(page);
+  await expect(table.getByText('measured today')).toBeVisible();
+  expect((await table.getByRole('rowheader', { name: 'NAFNet' }).boundingBox())!.y).toBe(before);
+  await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(table.getByText('measured today')).toBeVisible();
+  await expect(settings.locator('.benchmark-hero-score')).toHaveCount(0);
+  await expect(
+    settings.getByRole('status').filter({ hasText: 'Benchmark cancelled. 1 model was timed.' }),
+  ).toHaveCount(1);
+  await settings.getByRole('button', { name: 'Forget measured speeds…' }).click();
+  await expect(settings.getByText('Forget all measured speeds on this computer?')).toBeVisible();
+  await settings.getByRole('button', { name: 'Forget', exact: true }).click();
+  await expect(settings.getByText('Measured speeds forgotten.')).toBeAttached();
+  await expect(table.getByText('rough estimate')).toHaveCount(2);
+});
+
+test('skipping model speeds keeps the old measurements and explains the result', async ({
+  page,
+}) => {
+  await openApp(page, scenario);
+  const settings = await panel(page);
+  await settings.getByRole('checkbox', { name: 'Time each installed model' }).uncheck();
+  await settings.getByRole('button', { name: 'Run with what is installed' }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
+  expect((await hostCalls(page, 'start_benchmark'))[0].args).toMatchObject({
+    input: { model_speeds: false, kandinsky: false },
+  });
+  await benchmarkRun(page, 'finish');
+  const dialog = page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
+  const speedsLine = dialog
+    .getByText('Model speeds', { exact: true })
+    .locator('xpath=following-sibling::dd[1]');
+  await expect(speedsLine).toHaveText('none');
+  await dialog.getByRole('button', { name: /Show the exact data/ }).click();
+  expect(JSON.parse((await dialog.locator('pre').textContent()) ?? '').model_speeds).toEqual([]);
+  expect(await hostCalls(page, 'submit_benchmark_leaderboard')).toHaveLength(0);
+  await dialog.getByRole('button', { name: "Don't share" }).click();
+  await expect(settings.getByText('Model speeds were not measured in this run.')).toBeVisible();
+});
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`@visual benchmark window states in ${theme}`, async ({ page }) => {
+    await openApp(page, { ...scenario, settings: { ...ready.settings, appearance: theme } });
+    const settings = await panel(page);
+    const window = settings.locator('.benchmark-panel');
+    await expect(window.getByText(/Takes about 5 min/)).toBeVisible();
+    await expect(settings).toHaveScreenshot(`benchmark-before-run-${theme}.png`);
+    await benchmarkRun(page, 'start');
+    await expect(window.getByText(/Running · Quick/)).toBeVisible();
+    await emit(page, 'worker-message', {
+      type: 'benchmark_tile',
+      data: {
+        job_id: 'benchmark-1',
+        device: 'mps',
+        scene_id: 's1-classroom',
+        model_name: 'Quick Model',
+        phase: 'started',
+        output_x: 0,
+        output_y: 0,
+        output_width: 256,
+        output_height: 256,
+        image_width: 1024,
+        image_height: 1024,
+        completed_tiles: 0,
+        total_tiles: 16,
+      },
+    });
+    await expect(settings.getByLabel('Tile currently being rendered')).toBeVisible();
+    await expect(settings).toHaveScreenshot(`benchmark-running-score-${theme}.png`);
+    await advanceBenchmark(page);
+    await advanceBenchmark(page);
+    await expect(window.getByText('measured today')).toBeVisible();
+    const violations = await new AxeBuilder({ page }).include('.benchmark-panel').analyze();
+    expect(
+      violations.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious'),
+    ).toEqual([]);
+    await settings.locator('.benchmark-speed-card').scrollIntoViewIfNeeded();
+    await expect(settings).toHaveScreenshot(`benchmark-running-models-${theme}.png`);
+    await benchmarkRun(page, 'finish');
+    const dialog = page.getByRole('dialog', {
+      name: 'Share this result on the public leaderboard?',
+    });
+    await expect(dialog.getByText('Model speeds', { exact: true })).toBeVisible();
+    await expect(dialog).toHaveScreenshot(`benchmark-share-speeds-${theme}.png`);
+    await dialog.getByRole('button', { name: "Don't share" }).click();
+    const doneViolations = await new AxeBuilder({ page }).include('.benchmark-panel').analyze();
+    expect(
+      doneViolations.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious'),
+    ).toEqual([]);
+    await settings.locator('.benchmark-speed-card').scrollIntoViewIfNeeded();
+    await expect(settings).toHaveScreenshot(`benchmark-done-${theme}.png`);
+  });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`@visual benchmark models in ${theme} colour-blind palette`, async ({ page }) => {
+    await openApp(page, {
+      ...scenario,
+      settings: { ...ready.settings, appearance: theme, colour_blind_palette: true },
+    });
+    const settings = await panel(page);
+    await benchmarkRun(page, 'start');
+    await advanceBenchmark(page);
+    await advanceBenchmark(page);
+    await expect(settings.getByText('measured today')).toBeVisible();
+    await settings.locator('.benchmark-speed-card').scrollIntoViewIfNeeded();
+    await expect(settings).toHaveScreenshot(`benchmark-running-models-${theme}-colour-blind.png`);
+  });
+}

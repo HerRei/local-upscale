@@ -25,6 +25,7 @@ function duration(seconds: number): string {
  */
 export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
   const { cpu, gpu, npu } = sub.hardware;
+  const modelCount = new Set((sub.model_speeds ?? []).map((row) => row.model_id)).size;
   const tier = sub.suite_tier === 'quick' ? 'quick test' : 'full test';
   const version = sub.benchmark_version.replace(/^localsr-benchmark-/, 'benchmark ');
   const scoreOf = (value: number | null) => (value === null ? 'none' : number(value));
@@ -120,6 +121,26 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
         'workloads[].cv_percent',
       ],
     },
+    ...(sub.schema_version === 2
+      ? [
+          {
+            label: 'Model speeds',
+            value: sub.model_speeds?.length
+              ? `${modelCount} ${modelCount === 1 ? 'model' : 'models'}: model, device, precision, seconds per output megapixel, per run or per 1024 px tile, variation`
+              : 'none',
+            fields: sub.model_speeds?.length
+              ? [
+                  'model_speeds[].model_id',
+                  'model_speeds[].device_type',
+                  'model_speeds[].precision',
+                  'model_speeds[].unit',
+                  'model_speeds[].seconds',
+                  'model_speeds[].cv_percent',
+                ]
+              : ['model_speeds'],
+          },
+        ]
+      : []),
     {
       label: 'Run',
       value: `took ${duration(sub.integrity.elapsed_seconds)}, ${sub.integrity.stable ? 'steady' : 'not steady'}, ${heat}, variation up to ${sub.integrity.max_cv_percent}%, ${match}`,

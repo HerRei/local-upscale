@@ -98,7 +98,6 @@
   import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { redactDiagnostics, redactDiagnosticText, reportUrl } from './lib/report';
-  import BenchmarkStudio from './BenchmarkStudio.svelte';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -8976,7 +8975,18 @@
       )
         return;
       benchmarkSetup = 'starting';
-      await api.startBenchmark();
+      let modelSpeeds = true;
+      let kandinsky = false;
+      try {
+        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
+        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
+      } catch {
+        /* Use the defaults when storage is unavailable. */
+      }
+      await api.startBenchmark(undefined, {
+        model_speeds: modelSpeeds,
+        kandinsky: modelSpeeds && kandinsky,
+      });
       await refresh();
     } catch (error) {
       benchmarkError = `Benchmark could not start: ${String(error)}`;
@@ -10438,6 +10448,8 @@
     focusTarget={settingsFocusTarget}
     settingsLocked={workLocked}
     {benchmarkRunning}
+    {benchmarkTile}
+    {benchmarkRenders}
     benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
     benchmarkBlockReason={benchmarkStartBlockReason}
     {benchmarkError}
@@ -10823,17 +10835,13 @@
             </div>
           {/if}
 
-          <BenchmarkStudio
-            tileMessage={benchmarkTile}
-            renders={benchmarkRenders.length
-              ? benchmarkRenders
-              : benchmarkRunning
-                ? []
-                : (snapshot.latest_benchmark?.device_results ?? []).flatMap((device) =>
-                    device.scenes.flatMap((scene) => (scene.preview ? [scene.preview] : [])),
-                  )}
-            running={benchmarkRunning}
-          />
+          <p class="setting-desc">
+            Live benchmark tiles are in <button
+              type="button"
+              class="link-button"
+              on:click={() => openSettings('benchmark')}>Settings › Benchmark</button
+            >.
+          </p>
 
           {#if snapshot.latest_benchmark && !benchmarkRunning}
             {#if snapshot.latest_benchmark.workload_version.startsWith('localsr-benchmark-v3')}

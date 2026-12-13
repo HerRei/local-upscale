@@ -160,7 +160,9 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
     let Some(run) = runtime.benchmark.as_mut() else {
         return Ok(());
     };
-    if let Some((sample, neural_engine)) = samples.pop().filter(|(sample, neural_engine)| {
+    let sample = samples.pop();
+    let accepted = sample.is_some();
+    if let Some((sample, neural_engine)) = sample.filter(|(sample, neural_engine)| {
         !run.stored
             .iter()
             .any(|(key, neural)| key == &sample.key && neural == neural_engine)
@@ -173,6 +175,9 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
     } else {
         &row.device
     };
+    if !accepted {
+        run.rejected.push((device.to_owned(), row.model_id.clone()));
+    }
     if run
         .current_model
         .as_ref()
@@ -212,6 +217,8 @@ pub struct BenchmarkProgress {
     #[serde(skip)]
     // Both requested routes can resolve to the same database key.
     stored: Vec<(SpeedKey, bool)>,
+    #[serde(skip)]
+    rejected: Vec<(String, String)>,
 }
 
 impl BenchmarkProgress {
@@ -235,7 +242,43 @@ impl BenchmarkProgress {
             first_model: None,
             current_model: None,
             stored: Vec::new(),
+            rejected: Vec::new(),
         }
+    }
+
+    fn display_state(&self, model_id: &str, device: &str) -> &'static str {
+        if self
+            .phases
+            .iter()
+            .any(|phase| phase.id == "model_speeds" && phase.state == "skipped")
+        {
+            return "skipped";
+        }
+        if self
+            .current_model
+            .as_ref()
+            .is_some_and(|(route, model)| route == device && model == model_id)
+        {
+            return "running";
+        }
+        if self.stored.iter().any(|(key, neural)| {
+            key.model_id == model_id
+                && if *neural {
+                    device == "neural-engine"
+                } else {
+                    key.device == device
+                }
+        }) {
+            return "measured";
+        }
+        if self
+            .rejected
+            .iter()
+            .any(|(route, model)| route == device && model == model_id)
+        {
+            return "rejected";
+        }
+        "waiting"
     }
 
     pub fn stage(&mut self, label: &str, index: u64, total: u64, completed: bool) {
@@ -401,24 +444,9 @@ pub fn speed_rows(
                 )
             });
             let status = match &benchmark {
-                Some(run)
-                    if run.current_model.as_ref().is_some_and(|(route, model)| {
-                        *route == device && *model == row.model_id
-                    }) =>
-                {
-                    "running"
-                }
-                Some(run)
-                    if run
-                        .phases
-                        .iter()
-                        .any(|phase| phase.id == "model_speeds" && phase.state == "skipped") =>
-                {
-                    "skipped"
-                }
-                Some(_) if !measured => "waiting",
-                _ if measured => "measured",
-                _ => "idle",
+                Some(run) => run.display_state(&row.model_id, &device),
+                None if measured => "measured",
+                None => "idle",
             };
             rows.push(SpeedDisplayRow {
                 model_id: row.model_id,
@@ -440,6 +468,36 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn display_state_distinguishes_prior_speeds_from_this_run() {
+        let mut run = BenchmarkProgress::new(true);
+        assert_eq!(run.display_state("model", "mps"), "waiting");
+        run.current_model = Some(("mps".into(), "model".into()));
+        assert_eq!(run.display_state("model", "mps"), "running");
+        run.current_model = None;
+        run.stored.push((
+            SpeedKey {
+                model_id: "model".into(),
+                model_sha256: "digest".into(),
+                device: "mps".into(),
+                backend: "mps".into(),
+                precision: "float16".into(),
+                tile: 256,
+                halo: 16,
+                unit: "out_mp".into(),
+            },
+            false,
+        ));
+        assert_eq!(run.display_state("model", "mps"), "measured");
+        assert_eq!(run.display_state("model", "neural-engine"), "waiting");
+        run.rejected.push(("neural-engine".into(), "other".into()));
+        assert_eq!(run.display_state("other", "neural-engine"), "rejected");
+        assert_eq!(
+            BenchmarkProgress::new(false).display_state("model", "mps"),
+            "skipped"
+        );
+    }
+
     fn measurement(
         catalog: &crate::types::CatalogManifest,
         model_id: &str,
@@ -456,6 +514,45 @@ mod tests {
             samples: 3,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn streamed_items_update_the_reopen_state_only_for_this_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+        {
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.begin_active_job("benchmark-test".into());
+            runtime.benchmark = Some(BenchmarkProgress::new(true));
+        }
+        let catalog = lock(&state.catalog).unwrap().clone();
+        let good = measurement(&catalog, "span_photo_x4");
+        let mut failed = measurement(&catalog, "fbcnn_color");
+        failed.status = "route_rejected".into();
+        item(&state, &json!({"job_id":"another-run", "measurement":good})).unwrap();
+        assert_eq!(
+            lock(&state.runtime)
+                .unwrap()
+                .benchmark
+                .as_ref()
+                .unwrap()
+                .display_state("span_photo_x4", "mps"),
+            "waiting"
+        );
+        item(
+            &state,
+            &json!({"job_id":"benchmark-test", "measurement":good}),
+        )
+        .unwrap();
+        item(
+            &state,
+            &json!({"job_id":"benchmark-test", "measurement":failed}),
+        )
+        .unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        let run = runtime.benchmark.as_ref().unwrap();
+        assert_eq!(run.display_state("span_photo_x4", "mps"), "measured");
+        assert_eq!(run.display_state("fbcnn_color", "mps"), "rejected");
     }
 
     #[test]

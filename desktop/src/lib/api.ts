@@ -32,6 +32,8 @@ import type {
   ImproveEstimateScope,
   ModelTimeAnswer,
   LeaderboardModelSpeed,
+  BenchmarkPlanAnswer,
+  BenchmarkSpeedRow,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -402,8 +404,17 @@ export const setRunLowPriority = (enabled: boolean): Promise<void> =>
 
 export const cancelJobs = (keepPartial = false): Promise<void> =>
   invoke('cancel_jobs', { keepPartial });
-export const startBenchmark = (device?: string): Promise<void> =>
-  invoke('start_benchmark', { input: device ? { device } : {} });
+export const startBenchmark = (
+  device?: string,
+  options?: { model_speeds: boolean; kandinsky: boolean },
+): Promise<void> =>
+  invoke('start_benchmark', { input: { ...(device ? { device } : {}), ...options } });
+export const benchmarkPlan = (): Promise<BenchmarkPlanAnswer | null> =>
+  isTauri() ? invoke('benchmark_plan') : Promise.resolve(null);
+export const benchmarkSpeedRows = (): Promise<BenchmarkSpeedRow[]> =>
+  isTauri() ? invoke('speed_rows', { device: null }) : Promise.resolve([]);
+export const forgetSpeeds = (): Promise<void> =>
+  isTauri() ? invoke('forget_speeds') : Promise.resolve();
 export const exportBenchmark = async (): Promise<boolean> => {
   if (!isTauri()) return false;
   const destination = await invoke<string | null>('choose_benchmark_export');

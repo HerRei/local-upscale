@@ -26,6 +26,31 @@ def test_sample_is_consistent_with_the_clients_formulas(sample):
     for w in sample["workloads"]:
         assert w["score"] == lb.task_score(w["preset"], w["seconds_per_input_mp"])
     assert lb._bucket_score(sample["workloads"])[0] == 1058
+    assert (
+        lb.group_key(sample) == "apple m1 pro|apple m1 pro|apple neural engine|16|u|macos|standard"
+    )
+
+
+def test_calibrated_version_accepts_its_own_scores_and_schema_two(sample):
+    sample["schema_version"] = 2
+    sample["benchmark_version"] = "localsr-benchmark-v3.1"
+    sample["model_speeds"] = []
+    refs = {"quick": 0.3591, "best": 6.3049, "cleanup": 0.047743}
+    for row in sample["workloads"]:
+        row["score"] = round(1000 * refs[row["preset"]] / row["seconds_per_input_mp"])
+    for bucket in ("cpu", "gpu", "npu"):
+        sample["scores"][bucket] = lb._bucket_score(sample["workloads"], bucket)[0]
+    sample["scores"]["overall"] = lb._bucket_score(sample["workloads"])[0]
+    assert lb.validate(sample)["model_speeds"] == []
+    assert lb.group_key(sample) != lb.group_key(SAMPLE)
+
+
+def test_server_page_uses_the_same_fixed_reference_sentence_as_the_app():
+    app = Path("desktop/src/BenchmarkPanel.svelte").read_text()
+    text = "1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test."
+    assert text in app
+    assert text in lb.render_page([])
+    assert "Apple M1 Pro" not in lb.render_page([])
 
 
 def mutate(path, value):
@@ -256,6 +281,7 @@ def test_payload_fields_the_app_parses(served, sample):
     assert set(e) == {
         "id",
         "hardware_combo",
+        "benchmark_version",
         "suite_tier",
         "hardware",
         "scores",
@@ -827,7 +853,7 @@ def test_groups_take_app_version_from_its_column_and_cache_only_what_the_page_ne
     store.db.execute("UPDATE submissions SET payload=json_set(payload,'$.app_version','9.9.9')")
     (g,) = store.groups()
     assert g["app_version"] == "0.8.0"
-    assert set(g["sub"]) == {"hardware", "workloads", "suite_tier"}
+    assert set(g["sub"]) == {"hardware", "workloads", "suite_tier", "benchmark_version"}
 
 
 REAL_NAMES = [
@@ -1089,3 +1115,131 @@ def test_public_page_shows_clipped_hardware_label(tmp_path, sample):
     groups = store.groups()
     label = lb.combo_of(groups[0]["sub"]["hardware"])
     assert lb._clip(label, 140) in lb.render_page(groups, now=1790000000)
+
+
+def test_benchmark_versions_do_not_share_rankings(tmp_path, sample):
+    newer = copy.deepcopy(sample)
+    newer["benchmark_version"] = "localsr-benchmark-v3.1"
+    newer["schema_version"] = 2
+    newer["model_speeds"] = []
+    for row in newer["workloads"]:
+        row["score"] = lb.task_score(
+            row["preset"], row["seconds_per_input_mp"], newer["benchmark_version"]
+        )
+    for bucket in ("cpu", "gpu", "npu"):
+        newer["scores"][bucket] = lb._bucket_score(newer["workloads"], bucket)[0]
+    newer["scores"]["overall"] = lb._bucket_score(newer["workloads"])[0]
+    lb.validate(newer)
+    store = lb.Store(tmp_path / "versions.sqlite3")
+    store.add(sample, 1_790_000_000)
+    store.add(newer, 1_790_000_001)
+    groups = store.groups()
+    assert {g["sub"]["benchmark_version"] for g in groups} == {
+        "localsr-benchmark-v3",
+        "localsr-benchmark-v3.1",
+    }
+    for group in groups:
+        assert lb.placement(groups, group["id"])["total_entries"] == 1
+    entries = lb.board_payload(groups, 0)["entries"]
+    assert {entry["benchmark_version"] for entry in entries} == {
+        "localsr-benchmark-v3",
+        "localsr-benchmark-v3.1",
+    }
+    page = lb.render_page(groups, now=0)
+    assert "Benchmark v3" in page and "Benchmark v3.1" in page
+
+
+def test_cross_language_benchmark_version_fixture():
+    fixture = json.loads(Path("desktop/src/lib/benchmark-versions.fixture.json").read_text())
+    from localsr.core.benchmark_v3 import WORKLOAD_VERSION
+
+    assert WORKLOAD_VERSION == fixture["engine_workload_version"]
+    assert lb.REFERENCES == fixture["references"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("model_id", "../private"),
+        ("model_id", ""),
+        ("device_type", "CPU with space"),
+        ("precision", ""),
+        ("unit", "megapixel"),
+        ("seconds", 0),
+        ("seconds", 7201),
+        ("seconds", float("nan")),
+        ("seconds", True),
+        ("cv_percent", -1),
+        ("cv_percent", 101),
+        ("cv_percent", False),
+        ("extra", "private"),
+    ],
+)
+def test_schema_two_rejects_invalid_speed_rows(sample, field, value):
+    sample["schema_version"] = 2
+    row = {
+        "model_id": "model_x4",
+        "device_type": "mps",
+        "precision": "float16",
+        "unit": "out_mp",
+        "seconds": 1.0,
+        "cv_percent": 2.0,
+    }
+    row[field] = value
+    sample["model_speeds"] = [row]
+    with pytest.raises(lb.Invalid):
+        lb.validate(sample)
+
+
+def test_schema_two_accepts_all_units_and_rejects_over_40_rows(sample):
+    sample["schema_version"] = 2
+    rows = [
+        {
+            "model_id": "model_x4",
+            "device_type": "mps",
+            "precision": "float16",
+            "unit": unit,
+            "seconds": 1.0,
+            "cv_percent": 2.0,
+        }
+        for unit in ("out_mp", "run", "tile1024")
+    ]
+    sample["model_speeds"] = rows
+    assert lb.validate(sample)["model_speeds"] == rows
+    sample["model_speeds"] = (rows * 14)[:40]
+    assert len(lb.validate(sample)["model_speeds"]) == 40
+    assert len(json.dumps(sample).encode("utf-8")) < lb.MAX_BODY
+    sample["model_speeds"] = rows * 14
+    with pytest.raises(lb.Invalid):
+        lb.validate(sample)
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+@pytest.mark.parametrize("version", ["localsr-benchmark-v3", "localsr-benchmark-v3.1"])
+def test_both_schema_and_version_pairs_recompute_scores(sample, schema, version):
+    sample["schema_version"] = schema
+    sample["benchmark_version"] = version
+    if schema == 2:
+        sample["model_speeds"] = []
+    for row in sample["workloads"]:
+        row["score"] = lb.task_score(row["preset"], row["seconds_per_input_mp"], version)
+    for bucket in ("cpu", "gpu", "npu"):
+        sample["scores"][bucket] = lb._bucket_score(sample["workloads"], bucket)[0]
+    sample["scores"]["overall"] = lb._bucket_score(sample["workloads"])[0]
+    assert lb.validate(sample)["benchmark_version"] == version
+    sample["workloads"][0]["score"] += 100
+    with pytest.raises(lb.Invalid):
+        lb.validate(sample)
+
+
+def test_board_payload_keeps_versions_together_without_cross_version_score_order(tmp_path, sample):
+    store = lb.Store(tmp_path / "order.sqlite3")
+    store.add(sample, 1_790_000_000)
+    original = store.groups()[0]
+    old_fast, newer, old_slow = (copy.deepcopy(original) for _ in range(3))
+    old_fast.update(id="old-fast", overall=3000)
+    newer.update(id="newer", overall=2000)
+    newer["sub"]["benchmark_version"] = "localsr-benchmark-v3.1"
+    old_slow.update(id="old-slow", overall=1000)
+    entries = lb.board_payload([old_fast, newer, old_slow], 0)["entries"]
+    assert [entry["id"] for entry in entries] == ["old-fast", "old-slow", "newer"]

@@ -77,6 +77,55 @@ describe('the readable list of what is sent', () => {
     }
   });
 
+  it('describes every model-speed leaf for empty and populated schema 2', () => {
+    const row = {
+      model_id: 'model_x4',
+      device_type: 'mps',
+      precision: 'fp16',
+      unit: 'tile1024',
+      seconds: 4,
+      cv_percent: 2,
+    };
+    for (const speeds of [[], [row]]) {
+      const sub = {
+        ...submission(),
+        schema_version: 2,
+        model_speeds: speeds,
+      } as unknown as LeaderboardSubmission;
+      const lines = submissionLines(sub);
+      const covered = new Set(lines.flatMap((line) => line.fields));
+      expect(submissionLeafPaths(sub).filter((path) => !covered.has(path))).toEqual([]);
+      const line = lines.find((entry) => entry.label === 'Model speeds');
+      expect(line?.value).toBe(
+        speeds.length
+          ? '1 model: model, device, precision, seconds per output megapixel, per run or per 1024 px tile, variation'
+          : 'none',
+      );
+      expect(lines.findIndex((entry) => entry.label === 'Model speeds')).toBe(
+        lines.findIndex((entry) => entry.label === 'Timings') + 1,
+      );
+    }
+  });
+
+  it('counts a model once when it was timed on two devices', () => {
+    const one = {
+      model_id: 'model_x4',
+      device_type: 'mps',
+      precision: 'float16',
+      unit: 'out_mp' as const,
+      seconds: 1,
+      cv_percent: 2,
+    };
+    const sub = {
+      ...submission(),
+      schema_version: 2 as const,
+      model_speeds: [one, { ...one, device_type: 'coreml' }],
+    };
+    expect(submissionLines(sub).find((line) => line.label === 'Model speeds')?.value).toMatch(
+      /^1 model:/,
+    );
+  });
+
   it('shows the values verbatim, one line per group', () => {
     const lines = submissionLines(submission());
     const by = Object.fromEntries(lines.map((line) => [line.label, line.value]));

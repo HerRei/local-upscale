@@ -2019,7 +2019,7 @@ class WorkerServer:
         send_message(BenchmarkCompleted(job_id=job_id, result=result.to_dict()))
 
     def _run_benchmark_v3(self, job_id: str, data: dict) -> None:
-        """Run localsr-benchmark-v3 across all devices on downloaded preset models."""
+        """Run localsr-benchmark-v3.1 across all devices on downloaded preset models."""
         from localsr.core.benchmark_v3 import (
             V3_SCENES,
             enumerate_benchmark_devices,

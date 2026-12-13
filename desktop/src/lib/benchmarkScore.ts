@@ -1,5 +1,10 @@
 import { detectPlatform } from './platform';
-import type { BenchmarkDeviceResult, BenchmarkResult, CapabilityInfo } from './types';
+import type {
+  BenchmarkDeviceResult,
+  BenchmarkResult,
+  CapabilityInfo,
+  LeaderboardModelSpeed,
+} from './types';
 
 export type BenchmarkSuiteTier = 'standard' | 'quick' | 'cpu_only';
 
@@ -94,6 +99,7 @@ export interface LeaderboardEntry {
   minOverall?: number;
   maxOverall?: number;
   suiteTier?: BenchmarkSuiteTier;
+  benchmarkVersion?: string;
 }
 
 export type PlacedLeaderboardEntry = LeaderboardEntry & {
@@ -162,7 +168,8 @@ export interface WindowedLeaderboardResult {
 
 /** Strict zero-PII allowlisted payload for opt-in community leaderboard upload. */
 export interface LeaderboardSubmission {
-  schema_version: 1;
+  schema_version: 1 | 2;
+  model_speeds?: LeaderboardModelSpeed[];
   benchmark_version: string;
   app_version: string;
   suite_tier: BenchmarkSuiteTier;
@@ -223,6 +230,11 @@ export const BENCHMARK_REF_SEC_PER_MP: Record<string, number> = {
   best: 1.85,
   cleanup: 0.35,
   restoration: 1.2,
+};
+
+export const BENCHMARK_REFERENCES: Record<string, Record<string, number>> = {
+  'localsr-benchmark-v3': BENCHMARK_REF_SEC_PER_MP,
+  'localsr-benchmark-v3.1': { quick: 0.3591, best: 6.3049, cleanup: 0.047743 },
 };
 
 const PRESET_WEIGHTS: Record<string, number> = {
@@ -377,11 +389,15 @@ export function weightedGeometricMean(
 export function scoreForTask(
   preset: string,
   secondsPerInputMp: number | null | undefined,
+  benchmarkVersion = 'localsr-benchmark-v3',
 ): number | null {
   if (!secondsPerInputMp || !Number.isFinite(secondsPerInputMp) || secondsPerInputMp <= 0) {
     return null;
   }
-  const ref = BENCHMARK_REF_SEC_PER_MP[preset] ?? 1.0;
+  const references = BENCHMARK_REFERENCES[benchmarkVersion];
+  if (!references || (benchmarkVersion !== 'localsr-benchmark-v3' && !(preset in references)))
+    return null;
+  const ref = references[preset] ?? 1.0;
   return Math.max(1, Math.round(1000 * (ref / secondsPerInputMp)));
 }
 
@@ -397,7 +413,7 @@ export function summarizeBenchmark(
   capabilities: CapabilityInfo | null | undefined,
 ): FairBenchmarkSummary | null {
   if (!result) return null;
-  if (result.workload_version && !result.workload_version.startsWith('localsr-benchmark-v3')) {
+  if (result.workload_version && !BENCHMARK_REFERENCES[result.workload_version]) {
     return null;
   }
   const rows = result.device_results ?? [];
@@ -409,7 +425,13 @@ export function summarizeBenchmark(
     const modelId = row.model_id || result.model_id || '';
     const modelName = row.model_name || result.model_name || 'Model';
     const verified = isRowVerified(row);
-    const taskScore = verified ? scoreForTask(preset, row.seconds_per_input_mp) : null;
+    const taskScore = verified
+      ? scoreForTask(
+          preset,
+          row.seconds_per_input_mp,
+          result.workload_version || 'localsr-benchmark-v3',
+        )
+      : null;
     const label =
       preset === 'quick'
         ? `Quick Upscale (${modelName})`
@@ -571,6 +593,7 @@ export function buildLeaderboardSubmission(
   summary: FairBenchmarkSummary,
   appVersion: string,
   cpuAvx2 = false,
+  modelSpeeds?: LeaderboardModelSpeed[],
 ): LeaderboardSubmission | null {
   if (!summary.overallScore) return null;
   const verifiedWorkloads = summary.tasks
@@ -586,7 +609,8 @@ export function buildLeaderboardSubmission(
     }));
 
   return {
-    schema_version: 1,
+    schema_version: modelSpeeds ? 2 : 1,
+    ...(modelSpeeds ? { model_speeds: modelSpeeds } : {}),
     benchmark_version: summary.benchmarkVersion,
     app_version: appVersion,
     suite_tier: summary.suiteTier,
@@ -671,6 +695,7 @@ function normalizeHardwareKey(entry: {
   unifiedMemory: boolean;
   os: string;
   suiteTier?: BenchmarkSuiteTier;
+  benchmarkVersion?: string;
 }): string {
   const cleanChip = (s: string | null) =>
     (s || '')
@@ -687,6 +712,7 @@ function normalizeHardwareKey(entry: {
     entry.unifiedMemory ? 'u' : 'd',
     entry.os.toLowerCase(),
     entry.suiteTier || 'standard',
+    entry.benchmarkVersion || 'localsr-benchmark-v3',
   ].join('|');
 }
 
@@ -793,6 +819,9 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       hw?.unified_memory ?? hwGpu?.unified_memory ?? rec.unifiedMemory ?? rec.unified_memory,
     );
     const os = sanitizeOsLabel(cleanLabel(hw?.os ?? rec.os, 32) || 'Desktop');
+    const benchmarkVersion =
+      cleanLabel(rec.benchmark_version ?? rec.benchmarkVersion, 32) || 'localsr-benchmark-v3';
+    if (!BENCHMARK_REFERENCES[benchmarkVersion]) continue;
     const rawTier = cleanLabel(rec.suite_tier ?? rec.suiteTier, 16);
     const suiteTier: BenchmarkSuiteTier =
       rawTier === 'quick' ? 'quick' : rawTier === 'cpu_only' ? 'cpu_only' : 'standard';
@@ -837,6 +866,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       minOverall: Math.min(minOverall, overall),
       maxOverall: Math.max(maxOverall, overall),
       suiteTier,
+      benchmarkVersion,
     });
   }
   return aggregateCommunityEntries(parsed).map((entry, index) => ({
@@ -994,12 +1024,21 @@ export function computePlacement(
           cpuScore: summary.cpuScore,
           npuScore: summary.npuScore,
           suiteTier: summary.suiteTier,
+          benchmarkVersion: summary.benchmarkVersion,
         }
       : null;
   const currentKey = currentDraft ? normalizeHardwareKey(currentDraft) : '';
 
+  const comparisonVersion =
+    summary?.benchmarkVersion ??
+    (communityEntries.some((entry) => entry.benchmarkVersion === 'localsr-benchmark-v3.1')
+      ? 'localsr-benchmark-v3.1'
+      : 'localsr-benchmark-v3');
+  const comparable = communityEntries.filter(
+    (entry) => (entry.benchmarkVersion || 'localsr-benchmark-v3') === comparisonVersion,
+  );
   const listed = rankEntries(
-    communityEntries.filter((entry) => osFilter === 'all' || entry.os === osFilter),
+    comparable.filter((entry) => osFilter === 'all' || entry.os === osFilter),
     bucket,
   );
   const total = listed.length;
@@ -1009,7 +1048,7 @@ export function computePlacement(
   let peerComparison: PeerHardwareComparison | null = null;
   let sharedRowId: string | null = null;
   if (currentDraft && currentScore !== null) {
-    const same = communityEntries.find((entry) => normalizeHardwareKey(entry) === currentKey);
+    const same = comparable.find((entry) => normalizeHardwareKey(entry) === currentKey);
     const sameScore = same ? scoreInBucket(same, bucket) : null;
     if (same && sameScore !== null) {
       const peers = Math.max(0, (same.runs ?? 1) - (isShared ? 1 : 0));

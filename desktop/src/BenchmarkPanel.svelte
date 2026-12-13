@@ -2,7 +2,10 @@
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
-  import { formatBytes } from './lib/format';
+  import { formatBytes, formatRoughDuration } from './lib/format';
+  import { timeText } from './lib/timeText';
+  import { choosePresetModel, fixesOf } from './lib/plan';
+  import BenchmarkStudio from './BenchmarkStudio.svelte';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { modal } from './lib/modal';
   import {
@@ -30,7 +33,14 @@
     type LeaderboardFailure,
   } from './lib/leaderboardShare';
   import type { LeaderboardFetchResponse, LeaderboardSubmitResponse } from './lib/api';
-  import type { AppSnapshot } from './lib/types';
+  import type {
+    AppSnapshot,
+    BenchmarkPlanAnswer,
+    BenchmarkSpeedRow,
+    LeaderboardModelSpeed,
+    WorkerEnvelope,
+    BenchmarkRender,
+  } from './lib/types';
 
   const UPLOADED_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
   const LIVE_BOARD_OPT_IN_KEY = 'localsr.benchmark.live_board.v1';
@@ -54,6 +64,13 @@
   export let blockReason = '';
   export let error = '';
   export let downloadView: BenchmarkDownloadView | undefined = undefined;
+  export let tileMessage: WorkerEnvelope | undefined = undefined;
+  export let renders: BenchmarkRender[] = [];
+  export let onPlan: () => Promise<BenchmarkPlanAnswer | null> = api.benchmarkPlan;
+  export let onRows: () => Promise<BenchmarkSpeedRow[]> = api.benchmarkSpeedRows;
+  export let onForget: () => Promise<void> = api.forgetSpeeds;
+  export let onShareSpeeds: (completedAt: number) => Promise<LeaderboardModelSpeed[]> =
+    api.benchmarkShareModelSpeeds;
   export let initialCommunityEntries: unknown = undefined;
   export let onRun: () => Promise<void> | void = () => {};
   export let onCancel: () => Promise<void> | void = () => {};
@@ -67,6 +84,238 @@
     api.openLeaderboardPage(url);
   export let onOpenPrivacy: () => Promise<void> = () => api.openPrivacyPage();
 
+  let plan: BenchmarkPlanAnswer | null = null;
+  let planRequest = 0;
+  let lastCatalog = snapshot.catalog;
+  let speedRows: BenchmarkSpeedRow[] = [];
+  let hasShownSpeeds = false;
+  $: if (running || speedRows.some((row) => row.estimate)) hasShownSpeeds = true;
+  let modelSpeeds = true;
+  let kandinsky = false;
+  let shareSpeeds: LeaderboardModelSpeed[] | undefined;
+  let shareLoading = false;
+  let shareRequest = 0;
+  let sharePreparedAt: number | null = null;
+  let shareError = false;
+  let confirmForget = false;
+  let forgetMessage = '';
+  let rowRequest = 0;
+  let lastSpeedRevision: number | undefined;
+  let lastRunning = false;
+  let lastBenchmark = snapshot.runtime.benchmark;
+  let finishedRows = new Set<string>();
+  let failedRows = new Set<string>();
+  let runStartCompletedAt = 0;
+  let liveAnnouncement = '';
+  let frozenOrder: string[] = [];
+  function saveTicks(): void {
+    try {
+      localStorage.setItem('localsr.benchmark.model-speeds', String(modelSpeeds));
+      localStorage.setItem('localsr.benchmark.kandinsky', String(kandinsky));
+    } catch {
+      /* Defaults still work without storage. */
+    }
+  }
+  async function refreshPlan(): Promise<void> {
+    const request = ++planRequest;
+    try {
+      const value = await onPlan();
+      if (request === planRequest) plan = value ?? null;
+    } catch {
+      /* Keep the last known plan. */
+    }
+  }
+  $: if (snapshot.catalog !== lastCatalog) {
+    lastCatalog = snapshot.catalog;
+    void refreshPlan();
+    void refreshRows();
+  }
+  async function refreshRows(): Promise<void> {
+    const request = ++rowRequest;
+    try {
+      const rows = await onRows();
+      if (request === rowRequest) speedRows = Array.isArray(rows) ? rows : [];
+    } catch {
+      /* Keep the last known rows. */
+    }
+  }
+  async function forgetMeasured(): Promise<void> {
+    try {
+      await onForget();
+      await refreshRows();
+      confirmForget = false;
+      forgetMessage = 'Measured speeds forgotten.';
+    } catch {
+      forgetMessage = 'Could not forget measured speeds.';
+    }
+  }
+  function speedLabel(row: BenchmarkSpeedRow, label: string): string {
+    if (row.estimate?.source !== 'job' || label.startsWith('last measured'))
+      return label || 'not measured';
+    const seconds = row.estimate.measured_at;
+    if (!seconds) return 'in your jobs';
+    const date = new Date(seconds * 1000);
+    if (Number.isNaN(date.getTime())) return 'in your jobs';
+    const day =
+      date.toDateString() === new Date().toDateString()
+        ? 'today'
+        : new Intl.DateTimeFormat('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            ...(date.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
+          }).format(date);
+    return `in your jobs, ${day}`;
+  }
+  function speedRole(current: AppSnapshot, row: BenchmarkSpeedRow): string {
+    if (row.group === 'upscale') {
+      const quick = choosePresetModel(current, 'upscale', 'quick', 'photo', {});
+      const best = choosePresetModel(current, 'upscale', 'best', 'photo', {});
+      if (quick?.model_id === row.model_id) return 'Quick';
+      if (best?.model_id === row.model_id) return 'Best';
+      return '';
+    }
+    if (row.group === 'fix') {
+      const model = current.catalog.models.find((item) => item.model_id === row.model_id);
+      const fix = model ? fixesOf(model)[0] : undefined;
+      const labels = {
+        noise: 'Noise',
+        jpeg: 'JPEG',
+        blur: 'Blur',
+        colour: 'Colour',
+        faces: 'Faces',
+      };
+      return fix ? labels[fix] : '';
+    }
+    return '';
+  }
+  function rowKey(row: BenchmarkSpeedRow): string {
+    return `${row.model_id}/${row.device_id}`;
+  }
+  function rowSeconds(row: BenchmarkSpeedRow): number {
+    return row.estimate?.seconds ?? Infinity;
+  }
+  function modelKey(row: BenchmarkSpeedRow): string {
+    return `${row.group}/${row.model_id}`;
+  }
+  function modelOrder(a: BenchmarkSpeedRow[], b: BenchmarkSpeedRow[]): number {
+    return rowSeconds(a[0]) - rowSeconds(b[0]) || a[0].name.localeCompare(b[0].name);
+  }
+  $: preferredDevice =
+    snapshot.latest_benchmark?.recommended_device ||
+    snapshot.capabilities.devices.find((device) => device.type !== 'cpu')?.id ||
+    'cpu';
+  $: rowGroups = (() => {
+    const models = new Map<string, BenchmarkSpeedRow[]>();
+    for (const row of speedRows) {
+      const key = modelKey(row);
+      models.set(key, [...(models.get(key) ?? []), row]);
+    }
+    return [...models.values()].map((rows) => {
+      const main =
+        rows.find((row) => row.device_id === preferredDevice) ??
+        rows.find((row) => row.device_id !== 'neural-engine') ??
+        rows[0];
+      const neural = rows.find((row) => row.device_id === 'neural-engine' && row !== main);
+      return neural ? [main, neural] : [main];
+    });
+  })();
+  $: if (
+    snapshot.runtime.speed_revision !== lastSpeedRevision ||
+    running !== lastRunning ||
+    snapshot.runtime.benchmark !== lastBenchmark
+  ) {
+    lastSpeedRevision = snapshot.runtime.speed_revision;
+    lastBenchmark = snapshot.runtime.benchmark;
+    if (running && !lastRunning) {
+      frozenOrder = [...rowGroups].sort(modelOrder).map((rows) => modelKey(rows[0]));
+      finishedRows = new Set();
+      failedRows = new Set();
+      liveAnnouncement = '';
+      forgetMessage = '';
+      runStartCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+    } else if (!running && lastRunning) {
+      const result = snapshot.latest_benchmark;
+      const count = finishedRows.size;
+      const countText = `${count} ${count === 1 ? 'model was' : 'models were'} timed.`;
+      if ((result?.completed_at_unix ?? 0) !== runStartCompletedAt && result) {
+        const score = summarizeBenchmark(result, snapshot.capabilities)?.overallScore;
+        liveAnnouncement = `Benchmark finished.${score ? ` Score ${score.toLocaleString()}.` : ''} ${countText}`;
+      } else liveAnnouncement = `Benchmark cancelled. ${countText}`;
+    }
+    lastRunning = running;
+    void refreshRows();
+  }
+  $: if (running && frozenOrder.length === 0 && rowGroups.length > 0) {
+    frozenOrder = [...rowGroups].sort(modelOrder).map((rows) => modelKey(rows[0]));
+  }
+  $: sortedRows = [...rowGroups]
+    .sort((a, b) => {
+      if (running && frozenOrder.length) {
+        const ai = frozenOrder.indexOf(modelKey(a[0]));
+        const bi = frozenOrder.indexOf(modelKey(b[0]));
+        return (ai < 0 ? Infinity : ai) - (bi < 0 ? Infinity : bi) || modelOrder(a, b);
+      }
+      return modelOrder(a, b);
+    })
+    .flat();
+  $: noOtherModels = Boolean(
+    plan &&
+    downloadView &&
+    plan.model_speeds.models <= downloadView.installed.length &&
+    !plan.kandinsky?.installed,
+  );
+  $: totalEstimate = plan
+    ? {
+        ...plan.score,
+        seconds:
+          plan.score.seconds +
+          (modelSpeeds
+            ? plan.model_speeds.estimate.seconds +
+              (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.seconds : 0)
+            : 0),
+        low:
+          plan.score.low +
+          (modelSpeeds
+            ? plan.model_speeds.estimate.low +
+              (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.low : 0)
+            : 0),
+        high:
+          plan.score.high +
+          (modelSpeeds
+            ? plan.model_speeds.estimate.high +
+              (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.high : 0)
+            : 0),
+      }
+    : null;
+  $: totalTime = totalEstimate
+    ? timeText(totalEstimate, { form: 'line' }).text.replace(/^about /, '')
+    : '';
+  $: phases = snapshot.runtime.benchmark?.phases ?? [];
+  $: phase = snapshot.runtime.benchmark?.phase ?? 'quick';
+  const phaseNames: Record<string, string> = {
+    quick: 'Quick',
+    best: 'Best',
+    cleanup: 'Clean-up',
+    model_speeds: 'Model speeds',
+  };
+  $: axisMax = Math.max(
+    10,
+    10 **
+      (Math.floor(Math.log10(Math.max(1, ...sortedRows.map((row) => row.estimate?.seconds ?? 0)))) +
+        1),
+  );
+  $: axisMarks = [
+    { seconds: 1, label: '1 s' },
+    { seconds: 10, label: '10 s' },
+    { seconds: 60, label: '1 min' },
+    { seconds: 600, label: '10 min' },
+  ].filter((mark) => mark.seconds <= axisMax);
+  function barWidth(seconds: number): number {
+    return Math.max(
+      0,
+      Math.min(100, (Math.log10(Math.max(1, seconds)) / Math.log10(axisMax)) * 100),
+    );
+  }
   let activeBucket: LeaderboardBucket = 'overall';
   let osFilter: LeaderboardOsFilter = 'all';
   let searchQuery = '';
@@ -80,7 +329,6 @@
   let boardFailure: LeaderboardFailure | null = null;
   let boardLoadedAt: Date | null = initialCommunityEntries !== undefined ? new Date() : null;
   let boardUpdatedAt: Date | null = null;
-  let boardTotalRuns: number | null = null;
   let boardLeaderboardUrl: string | null = null;
 
   let showUploadPrompt = false;
@@ -136,6 +384,40 @@
 
   onMount(() => {
     persistedUpload = readPersistedUpload();
+    try {
+      modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
+      kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
+    } catch {
+      /* Use defaults. */
+    }
+    void refreshPlan();
+    void refreshRows();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void api
+      .listenForWorker((message) => {
+        if (
+          message.type !== 'benchmark_model_speed' ||
+          message.data.job_id !== snapshot.runtime.active_job_id
+        )
+          return;
+        const row = message.data.measurement as
+          | { model_id?: string; device?: string; neural_engine?: boolean; status?: string }
+          | undefined;
+        if (row?.model_id && row.device) {
+          const key = `${row.model_id}/${row.neural_engine ? 'neural-engine' : row.device}`;
+          if (row.status && row.status !== 'ok') failedRows = new Set([...failedRows, key]);
+          else finishedRows = new Set([...finishedRows, key]);
+        }
+        void refreshRows();
+      })
+      .then(
+        (stop) => {
+          if (disposed) stop();
+          else unlisten = stop;
+        },
+        () => {},
+      );
     // A build without an address has no board and no share button; asking sends nothing.
     void onCheckConfigured().then(
       (configured) => {
@@ -151,6 +433,10 @@
     } catch {
       // Ignore storage access errors.
     }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   });
 
   $: if (initialCommunityEntries !== undefined) {
@@ -194,11 +480,26 @@
         : 'CPU suite';
   $: appVersion = snapshot.app_version || '0.7.0';
   $: submission = summary
-    ? buildLeaderboardSubmission(summary, appVersion, Boolean(snapshot.latest_benchmark?.cpu_avx2))
+    ? buildLeaderboardSubmission(
+        summary,
+        appVersion,
+        Boolean(snapshot.latest_benchmark?.cpu_avx2),
+        shareSpeeds,
+      )
     : null;
   // The text that is sent and the text under "Show the exact data" are this one string.
   $: submissionJson = submission ? JSON.stringify(submission, null, 2) : '';
   $: shareLines = submission ? submissionLines(submission) : [];
+  $: if (
+    showUploadPrompt &&
+    !shareLoading &&
+    sharePreparedAt !== null &&
+    sharePreparedAt !== currentCompletedAt
+  ) {
+    shareError = true;
+    shareSpeeds = undefined;
+    sharePreparedAt = null;
+  }
   $: placement = computePlacement(summary, activeBucket, {
     communityEntries,
     osFilter,
@@ -206,9 +507,18 @@
     serverRank: activeServerRank,
     serverTotal: activeServerTotal,
   });
-  $: totalCommunityRuns =
-    boardTotalRuns ??
-    communityEntries.reduce((sum, entry) => sum + Math.max(1, entry.runs ?? 1), 0);
+  $: boardVersion =
+    summary?.benchmarkVersion ??
+    (communityEntries.some((entry) => entry.benchmarkVersion === 'localsr-benchmark-v3.1')
+      ? 'localsr-benchmark-v3.1'
+      : 'localsr-benchmark-v3');
+  $: comparableEntries = communityEntries.filter(
+    (entry) => (entry.benchmarkVersion || 'localsr-benchmark-v3') === boardVersion,
+  );
+  $: totalCommunityRuns = comparableEntries.reduce(
+    (sum, entry) => sum + Math.max(1, entry.runs ?? 1),
+    0,
+  );
   $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit);
   $: maxAccelScore = Math.max(1, ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]));
   $: maxLeaderboardScore = placement.entries.reduce(
@@ -286,7 +596,6 @@
       boardLoadedAt = new Date();
       const updated = res.updated_at ? new Date(res.updated_at) : null;
       boardUpdatedAt = updated && !Number.isNaN(updated.getTime()) ? updated : boardLoadedAt;
-      boardTotalRuns = typeof res.total_runs === 'number' ? res.total_runs : null;
       if (res.leaderboard_url && res.leaderboard_url.startsWith('https://')) {
         boardLeaderboardUrl = res.leaderboard_url;
       }
@@ -303,7 +612,17 @@
   }
 
   async function share(): Promise<void> {
-    if (!submission || !summary?.uploadEligible || submitting || isCurrentRunShared) return;
+    if (
+      !submission ||
+      !summary?.uploadEligible ||
+      submitting ||
+      isCurrentRunShared ||
+      shareLoading ||
+      shareError ||
+      !shareSpeeds ||
+      sharePreparedAt !== currentCompletedAt
+    )
+      return;
     submitting = true;
     submitFailure = null;
     showFailureDetails = false;
@@ -332,7 +651,6 @@
         boardFailure = null;
         boardLoadedAt = new Date();
         boardUpdatedAt = boardLoadedAt;
-        boardTotalRuns = null;
       } else {
         void loadBoard();
       }
@@ -344,6 +662,30 @@
   }
 
   function openShareDialog(): void {
+    shareSpeeds = undefined;
+    sharePreparedAt = null;
+    const request = ++shareRequest;
+    shareLoading = true;
+    shareError = false;
+    const completed = currentCompletedAt;
+    void onShareSpeeds(completed)
+      .then(
+        (rows) => {
+          if (request !== shareRequest) return;
+          if (completed === currentCompletedAt && Array.isArray(rows)) {
+            shareSpeeds = rows;
+            sharePreparedAt = completed;
+          } else {
+            shareError = true;
+          }
+        },
+        () => {
+          if (request === shareRequest) shareError = true;
+        },
+      )
+      .finally(() => {
+        if (request === shareRequest) shareLoading = false;
+      });
     submitFailure = null;
     showFailureDetails = false;
     inspectPayload = false;
@@ -353,6 +695,7 @@
 
   function dontShare(): void {
     if (submitting) return;
+    shareRequest += 1;
     showUploadPrompt = false;
   }
 
@@ -415,8 +758,8 @@
   }
 
   $: boardStats =
-    communityEntries.length > 0
-      ? `${totalCommunityRuns.toLocaleString()} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${communityEntries.length.toLocaleString()} ${communityEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
+    comparableEntries.length > 0
+      ? `${totalCommunityRuns.toLocaleString()} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${comparableEntries.length.toLocaleString()} ${comparableEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
       : '';
   $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code) : '';
   $: noLeaderboard = boardFailure?.code === 'not_configured';
@@ -428,7 +771,12 @@
   <div class="setting-block benchmark-hw-card">
     <div class="benchmark-hw-top">
       <div>
-        <div class="setting-label">This computer</div>
+        <div class="setting-label">
+          This computer<HelpTip
+            label="This computer"
+            text="Results stay on this computer unless you share them."
+          />
+        </div>
         <p class="setting-desc benchmark-hw-combo">{hardware.display}</p>
       </div>
       <div class="benchmark-hw-actions">
@@ -476,11 +824,48 @@
         >Cancel download</button
       >
     {/if}
-    <p class="setting-desc benchmark-hw-note">
-      Tests CPU (with core-thread check), GPU, and Neural Engine across LocalSR's upscaling and
-      cleanup workloads with PSNR accuracy verification. Results stay on this computer unless you
-      share them.
-    </p>
+    {#if plan}
+      <p class="setting-desc benchmark-hw-note">
+        Takes about {totalTime}. Keep other apps quiet while it runs.
+      </p>
+      <div class="benchmark-tick">
+        <label
+          ><input
+            type="checkbox"
+            bind:checked={modelSpeeds}
+            aria-describedby="model-speeds-time"
+            disabled={running || plan.model_speeds.models === 0 || noOtherModels}
+            title={plan.model_speeds.models === 0 || noOtherModels
+              ? 'No other models are downloaded.'
+              : undefined}
+            on:change={saveTicks}
+          /> Time each installed model</label
+        >
+        <span id="model-speeds-time"
+          >{plan.model_speeds.models} models, about {formatRoughDuration(
+            plan.model_speeds.estimate.seconds,
+          ).replace(/^≈ /, '')}</span
+        >
+        <HelpTip
+          label="Time each installed model"
+          text="Also measures how long each of your downloaded models takes, so LocalSR can tell you before you start. This does not change the score."
+        />
+      </div>
+      {#if modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
+          <label
+            ><input
+              type="checkbox"
+              bind:checked={kandinsky}
+              aria-describedby="kandinsky-time"
+              disabled={running}
+              on:change={saveTicks}
+            /> Include Kandinsky</label
+          >
+          <span id="kandinsky-time"
+            >about {formatRoughDuration(plan.kandinsky.estimate.seconds).replace(/^≈ /, '')} more</span
+          >
+        </div>{/if}
+    {/if}
     {#if legacyBenchmarkVersion && !running && !error}
       <p class="benchmark-upload-notice" role="status">
         Saved benchmark is from an earlier format ({legacyBenchmarkVersion}). Run benchmark to
@@ -495,16 +880,43 @@
     {/if}
   </div>
 
+  {#if !running && liveAnnouncement}<div
+      role="status"
+      aria-live="polite"
+      class="benchmark-announcement"
+    >
+      {liveAnnouncement}
+    </div>{/if}
+
   {#if running}
-    <div class="setting-block benchmark-live-card" role="status" aria-live="polite">
+    <div class="setting-block benchmark-live-card">
       <div class="benchmark-live-head">
-        <span class="setting-label">Running benchmark…</span>
-        <span class="benchmark-pct">{progressPercent}%</span>
+        <span class="setting-label"
+          >Running · {phaseNames[phase]}{phase === 'model_speeds' &&
+          snapshot.runtime.benchmark?.model_total
+            ? ` · ${snapshot.runtime.benchmark.model_index ?? 0} of ${snapshot.runtime.benchmark.model_total}`
+            : ` · ${progressPercent} %`}</span
+        >
       </div>
-      <div class="benchmark-progress-track">
+      <div
+        class="benchmark-progress-track"
+        role="progressbar"
+        aria-label="Benchmark progress"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={progressPercent}
+      >
         <div class="benchmark-progress-fill" style={`width:${progressPercent}%`}></div>
       </div>
-      <p class="setting-desc">{stageLabel}</p>
+      <p class="setting-desc" role="status" aria-live="polite">
+        {phases.map((item) => `${phaseNames[item.id]} ${item.state}`).join(' · ')}
+      </p>
+      <BenchmarkStudio {tileMessage} {renders} {running} />
+      <p class="setting-desc">
+        {stageLabel}{snapshot.runtime.estimated_remaining_seconds > 0
+          ? ` · ${formatRoughDuration(snapshot.runtime.estimated_remaining_seconds).replace(/^≈ /, 'About ')} left`
+          : ''}
+      </p>
     </div>
   {/if}
 
@@ -541,6 +953,9 @@
         {/if}
       </div>
 
+      {#if snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v3.1' && !snapshot.latest_benchmark.model_speeds?.length}
+        <p class="setting-desc">Model speeds were not measured in this run.</p>
+      {/if}
       <div class="benchmark-accel-grid">
         {#each summary.accelerators as accel (accel.bucket)}
           <div class="benchmark-accel-card" class:absent={accel.score === null}>
@@ -620,7 +1035,120 @@
         </p>
       {/if}
     </div>
+  {/if}
 
+  {#if speedRows.length && hasShownSpeeds}
+    <div class="setting-block benchmark-speed-card">
+      <div class="benchmark-live-head">
+        <span class="setting-label"
+          >How long models take on this computer<HelpTip
+            label="Model speed table"
+            text="The time each downloaded model needs for the job named above its group. The bars use a scale where each mark is ten times the one before, so fast and slow models fit in one picture."
+          /></span
+        ><span class="setting-desc">shorter is faster</span>
+      </div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex: the scrollable table region must be keyboard reachable -->
+      <div class="benchmark-table-wrap" role="region" aria-label="Model speeds" tabindex="0">
+        <table class="benchmark-table speed-table">
+          <caption>How long models take on this computer</caption><thead
+            ><tr
+              ><th>Model</th><th>Role</th><th aria-hidden="true"
+                ><div class="speed-axis">
+                  {#each axisMarks as mark}<span
+                      style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
+                      >{mark.label}</span
+                    >{/each}
+                </div></th
+              ><th>Time</th><th>Device</th><th>Measured</th></tr
+            ></thead
+          >
+          {#each ['upscale', 'fix', 'redraw'] as group}
+            {#if sortedRows.some((row) => row.group === group)}<tbody
+                ><tr
+                  ><th scope="rowgroup" colspan="6"
+                    >{group === 'upscale'
+                      ? 'Upscale · for a 1 MP photo'
+                      : group === 'fix'
+                        ? 'Fix · for a 12 MP photo'
+                        : 'Redraw · for a 1 MP photo'}</th
+                  ></tr
+                >
+                {#each sortedRows.filter((row) => row.group === group) as row (rowKey(row))}
+                  {@const cell = timeText(row.estimate, {
+                    form: 'cell',
+                    deviceName: row.device_name,
+                  })}
+                  {@const skipped =
+                    row.state === 'skipped' || (running && row.group === 'redraw' && !kandinsky)}
+                  <tr
+                    ><th scope="row" class:subrow={row.device_id === 'neural-engine'}
+                      >{#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
+                          class="speed-hidden">{row.name}</span
+                        >{:else}{row.name}{/if}</th
+                    ><td>{row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row)}</td><td
+                      aria-hidden="true"
+                      ><div class="speed-track">
+                        {#each axisMarks as mark}<span
+                            class="speed-axis-line"
+                            style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
+                          ></span>{/each}{#if row.estimate}<div
+                            class="speed-bar"
+                            class:estimate={!['job', 'benchmark', 'probe'].includes(
+                              row.estimate.source,
+                            )}
+                            style={`width:${barWidth(row.estimate.seconds)}%`}
+                          ></div>{/if}
+                      </div></td
+                    ><td
+                      >{row.state === 'running'
+                        ? 'measuring…'
+                        : row.state === 'skipped' ||
+                            row.state === 'rejected' ||
+                            failedRows.has(rowKey(row))
+                          ? '—'
+                          : running &&
+                              modelSpeeds &&
+                              row.state !== 'measured' &&
+                              !finishedRows.has(rowKey(row)) &&
+                              !failedRows.has(rowKey(row))
+                            ? 'waiting'
+                            : row.estimate
+                              ? cell.text
+                              : 'No time yet'}</td
+                    ><td>{row.device_name}</td><td
+                      >{failedRows.has(rowKey(row)) || row.state === 'rejected'
+                        ? `could not run on ${row.device_name}`
+                        : skipped
+                          ? 'skipped'
+                          : row.estimate
+                            ? speedLabel(row, cell.label)
+                            : 'not measured'}</td
+                    ></tr
+                  >
+                {/each}</tbody
+              >{/if}
+          {/each}
+        </table>
+      </div>
+      {#if confirmForget}<p>
+          Forget all measured speeds on this computer? <button
+            class="button compact"
+            disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
+            on:click={() => void forgetMeasured()}>Forget</button
+          > <button class="link-button" on:click={() => (confirmForget = false)}>Keep</button>
+        </p>{:else}<button
+          class="link-button"
+          disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
+          on:click={() => {
+            confirmForget = true;
+            forgetMessage = '';
+          }}>Forget measured speeds…</button
+        >{/if}
+    </div>
+  {/if}
+  {#if forgetMessage}<p role="status">{forgetMessage}</p>{/if}
+
+  {#if summary && !running}
     <div class="setting-block benchmark-tasks-card">
       <div class="setting-label" id="benchmark-tasks-heading">Task breakdown</div>
       <p class="setting-desc">
@@ -671,9 +1199,12 @@
       <div class="benchmark-board-title">
         <div class="setting-label">
           Public leaderboard<HelpTip label="Public leaderboard" text={SCORE_HELP} />
+          {#if boardLoaded}<span class="setting-desc">
+              · {boardVersion.replace('localsr-benchmark-', 'Benchmark ')}</span
+            >{/if}
         </div>
       </div>
-      {#if boardLoaded && communityEntries.length > 0}
+      {#if boardLoaded && comparableEntries.length > 0}
         <div
           class="view-switch pane-tabs benchmark-tabs"
           role="tablist"
@@ -694,7 +1225,9 @@
     </div>
 
     {#if noLeaderboard}
-      <p class="setting-desc benchmark-board-state" role="status">{boardFailureText}</p>
+      <p class="setting-desc benchmark-board-state" role={running ? undefined : 'status'}>
+        {boardFailureText}
+      </p>
     {:else if !boardLoaded}
       {#if boardFailure}
         <div class="benchmark-board-state" role="alert">
@@ -743,10 +1276,14 @@
         </div>
       {/if}
 
-      {#if communityEntries.length === 0}
+      {#if comparableEntries.length === 0}
         <div class="benchmark-board-empty benchmark-board-state">
           <div>
-            <div class="setting-label">No results yet</div>
+            <div class="setting-label">
+              {communityEntries.length
+                ? `No results yet for ${boardVersion.replace('localsr-benchmark-', 'Benchmark ')}`
+                : 'No results yet'}
+            </div>
             <p class="setting-desc">Run the benchmark and share your result to be the first.</p>
           </div>
           <button
@@ -897,42 +1434,45 @@
     >
       <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
       <p class="setting-desc" id="bench-upload-lead">
-        {#if !submitFailure}Nothing has been sent.
-        {/if}If you share, LocalSR sends the list below to leaderboard.localsr.com, where anyone can
-        see it.
+        {#if !submitFailure}Nothing has been sent.{' '}{/if}If you share, LocalSR sends the list
+        below to leaderboard.localsr.com, where anyone can see it.
       </p>
 
-      <div class="benchmark-share-sent">
-        <div class="setting-label">What is sent</div>
-        <dl class="benchmark-share-list">
-          {#each shareLines as line (line.label)}
-            <dt>{line.label}</dt>
-            <dd>{line.value}</dd>
-          {/each}
-        </dl>
-        <div class="benchmark-payload-toggle">
-          <button
-            type="button"
-            class="link-button"
-            aria-expanded={inspectPayload}
-            on:click={() => (inspectPayload = !inspectPayload)}
-            >{inspectPayload ? '▾' : '▸'} Show the exact data</button
-          >
-          {#if inspectPayload}
-            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-              >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
+      {#if shareLoading}<p>Preparing the data to share…</p>{:else if shareError}<p role="alert">
+          Could not prepare the data to share. Close and try again.
+        </p>{/if}
+      {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
+          <div class="setting-label">What is sent</div>
+          <dl class="benchmark-share-list">
+            {#each shareLines as line (line.label)}
+              <dt>{line.label}</dt>
+              <dd>{line.value}</dd>
+            {/each}
+          </dl>
+          <div class="benchmark-payload-toggle">
+            <button
+              type="button"
+              class="link-button"
+              aria-expanded={inspectPayload}
+              on:click={() => (inspectPayload = !inspectPayload)}
+              >{inspectPayload ? '▾' : '▸'} Show the exact data</button
             >
+            {#if inspectPayload}
+              <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
+                >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
+              >
+            {/if}
+          </div>
+          {#if inspectPayload}
+            <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
           {/if}
         </div>
-        {#if inspectPayload}
-          <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
-        {/if}
-      </div>
-
+      {/if}
       <p class="setting-desc benchmark-share-not-sent">
-        Not sent: files, pictures, file names, your name or an account. Your IP address is not
-        stored. The service stores the submission and time rounded to the hour, but nothing about
-        the sender. To request removal, describe the hardware via Privacy; the app cannot remove it.
+        Not sent: files, pictures, file names, models you added yourself, your name or an account.
+        Your IP address is not stored. The service stores the submission and time rounded to the
+        hour, but nothing about the sender. To request removal, describe the hardware via Privacy;
+        the app cannot remove it.
         <button type="button" class="link-button" on:click={() => void openPrivacy()}
           >Privacy</button
         >
@@ -977,7 +1517,12 @@
         <button
           type="button"
           class="button"
-          disabled={!summary.uploadEligible || submitting}
+          disabled={!summary.uploadEligible ||
+            submitting ||
+            shareLoading ||
+            shareError ||
+            !shareSpeeds ||
+            sharePreparedAt !== currentCompletedAt}
           on:click={() => void share()}>{submitting ? 'Sharing…' : 'Share'}</button
         >
         <button
@@ -991,3 +1536,81 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .speed-hidden,
+  .benchmark-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .benchmark-live-card {
+    container-type: inline-size;
+  }
+  .benchmark-tick {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    font-size: var(--text-md);
+  }
+  .benchmark-tick label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .speed-axis,
+  .speed-track {
+    position: relative;
+    width: 140px;
+  }
+  .speed-axis {
+    height: 1.5em;
+  }
+  .speed-axis span {
+    position: absolute;
+    white-space: nowrap;
+    font-weight: normal;
+  }
+  .speed-axis-line {
+    position: absolute;
+    height: 12px;
+    top: -4px;
+    border-left: 1px solid var(--hairline);
+  }
+  .speed-table .subrow {
+    padding-left: 1.5em;
+  }
+  .speed-table {
+    width: 100%;
+  }
+  .speed-table caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .speed-track {
+    width: 140px;
+    height: 3px;
+    background: var(--hairline);
+  }
+  .speed-bar {
+    min-width: 4px;
+    height: 3px;
+    background: var(--accent);
+    transition: width var(--dur-2) var(--ease);
+  }
+  .speed-bar.estimate {
+    background: transparent;
+    outline: 1px solid var(--secondary);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .speed-bar {
+      transition: none;
+    }
+  }
+</style>

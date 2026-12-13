@@ -14,6 +14,12 @@ from localsr.core import hardware
 from localsr.image_models.pulse import PULSE
 
 
+def test_benchmark_uses_the_calibrated_workload_version():
+    from localsr.core.benchmark_v3 import WORKLOAD_VERSION
+
+    assert WORKLOAD_VERSION == "localsr-benchmark-v3.1"
+
+
 def test_cpu_supports_avx2_detection_and_pre_avx2_fallback(monkeypatch):
     from localsr.core import hardware
 
@@ -304,7 +310,7 @@ def test_run_benchmark_v3_gates_correctness_and_recommends_cpu_when_igpu_slower(
         clock=fake_clock,
     )
     payload = result.to_dict()
-    assert payload["workload_version"] == "localsr-benchmark-v3"
+    assert payload["workload_version"] == "localsr-benchmark-v3.1"
     assert payload["recommended_device"] == "cpu"
     assert payload["recommended_cpu_threads"] == 4
     assert payload["missing_presets"][0]["preset"] == "best"
@@ -431,7 +437,7 @@ def test_worker_run_benchmark_v3_emits_started_and_completed(monkeypatch, tmp_pa
         },
     )
     assert events[0]["type"] == "benchmark_started"
-    assert events[0]["data"]["workload_version"] == "localsr-benchmark-v3"
+    assert events[0]["data"]["workload_version"] == "localsr-benchmark-v3.1"
     assert events[-1]["type"] == "benchmark_completed"
     assert events[-1]["data"]["result"]["workload_version"] == "localsr-benchmark-v3"
 

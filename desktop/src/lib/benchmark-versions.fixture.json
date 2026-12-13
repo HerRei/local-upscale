@@ -1,0 +1,7 @@
+{
+  "engine_workload_version": "localsr-benchmark-v3.1",
+  "references": {
+    "localsr-benchmark-v3": { "quick": 0.48, "best": 1.85, "cleanup": 0.35, "restoration": 1.2 },
+    "localsr-benchmark-v3.1": { "quick": 0.3591, "best": 6.3049, "cleanup": 0.047743 }
+  }
+}
