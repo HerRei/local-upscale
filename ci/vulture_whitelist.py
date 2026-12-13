@@ -17,6 +17,9 @@ cv_percent
 end_to_end_fps
 engine_kind
 engine_version
+# Kandinsky VSR's tiny-model parity tests use these two adapters with injected weights.
+from_models
+run_window
 estimated_remaining_seconds
 expected_output_dir_identity  # Serialized dataclass field read from request dicts by the worker
 expected_scratch_dir_identity  # Serialized dataclass field read from request dicts by the worker

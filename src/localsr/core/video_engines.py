@@ -49,6 +49,29 @@ def seedvr2_runtime_issue() -> str | None:
     return None
 
 
+def kandinsky_vsr_runtime_issue() -> str | None:
+    """Kandinsky VSR 2.0 needs Diffusers 0.42, PyTorch 2.5 and gguf."""
+    missing = (
+        "Kandinsky VSR 2.0 requires the optional video runtime. "
+        "Frame-by-frame video remains available."
+    )
+    try:
+        torch_version = tuple(int(part) for part in version("torch").split(".")[:2])
+        diffusers_version = tuple(int(part) for part in version("diffusers").split(".")[:2])
+    except (PackageNotFoundError, ValueError):
+        return missing
+    if torch_version < (2, 5) or diffusers_version < (0, 42):
+        return (
+            "Kandinsky VSR 2.0 is unavailable with this engine's PyTorch or Diffusers version. "
+            "Use a CUDA, ROCm or Metal engine for it. Frame-by-frame video remains available."
+        )
+    try:
+        version("gguf")
+    except PackageNotFoundError:
+        return missing
+    return None
+
+
 _FLASHVSR_TORCH_ISSUE = (
     "FlashVSR requires Apple Silicon (macOS arm64), NVIDIA CUDA, or AMD ROCm. "
     "Frame-by-frame video remains available."
@@ -224,6 +247,17 @@ def resolve_video_engine(kind: str):
                 "Frame-by-frame video upscaling remains available."
             ) from error
         return FlashVSREngine
+    if kind == "kandinsky_vsr":
+        if issue := kandinsky_vsr_runtime_issue():
+            raise TemporalEngineUnavailable(issue)
+        try:
+            from localsr.video_models.kandinsky_vsr.engine import KandinskyVSREngine
+        except ImportError as error:
+            raise TemporalEngineUnavailable(
+                "The Kandinsky VSR temporal engine is not installed in this build. "
+                "Frame-by-frame video upscaling remains available."
+            ) from error
+        return KandinskyVSREngine
     raise TemporalEngineUnavailable(
         f"Unknown video engine '{kind}'. Frame-by-frame video upscaling remains available."
     )

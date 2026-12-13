@@ -702,7 +702,10 @@
   }
 
   $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
-  $: seedVrModels = videoModels.filter((model) => model.engine_kind !== 'flashvsr');
+  $: kandinskyVsrModels = videoModels.filter((model) => model.engine_kind === 'kandinsky_vsr');
+  $: seedVrModels = videoModels.filter(
+    (model) => model.engine_kind !== 'flashvsr' && model.engine_kind !== 'kandinsky_vsr',
+  );
   $: videoFamilies = groupVideoFamilies(videoModels);
   $: seedVrFamilies = groupVideoFamilies(seedVrModels);
   $: jobVideoFamilies = groupVideoFamilies(jobVideoModels);
@@ -2029,6 +2032,14 @@
               FlashVSR · Labs<span>fast multi-frame upscaler</span>
             </div>
             {#each flashVsrModels as model (model.model_id)}
+              {@render videoRow(model)}
+            {/each}
+          {/if}
+          {#if kandinskyVsrModels.length}
+            <div class="list-head">
+              Kandinsky VSR · Labs<span>two-step diffusion upscaler</span>
+            </div>
+            {#each kandinskyVsrModels as model (model.model_id)}
               {@render videoRow(model)}
             {/each}
           {/if}

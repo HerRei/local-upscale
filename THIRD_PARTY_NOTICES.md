@@ -172,6 +172,23 @@ notice, not a replacement for their license texts.
   adapted from MLX (MIT, copyright 2023 Apple Inc.). The license texts and the list of changes
   are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights (Apache-2.0)
   are an optional, checksum-pinned download and are not included in installers.
+- **Kandinsky VSR 2.0 video integration (Labs)**: runs Kandinsky 6.0 VSR 2.0 through Diffusers'
+  Kandinsky 6 SR classes (Apache-2.0, copyright 2025 The Kandinsky Team and The HuggingFace Team);
+  `src/localsr/video_models/kandinsky_vsr/pipeline.py` follows `Kandinsky6SRPipeline` and its
+  `NOTICE.md` lists the changes. The weights (MIT, Kandinsky Lab: the Q8_0 GGUF transformer, the
+  KVAE and the latent upscalers of kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF at
+  revision `5932d05392420b67c1dac144d74212c442f0079e`) are optional downloads. The pinned weights and
+  their SHA-256 digests are:
+  - `Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf`, 1,517,321,824 bytes,
+    `c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75`.
+  - `vae/diffusion_pytorch_model.safetensors`, 3,477,800,286 bytes,
+    `76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e`.
+  - `latent_upscaler/diffusion_pytorch_model.safetensors`, 7,308,101,968 bytes,
+    `ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91`.
+
+  [Pinned model release](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/tree/5932d05392420b67c1dac144d74212c442f0079e)
+  · [Kandinsky Lab reference code](https://github.com/kandinskylab/kandinsky-6-sr/tree/45594943c2929538392ca3bf6272621b6dc7740c)
+  · [Diffusers 0.42.1 source](https://github.com/huggingface/diffusers/tree/v0.42.1/src/diffusers/pipelines/kandinsky6).
 - **MLX** (Apple silicon packages only): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023
   Apple Inc.; they run FlashVSR on the GPU.
 - **RIFE frame interpolation** — the IFNet network code from Practical-RIFE (MIT, copyright

@@ -64,8 +64,19 @@ def read_memory(device: str) -> dict:
 
 
 class VideoMemoryMonitor:
-    def __init__(self, job_id, device, low_memory, emit, *, sampler=read_memory, interval=1.0):
+    def __init__(
+        self,
+        job_id,
+        device,
+        low_memory,
+        emit,
+        *,
+        sampler=read_memory,
+        interval=1.0,
+        engine_name="SeedVR2",
+    ):
         self.emit = emit
+        self.engine_name = engine_name
         self.sampler = sampler
         self.interval = interval
         self.stop_event = threading.Event()
@@ -160,8 +171,11 @@ class VideoMemoryMonitor:
                     else "Memory saving is already enabled. "
                 )
             )
+            if self.engine_name != "SeedVR2":
+                # Its memory plan was chosen from the free memory when it loaded.
+                recovery = "Close other programs that use the GPU. "
             return (
-                f"SeedVR2 ran out of memory during {stage}: "
+                f"{self.engine_name} ran out of memory during {stage}: "
                 f"{info.output_width} × {info.output_height}, up to {info.clip_frames} frames/clip. "
                 f"{memory}{recovery}Choose a smaller Output resolution or use tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."

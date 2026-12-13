@@ -385,6 +385,7 @@ export function hardwareBundleEstimate(
   const mult = options?.cpuOnly ? 1.0 : hardwareDurationMultiplier(deviceId, hardware);
   const id = modelId.toLowerCase();
   if (kind === 'video') {
+    if (id === 'kandinsky_vsr_2_q8') return undefined;
     let baseM1PerFrame = 38;
     if (id.includes('flashvsr')) baseM1PerFrame = 42;
     else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;

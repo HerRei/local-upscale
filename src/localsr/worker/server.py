@@ -236,13 +236,19 @@ def _encode_chw_jpeg(image, max_dimension: int, quality: int = 78, alpha=None) -
 
 
 def _video_engines() -> list[str]:
-    from localsr.core.video_engines import flashvsr_runtime_issue, seedvr2_runtime_issue
+    from localsr.core.video_engines import (
+        flashvsr_runtime_issue,
+        kandinsky_vsr_runtime_issue,
+        seedvr2_runtime_issue,
+    )
 
     engines = ["spandrel_image"]
     if seedvr2_runtime_issue() is None:
         engines.append("seedvr2")
     if flashvsr_runtime_issue() is None:
         engines.append("flashvsr")
+    if kandinsky_vsr_runtime_issue() is None:
+        engines.append("kandinsky_vsr")
     return engines
 
 
@@ -380,6 +386,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_seedvr2")
     if "flashvsr" in engines:
         features.append("video_flashvsr")
+    if "kandinsky_vsr" in engines:
+        features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
     return features
@@ -2414,6 +2422,9 @@ class WorkerServer:
             str(data.get("device", "cpu")),
             bool(data.get("video_low_memory", True)),
             send_message,
+            engine_name=(
+                "Kandinsky VSR 2.0" if data.get("model_kind") == "kandinsky_vsr" else "SeedVR2"
+            ),
         ) as memory:
             try:
                 from localsr.core.image_sequence import open_sequence
@@ -2462,13 +2473,8 @@ class WorkerServer:
                 raise
 
     def _run_temporal_video_job_impl(self, job_id, data, engine_factory, memory):
-        """Stream a video through a clip-based temporal engine.
-
-        Frames are read in 4n+1 chunks; each chunk is conditioned on the
-        previous chunk's tail frames (context in, dropped from the output,
-        mirroring the upstream streaming CLI). The first chunk is processed
-        eagerly to learn the output dimensions before the encoder opens.
-        """
+        """Stream bounded chunks through a temporal engine, supplying context from the
+        previous chunk. Process the first chunk to determine dimensions for the encoder."""
         import time as _time
 
         from localsr.core.media_codecs import EXTERNAL_OUTPUT_CODECS
@@ -2633,6 +2639,14 @@ class WorkerServer:
 
         from localsr.core.video_io import decode_timed_frames, encode_video
 
+        engine_options = {}
+        if data.get("model_kind") == "kandinsky_vsr":
+            from localsr.video_models.kandinsky_vsr.engine import output_size, resolution_scale_for
+
+            target_width, target_height = output_size(probe.width, probe.height, resolution)
+            engine_options["model_scale"] = resolution_scale_for(
+                probe.width, probe.height, target_width, target_height
+            )
         memory.configure(
             max(2, int(probe.width * resolution / min(probe.width, probe.height)) // 2 * 2),
             max(2, int(probe.height * resolution / min(probe.width, probe.height)) // 2 * 2),
@@ -2645,15 +2659,26 @@ class WorkerServer:
             BUNDLE_LOAD_SECONDS,
             "bundle-load",
             lambda: engine_factory(
-                bundle_dir, str(data.get("device", "cpu")), str(data.get("precision", "fp32"))
+                bundle_dir,
+                str(data.get("device", "cpu")),
+                str(data.get("precision", "fp32")),
+                **engine_options,
             ),
         )
         window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
         overlap = min(overlap, window - 1)
+        overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
+        # An engine that blends the frames a chunk shares with the previous one (Kandinsky
+        # VSR) returns them too; each chunk's last frames wait for that blend.
+        blends = bool(getattr(engine, "blends_context", False)) and overlap > 0
         scratch_dir = _video_scratch_directory(data)
         if scratch_dir is not None and hasattr(engine, "temporary_directory"):
             engine.temporary_directory = scratch_dir
-        memory.configure(memory.latest.output_width, memory.latest.output_height, window)
+        memory.configure(
+            memory.latest.output_width,
+            memory.latest.output_height,
+            min(window, getattr(engine, "temporal_window", window)),
+        )
 
         decode_iter = decode_timed_frames(
             video_path,
@@ -2707,7 +2732,7 @@ class WorkerServer:
                 [frame.rgb for frame in context + chunk],
                 resolution=resolution,
                 batch_size=window,
-                temporal_overlap=overlap,
+                temporal_overlap=len(context) if blends else overlap,
                 seed=42,
                 cancel_event=self.cancel_event,
                 progress_callback=report,
@@ -2720,9 +2745,16 @@ class WorkerServer:
                     f"Temporal engine returned {len(result)} frames for "
                     f"{len(context) + len(chunk)} input frames."
                 )
+            if blends:
+                memory.configure(
+                    memory.latest.output_width,
+                    memory.latest.output_height,
+                    min(window, getattr(engine, "temporal_window", window)),
+                )
+            sources = context + chunk if blends else chunk
             result = [
                 frame.with_pixels(rgb)
-                for frame, rgb in zip(chunk, result[len(context) :], strict=True)
+                for frame, rgb in zip(sources, result[len(result) - len(sources) :], strict=True)
             ]
             state["done"] += len(chunk)
             now = _time.monotonic()
@@ -2779,6 +2811,7 @@ class WorkerServer:
                 emitted = 0
                 previous_tail = first_chunk[-overlap:] if overlap > 0 else []
                 first_chunk.clear()
+                held = take_tail(first_out, len(previous_tail)) if blends else []
                 # The frames of a finished window always go to the encoder: on Discard
                 # it stops reading them, on Keep they belong to the finished part. A
                 # stop takes effect between windows.
@@ -2798,14 +2831,22 @@ class WorkerServer:
                     yield frame
                 first_out.clear()
                 while True:
-                    if self.cancel_event.is_set():
-                        raise InterruptedError()
-                    # Context plus new frames fits exactly one model window.
-                    chunk = read_chunk(window - len(previous_tail))
-                    if not chunk:
-                        return
-                    output = process_chunk(chunk, list(previous_tail))
-                    previous_tail = chunk[-overlap:] if overlap > 0 else []
+                    try:
+                        if self.cancel_event.is_set():
+                            raise InterruptedError()
+                        chunk = read_chunk(window - len(previous_tail))
+                        if not chunk:
+                            output = held
+                        else:
+                            output = process_chunk(chunk, list(previous_tail))
+                            previous_tail = chunk[-overlap:] if overlap > 0 else []
+                            if blends:
+                                held = take_tail(output, len(previous_tail))
+                    except InterruptedError:
+                        # These frames belong to the previous finished chunk. The encoder
+                        # decides whether to keep that chunk when the stop is requested.
+                        yield from held
+                        raise
                     for frame in output:
                         preview_encoder.submit(
                             job_id=job_id,
@@ -2821,6 +2862,14 @@ class WorkerServer:
                         emitted += 1
                         yield frame
                     output.clear()
+                    if not chunk:
+                        return
+
+            def take_tail(frames, count):
+                start = len(frames) - count
+                tail = frames[start:]
+                del frames[start:]
+                return tail
 
             written_path = encode_video(
                 all_frames(),
@@ -3067,6 +3116,7 @@ class WorkerServer:
         # stack trace, and frame-by-frame stays available.
         from localsr.core.video_engines import (
             flashvsr_runtime_issue,
+            kandinsky_vsr_runtime_issue,
             resolve_video_engine,
             seedvr2_runtime_issue,
         )
@@ -3148,6 +3198,14 @@ class WorkerServer:
                 )
         if model_kind == "flashvsr" and (issue := flashvsr_runtime_issue()):
             raise ValueError(issue)
+        if model_kind == "kandinsky_vsr":
+            if str(data.get("device", "")).split(":", 1)[0] not in {"mps", "cuda", "auto"}:
+                raise ValueError(
+                    "Kandinsky VSR 2.0 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
+                    "Choose one of those devices, or a frame-by-frame model."
+                )
+            if issue := kandinsky_vsr_runtime_issue():
+                raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
             if (
@@ -3169,6 +3227,14 @@ class WorkerServer:
                     engine_factory,
                     low_memory=bool(data.get("video_low_memory", True)),
                     model_id=str(data.get("video_model_id") or ""),
+                )
+            elif model_kind == "kandinsky_vsr":
+                from functools import partial
+
+                engine_factory = partial(
+                    engine_factory,
+                    model_id=video_model_id,
+                    cancel_event=self.cancel_event,
                 )
             self._run_temporal_video_job(job_id, data, engine_factory)
             return
@@ -3627,6 +3693,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_memory",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.video_models.kandinsky_vsr.engine",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",
     "localsr.worker.dust_find",

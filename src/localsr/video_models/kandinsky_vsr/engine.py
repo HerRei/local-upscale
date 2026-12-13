@@ -1,0 +1,470 @@
+"""Run Kandinsky VSR 2.0 on bounded groups of overlapping 1 + 4k frame windows.
+
+Select a plan from measured free memory at load time and check it again for each chunk.
+The worker holds shared frames until the engine can blend them. It preserves the source
+rate and timing. Size selects the model scale and the final resize dimensions.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+from localsr.core.video_engines import TemporalEngineUnavailable
+from localsr.video_models.flashvsr.engine import _to_output
+
+from .pipeline import (
+    KVSRCancelled,
+    KVSRModels,
+    load_gguf_transformer,
+    load_vae,
+    output_geometry,
+    plan_tile_grid,
+    run_windows,
+    seeded_noise,
+    use_sdpa_attention,
+)
+from .plans import (
+    LADDERS,
+    MAC_BUDGET_BYTES,
+    MAC_HOST_BYTES,
+    MAC_MAX_WINDOW,
+    MAC_METAL_CAP_BYTES,
+    TRANSFORMER_BYTES,
+    UPSCALER_BYTES,
+    KVSRPlan,
+    choose_plan,
+    plan_need_bytes,
+    refusal,
+)
+from .windows import blend_windows, crossfade_context, plan_windows
+
+DEFAULT_MODEL_ID = "kandinsky_vsr_2_q8"
+ROLES = ("transformer", "vae", "latent_upscaler")
+MAC_SCALE_ERROR = "Native 4x Kandinsky VSR 2.0 is unavailable on Apple GPUs. Choose a smaller output size or another video model."
+MAC_WINDOW_ERROR = f"Kandinsky VSR 2.0 on Apple GPUs uses windows of at most {MAC_MAX_WINDOW} frames to fit the memory budget."
+
+
+def resolution_scale_for(in_width: int, in_height: int, out_width: int, out_height: int) -> float:
+    """The model scale for an output size: the smallest of 2, 2.25 and 4 that reaches it
+    (beyond 4x the 4x result is enlarged)."""
+    ratio = max(out_width / in_width, out_height / in_height)
+    if ratio <= 2.0:
+        return 2
+    if ratio <= 2.25:
+        return 2.25
+    return 4
+
+
+def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, int]:
+    """Output size for a requested shorter edge, in the source's proportions with even
+    sides, as every temporal engine reports it; 0 means the model's 2x."""
+    shorter = min(in_width, in_height)
+    if resolution <= 0:
+        resolution = shorter * 2
+    ratio = resolution / shorter
+    return max(2, int(in_width * ratio) // 2 * 2), max(2, int(in_height * ratio) // 2 * 2)
+
+
+def resolve_device(device: str) -> torch.device:
+    """The torch device for the job's device id, or a refusal fit for the status bar."""
+    kind = str(device).split(":", 1)[0]
+    if kind == "auto":
+        if torch.backends.mps.is_available():
+            return torch.device("mps")
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        kind = "cpu"
+    if kind == "mps":
+        if not torch.backends.mps.is_available():
+            raise TemporalEngineUnavailable("This Mac's GPU is not available to PyTorch.")
+        return torch.device("mps")
+    if kind == "cuda":
+        if not torch.cuda.is_available():
+            raise TemporalEngineUnavailable("No NVIDIA CUDA or AMD ROCm GPU is available.")
+        return torch.device(device)
+    if kind == "cpu":
+        raise TemporalEngineUnavailable(
+            "Kandinsky VSR 2.0 runs on Apple, NVIDIA and AMD graphics, not on the CPU. "
+            "Choose a graphics device or a frame-by-frame model."
+        )
+    raise TemporalEngineUnavailable(
+        "Kandinsky VSR 2.0 cannot run on this device. Choose an Apple, NVIDIA CUDA or AMD "
+        "ROCm device, or a frame-by-frame model."
+    )
+
+
+def compute_dtype(device: torch.device, precision: str) -> torch.dtype:
+    """BF16 where the device has it, else FP16."""
+    if precision == "fp16":
+        return torch.float16
+    if device.type == "cuda":
+        with torch.cuda.device(device):
+            if not torch.cuda.is_bf16_supported(including_emulation=False):
+                return torch.float16
+    if device.type == "mps" and not torch.backends.mps.is_macos_or_newer(14, 0):
+        return torch.float16
+    return torch.bfloat16
+
+
+def bundle_paths(bundle_dir: Path, model_id: str) -> dict[str, Path]:
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    model = VIDEO_CATALOG_BY_ID[model_id or DEFAULT_MODEL_ID]
+    paths = {file.role: bundle_dir / file.filename for file in model.files}
+    for role in ROLES:
+        path = paths.get(role)
+        if path is None or not path.is_file():
+            name = path.name if path is not None else role
+            raise FileNotFoundError(
+                f"The Kandinsky VSR 2.0 file {name} is missing. Download the model again."
+            )
+    return paths
+
+
+def free_memory(device: torch.device) -> tuple[int, str]:
+    """The memory a plan may use. CUDA and ROCm: the GPU's free memory. Apple GPUs: the
+    smaller of what Metal's working set has left and the RAM the Mac has available, since
+    the GPU's memory is the Mac's memory and other programs hold part of it."""
+    from localsr.core.kandinsky_sr import memory_reading
+
+    free, where = memory_reading(str(device))
+    if free is None:
+        raise TemporalEngineUnavailable(f"Kandinsky VSR 2.0 cannot plan its memory: {where}.")
+    if device.type == "mps":
+        import psutil
+
+        available = int(psutil.virtual_memory().available)
+        if available < free:
+            free, where = available, f"{available / 2**30:.1f} GB of RAM available"
+    return free, where
+
+
+def device_bytes(models: KVSRModels) -> int:
+    """Bytes of the loaded models' tensors on their device (a staged plan holds none
+    between calls)."""
+    held: dict[int, int] = {}
+    modules = (models.transformer, models.vae, *models.upscalers.values())
+    for module in (module for module in modules if module is not None):
+        for tensor in (*module.parameters(), *module.buffers()):
+            if tensor.device.type == models.device.type:
+                held[id(tensor)] = tensor.numel() * tensor.element_size()
+    return sum(held.values())
+
+
+class KandinskyVSREngine:
+    """One job's Kandinsky VSR 2.0: the bundle (loaded, or read stage by stage), its memory
+    plan and the last frames of the previous chunk (for the blended seam)."""
+
+    # The worker holds back each chunk's last frames until the next chunk blends them.
+    blends_context = True
+
+    def __init__(
+        self,
+        bundle_dir: str,
+        device: str = "mps",
+        precision: str = "bf16",
+        *,
+        model_id: str = DEFAULT_MODEL_ID,
+        files: dict[str, Path] | None = None,
+        plan: KVSRPlan | None = None,
+        model_scale: float = 2,
+        free_bytes: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        self.device = resolve_device(device)
+        self.dtype = compute_dtype(self.device, precision)
+        self.kind = "mps" if self.device.type == "mps" else "cuda"
+        if self.kind == "mps" and model_scale == 4:
+            raise TemporalEngineUnavailable(MAC_SCALE_ERROR)
+        self.paths = files or bundle_paths(Path(bundle_dir), model_id)
+        # A fixed reading (tests, benchmarks) stands for the memory a plan may use;
+        # otherwise every admission measures it.
+        self._free_bytes = free_bytes
+        self._cancel_event = cancel_event
+        self._previous_cap: float | None = None
+        self.models = None
+        free, where = self._free()
+        if plan is None:
+            plan, need = choose_plan(free, self.kind, model_scale)
+            if plan is None:
+                raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
+        elif (need := plan_need_bytes(plan, self.kind, model_scale)) > free:
+            raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
+        if self.kind == "mps":
+            if plan.window > MAC_MAX_WINDOW:
+                raise TemporalEngineUnavailable(MAC_WINDOW_ERROR)
+            if not plan.staged or need > MAC_BUDGET_BYTES:
+                raise TemporalEngineUnavailable(
+                    "This Kandinsky VSR memory plan exceeds the Apple GPU budget."
+                )
+        self._tail: list[np.ndarray] = []
+        self.temporary_directory: str | os.PathLike | None = None
+        self._attach(self._load(plan), plan)
+
+    @classmethod
+    def from_models(cls, models: KVSRModels, plan: KVSRPlan) -> KandinskyVSREngine:
+        """An engine around models that are already loaded (benchmarks and tests)."""
+        engine = cls.__new__(cls)
+        engine.device, engine.dtype = models.device, models.dtype
+        engine.kind = "mps" if models.device.type == "mps" else "cuda"
+        engine.paths = None
+        engine._free_bytes = None
+        engine._cancel_event = models.cancel_event
+        engine._previous_cap = None
+        engine._tail = []
+        engine.temporary_directory = None
+        engine._attach(models, plan)
+        return engine
+
+    def _free(self) -> tuple[int, str]:
+        if self._free_bytes is not None:
+            return self._free_bytes, "as given"
+        return free_memory(self.device)
+
+    def _load(self, plan: KVSRPlan) -> KVSRModels:
+        """The bundle for ``plan``: nothing read yet for a staged plan, else the transformer
+        and the KVAE on the device (or in host memory for an offload plan)."""
+        paths = self.paths
+        files = {
+            "upscaler_path": paths["latent_upscaler"],
+            "transformer_path": paths["transformer"],
+            "vae_path": paths["vae"],
+        }
+        if plan.staged:
+            return KVSRModels(
+                transformer=None, vae=None, device=self.device, dtype=self.dtype,
+                cancel_event=self._cancel_event, staged=True, **files,
+            )  # fmt: skip
+        host = torch.device("cpu") if plan.offload else self.device
+        transformer = load_gguf_transformer(
+            paths["transformer"], host, self.dtype, cancel_event=self._cancel_event
+        )
+        vae = load_vae(paths["vae"], host, self.dtype, cancel_event=self._cancel_event)
+        return KVSRModels(
+            transformer=transformer, vae=vae, device=self.device, dtype=self.dtype,
+            cancel_event=self._cancel_event, **files,
+        )  # fmt: skip
+
+    def _attach(self, models: KVSRModels, plan: KVSRPlan) -> None:
+        models.offload = plan.offload
+        models.vae_segment = plan.vae_segment
+        models.attention_chunk = plan.attention_chunk
+        models.decode_tile = plan.decode_tile
+        if models.transformer is not None:
+            use_sdpa_attention(models.transformer, plan.attention_chunk)
+        self.models = models
+        self.plan = plan
+        self.temporal_window = plan.window
+        self.max_temporal_window = plan.chunk_frames
+        self.max_temporal_overlap = max(getattr(self, "max_temporal_overlap", 0), plan.overlap)
+
+    def _cap_mps(self, free: int, host_extra: int) -> None:
+        """Bound Metal's allocations independently of the plan's host buffers."""
+        if self.device.type != "mps":
+            return
+        import psutil
+
+        from localsr.worker.edit_guard import process_memory
+
+        if self._previous_cap is None:
+            self._previous_cap = float(os.environ.get("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.7"))
+        driver_bytes = torch.mps.driver_allocated_memory()
+        other_bytes = max(0, process_memory(psutil.Process()) - driver_bytes)
+        limit = min(
+            MAC_METAL_CAP_BYTES,
+            driver_bytes + free - MAC_HOST_BYTES,
+            MAC_BUDGET_BYTES - other_bytes - MAC_HOST_BYTES - host_extra,
+        )
+        # Both Apple scale routes use the x2 latent bank beside the transformer.
+        if limit < TRANSFORMER_BYTES + UPSCALER_BYTES[2]:
+            raise TemporalEngineUnavailable(
+                "Kandinsky VSR 2.0 has too little memory for its Apple GPU plan. "
+                "Close other programs or choose a smaller output size."
+            )
+        torch.mps.set_per_process_memory_fraction(
+            min(2.0, limit / int(torch.mps.recommended_max_memory()))
+        )
+
+    def _admit(self, scale: float, host_extra: int = 0, encode_extra: int = 0) -> None:
+        """Before each call: measure the free memory again and keep the plan only if its
+        need for ``scale`` fits; otherwise step down the ladder (reloading the bundle when
+        where the weights wait changes), or refuse. No plan runs above what is free. Models
+        handed in from outside (``from_models``) were sized by their caller."""
+        if self.kind == "mps" and scale == 4:
+            raise TemporalEngineUnavailable(MAC_SCALE_ERROR)
+        if self.kind == "mps" and self.plan.window > MAC_MAX_WINDOW:
+            raise TemporalEngineUnavailable(MAC_WINDOW_ERROR)
+        if self.paths is None:
+            return
+        free, where = self._free()
+        # The bundle's own tensors on the device are what the plan decides about.
+        available = free if self._free_bytes is not None else free + device_bytes(self.models)
+        if self.kind == "mps":
+            available = max(0, min(available, MAC_BUDGET_BYTES) - host_extra)
+        current_need = plan_need_bytes(self.plan, self.kind, scale)
+        if not self.plan.staged:
+            current_need += encode_extra
+        if current_need <= available:
+            self._cap_mps(available, host_extra)
+            return
+        ladder = LADDERS[self.kind]
+        below = ladder[ladder.index(self.plan) :] if self.plan in ladder else ladder
+        if encode_extra:
+            below = tuple(plan for plan in below if plan.staged)
+        plan, need = choose_plan(available, self.kind, scale, below)
+        if plan is None:
+            raise TemporalEngineUnavailable(refusal(available, need, self.kind, where, scale))
+        models = self.models
+        if (plan.staged, plan.offload) != (self.plan.staged, self.plan.offload):
+            models.release()
+            models = self._load(plan)
+        self._attach(models, plan)
+        self._cap_mps(available, host_extra)
+
+    @staticmethod
+    def prepare_frame(frame: np.ndarray, resolution: int) -> np.ndarray:
+        """An output smaller than the source runs from frames shrunk to half that size."""
+        height, width = frame.shape[:2]
+        shorter = min(height, width)
+        if resolution <= 0 or shorter <= resolution:
+            return frame
+        ratio = (resolution / 2) / shorter
+        size = (max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2))
+        return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
+
+    def close(self) -> None:
+        models = getattr(self, "models", None)
+        if models is not None:
+            models.release()
+            self.models = None
+        self._tail.clear()
+        if self._previous_cap is not None and self.device.type == "mps":
+            torch.mps.set_per_process_memory_fraction(self._previous_cap)
+            self._previous_cap = None
+
+    def process_frames(
+        self,
+        frames: list[np.ndarray],
+        *,
+        resolution: int = 0,
+        batch_size: int = 0,
+        temporal_overlap: int = 0,
+        seed: int = 42,
+        cancel_event: threading.Event | None = None,
+        progress_callback: Callable[[str, int, int], None] | None = None,
+        tile_callback: Callable[..., None] | None = None,
+        temporary_directory: str | os.PathLike | None = None,
+    ) -> list[np.ndarray]:
+        """Upscale RGB uint8 frames to ``resolution`` (shorter edge); one output per frame."""
+        del batch_size, temporary_directory
+        if self.models is None:
+            raise RuntimeError("The Kandinsky VSR engine has been released.")
+        owner = threading.get_ident()
+
+        def check(_module=None, _inputs=None) -> None:
+            if (
+                cancel_event is not None
+                and cancel_event.is_set()
+                and threading.get_ident() == owner
+            ):
+                raise KVSRCancelled("Video cancelled")
+
+        check()
+        if not frames:
+            return []
+        self.models.cancel_event = cancel_event
+        handle = torch.nn.modules.module.register_module_forward_pre_hook(check)
+        try:
+            return self._process(
+                frames, resolution, seed, temporal_overlap, check, progress_callback, tile_callback
+            )
+        finally:
+            handle.remove()
+
+    def _process(
+        self, frames, resolution, seed, context_frames, check, progress_callback, tile_callback
+    ):
+        in_height, in_width = frames[0].shape[:2]
+        final_width, final_height = output_size(in_width, in_height, resolution)
+        scale = resolution_scale_for(in_width, in_height, final_width, final_height)
+        model_in_h, model_in_w, model_height, model_width = output_geometry(
+            in_height, in_width, scale
+        )
+        grid = plan_tile_grid(
+            model_in_h, model_in_w, 4 if scale == 4 else 2, self.models.tile_sizes
+        )
+        # The caller retains RGB outputs. The largest transient host buffers are the
+        # prepared float32 clips, the decoder row band and its blend workspace.
+        count = len(frames)
+        prepared_pixels = min(
+            count + self.plan.overlap * self.plan.chunk_windows,
+            self.plan.window * self.plan.chunk_windows,
+        )
+        host_bytes = (
+            12 * prepared_pixels * grid.padded_height * grid.padded_width
+            + 36 * min(count, self.plan.window) * grid.base_height * grid.padded_width * grid.scale
+            + 3 * count * (final_width * final_height + in_width * in_height)
+        )
+        extra_pixels = grid.padded_height * grid.padded_width - grid.tile_height * grid.tile_width
+        encode_extra = max(0, extra_pixels) * min(self.plan.vae_segment + 1, count) * 768
+        self._admit(scale, max(0, host_bytes - MAC_HOST_BYTES), encode_extra)
+        ratio_x, ratio_y = final_width / model_width, final_height / model_height
+
+        def report(stage: str, done: int, total: int) -> None:
+            check()
+            if progress_callback is not None:
+                progress_callback(stage, done, total)
+
+        def tile(stage, phase, done, total, x, y, width, height) -> None:
+            if tile_callback is None:
+                return
+            left, top = round(x * ratio_x), round(y * ratio_y)
+            right, bottom = round((x + width) * ratio_x), round((y + height) * ratio_y)
+            tile_callback(
+                stage, phase, done, total, left, top, right - left, bottom - top,
+                final_width, final_height,
+            )  # fmt: skip
+
+        report("preparing_clip", 0, 0)
+        windows = plan_windows(len(frames), self.plan.window, self.plan.overlap)
+        decoded: dict[int, list[np.ndarray]] = {}
+        blended = blend_windows(len(frames), windows, lambda window: decoded.pop(window.start))
+        outputs: list[np.ndarray] = []
+
+        def consume(index: int, result: np.ndarray) -> None:
+            # Blend each window as soon as it is decoded; only overlaps wait for the next.
+            window = windows[index]
+            decoded[window.start] = [_to_output(f, final_width, final_height) for f in result]
+            until = windows[index + 1].start if index + 1 < len(windows) else len(frames)
+            while len(outputs) < until:
+                outputs.append(next(blended))
+
+        batch_size = self.plan.chunk_windows
+        for offset in range(0, len(windows), batch_size):
+            batch = windows[offset : offset + batch_size]
+            run_windows(
+                self.models,
+                [np.stack(frames[window.start : window.stop]) for window in batch],
+                scale,
+                padded_frames=[window.padded for window in batch],
+                noises=[seeded_noise(seed, window.start) for window in batch],
+                report=report,
+                tile_report=tile,
+                check=check,
+                consume=lambda index, result, offset=offset: consume(offset + index, result),
+            )
+        if context_frames:
+            outputs[:context_frames] = crossfade_context(
+                self._tail[-context_frames:], outputs[:context_frames]
+            )
+        keep = min(self.max_temporal_overlap, len(frames))
+        self._tail = outputs[len(outputs) - keep :]
+        report("finishing", 1, 1)
+        return outputs

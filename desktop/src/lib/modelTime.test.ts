@@ -311,6 +311,9 @@ describe('the words of a time', () => {
 
     const videoEst = hardwareBundleEstimate('video', 'seedvr2_3b_q4', 'mps', 'Apple M1 Pro', m1Pro);
     expect(videoEst?.cell.basis).toBe('per frame · rough estimate');
+    expect(
+      hardwareBundleEstimate('video', 'kandinsky_vsr_2_q8', 'mps', 'Apple M1 Pro', m1Pro),
+    ).toBeUndefined();
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
     expect(videoClassicCell?.basis).toBe('per frame · rough estimate');
