@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import threading
 import time
@@ -641,6 +642,142 @@ def test_engine_uses_core_ml_only_for_listed_architectures_on_mps(monkeypatch):
     assert calls[-1] == {}
 
 
+def test_only_the_faces_checkpoint_of_the_nafnet_architecture_may_use_core_ml(monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    assert coreml_runtime.coreml_units_for("NAFNet") == ()
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == (
+        NEURAL_ENGINE,
+        CORE_ML_GPU,
+    )
+    assert coreml_runtime.coreml_units_for_checkpoint("community_nafnet") == ()
+    assert coreml_runtime.coreml_units_for_checkpoint(None) == ()
+    monkeypatch.setenv(coreml_runtime.DISABLE_ENV, "1")
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == ()
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV)
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: False)
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == ()
+
+
+def test_engine_gives_core_ml_to_the_faces_checkpoint_not_to_other_nafnets(monkeypatch):
+    calls = []
+
+    class Adapter:
+        def load(self, path, device, precision, **options):
+            calls.append((os.path.basename(path), options))
+            return SimpleNamespace(), None
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    info = SimpleNamespace(architecture="NAFNet", half_supported=False)
+    engine.load_model("/models/localsr_faces_x1.safetensors", "mps", "fp32", info)
+    engine.load_model("/models/community_nafnet.pth", "mps", "fp32", info)
+    assert calls == [
+        ("localsr_faces_x1.safetensors", {"coreml_units": (NEURAL_ENGINE, CORE_ML_GPU)}),
+        ("community_nafnet.pth", {}),
+    ]
+
+
+def test_checkpoint_compute_unit_flag_maps_checkpoints_and_keeps_default_for_unknown(
+    monkeypatch,
+):
+    from localsr.core.model_catalog import CATALOG_BY_ID
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1", "NAFNet") == (
+        NEURAL_ENGINE,
+        CORE_ML_GPU,
+    )
+    assert coreml_runtime.coreml_units_for_checkpoint("unknown_nafnet", "NAFNet") == ()
+    assert coreml_runtime.coreml_units_for_checkpoint("unknown_span", "SPAN") == (
+        NEURAL_ENGINE,
+        CORE_ML_GPU,
+    )
+
+    monkeypatch.setitem(coreml_runtime.COMPUTE_UNITS_BY_CHECKPOINT, "span_photo_x4", (CORE_ML_GPU,))
+    assert coreml_runtime.coreml_units_for_checkpoint("span_photo_x4", "SPAN") == (CORE_ML_GPU,)
+    monkeypatch.setitem(coreml_runtime.COMPUTE_UNITS_BY_CHECKPOINT, "span_disabled", ())
+    assert coreml_runtime.coreml_units_for_checkpoint("span_disabled", "SPAN") == ()
+
+    calls = []
+
+    class Adapter:
+        def load(self, path, device, precision, **options):
+            calls.append((os.path.basename(path), options))
+            return SimpleNamespace(), None
+
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    span_filename = CATALOG_BY_ID["span_photo_x4"].filename
+    nafnet_catalog_filename = CATALOG_BY_ID["nafnet_sidd_width64"].filename
+    span_info = SimpleNamespace(architecture="SPAN", half_supported=False)
+    nafnet_info = SimpleNamespace(architecture="NAFNet", half_supported=False)
+    engine.load_model(f"/models/{span_filename}", "mps", "fp32", span_info)
+    engine.load_model("/models/unknown_span.safetensors", "mps", "fp32", span_info)
+    engine.load_model(f"/models/{nafnet_catalog_filename}", "mps", "fp32", nafnet_info)
+    shared_faces_info = SimpleNamespace(
+        architecture="NAFNet", half_supported=False, shared_tile_statistics=True
+    )
+    engine.load_model("/models/localsr_faces_x1.safetensors", "mps", "fp32", shared_faces_info)
+    assert calls == [
+        (span_filename, {"coreml_units": (CORE_ML_GPU,)}),
+        ("unknown_span.safetensors", {"coreml_units": (NEURAL_ENGINE, CORE_ML_GPU)}),
+        (nafnet_catalog_filename, {}),
+        ("localsr_faces_x1.safetensors", {}),
+    ]
+
+
+def test_faces_checkpoint_falls_back_to_pytorch_when_coreml_is_unavailable(monkeypatch):
+    import spandrel.architectures.NAFNet.__arch.NAFNet_arch as nafnet_arch
+
+    calls = []
+
+    class Adapter:
+        def load(self, path, device, precision, **options):
+            calls.append((os.path.basename(path), options))
+            return SimpleNamespace(), None
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: False)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    info = SimpleNamespace(architecture="NAFNet", half_supported=False)
+    engine.load_model("/models/localsr_faces_x1.safetensors", "mps", "auto", info)
+    assert calls == [("localsr_faces_x1.safetensors", {})]
+
+    torch.manual_seed(0)
+    network = nafnet_arch.NAFNet(
+        img_channel=3,
+        width=8,
+        middle_blk_num=1,
+        enc_blk_nums=[1, 1, 1, 2],
+        dec_blk_nums=[1, 1, 1, 1],
+    ).eval()
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("Core ML unavailable")
+
+    monkeypatch.setattr(coreml_runtime, "_Program", broken)
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="faces-fallback"
+    )
+    crop = image(64, 64)[None]
+    got = converted(crop)
+    with torch.inference_mode():
+        want = original(crop)
+    assert torch.allclose(got, want)
+    assert converted.model.active_unit is None
+
+
 def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     from localsr.core.model_catalog import CATALOG_BY_FILENAME
 
@@ -752,6 +889,58 @@ def test_real_pulse_conversion_runs_and_matches_pytorch(tmp_path, monkeypatch):
         state = next(iter(converted.model.states.values()))
         assert isinstance(state["runner"], coreml_runtime._NativeRunner)
     assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+def test_real_faces_nafnet_conversion_passes_gate_on_neural_engine(tmp_path, monkeypatch):
+    import spandrel.architectures.NAFNet.__arch.NAFNet_arch as nafnet_arch
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(1)
+    network = nafnet_arch.NAFNet(
+        img_channel=3,
+        width=8,
+        middle_blk_num=1,
+        enc_blk_nums=[1, 1, 1, 2],
+        dec_blk_nums=[1, 1, 1, 1],
+    ).eval()
+    with torch.no_grad():
+        for name, parameter in network.named_parameters():
+            if name.endswith((".beta", ".gamma")):
+                parameter.normal_(0, 0.2)
+            elif "ending" in name:
+                parameter.mul_(0.1)
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    assert original.architecture.name == "NAFNet" and original.scale == 1
+    converted = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE,), identity="faces-gate")
+    converted.prepare_tiles(512, 0)
+
+    # Gate crops at the face model's 512x512 input: gradient, high-contrast pattern, noise.
+    ys, xs = torch.meshgrid(torch.linspace(0, 1, 512), torch.linspace(0, 1, 512), indexing="ij")
+    gradient = torch.stack([xs, ys, 0.5 * (xs + ys)], dim=0)[None]
+    checker = (((xs * 16).long() + (ys * 16).long()) % 2).float()
+    high_contrast = torch.stack([checker, 1.0 - checker, 0.5 * checker], dim=0)[None]
+    generator = torch.Generator().manual_seed(7)
+    noise = torch.rand(1, 3, 512, 512, generator=generator)
+
+    for crop in (gradient, high_contrast, noise):
+        with torch.inference_mode():
+            ref = original(crop).clamp(0, 1)
+        cand = converted(crop).clamp(0, 1)
+        assert torch.isfinite(cand).all()
+        ref_u8 = (ref * 255.0).round().numpy()
+        cand_u8 = (cand * 255.0).round().numpy()
+        mse = float(((ref_u8 - cand_u8) ** 2).mean())
+        psnr = 99.0 if mse == 0 else float(10.0 * np.log10((255.0**2) / mse))
+        max_abs = int(np.abs(ref_u8 - cand_u8).max())
+        assert psnr >= 50.0
+        assert max_abs <= 4
+    assert converted.model.active_unit == NEURAL_ENGINE
 
 
 def test_gate_times_fallback_on_fallback_device(fake_coreml, monkeypatch):

@@ -63,6 +63,13 @@ COMPUTE_UNITS = {
     "PULSE": (NEURAL_ENGINE, CORE_ML_GPU),
     "PLKSR": (CORE_ML_GPU,),
 }
+# A per-checkpoint exception to the architecture table, keyed by catalog model id. NAFNet as an
+# architecture stays on PyTorch (community checkpoints break in fp16), but LocalSR's own face
+# model passed the gate (every aligned face, PSNR and largest difference against CPU FP32;
+# Notes/080-work/fc), so it may use Core ML.
+COMPUTE_UNITS_BY_CHECKPOINT: dict[str, tuple[str, ...]] = {
+    "localsr_faces_x1": (NEURAL_ENGINE, CORE_ML_GPU),
+}
 # The Neural Engine uses far less energy than the GPU, so keep it unless the
 # PyTorch path is clearly faster on this Mac (newer GPUs can be).
 NEURAL_ENGINE_SPEED_MARGIN = 1.3
@@ -122,14 +129,33 @@ def coreml_available() -> bool:
     return any(any(Path(location).glob("libcoremlpython*.so")) for location in (locations or ()))
 
 
+def _coreml_disabled() -> bool:
+    return os.environ.get(DISABLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def coreml_units_for(architecture: str) -> tuple[str, ...]:
     """Return the Core ML compute units to try for an architecture, if any."""
-    if os.environ.get(DISABLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}:
+    if _coreml_disabled():
         return ()
     units = COREML_UNITS_OVERRIDE if COREML_UNITS_OVERRIDE is not None else COMPUTE_UNITS
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
+
+
+def coreml_units_for_checkpoint(
+    model_id: str | None, architecture: str | None = None
+) -> tuple[str, ...]:
+    """Return the Core ML compute units for a catalog checkpoint, or its architecture's default.
+
+    Used for per-checkpoint exceptions to ``COMPUTE_UNITS`` (see ``COMPUTE_UNITS_BY_CHECKPOINT``).
+    """
+    if _coreml_disabled():
+        return ()
+    if model_id and model_id in COMPUTE_UNITS_BY_CHECKPOINT:
+        units = COMPUTE_UNITS_BY_CHECKPOINT[model_id]
+        return units if units and coreml_available() else ()
+    return coreml_units_for(architecture) if architecture else ()
 
 
 # Tests replace the policy without patching the module's constant.
