@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import io
+import json
 import re
 import shutil
 import threading
@@ -55,6 +56,25 @@ def _synthetic_test_model(
         time_factor=0.85,
         vram_estimate_mb=800,
     )
+
+
+def test_desktop_catalog_classifies_model_detail_and_defaults_to_texture():
+    catalog = Path(__file__).resolve().parents[1] / "desktop/src-tauri/resources/model-catalog.json"
+    manifest = json.loads(catalog.read_text())
+    groups = (
+        "models",
+        "step_downloads",
+        "video_models",
+        "photo_models",
+        "interpolation_models",
+        "audio_models",
+    )
+    models = {model["model_id"]: model["detail"] for group in groups for model in manifest[group]}
+    assert set(models.values()) == {"faithful", "texture", "generative"}
+    assert _synthetic_test_model().detail == "texture"
+    assert models["hat_l_x4_imagenet"] == "faithful"
+    assert models["span_photo_x4"] == "texture"
+    assert models["kandinsky_imagesr_2_q8"] == "generative"
 
 
 def test_catalog_has_all_curated_models():

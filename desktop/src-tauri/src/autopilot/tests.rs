@@ -8,6 +8,8 @@ use crate::{
 
 #[path = "tests/look.rs"]
 mod look_tests;
+#[path = "tests/rules.rs"]
+mod rules_tests;
 
 pub(super) fn look_table_json() -> Option<String> {
     look_tests::LOOK_TABLE.with(|table| table.borrow().clone())
@@ -25,6 +27,61 @@ const FEATURES: [&str; 5] = [
     "image_multi_fix",
     "patch_preview",
 ];
+
+fn shipped_preset_upscaler(content: &str) -> Option<String> {
+    let catalog = crate::catalog::bundled_catalog().unwrap();
+    let harness = Harness::new();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let inputs = Inputs {
+        table: table(),
+        catalog: &catalog,
+        settings: &UiSettings::default(),
+        capabilities: &CapabilityInfo::default(),
+        features: &[],
+        selected: vec![&media[0]],
+        busy: false,
+    };
+    choose_preset_upscaler(&inputs, "best", content)
+        .0
+        .map(|model| model.model_id.clone())
+}
+
+#[test]
+fn shipped_catalog_recognizes_upscalers_by_stage() {
+    let catalog = crate::catalog::bundled_catalog().unwrap();
+    let missed: Vec<_> = catalog
+        .models
+        .iter()
+        .filter(|model| {
+            !model.is_coming_soon() && model.stage == "upscale" && model.native_scale > 1
+        })
+        .filter(|model| !upscale_model(model))
+        .map(|model| model.model_id.as_str())
+        .collect();
+    let text = catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == "localsr_text_v3")
+        .unwrap();
+    assert!(!upscale_model(text));
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn shipped_catalog_picks_best_photo_upscaler() {
+    assert_eq!(
+        shipped_preset_upscaler("photo").as_deref(),
+        Some(BEST_UPSCALER)
+    );
+}
+
+#[test]
+fn shipped_catalog_picks_best_illustration_upscaler() {
+    assert_eq!(
+        shipped_preset_upscaler("illustration").as_deref(),
+        Some("esrgan_hfa2k_x4")
+    );
+}
 
 struct Harness {
     directory: tempfile::TempDir,
@@ -231,17 +288,6 @@ fn apx_contract_c36_table_reports_the_winning_cell_pin_places_and_h2_time() {
 #[test]
 fn apx_contract_c36_recipe_reports_selected_and_refused_models_and_skipped_steps() {
     let harness = Harness::new();
-    {
-        let mut catalog = lock(&harness.state.catalog).unwrap();
-        for id in ["hat_s_x4", "hat_l_x4_imagenet"] {
-            let model = catalog
-                .models
-                .iter_mut()
-                .find(|m| m.model_id == id)
-                .unwrap();
-            model.purposes.push("upscale".into());
-        }
-    }
     lock(&harness.state.capabilities).unwrap().devices = vec![DeviceInfo {
         id: "cpu".into(),
         device_type: "cpu".into(),
@@ -298,7 +344,7 @@ fn apx_contract_c36_recipe_reports_selected_and_refused_models_and_skipped_steps
 }
 
 #[test]
-fn apx_contract_c36_keeps_the_main_decision_hash_from_w10() {
+fn apx_contract_c36_keeps_the_legacy_hash_and_hashes_the_new_upscaler_choice() {
     let harness = Harness::new();
     let catalog = lock(&harness.state.catalog).unwrap().clone();
     let settings = lock(&harness.state.settings).unwrap().clone();
@@ -320,7 +366,7 @@ fn apx_contract_c36_keeps_the_main_decision_hash_from_w10() {
         (noise("strong"), "361ccf34877b417fdde324cf56c7de96"),
         (
             json!({"upscale": {"severity": 0.9,"sure": true,"level": "strong","evidence": {"recommended_scale": 2, "reason": "medium"}}}),
-            "af86505537642e992569c5abd611b2f1",
+            "537ee2a7e51da044d48cdf6f2e7ed458",
         ),
     ] {
         let defects = serde_json::from_value::<BTreeMap<String, Defect>>(defects).unwrap();
@@ -331,7 +377,8 @@ fn apx_contract_c36_keeps_the_main_decision_hash_from_w10() {
                 regions: vec![],
             },
         );
-        let plan = plan_for_with_model(&inputs, &mut book, Some(&key.identity), None).unwrap();
+        let plan =
+            plan_for_with_model(&inputs, &mut book, Some(&key.identity), None, false).unwrap();
         assert_eq!(plan.plan_id, expected);
     }
 }
@@ -363,16 +410,13 @@ fn apx_best_quicker_fixture() -> Harness {
     });
     for (id, seconds) in [("hat_s_x4", 2.0), (QUICK_UPSCALER, 0.03)] {
         harness.install(id);
-        let model = {
-            let mut catalog = lock(&harness.state.catalog).unwrap();
-            let model = catalog
-                .models
-                .iter_mut()
-                .find(|m| m.model_id == id)
-                .unwrap();
-            model.purposes.push("upscale".into());
-            model.clone()
-        };
+        let model = lock(&harness.state.catalog)
+            .unwrap()
+            .models
+            .iter()
+            .find(|m| m.model_id == id)
+            .unwrap()
+            .clone();
         lock(&harness.state.database)
             .unwrap()
             .record_speed(&crate::speeds::Sample {
@@ -1883,7 +1927,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
     // 1. Small film scan with moderate film grain + blur + 2 small faces:
     //    - switches Content -> `film`
     //    - switches Size -> `2x` (from default 4x)
-    //    - ticks `blur` and `faces` (0.7 strength)
+    //    - ticks `faces` and leaves blur alone in the presence of noise
     //    - protects `film_grain` (does NOT tick digital `noise` removal for `clear` grain!)
     harness.checked(json!({
         "noise": {"severity": 0.55, "level": "clear", "sure": true, "evidence": {"iso": null, "crops_over": 7}},
@@ -1902,9 +1946,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
     let change = plan.change.clone().unwrap();
     assert_eq!(change.content.as_deref(), Some("film"));
     assert_eq!(change.output_scale, Some(2));
-    assert_eq!(change.fixes.len(), 1);
-    assert_eq!(change.fixes[0].fix, "blur");
-    assert!(!change.fixes.iter().any(|f| f.fix == "noise"));
+    assert!(change.fixes.is_empty());
     assert!(plan.notes.iter().any(|n| n.code == "film_grain_kept"));
     assert!(change.steps.iter().any(|s| s.step == "faces"));
 
@@ -1914,8 +1956,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
         assert_eq!(settings.content, "film");
         assert_eq!(settings.output_scale, 2);
         assert_eq!(settings.task, "upscale");
-        assert_eq!(settings.fix_stages.len(), 1);
-        assert_eq!(settings.fix_stages[0].fix, "blur");
+        assert!(settings.fix_stages.is_empty());
         assert!(settings.step_stages.iter().any(|s| s.step == "faces"));
     }
     assert_eq!(harness.plan().state, "matches");

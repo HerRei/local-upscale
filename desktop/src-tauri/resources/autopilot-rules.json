@@ -1,0 +1,77 @@
+{
+  "version": "2026-12-13.1",
+  "rules": [
+    {
+      "id": "scale_guard",
+      "trigger": { "upscale_reason": "already_upscaled_small", "long_side_below": 720 },
+      "action": { "scale": 4 },
+      "live": true,
+      "evidence": {
+        "n": 26, "kinds": 12, "medians": {},
+        "source": "ap/SPEC.md §3e; ap/results/rc2_plans.jsonl"
+      }
+    },
+    {
+      "id": "blur_needs_no_noise",
+      "trigger": { "blur_levels": ["clear", "strong"], "noise_level": "none" },
+      "action": { "strength": 0.7 },
+      "live": true,
+      "evidence": {
+        "n": 46, "kinds": null, "medians": {}, "precision": 0.74,
+        "source": "ap/results/check_fire_precision.md"
+      }
+    },
+    {
+      "id": "no_dehalo_from_halos",
+      "trigger": { "finding": "halos" },
+      "action": { "suggest": false },
+      "live": true,
+      "evidence": {
+        "n": 4, "kinds": 2,
+        "medians": { "clean_delta_dists": 0.0191, "halo_delta_dists": -0.0229 },
+        "source": "ap/results/dehalo_cpu.md; ap/results/check_fire_precision.md"
+      }
+    },
+    {
+      "id": "stabilise_levels",
+      "trigger": { "finding": "shake", "exclude_content": ["screen_recording"] },
+      "action": { "light_from": 0.0055, "medium_from": 0.012, "strong_from": 0.025 },
+      "live": true,
+      "evidence": {
+        "n": 20, "kinds": 5, "medians": { "medium_crop_percent": 19.0, "strong_crop_percent": 29.4 },
+        "source": "ap/results/stabilise_rule.md; guide/restore-av/FINDINGS.md"
+      }
+    },
+    {
+      "id": "temporal_denoise_on_noise",
+      "trigger": { "noise_level": "strong", "blockiness_level_to_exclude": "strong" },
+      "action": { "strength": 100 },
+      "live": true,
+      "evidence": {
+        "n": 155, "kinds": 7, "medians": { "gain_db_at_sigma_10": 5.5 },
+        "source": "ap/results/check_video_summary.md; guide/restore-av/FINDINGS.md"
+      }
+    },
+    {
+      "id": "lowlight_not_ui",
+      "trigger": { "content": ["ui", "text"] },
+      "action": { "suggest": false },
+      "live": false,
+      "evidence": {
+        "n": 1, "kinds": 1, "medians": { "delta_psnr_db": -3.0 },
+        "source": "ap/SPEC.md §2 and §3g"
+      }
+    },
+    {
+      "id": "upscaler_damaged_swinir",
+      "trigger": { "fix_fired": true },
+      "action": { "model_id": "swinir_m_real_x4_gan" },
+      "live": false,
+      "evidence": {
+        "n": 25, "kinds": 12,
+        "medians": { "delta_dists": -0.0078, "delta_lpips": 0.0, "delta_psnr_db": 0.0 },
+        "source": "ap/results/rules_e2e.md"
+      }
+    }
+  ]
+}

@@ -183,6 +183,28 @@ fn h6_legacy_missing_look_is_natural_and_shipped_rules_stay_inert() {
 }
 
 #[test]
+fn strict_suppresses_a_qualifying_more_detail_rule() {
+    use_table(table_data());
+    let harness = fixture();
+    set_look(&harness, "more_detail");
+    let before = serialized(&harness);
+    assert!(more_detail(&before).is_some());
+
+    set_look(&harness, "strict");
+    let strict = serialized(&harness);
+    assert_eq!(strict["faithful_available"], true);
+    assert_eq!(strict["change"]["look"], "strict");
+    assert_eq!(strict["look_available"], false);
+    assert!(more_detail(&strict).is_none());
+    assert_ne!(strict["plan_id"], before["plan_id"]);
+    assert!(use_checked(
+        &harness.state,
+        more_detail(&before).unwrap()["plan_id"].as_str().unwrap()
+    )
+    .is_err());
+}
+
+#[test]
 fn h6_best_look_preview_use_preserves_original_card_and_undo() {
     use_table(table_data());
     let harness = fixture();
@@ -251,9 +273,27 @@ fn h6_same_size_balanced_has_its_own_scale_and_undoes_creativity() {
         s.output_scale = 4;
         s.primary_params = Some(serde_json::from_value(json!({"creativity": 8})).unwrap());
     });
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "image",
+            768,
+            512,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
     let mut defects = photo_findings();
     defects["upscale"]["evidence"]["already_upscaled"] = json!(true);
     defects["upscale"]["evidence"]["reason"] = json!("already_upscaled_small");
+    defects["upscale"]["evidence"]["long_side"] = json!(768);
     defects["upscale"]["evidence"]["recommended_scale"] = json!(2);
     harness.checked(defects);
     set_look(&harness, "more_detail");

@@ -2348,7 +2348,7 @@
           {/each}
           {#if strictFaithfulRows.length}
             <div class="list-head">
-              Strict faithful<span>non-inventing transformers · zero hallucination</span>
+              Strict faithful<span>non-inventing transformers · no added texture</span>
             </div>
             {#each strictFaithfulRows as model (model.model_id)}
               {@render catalogRow(model, false, true)}

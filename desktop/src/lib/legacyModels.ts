@@ -22,7 +22,7 @@ export const STRICT_FAITHFUL_MODELS: Record<string, StrictFaithfulEntry> = {
   },
   hat_l_x4_imagenet: {
     summary:
-      'Largest strict faithful Hybrid Attention Transformer (6 GB memory): paired ImageNet training with zero generative hallucination on clean photos',
+      'Largest strict faithful Hybrid Attention Transformer (6 GB memory): paired ImageNet training with no added texture on clean photos',
   },
 };
 

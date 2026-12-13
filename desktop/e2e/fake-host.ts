@@ -332,6 +332,8 @@ export interface Scenario {
     explain?: AutopilotExplainItem[];
     alternatives?: AutopilotAlternative[];
     lookAvailable?: boolean;
+    faithfulAvailable?: boolean;
+    strictTiming?: { strict: Estimate; natural?: Estimate };
     moreDetail?: AutopilotAlternative;
     moreDetailTooSlow?: Estimate;
     notes?: AutopilotReason[];
@@ -2143,6 +2145,7 @@ function hostScript(scenario: Scenario): void {
     }
     if (config.explain) plan.explain = config.explain;
     if (config.lookAvailable !== undefined) plan.look_available = config.lookAvailable;
+    if (config.faithfulAvailable !== undefined) plan.faithful_available = config.faithfulAvailable;
     const builtAlternatives: Json[] = config.alternatives
       ? structuredClone(config.alternatives)
       : [];
@@ -2206,6 +2209,15 @@ function hostScript(scenario: Scenario): void {
     const fix = kind === 'jpeg' ? 'jpeg' : 'noise';
     const modelId = fix === 'jpeg' ? 'fbcnn_color' : NAFNET;
     plan.change = { fix, model_id: modelId, strength: 1 };
+    if (config.faithfulAvailable && settings.suggest_look === 'strict') {
+      plan.change = {
+        ...plan.change,
+        strength: 0.7,
+        upscaler_model_id: 'hat_s_x4',
+        look: 'strict',
+      };
+      if (config.strictTiming) plan.strict_timing = structuredClone(config.strictTiming);
+    }
     if (kind === 'both')
       plan.notes = [{ code: 'also_found', args: { defect: 'jpeg', level: 'strong' } }];
     if (plan.more_detail_too_slow) {
@@ -2268,6 +2280,7 @@ function hostScript(scenario: Scenario): void {
         };
       }
     }
+    if (plan.change.look === 'strict') settings.selected_model_id = plan.change.upscaler_model_id;
     const stages: Json[] = (settings.fix_stages ??= []);
     const found = plan.change.fix
       ? stages.find((stage: Json) => stage.fix === plan.change.fix)
@@ -2281,7 +2294,7 @@ function hostScript(scenario: Scenario): void {
     suggestion.applied = {
       media_id: plan.media_id,
       plan_id: planId,
-      kind: alternative?.kind,
+      kind: alternative?.kind ?? plan.change.look,
       previousQuality,
       previousUpscaler,
       previousScale,
@@ -2290,7 +2303,7 @@ function hostScript(scenario: Scenario): void {
       previousPrimaryParams,
       writtenScale: alternative?.change.output_scale,
       writtenTask: alternative ? settings.task : undefined,
-      writtenUpscaler: alternative?.change.upscaler_model_id,
+      writtenUpscaler: plan.change.upscaler_model_id,
       writtenCreativity: alternative?.generative
         ? alternative.generative.creativity === 'balanced'
           ? 4

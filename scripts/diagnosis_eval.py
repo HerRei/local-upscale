@@ -237,11 +237,9 @@ def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
         face_count=int(raw["face_count"]),
         min_face_px=int(raw["min_face_px"]),
         max_face_px=int(raw["max_face_px"]),
-        face_detector_source=str(
-            raw["face_detector_source"]
-            if "face_detector_source" in raw
-            else ("haar" if raw.get("face_detector_ran") else "none")
-        ),
+        # Old caches record whether a detector ran, without identifying it.
+        face_detector_source=raw.get("face_detector_source")
+        or ("unknown" if raw.get("face_detector_ran") else "none"),
         lowlight=measures.LowlightReading(**raw["lowlight"])
         if raw.get("lowlight") is not None
         else None,
