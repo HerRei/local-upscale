@@ -40,6 +40,7 @@
     LeaderboardModelSpeed,
     WorkerEnvelope,
     BenchmarkRender,
+    BenchmarkModelSpeedEvent,
   } from './lib/types';
 
   const UPLOADED_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
@@ -401,9 +402,10 @@
           message.data.job_id !== snapshot.runtime.active_job_id
         )
           return;
-        const row = message.data.measurement as
-          | { model_id?: string; device?: string; neural_engine?: boolean; status?: string }
-          | undefined;
+        // The engine's message can arrive without data (api.listenForWorker passes {}).
+        const row: Partial<BenchmarkModelSpeedEvent['data']['measurement']> | undefined = (
+          message as BenchmarkModelSpeedEvent
+        ).data.measurement;
         if (row?.model_id && row.device) {
           const key = `${row.model_id}/${row.neural_engine ? 'neural-engine' : row.device}`;
           if (row.status && row.status !== 'ok') failedRows = new Set([...failedRows, key]);

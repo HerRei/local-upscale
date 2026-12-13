@@ -34,6 +34,7 @@ import type {
   LeaderboardModelSpeed,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
+  FolderScan,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -92,9 +93,10 @@ export async function chooseMediaFolder(): Promise<{
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const result = await invoke<
-    string[] | { paths: string[]; results_left_out: number; output_directory?: string }
-  >('scan_media_folder', { path: selection, withDetails: true });
+  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
+    path: selection,
+    withDetails: true,
+  });
   // Older hosts answer with the original array and have the original folder behaviour.
   if (Array.isArray(result))
     return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
