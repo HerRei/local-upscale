@@ -1,5 +1,6 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
 export type ModelAvailability = 'available' | 'coming_soon';
+export type ModelDetail = 'faithful' | 'texture' | 'generative';
 export type SettingsSection =
   'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
@@ -22,6 +23,7 @@ export interface CatalogModel {
   sha256: string;
   download_url: string;
   architecture: string;
+  detail?: ModelDetail;
   native_scale: number;
   purposes: string[];
   quality_tier: number;
@@ -210,6 +212,7 @@ export interface CatalogVideoModel {
   description: string;
   family: string;
   engine_kind: string;
+  detail?: ModelDetail;
   files: ModelFile[];
   license_name: string;
   license_url: string;
@@ -582,7 +585,7 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
-  suggest_look?: 'natural' | 'more_detail';
+  suggest_look?: 'strict' | 'natural' | 'more_detail';
   /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
   auto_detect_content?: boolean;
   /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
@@ -848,6 +851,9 @@ export interface AutopilotChange {
   upscaler_model_id?: string;
   fixes?: AutopilotFixChange[];
   steps?: StepStageSelection[];
+  remove_fixes?: string[];
+  remove_steps?: string[];
+  look?: 'strict';
   video_deflicker?: boolean;
 }
 
@@ -900,6 +906,8 @@ export interface AutopilotPlan {
   explain?: AutopilotExplainItem[];
   alternatives?: AutopilotAlternative[];
   look_available?: boolean;
+  faithful_available?: boolean;
+  strict_timing?: { strict: Estimate; natural?: Estimate };
   more_detail_too_slow?: Estimate;
   plan_id: string;
   media_id: string;

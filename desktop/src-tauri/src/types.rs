@@ -32,6 +32,16 @@ pub struct CatalogManifest {
     pub step_downloads: Vec<CatalogModel>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelDetail {
+    Faithful,
+    Generative,
+    #[default]
+    #[serde(other)]
+    Texture,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogModel {
     pub model_id: String,
@@ -42,6 +52,8 @@ pub struct CatalogModel {
     pub sha256: String,
     pub download_url: String,
     pub architecture: String,
+    #[serde(default)]
+    pub detail: ModelDetail,
     pub native_scale: u32,
     pub purposes: Vec<String>,
     pub quality_tier: u32,
@@ -123,6 +135,8 @@ pub struct CatalogVideoModel {
     pub description: String,
     pub family: String,
     pub engine_kind: String,
+    #[serde(default)]
+    pub detail: ModelDetail,
     pub files: Vec<ModelFile>,
     #[serde(default)]
     pub license_name: String,
@@ -591,6 +605,7 @@ pub enum OutputLocation {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestLook {
+    Strict,
     MoreDetail,
     #[default]
     #[serde(other)]
@@ -1267,6 +1282,10 @@ pub struct AutopilotPlan {
     pub alternatives: Vec<AutopilotAlternative>,
     #[serde(default)]
     pub look_available: bool,
+    #[serde(default)]
+    pub faithful_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_timing: Option<AutopilotStrictTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more_detail_too_slow: Option<crate::estimate::Estimate>,
     /// What the change needs downloaded before Start; `Use` never downloads.
@@ -1274,6 +1293,13 @@ pub struct AutopilotPlan {
     /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<AutopilotApplied>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotStrictTiming {
+    pub strict: crate::estimate::Estimate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural: Option<crate::estimate::Estimate>,
 }
 
 /// One defect the check looked for. Only a sure `clear` or `strong` reaches the planner.
@@ -1342,6 +1368,13 @@ pub struct AutopilotChange {
     /// Step stages to enable (`faces`, `lowlight`, `dehalo`, `text`, `deinterlace`, `stabilise`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<StepStageSelection>,
+    /// Stages Strict removes from the active recipe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_fixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<SuggestLook>,
     /// Video `De-flicker` toggle when recommended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_deflicker: Option<bool>,

@@ -95,7 +95,7 @@
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
   /** Updates remembered settings such as `suggest_look`. */
   export let updateSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
-  /** Keyboard navigation for radio groups (`Natural` / `More detail`). */
+  /** Keyboard navigation for the Look radios. */
   export let radioGroupKeydown: (event: KeyboardEvent) => void = defaultRadioGroupKeydown;
 
   let dismissedPlanId = '';
@@ -104,7 +104,12 @@
   /** The plan a `Switch … & suggest` click answered; a new plan that is still not offered ends the wait. */
   let pendingFromPlanId = '';
   let seenMediaId = '';
-  type LookChoice = 'natural' | 'more_detail';
+  type LookChoice = NonNullable<UiSettings['suggest_look']>;
+  const lookLabels: Record<LookChoice, string> = {
+    strict: 'Strict',
+    natural: 'Natural',
+    more_detail: 'More detail',
+  };
   let lookPending: {
     target: LookChoice;
     prevPlan: AutopilotPlan | undefined;
@@ -433,12 +438,22 @@
   });
 
   $: suggested = view?.suggested;
-  $: suggestLook = (
-    settings.suggest_look === 'more_detail' ? 'more_detail' : 'natural'
-  ) as LookChoice;
+  $: suggestLook =
+    settings.suggest_look === 'strict' || settings.suggest_look === 'more_detail'
+      ? settings.suggest_look
+      : 'natural';
   $: appliedHere = Boolean(plan?.applied && plan.applied.media_id === plan.media_id);
   $: showLook = Boolean(
-    !isVideo && plan?.check === 'checked' && plan.look_available && !appliedHere,
+    !isVideo &&
+    plan?.check === 'checked' &&
+    (plan.faithful_available || plan.look_available || suggestLook !== 'natural') &&
+    !appliedHere,
+  );
+  $: lookChoices = (['strict', 'natural', 'more_detail'] as const).filter(
+    (value) =>
+      value === 'natural' ||
+      value === suggestLook ||
+      (value === 'strict' ? plan?.faithful_available : plan?.look_available),
   );
   $: canShowAlternatives = Boolean(
     !isVideo &&
@@ -466,6 +481,27 @@
   $: moreDetailCopy = moreDetail
     ? moreDetailText(moreDetail, (id) => modelDisplayName(snapshot, id, true), deviceName)
     : undefined;
+  $: strictTiming = suggestLook === 'strict' ? plan?.strict_timing : undefined;
+  $: slower =
+    strictTiming &&
+    (!strictTiming.natural || strictTiming.strict.seconds >= 2 * strictTiming.natural.seconds)
+      ? `${timeText(strictTiming.strict, { form: 'line', deviceName }).text}${
+          strictTiming.natural
+            ? ` instead of ${timeText(strictTiming.natural, { form: 'line', deviceName }).text.replace(/^about /, '')}`
+            : ''
+        }`
+      : '';
+  $: strictDamageNote =
+    !isVideo &&
+    suggestLook === 'strict' &&
+    plan?.findings.some(
+      (finding) =>
+        ['noise', 'jpeg', 'blur', 'halos'].includes(finding.defect) &&
+        finding.sure &&
+        ['clear', 'strong'].includes(finding.level),
+    )
+      ? 'Strict leaves damaged photos softer than Natural.'
+      : '';
   $: insteadShown = Boolean((quicker && quickerCopy) || (moreDetail && moreDetailCopy));
   $: moreDetailSlowText = plan?.more_detail_too_slow
     ? timeText(plan.more_detail_too_slow, { form: 'line', deviceName }).text
@@ -474,7 +510,7 @@
     ? `A plan with more detail would take ${moreDetailSlowText} here, so it is not offered.`
     : '';
   $: lookTip = [
-    'Natural keeps to what is in the photo. More detail prefers a crisper result and may offer a model that redraws fine detail. LocalSR remembers your choice.',
+    'Strict uses only models that add no texture of their own: closest to the photo, a little softer, much slower. Natural adds fine texture learned from other photos. More detail redraws fine detail. LocalSR remembers your choice.',
     settings.quality === 'quick' ? 'Plans that redraw detail are offered with Preset on Best.' : '',
     slowSentence && !insteadShown ? slowSentence : '',
   ]
@@ -548,7 +584,7 @@
         suggestLook === lookPending.target)
     ) {
       const changed = planSignature(incoming) !== lookPending.prevSignature;
-      const label = lookPending.target === 'more_detail' ? 'More detail' : 'Natural';
+      const label = lookLabels[lookPending.target];
       lookAnnouncement = `Look: ${label}. ${changed ? 'The suggestion was updated.' : 'The suggestion is the same.'}`;
       lookPending = null;
     }
@@ -599,6 +635,7 @@
       change.upscaler_model_id !== undefined ||
       (change.fixes !== undefined && change.fixes.length > 1) ||
       (change.steps !== undefined && change.steps.length > 0) ||
+      Boolean(change.remove_fixes?.length || change.remove_steps?.length) ||
       change.video_deflicker !== undefined),
   );
   $: singleFixChange =
@@ -788,10 +825,11 @@
               </div>
               <div
                 class="seg-inline look-switch"
+                class:three-looks={lookChoices.length === 3}
                 role="radiogroup"
                 aria-labelledby="suggest-look-label"
               >
-                {#each [['natural', 'Natural'], ['more_detail', 'More detail']] as [value, label] (value)}<button
+                {#each lookChoices as value (value)}<button
                     type="button"
                     role="radio"
                     aria-checked={suggestLook === value}
@@ -800,7 +838,7 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value as LookChoice)}>{label}</button
+                    on:click={() => setLook(value)}>{lookLabels[value]}</button
                   >{/each}
               </div>
             </div>
@@ -819,7 +857,12 @@
               </li>
             </ul>
           {:else}
-            <span class="suggestion-text">{suggested.change}</span>
+            <span class="suggestion-text"
+              >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
+            >
+          {/if}
+          {#if slower && !lookPending}
+            <div class="suggestion-cost"><span>Slower · {keepUnits(slower)}</span></div>
           {/if}
           {#if lookPending}
             <div class="suggestion-cost estimate-cost"><span>Updating…</span></div>
@@ -869,7 +912,7 @@
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
             <span class="recipe-draft-title"
-              >{plan?.applied?.kind === 'quicker' || plan?.applied?.kind === 'more_detail'
+              >{['quicker', 'more_detail', 'strict'].includes(plan?.applied?.kind ?? '')
                 ? 'In use'
                 : 'Custom recipe active'}</span
             >
@@ -927,10 +970,11 @@
               </div>
               <div
                 class="seg-inline look-switch"
+                class:three-looks={lookChoices.length === 3}
                 role="radiogroup"
                 aria-labelledby="suggest-look-label"
               >
-                {#each [['natural', 'Natural'], ['more_detail', 'More detail']] as [value, label] (value)}<button
+                {#each lookChoices as value (value)}<button
                     type="button"
                     role="radio"
                     aria-checked={suggestLook === value}
@@ -939,7 +983,7 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value as LookChoice)}>{label}</button
+                    on:click={() => setLook(value)}>{lookLabels[value]}</button
                   >{/each}
               </div>
             </div>
@@ -977,7 +1021,9 @@
               <span class="suggestion-text"
                 >{suggested && 'text' in suggested
                   ? suggested.text
-                  : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}</span
+                  : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}{strictDamageNote
+                  ? ` ${strictDamageNote}`
+                  : ''}</span
               >
             </div>
           {:else}
@@ -1005,10 +1051,15 @@
                 <span class="suggestion-text"
                   >{plan?.state === 'matches'
                     ? 'Your current settings already match the recommended setup.'
-                    : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}</span
+                    : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}{strictDamageNote
+                    ? ` ${strictDamageNote}`
+                    : ''}</span
                 >
               </div>
             {/if}
+          {/if}
+          {#if slower && !lookPending}
+            <div class="suggestion-cost"><span>Slower · {keepUnits(slower)}</span></div>
           {/if}
           {#if lookPending}<div class="suggestion-cost estimate-cost">
               <span>Updating…</span>
@@ -1241,6 +1292,9 @@
   }
   .look-switch {
     grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  }
+  .look-switch.three-looks {
+    grid-template-columns: repeat(3, minmax(max-content, 1fr));
   }
   .look-switch button {
     min-height: calc(var(--control-h-compact) * var(--ui-scale));

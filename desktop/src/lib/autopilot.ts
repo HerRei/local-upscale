@@ -301,6 +301,7 @@ function hasMultiFields(change: Partial<AutopilotChange>): boolean {
     change.upscaler_model_id !== undefined ||
     (change.fixes !== undefined && change.fixes.length > 0) ||
     (change.steps !== undefined && change.steps.length > 0) ||
+    Boolean(change.remove_fixes?.length || change.remove_steps?.length) ||
     change.video_deflicker !== undefined
   );
 }
@@ -369,6 +370,8 @@ export function describeChange(
       parts.push(`Tick ${stepLabel(st.step)}`);
     }
   }
+  for (const fix of change.remove_fixes ?? []) parts.push(`Untick ${fixLabel(fix)}`);
+  for (const step of change.remove_steps ?? []) parts.push(`Untick ${stepLabel(step)}`);
   if (change.video_deflicker !== undefined) {
     parts.push(change.video_deflicker ? 'Tick De-flicker' : 'Untick De-flicker');
   }
@@ -442,6 +445,12 @@ function recipeFoundWords(plan: AutopilotPlan, context: SuggestionContext): stri
   const activeDefects = confident(plan.findings).filter(
     (finding) => !SCENE_DEFECTS.has(finding.defect),
   );
+  if (isVideo && plan.change?.steps?.some((step) => step.step === 'temporal_denoise')) {
+    const noise = plan.findings.find(
+      (finding) => finding.defect === 'noise' && finding.level === 'strong' && !finding.sure,
+    );
+    if (noise) activeDefects.push(noise);
+  }
   activeDefects.sort(
     (left, right) => Number(right.defect === 'noise') - Number(left.defect === 'noise'),
   );
@@ -688,6 +697,11 @@ export function suggestionView(
       break;
   }
 
+  if (applied?.kind === 'strict' && applied.media_id === plan.media_id) {
+    const text = 'Strict in use · no added texture';
+    return view({ text, tip: '' }, { text, undo: true });
+  }
+
   // An alternative remains undoable even when the refreshed main recommendation differs.
   if (
     (applied?.kind === 'quicker' || applied?.kind === 'more_detail') &&
@@ -702,14 +716,14 @@ export function suggestionView(
 
   // Checked.
   const words = foundWords(plan, context);
-  if (!words) {
-    const places = plan.regions.length;
-    return view({
-      text: 'No confident finding',
-      tip: `${places > 0 ? `Checked ${places} places` : `Checked the ${noun}`} for noise and JPEG compression. Blur, low light and other damage are not checked yet.`,
-    });
-  }
-  const found: FoundRow = { text: words, tip: checkedTip(plan, context) };
+  const places = plan.regions.length;
+  const found: FoundRow = words
+    ? { text: words, tip: checkedTip(plan, context) }
+    : {
+        text: 'No confident finding',
+        tip: `${places > 0 ? `Checked ${places} places` : `Checked the ${noun}`} for noise and JPEG compression. Blur, low light and other damage are not checked yet.`,
+      };
+  if (!words && plan.change?.look !== 'strict') return view(found);
 
   switch (plan.state) {
     case 'suggest': {
