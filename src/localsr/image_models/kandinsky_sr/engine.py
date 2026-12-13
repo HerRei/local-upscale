@@ -157,6 +157,11 @@ def plan_tiles(
 class Q8Linear(nn.Module):
     """A linear layer whose weight stays in GGUF Q8_0 blocks and is expanded per call."""
 
+    # LowMemoryPlan.direct_q8 (lowmem.py): expand straight into the compute dtype. The FP32
+    # product of an int8 value and an FP16 scale is exact either way and rounded once, so the
+    # weight is the same; only the two FP32 copies of the whole layer are gone.
+    direct = False
+
     def __init__(self, in_features: int, out_features: int, compute_dtype: torch.dtype) -> None:
         super().__init__()
         if in_features % Q8_BLOCK:
@@ -174,6 +179,18 @@ class Q8Linear(nn.Module):
         self.register_parameter("bias", None)
 
     def weight(self) -> torch.Tensor:
+        if self.direct:
+            out = torch.empty(
+                (self.out_features, self.in_features),
+                dtype=self.compute_dtype,
+                device=self.qweight.device,
+            )
+            torch.mul(
+                self.qweight.view(self.out_features, -1, Q8_BLOCK),
+                self.scales.to(torch.float32).unsqueeze(-1),
+                out=out.view(self.out_features, -1, Q8_BLOCK),
+            )
+            return out
         blocks = self.qweight.view(self.out_features, -1, Q8_BLOCK).to(torch.float32)
         scales = self.scales.to(torch.float32).unsqueeze(-1)
         return (blocks * scales).view(self.out_features, self.in_features).to(self.compute_dtype)
@@ -276,10 +293,16 @@ def load_gguf_transformer(
     *,
     config: TransformerConfig | None = None,
     cancel_event: threading.Event | None = None,
+    mapped: bool = False,
 ) -> KandinskyImageSRBakedTransformer:
-    """The Q8_0 GGUF transformer: linear weights stay in Q8_0 blocks on ``device``."""
+    """The Q8_0 GGUF transformer: linear weights stay in Q8_0 blocks on ``device``.
+
+    ``mapped`` (CPU only; for block streaming, lowmem.py): the Q8_0 layers keep views of the
+    memory-mapped file instead of copies."""
     import gguf
 
+    if mapped and device.type != "cpu":
+        raise ValueError("Memory-mapped Q8 weights stay in host memory.")
     reader = gguf.GGUFReader(str(path))
     architecture = reader.get_field("general.architecture")
     if architecture is None or architecture.contents() != GGUF_ARCHITECTURE:
@@ -300,12 +323,24 @@ def load_gguf_transformer(
             original = model.get_submodule(owner_name)
             if attribute != "weight" or not isinstance(original, nn.Linear):
                 raise ValueError(f"The GGUF tensor {name!r} is not a linear layer's weight.")
-            layer = Q8Linear(original.in_features, original.out_features, compute_dtype)
-            values, scales = q8_blocks_to_tensors(
-                entry.data, original.out_features, original.in_features
-            )
-            layer.qweight = values.to(device)
-            layer.scales = scales.to(device)
+            if mapped:
+                import warnings
+
+                from .lowmem import MappedQ8Linear
+
+                with warnings.catch_warnings():  # read-only pages: nothing ever writes to them
+                    warnings.simplefilter("ignore", UserWarning)
+                    raw = torch.from_numpy(entry.data)
+                layer = MappedQ8Linear(
+                    original.in_features, original.out_features, compute_dtype, raw
+                )
+            else:
+                layer = Q8Linear(original.in_features, original.out_features, compute_dtype)
+                values, scales = q8_blocks_to_tensors(
+                    entry.data, original.out_features, original.in_features
+                )
+                layer.qweight = values.to(device)
+                layer.scales = scales.to(device)
             parent_name, _, child = owner_name.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
             setattr(parent, child, layer)
@@ -506,6 +541,8 @@ class KandinskyImageSR(nn.Module):
         self.tile_size = tile_size
         # Set once a whole-tile VAE pass ran out of memory: the VAE then works in its own tiles.
         self.vae_tiled = False
+        # The memory savers in use (lowmem.LowMemoryPlan); None is the resident pipeline.
+        self.low_memory = None
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
         vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
@@ -654,9 +691,27 @@ def load_bundle(
     compute_dtype: torch.dtype,
     vae_dtype: torch.dtype,
     cancel_event: threading.Event | None = None,
+    plan=None,
 ) -> KandinskyImageSR:
-    """Load a verified bundle: the transformer (BF16 safetensors or Q8_0 GGUF) and the VAE."""
-    loader = load_gguf_transformer if quantized else load_safetensors_transformer
-    transformer = loader(transformer_path, device, compute_dtype, cancel_event=cancel_event)
+    """Load a verified bundle: the transformer (BF16 safetensors or Q8_0 GGUF) and the VAE.
+
+    ``plan`` (lowmem.LowMemoryPlan) turns memory savers on; with block streaming the
+    transformer is read into host memory and only its small parts go to ``device``."""
+    streamed = plan is not None and plan.stream_blocks and device.type != "cpu"
+    host = torch.device("cpu") if streamed else device
+    if quantized:
+        mapped = streamed and plan.mapped
+        transformer = load_gguf_transformer(
+            transformer_path, host, compute_dtype, cancel_event=cancel_event, mapped=mapped
+        )
+    else:
+        transformer = load_safetensors_transformer(
+            transformer_path, host, compute_dtype, cancel_event=cancel_event
+        )
     vae = load_vae(vae_path, device, vae_dtype)
-    return KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
+    pipeline = KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
+    if plan is not None and not plan.is_resident:
+        from .lowmem import apply_plan
+
+        apply_plan(pipeline, plan)
+    return pipeline
