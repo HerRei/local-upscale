@@ -3928,7 +3928,7 @@
    */
   function resolveRecipe(
     patch: Partial<Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task'>>,
-    options: { keepVideoEngine?: boolean; keepScale?: boolean } = {},
+    options: { keepVideoEngine?: boolean; keepScale?: boolean; preserveSize?: boolean } = {},
   ): void {
     const current = { ...snapshot.settings, ...patch };
     const task = current.task;
@@ -4023,9 +4023,10 @@
         if (!options.keepVideoEngine) patchSettings.selected_video_model_id = 'frame_by_frame';
         const minScale = 2;
         if (
-          !options.keepScale ||
-          current.output_scale < minScale ||
-          current.output_scale > primary.native_scale
+          !options.preserveSize &&
+          (!options.keepScale ||
+            current.output_scale < minScale ||
+            current.output_scale > primary.native_scale)
         ) {
           patchSettings.output_scale = primary.native_scale;
         }
@@ -4158,7 +4159,7 @@
     }
   }
 
-  function setContent(content: UiSettings['content']): void {
+  function setContent(content: UiSettings['content'], preserveSize = false): void {
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
@@ -4168,7 +4169,7 @@
     if (settings.content === content) return;
     // The upscaler pick was for the other content's slot.
     sessionPicks = clearedOn(sessionPicks, { type: 'content' });
-    resolveRecipe({ content, quality: activeQuality }, { keepScale: true });
+    resolveRecipe({ content, quality: activeQuality }, { keepScale: true, preserveSize });
   }
 
   function toggleFix(fix: FixKind): void {
@@ -5671,7 +5672,7 @@
   }
 
   /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
-  function setUpscaleMethod(method: 'faithful' | 'generative'): void {
+  function setUpscaleMethod(method: 'faithful' | 'generative', preserveSize = false): void {
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
     const targetQuality: 'quick' | 'best' =
       activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
@@ -5714,7 +5715,7 @@
       setTask('denoise');
     }
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
-    resolveRecipe({ quality: targetQuality }, { keepScale: true });
+    resolveRecipe({ quality: targetQuality }, { keepScale: true, preserveSize });
   }
 
   function selectPrimaryModel(modelId: string): void {
@@ -5765,7 +5766,7 @@
     return settingsLocked;
   }
 
-  function applyPreset(kind: 'quick' | 'best'): void {
+  function applyPreset(kind: 'quick' | 'best', preserveSize = false): void {
     if (refusedWhileLocked()) return;
     if (settings.task === 'edit') {
       showModal(
@@ -5822,7 +5823,7 @@
       return;
     }
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
-    resolveRecipe({ quality: kind }, { keepScale: true });
+    resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
   function dismissDownloadError(modelId: string): void {
@@ -6057,7 +6058,6 @@
   let patchBPick: PatchReplace | null = null;
   type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
-  let suggestionUseRefused = 0;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
   // The preview is a tool that is opened and left: it is window state, never saved. Offered for
@@ -9070,10 +9070,6 @@
       suggestionPick = null;
     },
     loadSpeeds: api.modelSpeeds,
-    enableSuggestions: async () => {
-      await setPreference('suggestions', true);
-      await refresh();
-    },
     pickFixModel,
     pickUpscaler,
     pickPhotoModel: (model) => usePhotoModelForJob(model),
@@ -9201,7 +9197,6 @@
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
-    suggestionUseRefused,
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,

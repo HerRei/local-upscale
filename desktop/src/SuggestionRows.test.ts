@@ -83,6 +83,20 @@ function props(autopilot: AutopilotPlan | undefined, settings: Partial<UiSetting
 }
 
 describe('Suggestions in YOUR PHOTO', () => {
+  it('the recipe card uses Use and reports a failed use as a suggestion', async () => {
+    const user = userEvent.setup();
+    const start = props(plan(found));
+    start.use.mockRejectedValue(new Error('failed'));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await user.click(await screen.findByRole('button', { name: 'Use' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(await screen.findByText('Could not use the suggestion.')).toBeTruthy();
+    expect(screen.queryByText('Apply recipe')).toBeNull();
+  });
+
   it('draws nothing without a plan', () => {
     render(SuggestionRows, props(undefined));
     expect(screen.queryByRole('group', { name: 'Suggestions' })).toBeNull();
@@ -478,6 +492,9 @@ describe('Suggestions in YOUR PHOTO', () => {
       (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
         'a',
       );
+      expect(
+        await screen.findByText("Suggestions need one of LocalSR's models as the upscaler."),
+      ).toBeTruthy();
       await user.click(await screen.findByRole('button', { name: 'Switch to Best & suggest' }));
       expect(onMakePhotoPreset).toHaveBeenCalledOnce();
       expect(screen.getByText(/Checking photo for issues/)).toBeTruthy();

@@ -11,7 +11,7 @@ import {
 import { ready } from './fixtures';
 
 // Suggestions (Settings › Labs & Suggest button): the check on a click, Custom recipe card,
-// Apply recipe and Undo. The host is the fake one; its plan follows the scenario.
+// Use and Undo. The host is the fake one; its plan follows the scenario.
 // Screenshots for review are written only when LOCALSR_E2E_SHOTS_DIR names a folder.
 const SHOTS = process.env.LOCALSR_E2E_SHOTS_DIR;
 const NAFNET = 'nafnet_sidd_width64';
@@ -38,11 +38,10 @@ const shot = async (page: Page, name: string, testInfo: { project: { name: strin
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${testInfo.project.name}.png` });
 };
 
-test('Suggestions off: no Custom recipe card is drawn before clicking Suggest', async ({
-  page,
-}) => {
+test('Suggestions off: no Suggest button or Custom recipe card is drawn', async ({ page }) => {
   await open(page, { ...scenario(), settings: { ...ready.settings, suggestions: false } });
   await expect(card(page)).toHaveCount(0);
+  await expect(suggestButton(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Check this photo' })).toHaveCount(0);
 });
 
@@ -73,7 +72,7 @@ test('without the check in the engine there is no Labs tab', async ({ page }) =>
   ).toHaveCount(0);
 });
 
-test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Apply recipe', async ({
+test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Use', async ({
   page,
 }, testInfo) => {
   await open(page, scenario({ download: 464_000_000 }));
@@ -90,13 +89,13 @@ test('Suggest checks the photo and shows Found and Custom recipe; nothing is tic
   expect(await hostCalls(page, 'use_suggestion')).toHaveLength(0);
 });
 
-test('Apply recipe ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
+test('Use ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
   await open(page, scenario());
   await suggestButton(page).click();
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await card(page).getByRole('button', { name: 'Use' }).click();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await expect(fix(page, 'Noise')).toBeChecked();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
   await shot(page, '3-in-use', testInfo);
   // The suggestion's model stays when another fix is ticked (4.3): a tick chooses models again.
   const noiseRow = fix(page, 'Noise').locator('../..');
@@ -118,16 +117,16 @@ test('Quick with no plan worth its time says so, and what Best would do', async 
   });
   await suggestButton(page).click();
   await expect(card(page).getByText('No extra fix at Quick, Best would tick Noise')).toBeVisible();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
   await shot(page, '4-nothing-at-quick', testInfo);
 });
 
-test('a clean photo reads Looks clean, with no Apply recipe', async ({ page }) => {
+test('a clean photo reads Looks clean, with no Use', async ({ page }) => {
   await open(page, scenario({ finding: 'none' }));
   await suggestButton(page).click();
   await expect(card(page).getByText('Looks clean')).toBeVisible();
   await expect(card(page).getByText(/No noise, blur or compression issues detected/)).toBeVisible();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
 });
 
 test('a failed check offers Try again', async ({ page }, testInfo) => {
@@ -164,6 +163,24 @@ test('settings the check does not cover explain why and offer switching back', a
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
   await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+});
+
+test('switching content for Suggest keeps the chosen size', async ({ page }) => {
+  await open(page, {
+    ...scenario(),
+    settings: { ...ready.settings, quality: 'best', suggestions: true, output_scale: 3 },
+  });
+  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
+  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(
+    card(page).getByText('Size is 3×. Suggestions are measured at Same, 2× and 4×.'),
+  ).toBeVisible();
+  const saves = await hostCalls(page, 'save_settings');
+  expect((saves.at(-1)?.args as { settings: { output_scale: number } }).settings.output_scale).toBe(
+    3,
+  );
 });
 
 const DIAGNOSIS = 'localsr_diagnosis_v1';
@@ -229,16 +246,14 @@ test('a failed download says so with Try again, and a second try starts it again
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
-test('a refused Apply recipe reads Not applied, with no instruction', async ({
-  page,
-}, testInfo) => {
+test('a refused Use reads Not applied, with no instruction', async ({ page }, testInfo) => {
   await open(page, scenario({ refuseUse: true }));
   await suggestButton(page).click();
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await card(page).getByRole('button', { name: 'Use' }).click();
   const line = card(page).getByText('Not applied: the photo or the settings changed.');
   await expect(line).toBeVisible();
   await expect(card(page).getByText(/Check again/)).toHaveCount(0);
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
   await shot(page, '11-not-used', testInfo);
 });
 
@@ -527,7 +542,7 @@ test('a suggestion whose model is missing marks B incomplete, offers download un
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
 
-test('Close ends a plan comparison without changing fixes; Apply recipe on the card ticks Noise and ends the comparison', async ({
+test('Close ends a plan comparison without changing fixes; Use on the card ticks Noise and ends the comparison', async ({
   page,
 }) => {
   await open(page, patchScenario());
@@ -540,12 +555,12 @@ test('Close ends a plan comparison without changing fixes; Apply recipe on the c
   await expect(controls).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(fix(page, 'Noise')).not.toBeChecked();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
 
   await card(page).getByRole('button', { name: 'Preview' }).click();
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
   await showPane(page, 'enhance');
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await card(page).getByRole('button', { name: 'Use' }).click();
   await expect(fix(page, 'Noise')).toBeChecked();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await showPane(page, 'preview');

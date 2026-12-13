@@ -51,8 +51,6 @@
   export let preview: (plan: AutopilotPlan) => void = () => {};
   /** Dismiss also ends a comparison of this plan on the photo. */
   export let dismiss: (() => void) | undefined = undefined;
-  /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
-  export let useRefused = 0;
   /** Render as the Custom Recipe card under the Recipe bar. */
   export let card = false;
   /** Opens the recipe save editor so an applied custom recipe can be saved to Recipes. */
@@ -137,17 +135,6 @@
   $: if ((plan?.plan_id ?? '') !== seenPlan) {
     seenPlan = plan?.plan_id ?? '';
     problem = null;
-  }
-  let seenUseRefused = 0;
-  $: if (useRefused !== seenUseRefused) {
-    seenUseRefused = useRefused;
-    if (useRefused > 0) {
-      problem = {
-        where: 'use',
-        message: CHANGED_SENTENCE,
-        retry: () => doUse(plan?.plan_id ?? ''),
-      };
-    }
   }
 
   // The first click on `Check this photo · … download` asks for the model and, once it has
@@ -397,7 +384,7 @@
       }
       if (args.model_id === 'custom') {
         return {
-          body: "Suggestions aren't measured with a custom checkpoint file.",
+          body: "Suggestions need one of LocalSR's models as the upscaler.",
           actionLabel: 'Switch to Best & suggest',
         };
       }
@@ -567,7 +554,7 @@
               class="button compact accent-outline"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
-              on:click={() => void doUse(plan?.plan_id ?? '')}>Apply recipe</button
+              on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
             >
           </div>
         {:else if suggested && suggested.undo}
@@ -690,7 +677,7 @@
             >
           {:else}
             <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not apply the recipe.' : 'Could not undo.'}</span
+              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
             >
             <button type="button" class="link-button" on:click={() => void problem?.retry()}
               >Try again</button

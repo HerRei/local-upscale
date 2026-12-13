@@ -17250,7 +17250,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(lastB.alternative ?? null).toBeNull();
   });
 
-  it('Apply recipe on the card calls useSuggestion with planId, ends comparison, and keeps preview open', async () => {
+  it('Use on the card calls useSuggestion with planId, ends comparison, and keeps preview open', async () => {
     const snapshot = suggestSnapshot();
     const user = await mountWith(snapshot);
     const card = screen.getByRole('group', { name: 'Custom recipe' });
@@ -17272,7 +17272,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
       api.refreshSnapshot.mockResolvedValue(applied);
       stateChanged();
     });
-    await user.click(within(card).getByRole('button', { name: 'Apply recipe' }));
+    await user.click(within(card).getByRole('button', { name: 'Use' }));
     expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
     expect(api.saveSettings).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());

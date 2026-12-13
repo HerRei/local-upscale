@@ -190,7 +190,6 @@
     previewSuggestion,
     dismissSuggestion,
     loadSpeeds,
-    enableSuggestions,
   } = actions;
 
   $: ({
@@ -262,7 +261,6 @@
     interpolationSupported,
     patchLink,
     suggestionPreviewing,
-    suggestionUseRefused,
     startSeconds,
     costCount,
     repairFacts,
@@ -969,25 +967,19 @@
     return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
   }
   $: diagnosisSupported = Boolean(snapshot.engine?.features.includes('diagnosis'));
-  $: autoRecipeDisabled =
-    settingsLocked || runBusy || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
+  $: autoRecipeDisabled = settingsLocked || runBusy || !selectedMedia;
   $: autoRecipeTitle = settingsLocked
     ? lockedTitle
     : runBusy
       ? 'Available when the queue is done.'
       : !selectedMedia
         ? 'Open a photo or video first.'
-        : !diagnosisSupported && !settings.suggestions
-          ? 'This engine cannot inspect media yet.'
-          : selectedMedia.kind === 'video'
-            ? 'Inspect this video and suggest fixes'
-            : 'Inspect this photo and suggest fixes';
+        : selectedMedia.kind === 'video'
+          ? 'Inspect this video and suggest fixes'
+          : 'Inspect this photo and suggest fixes';
 
   async function onAutoRecipeClick(): Promise<void> {
     if (autoRecipeDisabled || !selectedMedia) return;
-    if (!settings.suggestions && enableSuggestions) {
-      await enableSuggestions();
-    }
     suggestionRows?.triggerAutoRecipe(selectedMedia.id);
   }
 
@@ -1129,7 +1121,10 @@
           </div>
         </div>
         {#if settings.task}
-          <div class="recipe-bar" class:single={settings.task === 'edit'}>
+          <div
+            class="recipe-bar"
+            class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
+          >
             <Popover
               bind:open={recipesOpen}
               align="left"
@@ -1181,7 +1176,7 @@
                 onClose={() => close(false)}
               />
             </Popover>
-            {#if settings.task !== 'edit'}
+            {#if settings.task !== 'edit' && settings.suggestions && diagnosisSupported}
               <button
                 type="button"
                 class="button compact auto-recipe-btn"
@@ -1274,62 +1269,56 @@
                 >{/if}
             </div>
           </div>
-          <SuggestionRows
-            bind:this={suggestionRows}
-            card={true}
-            onSaveRecipe={onSaveCustomRecipe}
-            onMakePhotoPreset={async () => {
-              const code = snapshot.runtime.autopilot?.reason?.code;
-              const wasGenerative = methodIsGenerative;
-              if (wasGenerative) {
-                setUpscaleMethod?.('faithful');
-              }
-              if (code === 'not_photo' || settings.content !== 'photo') {
-                setContent('photo');
-              }
-              if (code === 'size' || settings.output_scale === 3 || settings.target_size) {
-                setSize(4);
-              }
-              if (
-                !wasGenerative &&
-                (code === 'quality' ||
-                  code === 'main_model' ||
-                  (activeQuality !== 'quick' && activeQuality !== 'best'))
-              ) {
-                if (activeQuality === 'custom') applyPreset('best');
-                else if (changedPicks.length > 0) resetPicks();
-                else applyPreset(presetKind);
-              }
-            }}
-            {snapshot}
-            {settings}
-            {selectedMedia}
-            {qualityName}
-            locked={settingsLocked}
-            {lockedTitle}
-            check={checkPhoto}
-            download={async (modelId) => {
-              const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
-              if (target) await runDownload(target);
-            }}
-            cancelDownload={cancelCheckDownload}
-            downloads={downloadMap}
-            {downloadFailures}
-            use={useSuggestion}
-            undo={undoSuggestion}
-            previewOffered={patchLink === 'photo' &&
-              !(
-                snapshot.runtime.autopilot?.change?.output_scale === 1 &&
-                !snapshot.runtime.autopilot.change.fix &&
-                !snapshot.runtime.autopilot.change.fixes?.length &&
-                !snapshot.runtime.autopilot.change.steps?.length
-              )}
-            previewing={suggestionPreviewing}
-            preview={previewSuggestion}
-            dismiss={dismissSuggestion}
-            useRefused={suggestionUseRefused}
-            {loadSpeeds}
-          />
+          {#if settings.suggestions && diagnosisSupported}<SuggestionRows
+              bind:this={suggestionRows}
+              card={true}
+              onSaveRecipe={onSaveCustomRecipe}
+              onMakePhotoPreset={async () => {
+                const code = snapshot.runtime.autopilot?.reason?.code;
+                const wasGenerative = methodIsGenerative;
+                if (wasGenerative) {
+                  setUpscaleMethod?.('faithful', true);
+                }
+                if (code === 'not_photo') {
+                  setContent('photo', true);
+                }
+                if (code === 'size') {
+                  setSize(4);
+                }
+                if (!wasGenerative && (code === 'quality' || code === 'main_model')) {
+                  if (activeQuality === 'custom') applyPreset('best', true);
+                  else if (changedPicks.length > 0) resetPicks();
+                  else applyPreset(presetKind);
+                }
+              }}
+              {snapshot}
+              {settings}
+              {selectedMedia}
+              {qualityName}
+              locked={settingsLocked}
+              {lockedTitle}
+              check={checkPhoto}
+              download={async (modelId) => {
+                const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
+                if (target) await runDownload(target);
+              }}
+              cancelDownload={cancelCheckDownload}
+              downloads={downloadMap}
+              {downloadFailures}
+              use={useSuggestion}
+              undo={undoSuggestion}
+              previewOffered={patchLink === 'photo' &&
+                !(
+                  snapshot.runtime.autopilot?.change?.output_scale === 1 &&
+                  !snapshot.runtime.autopilot.change.fix &&
+                  !snapshot.runtime.autopilot.change.fixes?.length &&
+                  !snapshot.runtime.autopilot.change.steps?.length
+                )}
+              previewing={suggestionPreviewing}
+              preview={previewSuggestion}
+              dismiss={dismissSuggestion}
+              {loadSpeeds}
+            />{/if}
         {/if}
       </section>
 

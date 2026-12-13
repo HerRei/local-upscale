@@ -283,8 +283,6 @@ export interface EnhancePanelView {
   patchLink: 'photo' | 'example' | '';
   /** Whether a suggestion comparison is open in the preview. */
   suggestionPreviewing: boolean;
-  /** Incremented when `Use B` on a suggestion is refused with `CHANGED`. */
-  suggestionUseRefused: number;
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
@@ -327,14 +325,14 @@ export interface EnhancePanelActions {
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
-  applyPreset: (kind: 'quick' | 'best') => void;
+  applyPreset: (kind: 'quick' | 'best', preserveSize?: boolean) => void;
   applyRecipe: (recipe: Recipe) => void;
   addRecipe: () => Promise<void>;
   updateRecipe: () => Promise<void>;
   applyWorkflow: (workflow: Workflow) => void;
-  setContent: (content: UiSettings['content']) => void;
+  setContent: (content: UiSettings['content'], preserveSize?: boolean) => void;
   /** Switch between classical faithful/frame-by-frame upscaling and Redraw · AI / Video AI. */
-  setUpscaleMethod?: (method: 'faithful' | 'generative') => void;
+  setUpscaleMethod?: (method: 'faithful' | 'generative', preserveSize?: boolean) => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** A fix model chosen in its row's list: a pick for this job, nothing saved. */
@@ -408,5 +406,4 @@ export interface EnhancePanelActions {
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
   /** Enables Suggestions when the user clicks Auto recipe before flipping the Labs switch. */
-  enableSuggestions?: () => Promise<void>;
 }
