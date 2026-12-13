@@ -245,6 +245,18 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await expect(transport.getByRole('button', { name: 'Play comparison' })).toBeVisible({
       timeout: 5_000,
     });
+    // The transport can briefly show Play while playback is still approaching the shared end.
+    await expect
+      .poll(() =>
+        Promise.all([
+          enhanced.evaluate(
+            (v: HTMLVideoElement) => v.paused && !v.seeking && v.currentTime >= 9.95,
+          ),
+          original.evaluate((v: HTMLVideoElement) => v.paused && !v.seeking),
+        ]),
+      )
+      .toEqual([true, true]);
+    await expect(transport.getByRole('button', { name: 'Play comparison' })).toBeVisible();
     expect(await enhanced.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
     expect(await original.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
     expect(await enhanced.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeLessThanOrEqual(
