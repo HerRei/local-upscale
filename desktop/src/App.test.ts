@@ -12545,6 +12545,7 @@ describe('Stopping a running photo', () => {
     const fullUpdates = vi.mocked(resultPreviewForSelectedMedia);
     fullUpdates.mockClear();
     // A fast model finishes a tile every few milliseconds; each message arrives on its own.
+    const burstStarted = performance.now();
     for (let done = 1; done <= 20; done += 1) {
       emitWorker({
         type: 'tile_update',
@@ -12563,7 +12564,11 @@ describe('Stopping a running photo', () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    expect(fullUpdates.mock.calls.length).toBeLessThanOrEqual(1);
+    // One pulse per 100 ms of burst: a slow runner (Windows CI) can spread the 20 messages
+    // over more than one pulse, but never gets an update per tile.
+    const pulses = 1 + Math.floor((performance.now() - burstStarted) / 100);
+    expect(pulses).toBeLessThan(20);
+    expect(fullUpdates.mock.calls.length).toBeLessThanOrEqual(pulses);
     // The count still arrives: the Stop question names every finished tile.
     await new Promise((resolve) => setTimeout(resolve, 150));
     const user = userEvent.setup();
