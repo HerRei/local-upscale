@@ -16752,9 +16752,9 @@ mod leaderboard_answers {
     }
 
     #[test]
-    fn the_ceilings_are_two_megabytes_for_the_board_and_64_kb_for_an_answer() {
-        assert_eq!(LEADERBOARD_GET_LIMIT, 2 * 1024 * 1024);
-        assert_eq!(LEADERBOARD_POST_LIMIT, 64 * 1024);
+    fn the_board_and_share_answer_have_bounded_sizes() {
+        assert_eq!(LEADERBOARD_GET_LIMIT, 16 * 1024 * 1024);
+        assert_eq!(LEADERBOARD_POST_LIMIT, 16 * 1024 * 1024);
     }
 
     #[test]
@@ -16791,13 +16791,13 @@ mod leaderboard_answers {
     }
 
     #[test]
-    fn no_more_than_1200_entries_reach_the_window() {
-        assert_eq!(LEADERBOARD_MAX_ENTRIES, 1200);
+    fn all_entries_reach_the_window() {
+        assert_eq!(LEADERBOARD_GET_LIMIT, 16 * 1024 * 1024);
         let rows: Vec<String> = (0..1500).map(|i| format!("{{\"id\":\"r{i}\"}}")).collect();
         let body = format!("{{\"entries\":[{}]}}", rows.join(","));
         let board = fetch_answer_from_bytes(body.as_bytes()).unwrap();
         let kept = board.entries.as_array().unwrap();
-        assert_eq!(kept.len(), 1200);
+        assert_eq!(kept.len(), 1500);
         assert_eq!(kept[0]["id"], "r0");
         let posted = submit_answer_from_bytes(
             format!(
@@ -16807,7 +16807,7 @@ mod leaderboard_answers {
             .as_bytes(),
         )
         .unwrap();
-        assert_eq!(posted.entries.unwrap().as_array().unwrap().len(), 1200);
+        assert_eq!(posted.entries.unwrap().as_array().unwrap().len(), 1500);
     }
 
     #[test]

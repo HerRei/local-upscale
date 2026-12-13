@@ -289,6 +289,11 @@
       }
     } catch (err) {
       boardFailure = leaderboardFailure(err);
+      try {
+        localStorage.removeItem(LIVE_BOARD_OPT_IN_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
     } finally {
       loadingBoard = false;
     }
@@ -841,8 +846,9 @@
     >
       <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
       <p class="setting-desc" id="bench-upload-lead">
-        Nothing has been sent. If you share, LocalSR sends the list below to
-        leaderboard.localsr.com, where anyone can see it.
+        {#if !submitFailure}Nothing has been sent.
+        {/if}If you share, LocalSR sends the list below to leaderboard.localsr.com, where anyone can
+        see it.
       </p>
 
       <div class="benchmark-share-sent">
@@ -874,7 +880,8 @@
 
       <p class="setting-desc benchmark-share-not-sent">
         Not sent: files, pictures, file names, your name or an account. Your IP address is not
-        stored. A shared result has no ID, so the app cannot take it back later.
+        stored. The service stores the submission and time rounded to the hour, but nothing about
+        the sender. To request removal, describe the hardware via Privacy; the app cannot remove it.
         <button type="button" class="link-button" on:click={() => void openPrivacy()}
           >Privacy</button
         >

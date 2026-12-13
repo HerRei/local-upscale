@@ -135,7 +135,7 @@ def test_post_answers_with_the_fields_the_host_reads(served, sample):
     status, body, _ = post(base, sample)
     assert status == 200
     r = json.loads(body)
-    assert r["rank"] == 1 and r["total_entries"] == 1 and r["percentile"] == 99
+    assert r["rank"] == 1 and r["total_entries"] == 1 and r["percentile"] is None
     assert r["leaderboard_url"].startswith("https://")
     assert isinstance(r["entries"], list) and len(r["entries"]) == 1
     assert isinstance(r["message"], str)
@@ -1043,3 +1043,49 @@ def test_no_core_dumps_is_a_no_op_off_linux_and_sets_the_flag_on_linux(tmp_path)
         capture_output=True, text=True, check=True,
     ).stdout.split()  # fmt: skip
     assert out == (["True", "0"] if sys.platform.startswith("linux") else ["False", "None"])
+
+
+def test_full_board_includes_groups_beyond_300(sample):
+    sub = lb.validate(sample)
+    groups = [
+        {
+            "id": f"comm-{i}",
+            "sub": sub,
+            "overall": 1000 - i,
+            "cpu": 1000 - i,
+            "gpu": None,
+            "npu": None,
+            "runs": 1,
+            "min": 1000 - i,
+            "max": 1000 - i,
+            "app_version": "0.8.0",
+        }
+        for i in range(301)
+    ]
+    board = lb.board_payload(groups, 0)
+    assert len(board["entries"]) == board["total_entries"] == 301
+    assert board["entries"][-1]["id"] == "comm-300"
+
+
+def test_one_entry_has_no_percentile(sample):
+    sub = lb.validate(sample)
+    groups = [{"id": "one", "sub": sub, "overall": 1000}]
+    assert lb.placement(groups, "one")["percentile"] is None
+
+
+def test_public_board_explains_storage_and_removal():
+    page = lb.render_page([], None, now=0)
+    assert "rounded to the hour" in page
+    assert "IP address" in page
+    assert "removal" in page
+
+
+def test_public_page_shows_clipped_hardware_label(tmp_path, sample):
+    sample["hardware"]["cpu"]["name"] = "Processor " + "A" * 70
+    sample["hardware"]["gpu"]["name"] = "Graphics " + "B" * 70
+    sample["hardware_combo"] = sample["hardware"]["cpu"]["name"]
+    store = lb.Store(tmp_path / "labels.sqlite3")
+    store.add(lb.validate(sample), 1790000000)
+    groups = store.groups()
+    label = lb.combo_of(groups[0]["sub"]["hardware"])
+    assert lb._clip(label, 140) in lb.render_page(groups, now=1790000000)

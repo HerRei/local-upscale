@@ -28,12 +28,25 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
   const tier = sub.suite_tier === 'quick' ? 'quick test' : 'full test';
   const version = sub.benchmark_version.replace(/^localsr-benchmark-/, 'benchmark ');
   const scoreOf = (value: number | null) => (value === null ? 'none' : number(value));
-  const heat = /serious|critical|throttl/i.test(sub.integrity.thermal_state)
-    ? `thermal state ${sub.integrity.thermal_state}`
-    : 'not throttled by heat';
+  const heat = `thermal state ${sub.integrity.thermal_state}`;
+  const hw = sub.hardware;
+  const boardLabel = [
+    cpu.name,
+    ...(gpu
+      ? [`${gpu.name}${gpu.vram_gb && !gpu.unified_memory ? ` (${gpu.vram_gb} GB)` : ''}`]
+      : []),
+    ...(npu ? [npu.name] : []),
+    ...(hw.ram_gb ? [`${hw.ram_gb} GB ${hw.unified_memory ? 'Unified' : 'RAM'}`] : []),
+    hw.os,
+  ].join(' · ');
+  const boardLabelChars = Array.from(boardLabel);
+  const shownLabel =
+    boardLabelChars.length <= 140
+      ? boardLabel
+      : `${boardLabelChars.slice(0, 139).join('').trimEnd()}…`;
   const match =
     sub.integrity.min_psnr_db === null
-      ? 'picture match not measured'
+      ? 'picture match: no dB value'
       : `picture match from ${sub.integrity.min_psnr_db} dB`;
   return [
     {
@@ -56,11 +69,8 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
         ? [
             gpu.name,
             gpu.backend,
-            gpu.unified_memory
-              ? 'shared memory'
-              : gpu.vram_gb !== null
-                ? `${gpu.vram_gb} GB video memory`
-                : 'video memory not named',
+            ...(gpu.unified_memory ? ['shared memory'] : []),
+            gpu.vram_gb !== null ? `${gpu.vram_gb} GB video memory` : 'video memory not named',
           ].join(', ')
         : 'none',
       fields: gpu
@@ -123,6 +133,11 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
     },
     {
       label: 'Listed as',
+      value: shownLabel,
+      fields: [],
+    },
+    {
+      label: 'Submitted description',
       value: sub.hardware_combo,
       fields: ['hardware_combo'],
     },
@@ -178,7 +193,7 @@ export function submitFailureText(code: LeaderboardErrorCode): string {
   if (code === 'refused') return 'The leaderboard did not accept this result.';
   if (code === 'busy') return 'The leaderboard is busy. Try again later.';
   if (code === 'not_configured') return 'This build has no leaderboard.';
-  return 'Could not reach the leaderboard. Nothing was sent.';
+  return 'Could not confirm whether the result was shared.';
 }
 
 // The question of 4.3 comes once per finished run and only while the Benchmark panel is open.

@@ -650,9 +650,6 @@ function numeric(value: unknown): number {
   return Number.NaN;
 }
 
-/** Most rows read from one answer; the server lists no more. */
-const MAX_COMMUNITY_ROWS = 1200;
-
 function validScore(value: unknown): number | null {
   const num = numeric(value);
   if (!Number.isFinite(num) || num <= 0 || num > 999_999) return null;
@@ -761,7 +758,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       ? ((raw as Record<string, unknown>).entries as unknown[])
       : [];
   const parsed: LeaderboardEntry[] = [];
-  for (let i = 0; i < Math.min(list.length, MAX_COMMUNITY_ROWS); i += 1) {
+  for (let i = 0; i < list.length; i += 1) {
     const item = list[i];
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
@@ -810,7 +807,10 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
     ]
       .filter(Boolean)
       .join(', ');
-    const combo = cleanLabel(rec.hardware_combo ?? rec.combo, 180) || fallbackCombo;
+    const fullCombo = cleanLabel(rec.hardware_combo ?? rec.combo, 300) || fallbackCombo;
+    const comboChars = Array.from(fullCombo);
+    const combo =
+      comboChars.length <= 140 ? fullCombo : `${comboChars.slice(0, 139).join('').trimEnd()}…`;
     const runsRaw = numeric(rec.runs ?? rec.sample_count ?? rec.count ?? 1);
     const runs =
       Number.isFinite(runsRaw) && runsRaw >= 1 ? Math.min(999_999, Math.round(runsRaw)) : 1;

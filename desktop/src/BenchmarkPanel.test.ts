@@ -462,9 +462,10 @@ describe('sharing a result', () => {
     const { container } = await finishedRun({ onSubmitLeaderboard });
     await fireEvent.click(screen.getByRole('button', { name: 'Share' }));
     expect(
-      await screen.findByText('Could not reach the leaderboard. Nothing was sent.'),
+      await screen.findByText('Could not confirm whether the result was shared.'),
     ).toBeTruthy();
     expect(container.textContent).not.toMatch(/\[object|Error:/);
+    expect(container.textContent).not.toContain('Nothing has been sent.');
     onSubmitLeaderboard.mockImplementation(async () => {
       throw { code: 'busy' };
     });
@@ -495,4 +496,17 @@ describe('sharing a result', () => {
       /variance/,
     );
   });
+});
+
+it('does not retry a failed board request when the panel is reopened', async () => {
+  const onFetchLeaderboard = vi.fn(async () => {
+    throw { code: 'unreachable' };
+  });
+  const first = render(BenchmarkPanel, { snapshot: makeSnapshot(false), onFetchLeaderboard });
+  await fireEvent.click(screen.getByRole('button', { name: 'Load the board' }));
+  await screen.findByText('Could not reach the leaderboard. Check your connection.');
+  first.unmount();
+  render(BenchmarkPanel, { snapshot: makeSnapshot(false), onFetchLeaderboard });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Load the board' })).toBeTruthy());
+  expect(onFetchLeaderboard).toHaveBeenCalledTimes(1);
 });
