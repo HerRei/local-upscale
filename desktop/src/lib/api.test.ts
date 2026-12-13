@@ -206,7 +206,10 @@ it('asks the host to pick and grant media, output folders, checkpoints, and expo
     outputDirectory: '/chosen/folder/LocalSR Results',
   });
   expect(invoke).toHaveBeenCalledWith('choose_media_folder');
-  expect(invoke).toHaveBeenCalledWith('scan_media_folder', { path: '/chosen/folder' });
+  expect(invoke).toHaveBeenCalledWith('scan_media_folder', {
+    path: '/chosen/folder',
+    withDetails: true,
+  });
 
   invoke.mockResolvedValueOnce('/chosen/out');
   expect(await chooseOutputDirectory('/old/out')).toBe('/chosen/out');
@@ -503,4 +506,22 @@ it('finds lines of text with optional sensitivity and cancels the search', async
   invoke.mockResolvedValueOnce(undefined);
   await cancelTextDetect();
   expect(invoke).toHaveBeenLastCalledWith('cancel_text_detect');
+});
+
+it('reads detailed folder scans and asks the host for a start picker', async () => {
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce('/photos');
+  invoke.mockResolvedValueOnce({ paths: ['/photos/a.jpg'], results_left_out: 2 });
+  expect(await chooseMediaFolder()).toEqual({
+    paths: ['/photos/a.jpg'],
+    outputDirectory: undefined,
+    resultsLeftOut: 2,
+  });
+  invoke.mockResolvedValueOnce('/chosen');
+  expect(await chooseOutputDirectory('/photos', true)).toBe('/chosen');
+  expect(invoke).toHaveBeenLastCalledWith('choose_output_directory', {
+    current: '/photos',
+    forStart: true,
+  });
 });

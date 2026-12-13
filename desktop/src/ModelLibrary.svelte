@@ -1730,7 +1730,9 @@
         {#snippet timeCellView(cell: TimeCell | undefined)}
           <!-- The figures are drawn; the spoken form carries them with the job instead. -->
           <div class="right time" title={cell?.title}>
-            {#if cell}<b aria-hidden="true">{cell.text}</b><span aria-hidden="true"
+            {#if cell}<b aria-hidden="true">{cell.text}</b><span
+                aria-hidden="true"
+                class:long-edit-basis={cell.basis === 'per edit · rough estimate'}
                 >{cell.basis}</span
               ><span class="visually-hidden">{cell.spoken}</span>{/if}
           </div>

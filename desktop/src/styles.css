@@ -8055,6 +8055,9 @@ label.setting-label {
   font-size: var(--text-sm);
   white-space: nowrap;
 }
+.row .time span.long-edit-basis {
+  white-space: normal;
+}
 .time-basis {
   margin: 0;
   color: var(--secondary);
@@ -9002,4 +9005,15 @@ label.setting-label {
 }
 .benchmark-upload-actions .button:first-child {
   min-inline-size: 7.5em;
+}
+
+.save-to-field {
+  padding: var(--space-5);
+}
+.save-to-field .directory-field {
+  padding: var(--space-4) 0 0;
+}
+.destination > .save-to-field + .directory-field,
+.destination > .save-to-field + .name-editor {
+  border-top: 1px solid var(--border);
 }

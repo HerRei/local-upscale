@@ -319,6 +319,9 @@
     audioDisabled,
     slowMotion,
     photoName,
+    besideFolder: selectedMedia?.beside_folder,
+    runBusy,
+    activeAskFolder: snapshot.runtime.active_ask_output_directory,
     highDepth: tenBit,
     sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });
@@ -327,6 +330,9 @@
     audioDisabled,
     slowMotion,
     photoName,
+    besideFolder: selectedMedia?.beside_folder,
+    runBusy,
+    activeAskFolder: snapshot.runtime.active_ask_output_directory,
     highDepth: tenBit,
     sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });

@@ -1187,6 +1187,7 @@ fn sample_media() -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),

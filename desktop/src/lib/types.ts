@@ -289,6 +289,8 @@ export interface MediaItem {
   fps: number;
   /** A numbered PNG/TIFF sequence opened as one video; sequence_fps overrides its sidecar or 24. */
   image_sequence?: boolean;
+  /** The host's resolved Beside destination, or absent when it is unknown. */
+  beside_folder?: string | null;
   sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;

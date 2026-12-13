@@ -419,13 +419,7 @@ impl GrantRegistry {
         image_sequence: bool,
     ) -> AppResult<PathBuf> {
         let source = self.check_media_input(source)?;
-        let parent = source.parent();
-        let output = if image_sequence && source.is_file() {
-            parent.and_then(Path::parent)
-        } else {
-            parent
-        };
-        output
+        beside_parent(&source, image_sequence && source.is_file())
             .filter(|parent| self.lexically_allowed(parent))
             .map(Path::to_path_buf)
             .ok_or_else(|| AppError::Validation(OUTPUT_REFUSAL.into()))
@@ -566,6 +560,16 @@ impl GrantRegistry {
                         .any(|root| resolved.starts_with(root))
             })
             .unwrap_or(false))
+    }
+}
+
+/// Shared destination rule for a canonical input whose sequence form is already known.
+pub(crate) fn beside_parent(source: &Path, sequence_frame: bool) -> Option<&Path> {
+    let parent = source.parent();
+    if sequence_frame {
+        parent.and_then(Path::parent)
+    } else {
+        parent
     }
 }
 

@@ -224,6 +224,9 @@ pub struct MediaItem {
     pub fps: f64,
     #[serde(default)]
     pub image_sequence: bool,
+    /// Destination chosen by the Beside rule when this source was imported.
+    #[serde(default)]
+    pub beside_folder: Option<String>,
     #[serde(default)]
     pub sequence_fps: Option<f64>,
     pub duration_seconds: f64,

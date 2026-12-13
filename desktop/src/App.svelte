@@ -79,6 +79,7 @@
   import EnhancePanel from './EnhancePanel.svelte';
   import {
     savedPhotoFormat,
+    inputFolder,
     type EnhancePanelActions,
     type EnhancePanelView,
     type PatchStepId,
@@ -1819,7 +1820,11 @@
         return JSON.stringify([rest, editMaskStrokes.length]);
       }
       if (!settings.task) return '';
-      const { media_ids: _ids, ...rest } = makeStartInput([], settings.task, true);
+      const {
+        media_ids: _ids,
+        output_directory: _folder,
+        ...rest
+      } = makeStartInput([], settings.task, true);
       return JSON.stringify(rest);
     } catch {
       return '';
@@ -1937,8 +1942,14 @@
     addOpen,
     mediaMatchesTask,
   ];
-  $: addSingleTitle = (void addReasonDeps, canAddOpen ? addEnabledTitle : addReason(true));
-  $: addMoreTitle = (void addReasonDeps, canAddMore ? addEnabledTitle : addReason(false));
+  $: askAddNote =
+    settings.output_location === 'ask'
+      ? ` Saves to ${snapshot.runtime.active_ask_output_directory || settings.output_directory}.`
+      : '';
+  $: addSingleTitle =
+    (void addReasonDeps, canAddOpen ? addEnabledTitle + askAddNote : addReason(true));
+  $: addMoreTitle =
+    (void addReasonDeps, canAddMore ? addEnabledTitle + askAddNote : addReason(false));
   $: addSingleDisabled = !canAddOpen;
   async function addToQueue(all: boolean): Promise<void> {
     const ids = all ? addCandidates.map((media) => media.id) : addOpen ? [addOpen.id] : [];
@@ -2540,24 +2551,32 @@
   ) {
     void runStartAfterDownload();
   }
-  function armStartAfterDownload(): void {
+  let startAfterFolder: string | undefined;
+  async function armStartAfterDownload(): Promise<void> {
     if (startAfterDownload) {
       startAfterDownload = '';
       startAfterIds = [];
+      startAfterFolder = undefined;
       return;
     }
     if (!flushTargetSizeDraft()) return;
+    const chosen = await pickStartFolder();
+    if (chosen === null) return;
+    startAfterFolder = chosen;
     startAfterIds = planNeeds.map((target) => target.model_id);
     startAfterDownload = startIntent();
   }
   async function runStartAfterDownload(): Promise<void> {
     const wanted = startAfterDownload;
+    const chosen = startAfterFolder;
+    startAfterFolder = undefined;
     startAfterDownload = '';
     startAfterIds = [];
     await tick();
     await planClient.settled();
     await tick();
-    if (startIntent() === wanted && canStart) await start();
+    if (startIntent() === wanted && canStart)
+      await start(undefined, [], undefined, undefined, false, chosen);
     else downloadedNote = 'Downloaded. Press Start.';
   }
   $: downloadFailureLine = (() => {
@@ -4686,6 +4705,8 @@
     if (settled.status === 'error') return;
     await tick();
     if (!canPrepare) return;
+    const chosen = await pickStartFolder();
+    if (chosen === null) return;
     const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
     // What the click was for. The panel stays open during the download (another model may be
@@ -4703,7 +4724,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start();
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4722,7 +4743,8 @@
     await tick();
     const ids = editBatchLeft.map((media) => media.id);
     if (!canStartRest || !ids.length) return;
-    await startEdit(ids, true);
+    const chosen = await pickStartFolder();
+    if (chosen !== null) await startEdit(ids, true, [], undefined, false, chosen);
   }
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
@@ -4759,6 +4781,15 @@
     return catalogSupportsHdrPreservation(candidate, snapshot.catalog);
   }
 
+  const pendingSettingsSaves = new Set<Promise<void>>();
+  // C27 is read from saved settings by the host at admission. If a window save is still in
+  // flight, settle every older save and send the current settings once more before admission.
+  async function settleSettingsForDestination(): Promise<void> {
+    if (!api.isTauri() || !pendingSettingsSaves.size) return;
+    await Promise.all([...pendingSettingsSaves]);
+    await api.saveSettings(snapshot.settings);
+  }
+
   function updateSettings(patch: Partial<UiSettings>): void {
     if (settingsLocked) return;
     const next = { ...snapshot.settings, ...patch };
@@ -4780,13 +4811,15 @@
     snapshot = { ...snapshot, settings: next };
     settingsWrites += 1;
     if (api.isTauri()) {
-      void api
+      const saved = api
         .saveSettings(snapshot.settings)
         // The host computes the suggestion from the saved settings: ask again for it.
         .then(() => {
           if (snapshot.settings.suggestions) scheduleRefresh();
         })
         .catch((error) => showModal('Could not save settings', String(error)));
+      pendingSettingsSaves.add(saved);
+      void saved.then(() => pendingSettingsSaves.delete(saved));
     }
   }
 
@@ -5271,15 +5304,25 @@
     ensureTaskMatchesSelection();
   }
 
+  let folderScanNote = '';
   async function addFolder(): Promise<void> {
     try {
+      await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
-      if (!folder?.paths.length) return;
+      if (!folder) return;
+      folderScanNote = folder.resultsLeftOut
+        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+        : '';
+      if (!folder.paths.length) return;
       await api.addMedia(folder.paths, false);
       await api.saveSettings({
         ...snapshot.settings,
         batch_mode: true,
-        output_directory: folder.outputDirectory,
+        ...(!runBusy &&
+        (settings.output_location ?? 'folder') === 'folder' &&
+        folder.outputDirectory
+          ? { output_directory: folder.outputDirectory }
+          : {}),
       });
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
@@ -7700,12 +7743,52 @@
     if (patchOn) patchOpener = fix;
   }
 
+  let pickingStartFolder = false;
+  /** Undefined means no picker is needed; null means the action was cancelled. */
+  async function pickStartFolder(): Promise<string | undefined | null> {
+    if (settings.output_location !== 'ask' || runBusy) return undefined;
+    if (pickingStartFolder) return null;
+    pickingStartFolder = true;
+    try {
+      const sourceFolder = inputFolder(selectedMedia?.path ?? '') || settings.output_directory;
+      const intent = startIntent();
+      let lastAskFolder = '';
+      try {
+        lastAskFolder = localStorage.getItem('localsr.lastAskFolder') ?? '';
+      } catch {
+        /* Storage may be unavailable. */
+      }
+      const picked = await api.chooseOutputDirectory(lastAskFolder || sourceFolder, true);
+      if (settings.output_location !== 'ask' || runBusy || startIntent() !== intent) return null;
+      if (picked) {
+        // Keep the pick even if a later download is cancelled or fails.
+        await settleSettingsForDestination();
+        const chosenSettings = { ...snapshot.settings, output_directory: picked };
+        if (api.isTauri()) await api.saveSettings(chosenSettings);
+        snapshot = { ...snapshot, settings: { ...snapshot.settings, output_directory: picked } };
+        settingsWrites += 1;
+        try {
+          localStorage.setItem('localsr.lastAskFolder', picked);
+        } catch {
+          /* The host still stores the accepted destination. */
+        }
+      }
+      return picked;
+    } catch (error) {
+      showModal('Could not choose the folder', String(error));
+      return null;
+    } finally {
+      pickingStartFolder = false;
+    }
+  }
+
   async function start(
     mediaIds?: string[],
     launchIds: string[] = [],
     editPromptOverride?: string,
     expectedSettings?: UiSettings,
     adding = false,
+    chosenFolder?: string,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
@@ -7720,11 +7803,16 @@
     if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return false;
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return false;
+    if (!mediaIds && !adding && chosenFolder === undefined) {
+      const chosen = await pickStartFolder();
+      if (chosen === null) return false;
+      chosenFolder = chosen;
+    }
     downloadedNote = '';
     resumedQueueNote = '';
     clearSavedCopyNote();
     if (settings.task === 'edit') {
-      return startEdit(ids, false, launchIds, editPromptOverride, adding);
+      return startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
       ffmpegNotice = { context: 'export', paths: [] };
@@ -7736,6 +7824,7 @@
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
     if (launchIds.length) input.launch_ids = launchIds;
+    if (chosenFolder) input.ask_output_directory = chosenFolder;
     rememberedFailureIds = [];
     // Start runs the whole video: the section preview ends.
     sectionOn = false;
@@ -7745,6 +7834,7 @@
     const key = currentKey;
     try {
       measurementAnnouncement.set('');
+      await settleSettingsForDestination();
       await api.startJobs(input);
       keepBenchmarkModelsUsed([
         input.model_id,
@@ -7810,6 +7900,7 @@
     launchIds: string[] = [],
     promptOverride?: string,
     adding = false,
+    chosenFolder?: string,
   ): Promise<boolean> {
     if (!editModel || !editingDevice || !ids.length) return false;
     rememberedFailureIds = [];
@@ -7821,9 +7912,11 @@
     try {
       await savePaints();
       measurementAnnouncement.set('');
+      await settleSettingsForDestination();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
+        ...(chosenFolder ? { ask_output_directory: chosenFolder } : {}),
         ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
       if (!(rest && editBatch)) {
@@ -9938,6 +10031,11 @@
               downloadStatus.percent,
             )}%</span
           >{/if}
+        {#each snapshot.runtime.output_fallbacks ?? [] as fallback}<span
+            class="status-note"
+            role="status">{fallback.message}</span
+          >{/each}
+        {#if folderScanNote}<span class="status-note" role="status">{folderScanNote}</span>{/if}
         {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
         {#if addNote}<span class="status-note" role="status">{addNote}</span>{/if}
         {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
@@ -10168,7 +10266,8 @@
             title={oneTitle ||
               (!canStartOne && !canPrepareOne ? startBlockReason : '') ||
               undefined}
-            on:click={() => void startScope(false)}>Only this one</button
+            on:click={() => void startScope(false)}
+            >Only this one{settings.output_location === 'ask' ? '…' : ''}</button
           >
           <button
             type="button"
@@ -10179,7 +10278,10 @@
             on:click={() => void startScope(true)}
             >{canPrepareAll
               ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`
-              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}</button
+              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}{settings.output_location ===
+            'ask'
+              ? '…'
+              : ''}</button
           >
           {#if offerEditRest}
             <button
@@ -10189,7 +10291,10 @@
               title={canStartRest
                 ? `Edits the ${editBatchLeft.length === 1 ? 'photo' : `${editBatchLeft.length} photos`} of the last batch that ${editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${settings.edit_seed}.`
                 : startBlockReason}
-              on:click={() => void startEditRest()}>Edit the other {editBatchLeft.length}</button
+              on:click={() => void startEditRest()}
+              >Edit the other {editBatchLeft.length}{settings.output_location === 'ask'
+                ? '…'
+                : ''}</button
             >
           {/if}
         {:else if canPrepare}
@@ -10198,7 +10303,10 @@
             class="button primary start"
             title={singleHint || undefined}
             on:click={() => void prepareAndStart()}
-            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}</button
+            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}{settings.output_location ===
+            'ask'
+              ? '…'
+              : ''}</button
           >
         {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
           <button
@@ -10211,7 +10319,7 @@
             on:click={armStartAfterDownload}
             >{startAfterDownload
               ? 'Starts when downloaded'
-              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded`}</button
+              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded${settings.output_location === 'ask' ? '…' : ''}`}</button
           >
         {:else if !batchLabel || queueSelection.length}
           <button
@@ -10226,7 +10334,7 @@
                 ? 'Restore selected'
                 : settings.task === 'edit'
                   ? 'Edit selected'
-                  : 'Upscale selected'}</button
+                  : 'Upscale selected'}{settings.output_location === 'ask' ? '…' : ''}</button
           >
         {/if}
       {/if}

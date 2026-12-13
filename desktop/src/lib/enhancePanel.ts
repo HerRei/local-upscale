@@ -63,6 +63,15 @@ const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
   tiff16: 'TIFF 16-bit',
 };
 
+/** The containing folder of an input, including Unix and Windows roots. */
+export function inputFolder(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (index < 0) return '';
+  if (index === 0 || (index === 2 && trimmed[1] === ':')) return trimmed.slice(0, index + 1);
+  return trimmed.slice(0, index);
+}
+
 function outputFolderName(directory: string): string {
   const trimmed = directory.trim().replace(/[\\/]+$/, '');
   if (!trimmed) return directory.trim() ? '/' : 'choose a folder';
@@ -115,13 +124,30 @@ export function outputSummary(
     steps?: readonly StepDefinition[];
     /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
     photoName?: string;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
     /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
     highDepth?: boolean;
     /** SDR to HDR is chosen: the line names the HDR format after the codec. */
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
-  const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
+  const mode = settings.output_location ?? 'folder';
+  const destination =
+    mode === 'beside'
+      ? (options.besideFolder ?? '')
+      : mode === 'ask' && options.runBusy
+        ? options.activeAskFolder || settings.output_directory
+        : settings.output_directory;
+  const folder =
+    options.includeFolder === false
+      ? ''
+      : mode === 'ask' && !options.runBusy
+        ? 'asks at start'
+        : mode === 'beside' && !destination
+          ? 'next to each original'
+          : outputFolderName(destination);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
@@ -187,6 +213,10 @@ export function outputTitle(
   options: Parameters<typeof outputSummary>[1] = {},
 ): string {
   const summary = outputSummary(settings, options);
+  if (settings.output_location === 'beside')
+    return options.besideFolder
+      ? `Saved next to the original, in ${options.besideFolder}`
+      : 'Saved next to each original';
   if (settings.task === 'video') return summary;
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;

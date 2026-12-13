@@ -110,9 +110,13 @@ const api = vi.hoisted(() => ({
   setRunLowPriority: vi.fn(async () => undefined),
   chooseMediaFiles: vi.fn(async (): Promise<string[]> => []),
   chooseMediaFolder: vi.fn(
-    async (): Promise<{ paths: string[]; outputDirectory: string } | null> => null,
+    async (): Promise<{
+      paths: string[];
+      outputDirectory?: string;
+      resultsLeftOut?: number;
+    } | null> => null,
   ),
-  chooseOutputDirectory: vi.fn(async () => null),
+  chooseOutputDirectory: vi.fn(async (): Promise<string | null> => null),
   previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
   chooseModelDirectory: vi.fn(async (): Promise<string | null> => null),
   setModelDirectory: vi.fn(async (_path: string): Promise<void> => undefined),
@@ -1704,6 +1708,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
 
 beforeEach(() => {
   window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+  window.localStorage?.removeItem('localsr.lastAskFolder');
   vi.clearAllMocks();
   api.bootstrap.mockReset();
   api.refreshSnapshot.mockReset();
@@ -1744,6 +1749,7 @@ beforeEach(() => {
   api.listenForFileDrops.mockResolvedValue(() => undefined);
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
+  api.chooseOutputDirectory.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.textDetect.mockReset().mockResolvedValue({ lines: [], width: 640, height: 480 });
   api.cancelTextDetect.mockReset().mockResolvedValue(undefined);
@@ -5317,6 +5323,7 @@ describe('LocalSR desktop interface', () => {
   it('names the launches whose own start it is, so only it uses the folders they asked for', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';
+    current.settings.output_location = 'ask';
     current.settings.selected_model_id = current.catalog.models.find(
       (model) => model.native_scale > 1 && !model.purposes.includes('face'),
     )!.model_id;
@@ -5371,6 +5378,7 @@ describe('LocalSR desktop interface', () => {
       2,
       expect.objectContaining({ media_ids: ['second'], launch_ids: ['L2'] }),
     );
+    expect(api.chooseOutputDirectory).not.toHaveBeenCalled();
   });
 
   const upscaleHost = (media: MediaItem[] = []) => {
@@ -24578,5 +24586,135 @@ describe('Edit queue: names come from the running job (EQ-6)', () => {
     snapshot.jobs = [runJob({ kind: 'upscale' })];
     await mountWith(snapshot);
     await waitFor(() => expect(document.body.textContent).toMatch(/Upscale · Step 1 of 2/));
+  });
+});
+
+describe('Save to Ask', () => {
+  it('cancels without starting or showing Cancel, and sends the picked folder on Start', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.output_directory = '/stored';
+    const user = await mountWith(snapshot);
+    const start = await screen.findByRole('button', { name: 'Upscale selected…' });
+    await user.click(start);
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalledWith('/private', true));
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    api.chooseOutputDirectory.mockResolvedValueOnce('/chosen');
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({ ask_output_directory: '/chosen' }),
+      ),
+    );
+  });
+
+  it('asks before a required model download and cancels both on refusal', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+    snapshot.catalog.models.find(
+      (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+    )!.installed = false;
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: /^Download .*then upscale…$/ }));
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalled());
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+  it.each(['beside', 'ask'] as const)(
+    'adding a folder in %s keeps the stored destination',
+    async (mode) => {
+      const snapshot = readySnapshot();
+      snapshot.settings.output_location = mode;
+      snapshot.settings.output_directory = '/stored';
+      const user = await mountWith(snapshot);
+      api.chooseMediaFolder.mockResolvedValueOnce({
+        paths: ['/scans/a.png'],
+        outputDirectory: '/scans/LocalSR Results',
+        resultsLeftOut: 2,
+      });
+      await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+      await waitFor(() =>
+        expect(api.saveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ batch_mode: true, output_directory: '/stored' }),
+        ),
+      );
+      expect(screen.getByText('2 LocalSR results in this folder were left out.')).toBeTruthy();
+    },
+  );
+
+  it('shows the host fallback sentence without inventing a destination', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.runtime.output_fallbacks = [
+      {
+        kind: 'photo',
+        count: 1,
+        folder: '/stored',
+        message: "1 photo can't be saved next to its original, so it goes to /stored.",
+      },
+    ];
+    await mountWith(snapshot);
+    expect(
+      screen.getByText("1 photo can't be saved next to its original, so it goes to /stored."),
+    ).toBeTruthy();
+  });
+  it('waits for the picker before starting a download and remembers its choice', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+    snapshot.catalog.models.find(
+      (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+    )!.installed = false;
+    let resolvePick!: (path: string | null) => void;
+    api.chooseOutputDirectory.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve;
+        }),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: /^Download .*then upscale…$/ }));
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalled());
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel download' })).toBeNull();
+    resolvePick('/chosen');
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalled());
+    expect(localStorage.getItem('localsr.lastAskFolder')).toBe('/chosen');
+    expect(api.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ output_directory: '/chosen' }),
+    );
+    expect(api.chooseOutputDirectory.mock.invocationCallOrder[0]).toBeLessThan(
+      api.downloadModel.mock.invocationCallOrder[0],
+    );
+  });
+  it('waits for the destination setting to reach the host before admission', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    let finishSave!: () => void;
+    api.saveSettings.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    await user.click(document.querySelector<HTMLElement>('.foot-output')!);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Save to' }), 'beside');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ output_location: 'beside' }),
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
+    expect(api.startJobs).not.toHaveBeenCalled();
+    finishSave();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ output_location: 'beside' }),
+    );
   });
 });

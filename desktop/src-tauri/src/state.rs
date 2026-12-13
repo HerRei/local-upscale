@@ -266,6 +266,28 @@ impl AppState {
         let media = database.list_media()?;
         let resumed_queued_jobs = u32::try_from(database.queued_job_count()?).unwrap_or(u32::MAX);
         let grants = crate::grants::GrantRegistry::new(&paths, &media, &settings, &recipes);
+        // Older queues did not record whether a sequence was opened as a folder or a frame.
+        // Resolve those records once while restoring their grants, never while making snapshots.
+        let folders: Vec<_> = media
+            .iter()
+            .filter(|item| item.beside_folder.is_none())
+            .filter_map(|item| {
+                let source = Path::new(&item.path);
+                let folder = if item.image_sequence {
+                    let metadata = std::fs::metadata(source).ok()?;
+                    if !metadata.is_file() && !metadata.is_dir() {
+                        return None;
+                    }
+                    grants.beside_output_parent(source, true).ok()
+                } else {
+                    crate::grants::beside_parent(source, false).map(Path::to_path_buf)
+                }?;
+                Some((item.id.clone(), folder.to_str()?.to_owned()))
+            })
+            .collect();
+        if let Err(error) = database.backfill_beside_folders(&folders) {
+            eprintln!("LocalSR could not recover previous save folders: {error}");
+        }
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
@@ -885,6 +907,64 @@ mod tests {
         let notices = state.take_startup_notices();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains("safety copy"));
+    }
+
+    #[test]
+    fn old_sequence_destinations_are_recovered_once_and_unknown_sources_stay_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let paths = AppPaths::under(&root);
+        let sequence = root.join("sequence.png");
+        std::fs::create_dir(&sequence).unwrap();
+        let frame = sequence.join("frame.png");
+        std::fs::write(&frame, b"frame").unwrap();
+        let missing = sequence.join("missing.png");
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        {
+            let database = state.database.lock().unwrap();
+            for (id, path) in [
+                ("folder", &sequence),
+                ("frame", &frame),
+                ("missing", &missing),
+            ] {
+                database
+                    .insert_image_sequence(id, path.to_str().unwrap(), id, None, None)
+                    .unwrap();
+            }
+        }
+        drop(state);
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let items = state.snapshot().unwrap().media;
+        for id in ["folder", "frame"] {
+            assert_eq!(
+                items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .beside_folder
+                    .as_deref(),
+                root.to_str()
+            );
+        }
+        assert!(items
+            .iter()
+            .find(|item| item.id == "missing")
+            .unwrap()
+            .beside_folder
+            .is_none());
+        drop(state);
+        std::fs::remove_dir_all(&sequence).unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        let items = state.snapshot().unwrap().media;
+        assert_eq!(
+            items
+                .iter()
+                .find(|item| item.id == "frame")
+                .unwrap()
+                .beside_folder
+                .as_deref(),
+            root.to_str()
+        );
     }
 
     #[test]

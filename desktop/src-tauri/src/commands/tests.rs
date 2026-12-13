@@ -247,6 +247,7 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -2198,6 +2199,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -2370,6 +2372,7 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -2683,6 +2686,7 @@ fn video_media() -> crate::types::MediaItem {
         frame_count: 48,
         fps: 23.976,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 2.0,
         preview_data_url: String::new(),
@@ -3543,6 +3547,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -3919,6 +3924,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         frame_count: 10,
         fps: 24.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.4,
         preview_data_url: String::new(),
@@ -6800,6 +6806,7 @@ fn photo_media() -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -7272,6 +7279,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -7914,6 +7922,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -14501,7 +14510,7 @@ fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let canonical_root = fs::canonicalize(directory.path()).unwrap();
     let (state, models) = trial_state(&canonical_root.join("app"), 1, upscaler);
 
-    let seq_dir = canonical_root.join("shot_seq");
+    let seq_dir = canonical_root.join("shot_seq.png");
     fs::create_dir(&seq_dir).unwrap();
     fs::write(seq_dir.join("frame_0001.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     fs::write(seq_dir.join("frame_0002.png"), b"\x89PNG\r\n\x1a\n").unwrap();
@@ -14579,6 +14588,17 @@ fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
         .unwrap()
         .unwrap();
     assert_eq!(Path::new(&queued_output).parent(), seq_dir.parent());
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let folder = snapshot["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == encoded)
+        .unwrap();
+    assert_eq!(
+        folder["beside_folder"].as_str(),
+        Path::new(&queued_output).parent().and_then(Path::to_str)
+    );
     assert_eq!(Path::new(&queued_output).extension().unwrap(), "frames");
     let mut dispatch: Value = serde_json::from_str(&queued.request_json).unwrap();
     assert!(dispatch["data"]["expected_output_dir_identity"].is_object());
@@ -14587,6 +14607,10 @@ fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     assert!(dispatch["data"]
         .get("expected_output_dir_identity")
         .is_none());
+    fs::create_dir(&queued_output).unwrap();
+    fs::write(Path::new(&queued_output).join("frame_0001.png"), b"result").unwrap();
+    assert_eq!(fs::read_dir(&queued_output).unwrap().count(), 1);
+    fs::remove_dir_all(&queued_output).unwrap();
     assert_eq!(
         Path::new(dispatch["data"]["temporary_directory"].as_str().unwrap()).parent(),
         seq_dir.parent()
@@ -14642,6 +14666,20 @@ fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let request: Value = serde_json::from_str(&dispatch.request_json).unwrap();
     let output = Path::new(request["data"]["output_video_path"].as_str().unwrap());
     assert_eq!(output.parent(), seq_dir.parent());
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let frame = snapshot["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == first)
+        .unwrap();
+    assert_eq!(
+        frame["beside_folder"].as_str(),
+        output.parent().and_then(Path::to_str)
+    );
+    fs::create_dir(output).unwrap();
+    fs::write(output.join("frame_0001.png"), b"result").unwrap();
+    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
 }
 
 #[test]

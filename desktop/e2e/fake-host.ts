@@ -14,6 +14,11 @@ import type {
  * keeps the value of the app's own demo snapshot (src/lib/demo.ts, real model catalog).
  */
 export interface Scenario {
+  outputPick?: string | null;
+  folderPick?: { path: string; paths: string[]; resultsLeftOut?: number };
+  photoPaths?: string[];
+  oldBesideHost?: boolean;
+  activeAskFolder?: string;
   devices?: 'mac' | 'windows' | 'cuda' | 'cpu';
   platform?: string;
   editRuntime?: string;
@@ -405,9 +410,24 @@ function hostScript(scenario: Scenario): void {
   };
   const paintMarks = (strokes: Json[]): number =>
     strokes.filter((stroke) => stroke.mode === 'paint').length;
+  const parentFolder = (path: string): string => {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (index < 0) return '';
+    return index === 0 || (index === 2 && trimmed[1] === ':')
+      ? trimmed.slice(0, index + 1)
+      : trimmed.slice(0, index);
+  };
   const photo = (n: number): Json => ({
     id: `photo-${n}`,
-    path: `/fixture/alpine-lake-${n}.jpg`,
+    path: scenario.photoPaths?.[n - 1] ?? `/fixture/alpine-lake-${n}.jpg`,
+    ...(scenario.oldBesideHost
+      ? {}
+      : {
+          beside_folder: parentFolder(
+            scenario.photoPaths?.[n - 1] ?? `/fixture/alpine-lake-${n}.jpg`,
+          ),
+        }),
     name: `Alpine lake ${n}.jpg`,
     kind: 'image',
     width: scenario.photoSize?.width ?? 1600,
@@ -1249,6 +1269,7 @@ function hostScript(scenario: Scenario): void {
         ...photo(1),
         id: 'video-1',
         path: '/fixture/alpine-lake.mp4',
+        beside_folder: '/fixture',
         name: 'Alpine lake.mp4',
         kind: 'video',
         width:
@@ -1357,6 +1378,7 @@ function hostScript(scenario: Scenario): void {
       }),
     );
     s.runtime.worker = scenario.worker ?? 'unavailable';
+    if (scenario.activeAskFolder) s.runtime.active_ask_output_directory = scenario.activeAskFolder;
     if (scenario.modelsInQueue) s.runtime.models_in_queue = scenario.modelsInQueue;
     if (scenario.running) {
       const rows = scenario.rows ?? {};
@@ -2398,6 +2420,11 @@ function hostScript(scenario: Scenario): void {
           : null;
       }
       case 'start_edit': {
+        const askFolder = (args.input as Json | undefined)?.ask_output_directory;
+        if (askFolder) {
+          snapshot.settings.output_directory = askFolder;
+          snapshot.runtime.active_ask_output_directory = askFolder;
+        }
         stopSpeedProbe();
         const input = args.input as Json;
         const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
@@ -2962,6 +2989,11 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        const askFolder = (args.input as Json | undefined)?.ask_output_directory;
+        if (askFolder) {
+          snapshot.settings.output_directory = askFolder;
+          snapshot.runtime.active_ask_output_directory = askFolder;
+        }
         stopSpeedProbe();
         const range = (args.input as Json | undefined)?.video_range as
           { start_frame: number; end_frame: number } | undefined;
@@ -3027,7 +3059,7 @@ function hostScript(scenario: Scenario): void {
         // A start while jobs run appends one waiting job per picture, behind the others.
         if (snapshot.runtime.active_job_id && !scenario.startRuns) {
           const input = (args.input ?? {}) as Json;
-          const { media_ids: pictures = [], ...recipe } = input;
+          const { media_ids: pictures = [], output_directory: _folder, ...recipe } = input;
           const key = JSON.stringify(recipe);
           // The host refuses a job that equals a waiting or running one apart from ids.
           for (const id of pictures as string[]) {
@@ -3163,7 +3195,12 @@ function hostScript(scenario: Scenario): void {
         for (const path of args.paths as string[]) {
           if (known.has(path)) continue;
           const media = photo(++next);
-          Object.assign(media, { path, name: path.split('/').pop(), selected: next === 1 });
+          Object.assign(media, {
+            path,
+            beside_folder: parentFolder(path),
+            name: path.split('/').pop(),
+            selected: next === 1,
+          });
           snapshot.media.push(media);
         }
         return null;
@@ -3177,7 +3214,11 @@ function hostScript(scenario: Scenario): void {
         let media = snapshot.media.find((item: Json) => item.path === path);
         if (!media) {
           media = photo(snapshot.media.length + 1);
-          Object.assign(media, { path, name: path.split('/').pop() });
+          Object.assign(media, {
+            path,
+            beside_folder: parentFolder(path),
+            name: path.split('/').pop(),
+          });
           snapshot.media.push(media);
         }
         for (const item of snapshot.media) item.selected = item.id === media.id;
@@ -3229,7 +3270,22 @@ function hostScript(scenario: Scenario): void {
       case 'choose_media_files':
         return [];
       case 'choose_media_folder':
+        return scenario.folderPick?.path ?? null;
+      case 'scan_media_folder': {
+        const folder = scenario.folderPick;
+        if (!folder) return args.withDetails ? { paths: [], results_left_out: 0 } : [];
+        if (!args.withDetails) return folder.paths;
+        return {
+          paths: folder.paths,
+          results_left_out: folder.resultsLeftOut ?? 0,
+          ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
+          !snapshot.runtime.active_job_id
+            ? { output_directory: `${folder.path}/LocalSR Results` }
+            : {}),
+        };
+      }
       case 'choose_output_directory':
+        return scenario.outputPick ?? null;
       case 'choose_custom_model':
       case 'start_benchmark':
         snapshot.runtime.active_job_id = 'benchmark-1';

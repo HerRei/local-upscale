@@ -83,18 +83,34 @@ export async function chooseMediaFiles(): Promise<string[]> {
 
 export async function chooseMediaFolder(): Promise<{
   paths: string[];
-  outputDirectory: string;
+  outputDirectory?: string;
+  resultsLeftOut?: number;
 } | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const paths = await invoke<string[]>('scan_media_folder', { path: selection });
-  return { paths, outputDirectory: await join(selection, 'LocalSR Results') };
+  const result = await invoke<
+    string[] | { paths: string[]; results_left_out: number; output_directory?: string }
+  >('scan_media_folder', { path: selection, withDetails: true });
+  // Older hosts answer with the original array and have the original folder behaviour.
+  if (Array.isArray(result))
+    return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  return {
+    paths: result.paths,
+    outputDirectory: result.output_directory,
+    resultsLeftOut: result.results_left_out,
+  };
 }
 
-export async function chooseOutputDirectory(current: string): Promise<string | null> {
+export async function chooseOutputDirectory(
+  current: string,
+  forStart = false,
+): Promise<string | null> {
   if (!isTauri()) return null;
-  return invoke<string | null>('choose_output_directory', { current });
+  return invoke<string | null>(
+    'choose_output_directory',
+    forStart ? { current, forStart: true } : { current },
+  );
 }
 
 export async function chooseModelDirectory(current: string): Promise<string | null> {

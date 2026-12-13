@@ -22,7 +22,7 @@ const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, f
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
     COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
-    image_sequence, sequence_fps, repair_found";
+    image_sequence, sequence_fps, repair_found, beside_folder";
 
 /// A job that is not a video section: only a section sends a frame range
 /// (`results::is_section_request`). For queries that pick a photo's newest result.
@@ -277,6 +277,7 @@ impl Database {
         for (column, definition) in [
             ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
             ("sequence_fps", "REAL"),
+            ("beside_folder", "TEXT"),
             // How many marks the engine found on its own (found_marks.rs); the person's strokes
             // are kept apart, in `step_paint`.
             ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
@@ -864,8 +865,8 @@ impl Database {
             |row| row.get::<_, i64>(0),
         )?;
         let changed = self.connection.execute(
-            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, path, name, kind, selected, now_millis()],
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, beside_folder) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, path, name, kind, selected, now_millis(), crate::grants::beside_parent(Path::new(path), false).and_then(Path::to_str)],
         )?;
         Ok(changed == 1)
         })
@@ -885,7 +886,7 @@ impl Database {
         let mut any_existing: bool =
             transaction.query_row("SELECT EXISTS(SELECT 1 FROM media)", [], |row| row.get(0))?;
         let mut insert_stmt = transaction.prepare(
-            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, beside_folder) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut lookup_stmt = transaction.prepare("SELECT id FROM media WHERE path = ?1")?;
         let now = now_millis();
@@ -893,7 +894,8 @@ impl Database {
         let mut ids = Vec::with_capacity(items.len());
         for (id, path, name, kind) in items {
             let selected = i64::from(!any_existing);
-            let changed = insert_stmt.execute(params![id, path, name, kind, selected, now])?;
+            let folder = crate::grants::beside_parent(Path::new(path), false).and_then(Path::to_str);
+            let changed = insert_stmt.execute(params![id, path, name, kind, selected, now, folder])?;
             if changed == 1 {
                 any_existing = true;
                 to_probe.push(path.clone());
@@ -918,12 +920,13 @@ impl Database {
         path: &str,
         name: &str,
         fps: Option<f64>,
+        beside_folder: Option<&str>,
     ) -> AppResult<()> {
         self.durable(|| {
         let inserted = self.connection.execute(
-            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, image_sequence, sequence_fps, has_audio)
-             VALUES (?1, ?2, ?3, 'video', NOT EXISTS(SELECT 1 FROM media), ?4, 1, ?5, 0)",
-            params![id, path, name, now_millis(), fps],
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, image_sequence, sequence_fps, has_audio, beside_folder)
+             VALUES (?1, ?2, ?3, 'video', NOT EXISTS(SELECT 1 FROM media), ?4, 1, ?5, 0, ?6)",
+            params![id, path, name, now_millis(), fps, beside_folder],
         )?;
         if inserted == 0 {
             return Err(AppError::Validation(
@@ -931,6 +934,24 @@ impl Database {
             ));
         }
         Ok(())
+        })
+    }
+
+    /// Fill destinations for old queue records once, after restoring their media grants.
+    pub fn backfill_beside_folders(&self, folders: &[(String, String)]) -> AppResult<()> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        self.durable(|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            for (id, folder) in folders {
+                transaction.execute(
+                    "UPDATE media SET beside_folder=?2 WHERE id=?1 AND beside_folder IS NULL",
+                    params![id, folder],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(())
         })
     }
 
@@ -2540,6 +2561,7 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         remove_rev: u32::try_from(row.get::<_, i64>(20)?).unwrap_or_default(),
         image_sequence: row.get(21)?,
         sequence_fps: row.get(22)?,
+        beside_folder: row.get(24)?,
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,

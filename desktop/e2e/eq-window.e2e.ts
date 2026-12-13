@@ -199,3 +199,215 @@ for (const appearance of ['light', 'dark'] as const) {
     await look(page, `r2-1-second-setting-rows-${appearance}`);
   });
 }
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`Save to modes and an Ask cancellation (${appearance})`, async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      settings: {
+        ...ready.settings,
+        appearance,
+        output_location: 'ask',
+        output_directory: '/stored',
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.foot-output-value')).toContainText('asks at start');
+    await page.locator('.foot-output').click();
+    const sheet = page.getByRole('group', { name: 'Output' });
+    const select = sheet.getByLabel('Save to', { exact: true });
+    await expect(select).toHaveValue('ask');
+    await expect(select.locator('option')).toHaveText([
+      'Next to each original',
+      'One folder',
+      'Ask when I start',
+    ]);
+    await select.selectOption('beside');
+    await expect(page.locator('.foot-output-value')).toContainText('fixture');
+    await select.selectOption('ask');
+    await look(page, `save-to-ask-${appearance}`);
+    await select.selectOption('folder');
+    await look(page, `save-to-folder-${appearance}`);
+    await select.selectOption('ask');
+    await page.locator('.foot-output').click();
+    const start = bar(page).getByRole('button', { name: 'Upscale selected…' });
+    await start.click();
+    await expect
+      .poll(async () => (await hostCalls(page, 'choose_output_directory')).length)
+      .toBe(1);
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+    await expect(bar(page).getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+  });
+
+  test(`Ask appends without a picker and names the active folder (${appearance})`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      photos: 2,
+      running: true,
+      jobPhotos: 1,
+      selected: 2,
+      activeAskFolder: '/run/Chosen',
+      settings: {
+        ...ready.settings,
+        appearance,
+        output_location: 'ask',
+        output_directory: '/stored',
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.foot-output-value')).toContainText('Chosen');
+    const add = bar(page).getByRole('button', { name: 'Add to queue' });
+    await expect(add).toHaveAttribute('title', /\/run\/Chosen/);
+    await add.click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    expect(await hostCalls(page, 'choose_output_directory')).toHaveLength(0);
+  });
+}
+
+for (const mixed of [false, true]) {
+  test(`one Ask picker covers a ${mixed ? 'mixed' : 'photo'} batch and sends the chosen folder`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      photos: 2,
+      video: mixed,
+      outputPick: '/chosen/Batch',
+      settings: { ...ready.settings, output_location: 'ask', output_directory: '/stored' },
+    });
+    await showPane(page, 'enhance');
+    await bar(page).getByRole('button', { name: 'Upscale all 2…' }).click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    const picks = await hostCalls(page, 'choose_output_directory');
+    expect(picks).toHaveLength(1);
+    expect(picks[0].args).toMatchObject({ current: '/fixture', forStart: true });
+    const sent = (await hostCalls(page, 'start_jobs'))[0].args as {
+      input: { media_ids: string[]; ask_output_directory: string };
+    };
+    expect(sent.input.media_ids).toEqual(['photo-1', 'photo-2']);
+    expect(sent.input.ask_output_directory).toBe('/chosen/Batch');
+  });
+}
+
+test('Ask adds an edit during an upscale run without opening a picker', async ({ page }) => {
+  const scenario = editWhileUpscaleRuns('dark');
+  await openEdit(page, {
+    ...scenario,
+    activeAskFolder: '/run/Edit',
+    settings: { ...scenario.settings, output_location: 'ask', output_directory: '/stored' },
+  });
+  await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
+  const add = bar(page).getByRole('button', { name: 'Add this one' });
+  await expect(add).toHaveAttribute('title', /\/run\/Edit/);
+  await add.click();
+  await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
+  expect(await hostCalls(page, 'choose_output_directory')).toHaveLength(0);
+});
+
+test('beside follows the open input as settings and selection change', async ({ page }) => {
+  await openApp(page, {
+    ...ready,
+    photos: 2,
+    photoPaths: ['/one/a.jpg', '/two/b.jpg'],
+    settings: { ...ready.settings, output_location: 'beside', output_directory: '/stored' },
+  });
+  await showPane(page, 'enhance');
+  await expect(page.locator('.foot-output-value')).toContainText('one');
+  await expect(page.locator('.foot-output')).toHaveAttribute(
+    'title',
+    'Saved next to the original, in /one',
+  );
+  await showPane(page, 'media');
+  await rows(page).nth(1).locator('.media-select').click();
+  await showPane(page, 'enhance');
+  await expect(page.locator('.foot-output-value')).toContainText('two');
+  await expect(page.locator('.foot-output')).toHaveAttribute(
+    'title',
+    'Saved next to the original, in /two',
+  );
+  await page.locator('.foot-output').click();
+  await page.getByRole('combobox', { name: 'Save to', exact: true }).selectOption('folder');
+  await expect(page.locator('.foot-output-value')).toContainText('stored');
+  await page.getByRole('combobox', { name: 'Save to', exact: true }).selectOption('beside');
+  await expect(page.locator('.foot-output-value')).toContainText('two');
+});
+
+test('beside describes the rule when an older host supplies no folder', async ({ page }) => {
+  await openApp(page, {
+    ...ready,
+    photos: 1,
+    oldBesideHost: true,
+    photoPaths: ['/photos/sequence/frame0001.png'],
+    settings: { ...ready.settings, output_location: 'beside' },
+  });
+  await showPane(page, 'enhance');
+  await expect(page.locator('.foot-output-value')).toContainText('next to each original');
+  await expect(page.locator('.foot-output')).toHaveAttribute(
+    'title',
+    'Saved next to each original',
+  );
+});
+
+test('changing the folder does not make an already queued recipe appear new', async ({ page }) => {
+  await openApp(page, {
+    ...ready,
+    photos: 2,
+    running: true,
+    jobPhotos: 1,
+    selected: 2,
+    outputPick: '/new/folder',
+    settings: { ...ready.settings, output_directory: '/old/folder' },
+  });
+  await showPane(page, 'enhance');
+  const add = bar(page).getByRole('button', { name: 'Add to queue' });
+  await add.click();
+  await expect(add).toBeDisabled();
+  await page.locator('.foot-output').click();
+  await page.getByRole('button', { name: 'Save to /old/folder' }).click();
+  await expect(page.locator('.foot-output-value')).toContainText('folder');
+  await expect(add).toBeDisabled();
+  expect(await hostCalls(page, 'start_jobs')).toHaveLength(1);
+});
+
+test('the preview square in Ask mode does not open the folder picker', async ({ page }) => {
+  await openApp(page, {
+    ...ready,
+    features: [...(ready.features ?? []), 'patch_preview'],
+    settings: { ...ready.settings, output_location: 'ask' },
+  });
+  await showPane(page, 'preview');
+  const preview =
+    (page.viewportSize()?.width ?? 1024) < 1280
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.foot-preview-btn');
+  await preview.click();
+  await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
+  expect(await hostCalls(page, 'choose_output_directory')).toHaveLength(0);
+});
+
+for (const mode of ['folder', 'beside', 'ask'] as const) {
+  test(`adding a folder follows the ${mode} destination rule`, async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      folderPick: {
+        path: '/scans',
+        paths: ['/scans/a.jpg'],
+        resultsLeftOut: mode === 'beside' ? 2 : 0,
+      },
+      settings: { ...ready.settings, output_location: mode, output_directory: '/stored' },
+    });
+    await page.getByRole('button', { name: 'Add folder…' }).click();
+    await expect.poll(async () => (await hostCalls(page, 'add_media')).length).toBe(1);
+    await expect
+      .poll(async () => {
+        const saves = await hostCalls(page, 'save_settings');
+        return (saves.at(-1)?.args as { settings?: { output_directory: string } } | undefined)
+          ?.settings?.output_directory;
+      })
+      .toBe(mode === 'folder' ? '/scans/LocalSR Results' : '/stored');
+    if (mode === 'beside')
+      await expect(bar(page)).toContainText('2 LocalSR results in this folder were left out.');
+  });
+}

@@ -1384,7 +1384,9 @@ fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, 
                 .unwrap_or("Media")
                 .to_owned();
             if sequence {
-                database.insert_image_sequence(&id, &encoded, &name, None)?;
+                let folder =
+                    crate::grants::beside_parent(&authorized, false).and_then(Path::to_str);
+                database.insert_image_sequence(&id, &encoded, &name, None, folder)?;
             } else {
                 database.insert_media(&id, &encoded, &name, kind)?;
             }
@@ -7299,7 +7301,8 @@ pub async fn import_image_sequence(
 fn insert_image_sequence(state: &AppState, path: &Path) -> AppResult<String> {
     crate::updates::ensure_not_installing(state)?;
     let source = path.canonicalize()?;
-    if !source.is_dir()
+    let is_folder = source.is_dir();
+    if !is_folder
         && (!source.is_file()
             || !source
                 .extension()
@@ -7325,7 +7328,8 @@ fn insert_image_sequence(state: &AppState, path: &Path) -> AppResult<String> {
             "Wait for the current queue to finish or cancel it before changing media.".into(),
         ));
     }
-    database.insert_image_sequence(&Uuid::new_v4().to_string(), encoded, name, None)?;
+    let folder = crate::grants::beside_parent(&source, !is_folder).and_then(Path::to_str);
+    database.insert_image_sequence(&Uuid::new_v4().to_string(), encoded, name, None, folder)?;
     // The dedicated import authorizes reading this sequence. It does not grant
     // the window access to arbitrary siblings of a selected first frame.
     state.grants.grant_media_file(&source);
