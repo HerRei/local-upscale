@@ -83,6 +83,33 @@ function props(autopilot: AutopilotPlan | undefined, settings: Partial<UiSetting
 }
 
 describe('Suggestions in YOUR PHOTO', () => {
+  it.each([
+    ['single fix', found.change!],
+    ['multi-field recipe', { ...found.change!, output_scale: 2, content: 'photo' as const }],
+  ])('uses and undoes a %s with the same card wording', async (_kind, change) => {
+    const user = userEvent.setup();
+    const start = props(plan({ ...found, change }));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await user.click(await screen.findByRole('button', { name: 'Use' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(screen.queryByText('Apply recipe')).toBeNull();
+
+    const applied = props(
+      plan({
+        ...found,
+        change,
+        state: 'matches',
+        applied: { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise' } },
+      }),
+    );
+    await view.rerender({ ...applied, card: true });
+    await user.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(applied.undo).toHaveBeenCalledOnce();
+  });
+
   it('the recipe card uses Use and reports a failed use as a suggestion', async () => {
     const user = userEvent.setup();
     const start = props(plan(found));
@@ -100,6 +127,40 @@ describe('Suggestions in YOUR PHOTO', () => {
   it('draws nothing without a plan', () => {
     render(SuggestionRows, props(undefined));
     expect(screen.queryByRole('group', { name: 'Suggestions' })).toBeNull();
+  });
+
+  it('uses the plan estimate without requesting local model speeds', async () => {
+    const start = props(
+      plan({
+        ...found,
+        estimate: {
+          seconds: 180,
+          low: 120,
+          high: 480,
+          source: 'catalog',
+          measured_at: null,
+          parts: [],
+          class_name: 'Apple class',
+        },
+      }),
+    );
+    const loadSpeeds = vi.fn();
+    const view = render(SuggestionRows, { ...start, card: true, loadSpeeds });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByText('adds about 2 to 8 min · rough estimate')).toBeTruthy();
+    expect(loadSpeeds).not.toHaveBeenCalled();
+  });
+
+  it('offers the no-time explanation for an explicit empty host estimate', async () => {
+    const start = props(plan({ ...found, estimate: null }));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    const line = await screen.findByText('No time yet');
+    expect(line.getAttribute('title')).toContain('LocalSR has not timed this on');
   });
 
   it('Check this photo asks for this photo and changes nothing else', async () => {

@@ -7,6 +7,7 @@
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
+  import ImproveEstimate from './ImproveEstimate.svelte';
   import ModelCredit from './ModelCredit.svelte';
   import OutputSheet from './OutputSheet.svelte';
   import PlanSheet from './PlanSheet.svelte';
@@ -51,7 +52,9 @@
     type EnhancePanelActions,
     type EnhancePanelView,
   } from './lib/enhancePanel';
-  import { formatEta } from './lib/eta-display';
+  import { timeText } from './lib/timeText';
+  import { modelDisplayName } from './lib/modelNames';
+  import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
     bitDepthState,
     colourOutputValue,
@@ -261,7 +264,8 @@
     interpolationSupported,
     patchLink,
     suggestionPreviewing,
-    startSeconds,
+    startAnswer,
+    estimateScope,
     costCount,
     repairFacts,
     removeFacts,
@@ -623,7 +627,26 @@
   ]
     .filter(Boolean)
     .join(' ');
-  $: costTime = startSeconds === null ? null : formatEta(startSeconds);
+  $: costTime = timeText(startAnswer, {
+    form: 'line',
+    count: costCount,
+    kind: settings.task === 'edit' ? 'edits' : 'photos',
+    deviceName: activeDevice?.name,
+    modelName: (id) => modelDisplayName(snapshot, id, true),
+  });
+  $: costTitle =
+    estimateScope && $measurementOutcome?.scope === JSON.stringify(estimateScope)
+      ? partialMeasurement($measurementOutcome.progress, (id) =>
+          modelDisplayName(snapshot, id, true),
+        ) || costTime.title
+      : costTime.title;
+  $: ownsProbe = Boolean(
+    estimateScope &&
+    $measurement?.scope === JSON.stringify(estimateScope) &&
+    ($measurement.pending ||
+      (snapshot.runtime.speed_probe?.state === 'running' &&
+        snapshot.runtime.speed_probe.scope_key === $measurement.id)),
+  );
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: canSave =
@@ -2510,11 +2533,28 @@
             onOpenFfmpegSettings={() => openSettings('storage', 'ffmpeg')}
           />
         </Popover>
-      {/if}{#if costTime}
-        <div class="foot-line foot-cost">
-          <span class="foot-cost-time"
-            >about {costTime}{costCount > 1 ? ` for ${costCount} edits` : ''}</span
-          >
+      {/if}{#if startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1'))}
+        <div
+          class="foot-line foot-cost"
+          class:has-improve={Boolean(
+            estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
+          )}
+        >
+          {#if !ownsProbe}<span
+              class="foot-cost-time"
+              title={costTitle}
+              aria-describedby="start-estimate-description"
+              ><span aria-hidden="true"
+                >{costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}</span
+              ><span class="visually-hidden">{costTime.spoken}</span></span
+            ><span id="start-estimate-description" class="visually-hidden">{costTitle}</span>{/if}
+          {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
+              estimate={startAnswer}
+              scope={estimateScope}
+              progress={snapshot.runtime.speed_probe}
+              busy={runBusy}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
         </div>
       {/if}
     </div>

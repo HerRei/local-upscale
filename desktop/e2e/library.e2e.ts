@@ -678,7 +678,7 @@ test.describe('Model library times and sizes', () => {
     const library = await openLibrary(page, /^Upscale photos/);
     const measured = library.getByRole('button', { name: /^RealPLKSR ×4 NomosWebPhoto/ });
     await expect(measured.locator('.time b')).toHaveText('≈ 25 s');
-    await expect(measured.locator('.time span').first()).toHaveText('measured here');
+    await expect(measured.locator('.time span').first()).toHaveText('measured');
     const estimated = library.getByRole('button', { name: /^HAT-L ×4 ImageNet/ });
     await expect(estimated.locator('.time b')).toHaveText('≈ 2 min');
     await expect(estimated.locator('.time span').first()).toHaveText('estimate');
@@ -732,7 +732,7 @@ test.describe('Model library times and sizes', () => {
     const library = await openLibrary(page, /^Video/);
     const row = library.getByRole('button', { name: /^FlashVSR v1\.1/ });
     await expect(row.locator('.time b')).toHaveText('≈ 1.4 s');
-    await expect(row.locator('.time span').first()).toHaveText('per frame');
+    await expect(row.locator('.time span').first()).toHaveText('per frame · measured');
     await row.click();
     await expect(library.getByLabel('Model details')).toContainText(
       'per frame · 480 × 270 to 1080p',

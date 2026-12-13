@@ -66,10 +66,18 @@ test('the Labs switch turns Suggestions on, and Suggest is offered in the panel'
 
 test('without the check in the engine there is no Labs tab', async ({ page }) => {
   await openApp(page, { ...ready, settings: { ...ready.settings, suggestions: false } });
+  await expect(suggestButton(page)).toHaveCount(0);
   await emit(page, 'native-menu-action', 'app.settings');
   await expect(
     page.getByRole('dialog', { name: 'Settings' }).getByRole('tab', { name: 'Labs' }),
   ).toHaveCount(0);
+});
+
+test('Suggest is hidden when the engine lacks diagnosis even if the setting is on', async ({
+  page,
+}) => {
+  await openApp(page, { ...ready, settings: { ...ready.settings, suggestions: true } });
+  await expect(suggestButton(page)).toHaveCount(0);
 });
 
 test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Use', async ({
@@ -181,6 +189,69 @@ test('switching content for Suggest keeps the chosen size', async ({ page }) => 
   expect((saves.at(-1)?.args as { settings: { output_scale: number } }).settings.output_scale).toBe(
     3,
   );
+});
+
+test('switching content for Suggest keeps a custom pixel target', async ({ page }) => {
+  const target_size = { kind: 'long_edge' as const, pixels: 5120 };
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      output_scale: 4,
+      target_size,
+    },
+  });
+  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
+  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+  const saves = await hostCalls(page, 'save_settings');
+  const settings = (
+    saves.at(-1)?.args as { settings: { output_scale: number; target_size: unknown } }
+  ).settings;
+  expect(settings).toMatchObject({ output_scale: 4, target_size });
+});
+
+test('a selected stock model is checked in Custom and the suggestion can be used and undone', async ({
+  page,
+}) => {
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'custom',
+      suggestions: true,
+      selected_model_id: 'localsr_quick_x4_v1',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Switch to Best & suggest' })).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'Use' }).click();
+  await expect(fix(page, 'Noise')).toBeChecked();
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+});
+
+test('an own file explains why Suggest offers a switch', async ({ page }) => {
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'custom',
+      suggestions: true,
+      selected_model_id: '__custom__',
+      custom_model_path: '/fake/own.safetensors',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByText("Suggestions need one of LocalSR's models as the upscaler."),
+  ).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Switch to Best & suggest' })).toBeVisible();
 });
 
 const DIAGNOSIS = 'localsr_diagnosis_v1';

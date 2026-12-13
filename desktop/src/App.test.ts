@@ -244,6 +244,9 @@ const api = vi.hoisted(() => ({
     async (_mediaIds: string[], _input: StartBatchInput): Promise<number | null> => null,
   ),
   estimateEdit: vi.fn(async (_input: StartEditInput): Promise<number | null> => null),
+  modelTimes: vi.fn(async () => []),
+  improveEstimate: vi.fn(async () => 'speed-probe-test'),
+  cancelImproveEstimate: vi.fn(async () => undefined),
   cancelJobsForMedia: vi.fn(
     async (_mediaId: string, _keepPartial?: boolean): Promise<void> => undefined,
   ),
@@ -938,7 +941,7 @@ describe('Edit task', () => {
     const user = await mountWith(editSnapshot(8));
     await chooseTask(user, /^Edit$/);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ')).toContain(
       'FLUX.2 klein 4B · Q4_0 needs 16 GB of unified memory and this Mac has 8 GB of unified memory. No listed model fits this computer yet.',
     );
     expect(
@@ -986,7 +989,7 @@ describe('Edit task', () => {
     const stages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
     expect(stages.textContent).not.toContain('May not fit right now');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
@@ -1025,7 +1028,9 @@ describe('Edit task', () => {
     const shortStages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(shortStages.textContent).toContain('Larger than this GPU'));
     expect(shortStages.textContent).not.toContain('May not fit right now');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toMatch(
+    expect(
+      screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim(),
+    ).toMatch(
       /^512 px needs about \d+ GB of system memory and about 5 GB is free right now\. Close other apps, or start anyway\.$/,
     );
 
@@ -1040,7 +1045,7 @@ describe('Edit task', () => {
     const mageStages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(mageStages.textContent).toContain('Expert settings'));
     expect(mageStages.textContent).not.toContain('Needs more system memory');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
     );
   });
@@ -1352,7 +1357,7 @@ describe('Edit task', () => {
     };
     const userBlocked = await mountWith(blocked);
     await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
     );
     expect(
@@ -1391,7 +1396,8 @@ function qualitySnapshot(
 describe('Edit Lightning toggle', () => {
   const lightningSwitch = () =>
     screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
-  const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
+  const footCost = () =>
+    document.querySelector('.foot-cost-time [aria-hidden]')?.textContent?.replace(/\s+/g, ' ');
 
   it('puts the Lightning switch directly under the prompt box with no Quality row, checked by default, and the measured sentence in its tip', async () => {
     const user = await mountWith(qualitySnapshot(16));
@@ -1644,7 +1650,7 @@ describe('Edit Lightning toggle', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(footCost()?.trim() ?? '').not.toContain('about');
     await user.type(screen.getByLabelText('What to change'), 'Warmer light');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2:20'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
       expect.objectContaining({
@@ -3700,7 +3706,7 @@ describe('LocalSR desktop interface', () => {
     const seedRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
     // A model without jobs here shows the hardware estimate, marked as one, never a measured time.
     expect(flashRow.textContent).not.toContain('estimate');
-    expect(seedRow.textContent).toContain('estimate per frame');
+    expect(seedRow.textContent).toContain('per frame · rough estimate');
     expect(seedRow.textContent).not.toMatch(/Quality|Speed/);
     await user.click(within(library).getByRole('button', { name: 'Close model library' }));
 
@@ -3814,6 +3820,8 @@ describe('LocalSR desktop interface', () => {
   it('leaves every control of the Enhance pane open while a job runs but the suggestion check', async () => {
     const snapshot = readySnapshot([image('active-image')]);
     snapshot.settings.task = 'upscale';
+    snapshot.settings.suggestions = true;
+    if (snapshot.engine) snapshot.engine.features.push('diagnosis');
     snapshot.runtime.active_job_id = 'image-job';
     await mountWith(snapshot);
     const region = screen.getByRole('region', { name: 'Enhancement settings' });
@@ -4655,7 +4663,10 @@ describe('LocalSR desktop interface', () => {
       const typeInstruction = (user: ReturnType<typeof userEvent.setup>) =>
         user.type(screen.getByLabelText('What to change'), 'Add natural colour');
       const footCost = () =>
-        document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+        document
+          .querySelector('.foot-cost-time [aria-hidden]')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim() ?? '';
 
       it('offers Only this one and Edit all 2, the second primary and last', async () => {
         const user = await mountWith(batch(two()));
@@ -4771,12 +4782,12 @@ describe('LocalSR desktop interface', () => {
           settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
         }));
         await typeInstruction(user);
-        await waitFor(() => expect(footCost()).toBe('about 4:40 for 2 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('about 5 min for 2 edits'), { timeout: 4000 });
         expect(api.estimateEdit).toHaveBeenCalledWith(
           expect.objectContaining({ media_ids: ['photo', 'other'] }),
         );
         await user.click(screen.getByRole('button', { name: 'Only this one' }));
-        await waitFor(() => expect(footCost()).toBe('about 2:20'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('about 2 min'), { timeout: 4000 });
       });
 
       it('offers no start and nothing to add while a queue of edits runs', async () => {
@@ -21736,7 +21747,7 @@ describe('Text lines and sensitivity', () => {
     const user = await mountForPaint(textSnapshot());
     await user.click(textValue()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
-    expect(screen.getByRole('status').textContent).toContain('Finding text…');
+    expect(screen.getByRole('status', { name: '' }).textContent).toContain('Finding text…');
 
     await user.click(within(toolbar()!).getByRole('radio', { name: 'Not text' }));
     const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });

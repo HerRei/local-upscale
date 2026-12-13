@@ -1401,6 +1401,16 @@ select:focus-visible {
   position: relative;
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+.foot-cost.has-improve {
+  padding-bottom: var(--space-2);
+}
+.library-improve {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  padding-bottom: var(--space-2);
 }
 .foot-cost-download {
   margin-left: auto;

@@ -269,6 +269,8 @@
   import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
+  import { timeText } from './lib/timeText';
+  import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
   import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
@@ -1911,6 +1913,9 @@
   const secondsNow = (_second: number) => performance.now() / 1000;
   $: shownEta = etaView(snapshot, etaDisplay, secondsNow(etaSecond));
   $: queueEta = shownEta.timing;
+  $: nextQueueEstimate = [...snapshot.jobs]
+    .reverse()
+    .find((job) => job.status === 'queued')?.estimate;
   // Past the last tile only the file is left to write: nothing remains to estimate.
   $: saving = Boolean(snapshot.runtime.active_job_id) && isSaving(snapshot.runtime.progress);
   $: runningStatusDetail = withEta(snapshot.runtime.status_detail, saving ? null : shownEta.job);
@@ -2364,24 +2369,28 @@
   }
   $: plan = $planState.stages;
   $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
-  // The run time on the cost line: asked for what Start would process, never while a job
-  // runs (the host reads every measured run from the queue database to answer).
+  // The host estimates the same whole job Start would enqueue.
   const startEstimate = createStartEstimate();
   const startSeconds = startEstimate.seconds;
-  $: startEstimate.want(
+  const startAnswer = startEstimate.estimate;
+  $: estimateSelection = queueSelection.length
+    ? queueSelection
+    : runBusy && selectedMedia && mediaMatchesTask
+      ? [selectedMedia]
+      : [];
+  $: startWanted =
     !booting &&
-      settings.task &&
-      settings.task !== 'edit' &&
-      $planState.status === 'ready' &&
-      !snapshot.runtime.active_job_id &&
-      !startingJob &&
-      !movingModels &&
-      queueSelection.length > 0 &&
-      queueSelection.every((media) => media.probe_status === 'ready')
+    settings.task &&
+    settings.task !== 'edit' &&
+    $planState.status === 'ready' &&
+    !startingJob &&
+    !movingModels &&
+    estimateSelection.length > 0 &&
+    estimateSelection.every((media) => media.probe_status === 'ready')
       ? {
-          mediaIds: queueSelection.map((media) => media.id),
+          mediaIds: estimateSelection.map((media) => media.id),
           input: makeStartInput(
-            queueSelection.map((media) => media.id),
+            estimateSelection.map((media) => media.id),
             settings.task,
             settings.batch_mode,
           ),
@@ -2389,41 +2398,39 @@
             startRepairDownload ? '0' : ''
           }|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
-          }`,
+          }|${snapshot.runtime.speed_revision ?? 0}`,
         }
-      : null,
-  );
+      : null;
+  $: startEstimate.want(startWanted);
   // The same for an edit, which has its own work profile: model, quality, steps, size, hardware.
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
-  $: editEstimate.want(
+  const editAnswer = editEstimate.estimate;
+  $: editWanted =
     (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
     !booting) &&
-      settings.task === 'edit' &&
-      $planState.status === 'ready' &&
-      !snapshot.runtime.active_job_id &&
-      !startingJob &&
-      !movingModels &&
-      !editReferenceReason &&
-      editInstructionReady &&
-      queueSelection.length > 0 &&
-      queueSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
-      editModel &&
-      editingDevice
+    settings.task === 'edit' &&
+    $planState.status === 'ready' &&
+    !startingJob &&
+    !movingModels &&
+    !editReferenceReason &&
+    editInstructionReady &&
+    estimateSelection.length > 0 &&
+    estimateSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
+    editModel &&
+    editingDevice
       ? {
           // One edit per photo: the host sums them once each size was measured twice.
-          mediaIds: queueSelection.map((media) => media.id),
+          mediaIds: estimateSelection.map((media) => media.id),
           // The words and the seed do not change how long an edit takes.
           input: {
-            ...makeEditInput(queueSelection[0].id, editModel, editingDevice.id),
+            ...makeEditInput(estimateSelection[0].id, editModel, editingDevice.id),
             prompt: 'edit',
           },
-          stamp: String(
-            snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length,
-          ),
+          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}`,
         }
-      : null,
-  );
+      : null;
+  $: editEstimate.want(editWanted);
   $: if ($planState.status === 'error' && !planErrorRecorded) {
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
@@ -3069,7 +3076,7 @@
     }
     void (async () => {
       try {
-        snapshot = await api.bootstrap();
+        snapshot = withoutProbeJob(await api.bootstrap());
         const resumedCount =
           snapshot.runtime.resumed_queued_jobs ||
           (snapshot.jobs.some((job) => job.status === 'interrupted')
@@ -3225,6 +3232,15 @@
     );
   }
 
+  // The host reserves its worker using an active id for a speed probe. It is not a queued job:
+  // keep Start available so the host can stop the probe and accept that job.
+  function withoutProbeJob(state: AppSnapshot): AppSnapshot {
+    const probe = state.runtime.speed_probe;
+    return probe?.state === 'running' && state.runtime.active_job_id === probe.scope_key
+      ? { ...state, runtime: { ...state.runtime, active_job_id: '' } }
+      : state;
+  }
+
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
@@ -3232,7 +3248,7 @@
     try {
       // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
       // them, never change them in place.
-      const latest = await api.refreshSnapshot();
+      const latest = withoutProbeJob(await api.refreshSnapshot());
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
@@ -4380,6 +4396,7 @@
     clearSavedCopyNote();
     startingJob = true;
     try {
+      measurementAnnouncement.set('');
       await api.startModelTrials(media.id, modelIds, trialBase);
       unpinResults([media.id]);
       closeLibrary();
@@ -6271,6 +6288,7 @@
     };
     startingJob = true;
     try {
+      measurementAnnouncement.set('');
       await api.startJobs(makeStartInput([media.id], task, false, frames));
       await refresh();
       const job = snapshot.jobs.find(
@@ -6354,6 +6372,7 @@
     patchAvailable &&
     patchOn &&
     !patchJobBusy &&
+    snapshot.runtime.speed_probe?.state !== 'running' &&
     patchMedia?.probe_status === 'ready' &&
     (patchPlan.length > 0 || Boolean(suggestionPick)) &&
     patchRegion !== null &&
@@ -6661,6 +6680,12 @@
   }
 
   function openPatch(): void {
+    if (snapshot.runtime.speed_probe?.state === 'running') {
+      measurementAnnouncement.set('');
+      void api.cancelImproveEstimate().catch(() => {
+        measurementAnnouncement.set('Could not stop measuring.');
+      });
+    }
     if (patchOn) return;
     if (sectionOn) sectionOn = false;
     patchOn = true;
@@ -7649,6 +7674,7 @@
     startingJob = true;
     const key = currentKey;
     try {
+      measurementAnnouncement.set('');
       await api.startJobs(input);
       editBatch = null;
       unpinResults(ids);
@@ -7718,6 +7744,7 @@
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
       await savePaints();
+      measurementAnnouncement.set('');
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
@@ -9198,7 +9225,14 @@
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
-    costCount: settings.task === 'edit' ? queueSelection.length : 0,
+    startAnswer: settings.task === 'edit' ? $editAnswer : $startAnswer,
+    estimateScope:
+      settings.task === 'edit' && editWanted
+        ? { kind: 'edit', input: { ...editWanted.input, media_ids: editWanted.mediaIds } }
+        : startWanted
+          ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
+          : null,
+    costCount: estimateSelection.length,
     repairFacts,
     removeFacts,
     textFacts,
@@ -9236,6 +9270,9 @@
   class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
+  <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
+    >{$measurementAnnouncement}</span
+  >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
   {/if}
@@ -9726,7 +9763,9 @@
           >{/if}
         {#if queueEta && !saving && !cancelling}<span
             class="queue-eta"
-            title="Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate."
+            title={nextQueueEstimate
+              ? timeText(nextQueueEstimate, { form: 'line' }).title
+              : 'Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate.'}
           >
             Current item: {shownEta.current === null ? 'measuring…' : `≈ ${shownEta.current}`} · Whole
             queue: {shownEta.queue === null

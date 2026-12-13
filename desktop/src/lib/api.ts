@@ -28,6 +28,9 @@ import type {
   MediaResults,
   TrialEstimate,
   ComparePick,
+  Estimate,
+  ImproveEstimateScope,
+  ModelTimeAnswer,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -624,11 +627,18 @@ export const estimateModelTrials = (
 export const estimateStart = (
   mediaIds: string[],
   input: StartBatchInput,
-): Promise<number | null> =>
-  isTauri() ? invoke('estimate_start', { mediaIds, input }) : Promise.resolve(null);
+): Promise<Estimate | number | null> =>
+  isTauri()
+    ? invoke('estimate_start', { mediaIds, input, estimateV1: true })
+    : Promise.resolve(null);
 /** Seconds the edit Start would queue takes, from earlier finished edits; null when unknown. */
-export const estimateEdit = (input: StartEditInput): Promise<number | null> =>
-  isTauri() ? invoke('estimate_edit', { input }) : Promise.resolve(null);
+export const estimateEdit = (input: StartEditInput): Promise<Estimate | number | null> =>
+  isTauri() ? invoke('estimate_edit', { input, estimateV1: true }) : Promise.resolve(null);
+export const modelTimes = (device: string, mediaId?: string): Promise<ModelTimeAnswer[]> =>
+  isTauri() ? invoke('model_times', { device, mediaId: mediaId ?? null }) : Promise.resolve([]);
+export const improveEstimate = (scope: ImproveEstimateScope): Promise<string> =>
+  invoke('improve_estimate', { scope });
+export const cancelImproveEstimate = (): Promise<void> => invoke('cancel_improve_estimate');
 export const cancelJobsForMedia = (mediaId: string, keepPartial = false): Promise<void> =>
   invoke('cancel_jobs_for_media', { mediaId, keepPartial });
 export const probePath = (path: string): Promise<void> => invoke('probe_path', { path });

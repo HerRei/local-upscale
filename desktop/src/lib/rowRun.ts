@@ -1,6 +1,7 @@
 import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
+import { timeText } from './timeText';
 import type { JobRecord, JobStep } from './types';
 
 /** How long after the user last used the list it keeps its scroll position. */
@@ -144,7 +145,12 @@ function rowRunFor(
       const head = place ? `Waiting · ${place.i} of ${place.n}` : 'Waiting';
       return {
         text: marker ? `${head} · ${marker}` : head,
-        title: job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+        title: [
+          job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+          job.estimate ? timeText(job.estimate, { form: 'line' }).title : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
       };
     };
     const withLines = (row: Omit<RowRun, 'lines'>): RowRun => {

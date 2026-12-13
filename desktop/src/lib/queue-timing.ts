@@ -44,6 +44,7 @@ export function queueTiming(
     }
   }
   const estimate = (job: JobRecord): number | null => {
+    if (job.status === 'queued' && positive(job.estimate?.seconds)) return job.estimate.seconds;
     const rate = job.work_key ? rates.get(job.work_key) : undefined;
     return positive(rate) && positive(job.work_units) ? rate * job.work_units : null;
   };

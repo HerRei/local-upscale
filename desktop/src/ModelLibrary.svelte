@@ -79,6 +79,8 @@
     type ExampleSubject,
   } from './lib/examples';
   import HelpTip from './HelpTip.svelte';
+  import ImproveEstimate from './ImproveEstimate.svelte';
+  import { timeText } from './lib/timeText';
   import { modal } from './lib/modal';
   import { fitLine, runsOnAccelerator } from './lib/neuralEngine';
   import { shownFit } from './lib/fixRows';
@@ -91,7 +93,7 @@
     videoModelSummary,
     videoModelsForJob,
   } from './lib/videoEngines';
-  import { estimateModelTrials, openCustomModelTutorial } from './lib/api';
+  import { estimateModelTrials, modelTimes, openCustomModelTutorial } from './lib/api';
   import {
     EDIT_FAMILIES,
     EDIT_GIB,
@@ -643,8 +645,27 @@
         ].sort((left, right) => Number(right.installed) - Number(left.installed))
       : [];
   $: trialReason = (model: CatalogModel): string => trialIncompatibility(model, settings);
-  $: if (context.slot === 'try' && trialIds.join('|') !== estimateKey)
-    void estimateTrials(trialIds.join('|'));
+  $: if (
+    context.slot === 'try' &&
+    `${trialIds.join('|')}#${snapshot.runtime.speed_revision ?? 0}` !== estimateKey
+  )
+    void estimateTrials(`${trialIds.join('|')}#${snapshot.runtime.speed_revision ?? 0}`);
+
+  $: trialAnswer = (() => {
+    if (!trialEstimates.length || trialEstimates.some((entry) => !entry.estimate)) return null;
+    const answers = trialEstimates.map((entry) => entry.estimate!);
+    const rank = { job: 0, probe: 1, benchmark: 1, anchor: 2, shared: 3, catalog: 4 } as const;
+    const weakest = answers.reduce((a, b) => (rank[a.source] >= rank[b.source] ? a : b));
+    const offered = answers.find((answer) => answer.improve)?.improve;
+    return {
+      ...weakest,
+      seconds: answers.reduce((sum, answer) => sum + answer.seconds, 0),
+      low: answers.reduce((sum, answer) => sum + answer.low, 0),
+      high: answers.reduce((sum, answer) => sum + answer.high, 0),
+      parts: answers.flatMap((answer) => answer.parts ?? []),
+      improve: offered,
+    };
+  })();
 
   async function estimateTrials(key: string): Promise<void> {
     estimateKey = key;
@@ -960,13 +981,76 @@
   // Edits run on their own device, which an NPU choice leaves to the GPU.
   let editRuns: ModelRun[] = [];
   let speedKey = '';
+  let hostTimes = new Map<string, import('./lib/types').Estimate | null>();
+  let hostTimesSupported = false;
+  let hostTimesReady = false;
+  let hostTimeKey = '';
   $: speedDevice = device?.id ?? settings.device_id;
   $: finishedJobs = (snapshot.jobs ?? []).filter((job) => job.status === 'completed').length;
-  $: void askSpeeds(
-    [speedDevice, editGpu?.id ?? '', settings.precision, settings.neural_engine, finishedJobs].join(
-      '|',
-    ),
+  $: timeMediaId = group === 'job' ? snapshot.media.find((media) => media.selected)?.id : undefined;
+  $: void askModelTimes(
+    `${speedDevice}|${timeMediaId ?? ''}|${snapshot.runtime.speed_revision ?? 0}|${finishedJobs}`,
   );
+
+  async function askModelTimes(key: string): Promise<void> {
+    if (key === hostTimeKey) return;
+    hostTimeKey = key;
+    hostTimesReady = false;
+    try {
+      const answer = await modelTimes(speedDevice, timeMediaId);
+      if (hostTimeKey === key) {
+        hostTimes = new Map(answer.map((row) => [row.model_id, row.estimate]));
+        hostTimesSupported = answer.length > 0;
+        hostTimesReady = true;
+      }
+    } catch {
+      if (hostTimeKey === key) {
+        hostTimes = new Map();
+        hostTimesSupported = false;
+        hostTimesReady = true;
+      }
+    }
+  }
+
+  function hostCell(
+    estimate: import('./lib/types').Estimate | null,
+    frames = false,
+  ): TimeCell | undefined {
+    if (!estimate) return undefined;
+    const formatted = timeText(estimate, { form: 'cell', frames, modelName: modelLabel });
+    const basis = [frames ? 'per frame' : '', formatted.label].filter(Boolean).join(' · ');
+    return {
+      text: formatted.text,
+      basis,
+      spoken: formatted.spoken,
+      duration: formatted.spoken,
+      title: formatted.title,
+    };
+  }
+
+  function hostBundle(
+    estimate: import('./lib/types').Estimate | null,
+    frames = false,
+  ): BundleEstimate | undefined {
+    const cell = hostCell(estimate, frames);
+    return cell && estimate
+      ? {
+          cell,
+          job: frames ? 'per frame' : 'this model',
+          basisText: timeText(estimate, { form: 'cell', frames, modelName: modelLabel }).title,
+        }
+      : undefined;
+  }
+  $: if (hostTimesReady && !hostTimesSupported)
+    void askSpeeds(
+      [
+        speedDevice,
+        editGpu?.id ?? '',
+        settings.precision,
+        settings.neural_engine,
+        finishedJobs,
+      ].join('|'),
+    );
 
   async function askSpeeds(key: string): Promise<void> {
     if (key === speedKey) return;
@@ -1002,6 +1086,10 @@
       model,
       classicForVideo ? videoFrameRef : group === 'job' ? jobPhoto : undefined,
     );
+    if (hostTimesSupported) {
+      const estimate = hostTimes.get(model.model_id) ?? null;
+      return { time: undefined, reference, cell: hostCell(estimate, classicForVideo) };
+    }
     const time =
       fitOf(model) === 'too_heavy'
         ? undefined
@@ -1031,6 +1119,7 @@
     );
   $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
     const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, !bundle);
     const run = runOf(speeds.runs, model.model_id);
     if (run) {
       const cell = runCell(run);
@@ -1057,6 +1146,7 @@
     );
   };
   $: interpolationEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
+    if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, true);
     const run = runOf(speeds.runs, model.model_id);
     if (run) {
       const cell = runCell(run);
@@ -1077,6 +1167,7 @@
     );
   };
   $: reflectionEstimate = (model: EditModel): BundleEstimate | undefined => {
+    if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
     if (dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy') return undefined;
     const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
     const run = runOf(editRuns, model.model_id);
@@ -1103,6 +1194,7 @@
     speedMode: 'full' | 'lightning' = 'full',
   ): BundleEstimate | undefined => {
     if (model.model_id === '__custom__' || editFit(model) === 'too_heavy') return undefined;
+    if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
     const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
     const run =
       model.kind === 'speed_addon' ? addonRun(model) : runOf(editRuns, model.model_id, speedMode);
@@ -1602,6 +1694,19 @@
       </section>
     {/if}
     <div class="sheet-body">
+      {#snippet improveModel(modelId: string)}
+        {#if (snapshot.engine?.features.includes('speed_probe_v1') || hostTimes.get(modelId)?.improve) && hostTimes.has(modelId)}
+          <div class="library-improve">
+            <ImproveEstimate
+              estimate={hostTimes.get(modelId)}
+              scope={{ kind: 'model', model_id: modelId, device: speedDevice }}
+              progress={snapshot.runtime.speed_probe}
+              {busy}
+              modelName={(id) => modelLabel(id)}
+            />
+          </div>
+        {/if}
+      {/snippet}
       <nav class="rail" aria-label="Model groups">
         {#each context.slot === 'try' ? groups.filter((item) => item.id === 'job') : groups as item (item.id)}
           <button
@@ -1624,7 +1729,7 @@
       <section class="list" aria-label="Models" bind:this={listEl}>
         {#snippet timeCellView(cell: TimeCell | undefined)}
           <!-- The figures are drawn; the spoken form carries them with the job instead. -->
-          <div class="right time">
+          <div class="right time" title={cell?.title}>
             {#if cell}<b aria-hidden="true">{cell.text}</b><span aria-hidden="true"
                 >{cell.basis}</span
               ><span class="visually-hidden">{cell.spoken}</span>{/if}
@@ -2486,7 +2591,7 @@
         {#snippet estFact(est: BundleEstimate | undefined)}
           <div>
             <dt>Time here</dt>
-            <dd title={est ? est.job : undefined}>
+            <dd title={est ? (est.cell.title ?? est.job) : undefined}>
               {#if est}{est.cell.text}<small>{est.job}</small>{:else}No time yet{/if}
             </dd>
           </div>
@@ -2594,7 +2699,26 @@
               Each runs the full image with your current settings ({keptTrialSettings(settings)}).
             </p>
             {#if trialIds.length && trialEstimates.length === trialIds.length}
-              <p>{trialTime(trialEstimates)}</p>
+              {#if trialAnswer}
+                {@const text = timeText(trialAnswer, { form: 'line' })}
+                <p title={text.title}>{text.text}{text.label ? ` · ${text.label}` : ''} in total</p>
+                {#if trialMedia && trialBase && snapshot.engine?.features.includes('speed_probe_v1')}
+                  <div class="library-improve">
+                    <ImproveEstimate
+                      estimate={trialAnswer}
+                      scope={{
+                        kind: 'trials',
+                        media_id: trialMedia.id,
+                        model_ids: trialIds,
+                        base: trialBase,
+                      }}
+                      progress={snapshot.runtime.speed_probe}
+                      {busy}
+                      modelName={(id) => modelLabel(id)}
+                    />
+                  </div>
+                {/if}
+              {:else}<p>{trialTime(trialEstimates)}</p>{/if}
             {/if}
             <p>
               {trialIds.length || 'No'} new file{trialIds.length === 1 ? '' : 's'} in
@@ -2700,6 +2824,12 @@
               </div>
             {:else if videoEst}
               <p class="time-basis">{videoEst.basisText}</p>
+              {@render improveModel(selectedVideo.model_id)}
+            {:else if hostTimes.has(selectedVideo.model_id)}
+              <p class="time-basis">
+                {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+              </p>
+              {@render improveModel(selectedVideo.model_id)}
             {/if}
           {:else}
             <dl class="facts">
@@ -2728,6 +2858,12 @@
               </div>
             {:else if videoEst}
               <p class="time-basis">{videoEst.basisText}</p>
+              {@render improveModel(selectedVideo.model_id)}
+            {:else if hostTimes.has(selectedVideo.model_id)}
+              <p class="time-basis">
+                {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+              </p>
+              {@render improveModel(selectedVideo.model_id)}
             {/if}
           {/if}
           <dl class="kv">
@@ -2875,6 +3011,12 @@
           </dl>
           {#if interpolationEst}
             <p class="time-basis">{interpolationEst.basisText}</p>
+            {@render improveModel(selectedInterpolation.model_id)}
+          {:else if hostTimes.has(selectedInterpolation.model_id)}
+            <p class="time-basis">
+              {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+            </p>
+            {@render improveModel(selectedInterpolation.model_id)}
           {/if}
           {@render sizesOfModel()}
           <dl class="kv">
@@ -3096,6 +3238,12 @@
           {/if}
           {#if timed && editEst}
             <p class="time-basis">{editEst.basisText}</p>
+            {@render improveModel(selectedEdit.model_id)}
+          {:else if timed && hostTimes.has(selectedEdit.model_id)}
+            <p class="time-basis">
+              {timeText(null, { form: 'cell', deviceName: device?.name }).title}
+            </p>
+            {@render improveModel(selectedEdit.model_id)}
           {/if}
           {#if !isReflection && !isAddon && !isCustomEdit}
             {@const familyAddon = editAddons.find((addon) => addon.family === selectedEdit.family)}
@@ -3345,7 +3493,7 @@
             {#if !selectedStep && fitOf(selected) !== 'too_heavy'}
               <div>
                 <dt>Time here</dt>
-                <dd title={rating.cell ? rating.reference.job : undefined}>
+                <dd title={rating.cell ? (rating.cell.title ?? rating.reference.job) : undefined}>
                   {#if rating.cell}{rating.cell.text}<small
                       >{rating.time?.perRun ? 'per photo' : rating.reference.job}</small
                     >{:else}No time yet{/if}
@@ -3379,7 +3527,7 @@
             {#if selectedStep && rating.cell}
               <div>
                 <dt>Time here</dt>
-                <dd title={rating.reference.job}>
+                <dd title={rating.cell.title ?? rating.reference.job}>
                   {rating.cell.text}<small>{rating.reference.job}</small>
                 </dd>
               </div>
@@ -3390,14 +3538,23 @@
               <i aria-hidden="true" class:warn={line.fit !== 'runs'}></i>{line.text}
             </div>
           {/if}
-          {#if (!selectedStep || rating.cell) && fitOf(selected) !== 'too_heavy'}
+          {#if (!selectedStep || rating.cell || hostTimes.has(selected.model_id)) && fitOf(selected) !== 'too_heavy'}
             <p class="time-basis">
-              {timeBasisText(
-                rating.time,
-                line?.unit ?? device?.name ?? 'this device',
-                modelLabel(rating.time?.anchor ?? ''),
-              )}
+              {hostTimesSupported
+                ? timeText(hostTimes.get(selected.model_id), {
+                    form: 'cell',
+                    modelName: modelLabel,
+                    deviceName: device?.name,
+                  }).title
+                : timeBasisText(
+                    rating.time,
+                    line?.unit ?? device?.name ?? 'this device',
+                    modelLabel(rating.time?.anchor ?? ''),
+                  )}{hostTimesSupported && ['DDColor', 'BiRefNet'].includes(selected.architecture)
+                ? " The time does not depend on the photo's size."
+                : ''}
             </p>
+            {@render improveModel(selected.model_id)}
           {/if}
           {@render sizesOfModel()}
           <dl class="kv">

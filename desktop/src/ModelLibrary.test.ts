@@ -1700,7 +1700,7 @@ describe('Library rows', () => {
     renderLibrary(timedMac, {}, speedsOf(measuredNomos));
     const measured = rowOf(/^RealPLKSR ×4 NomosWebPhoto/);
     await waitFor(() => expect(measured.textContent).toContain('≈ 25 s'));
-    expect(measured.textContent).toContain('measured here');
+    expect(measured.textContent).toContain('measured');
     // HAT-L is 4 times Nomos in the catalog's weights: 6 s per megapixel, 96 s for 16 MP.
     const estimated = rowOf(/^HAT-L ×4 ImageNet/);
     expect(estimated.textContent).toContain('≈ 2 min');
@@ -1764,7 +1764,7 @@ describe('Library rows', () => {
     renderLibrary(timedMac, {}, speedsOf(measuredNomos));
     await waitFor(() => expect(document.querySelector('.row .time b')).toBeTruthy());
     expect(
-      screen.getByRole('button', { name: /about 25 seconds for a 1 MP photo, measured here/ }),
+      await screen.findByRole('button', { name: /about 25 seconds for a 1 MP photo, measured/ }),
     ).toBeTruthy();
     // The drawn figures are not read a second time.
     expect(screen.getAllByText('≈ 25 s')[0].getAttribute('aria-hidden')).toBe('true');
@@ -1835,7 +1835,7 @@ describe('Library rows', () => {
     const seed = within(screen.getByLabelText('Models')).getByRole('button', {
       name: /^SeedVR2-3B/,
     });
-    expect(seed.querySelector('.time')?.textContent).toContain('estimate per frame');
+    expect(seed.querySelector('.time')?.textContent).toContain('per frame · rough estimate');
   });
 
   it('shows a measured edit and the Lightning add-on one edit each', async () => {

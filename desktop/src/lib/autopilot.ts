@@ -550,8 +550,6 @@ function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
     if (context.previewOffered) {
       sentences.push('Preview shows a square of the photo with and without it.');
     }
-    if (context.addedSeconds === undefined)
-      sentences.push('No time is shown because this model has not been timed on this computer.');
   }
   if (plan.state === 'nothing_at_quality') {
     const why = String(plan.reason.args.why ?? '');

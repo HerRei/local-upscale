@@ -25,6 +25,8 @@ import type {
   EditModel,
   EditReference,
   EditSpeed,
+  Estimate,
+  ImproveEstimateScope,
   FixKind,
   FixStageSelection,
   MediaItem,
@@ -285,6 +287,8 @@ export interface EnhancePanelView {
   suggestionPreviewing: boolean;
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
+  startAnswer: Estimate | null;
+  estimateScope: ImproveEstimateScope | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
   costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */

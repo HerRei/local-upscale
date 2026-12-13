@@ -26,6 +26,29 @@ function job(
 }
 
 describe('whole queue timing', () => {
+  it('uses the host whole-job estimate for a waiting item', () => {
+    const s = demoSnapshot();
+    s.jobs = [job('next', 'queued', 4), job('active', 'running', 4)];
+    s.jobs[0].estimate = {
+      seconds: 90,
+      low: 60,
+      high: 120,
+      source: 'catalog',
+      measured_at: null,
+      parts: [],
+    };
+    Object.assign(s.runtime, {
+      active_job_id: 'active',
+      progress: 50,
+      estimated_remaining_seconds: 10,
+      elapsed_seconds: 10,
+    });
+    expect(queueTiming(s)).toMatchObject({
+      currentSeconds: 10,
+      nextSeconds: 90,
+      queueSeconds: 100,
+    });
+  });
   it('shows current, next and whole-queue estimates scaled to each image workload', () => {
     const s = demoSnapshot();
     s.jobs = [job('last', 'queued', 8), job('next', 'queued', 4), job('active', 'running', 4)];

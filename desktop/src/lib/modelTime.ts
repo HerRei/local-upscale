@@ -306,9 +306,10 @@ export function modelTime(input: TimeInput): ModelTime | undefined {
 
 /** A rating as the row and the details show it. */
 export interface TimeCell {
+  title?: string;
   /** `≈ 12 s`. */
   text: string;
-  /** `measured here`, `estimate`, `per frame`, `per edit`. */
+  /** Source and workload label. */
   basis: string;
   /** Read aloud in place of the two. */
   spoken: string;
@@ -326,11 +327,16 @@ export function timeCell(
   if (!text) return undefined;
   const isEstimate = time.basis === 'estimate' || time.basis === 'hardware';
   if (perFrame) {
-    const basis = isEstimate ? 'estimate per frame' : 'per frame';
+    const basis =
+      time.basis === 'hardware'
+        ? 'per frame · rough estimate'
+        : isEstimate
+          ? 'per frame · estimate'
+          : 'per frame · measured';
     const duration = spokenRoughDuration(time.seconds, true);
     return { text, basis, spoken: `${duration}, ${basis}`, duration };
   }
-  const basis = isEstimate ? 'estimate' : 'measured here';
+  const basis = time.basis === 'hardware' ? 'rough estimate' : isEstimate ? 'estimate' : 'measured';
   const job = time.perRun ? 'a photo' : reference.spoken;
   const duration = spokenRoughDuration(time.seconds);
   return { text, basis, spoken: `${duration} for ${job}, ${basis}`, duration };
@@ -345,8 +351,8 @@ export function runCell(run: ModelRun): TimeCell | undefined {
     const job = run.detail.step === 'dereflect' ? 'a 12 MP photo' : 'a 1 MP photo';
     return {
       text,
-      basis: 'measured here',
-      spoken: `${duration} for ${job}, measured here`,
+      basis: 'measured',
+      spoken: `${duration} for ${job}, measured`,
       duration,
     };
   }
@@ -355,7 +361,7 @@ export function runCell(run: ModelRun): TimeCell | undefined {
   if (!text) return undefined;
   const per = perFrame ? 'per frame' : 'per edit';
   const duration = spokenRoughDuration(run.seconds, perFrame);
-  return { text, basis: per, spoken: `${duration} ${per}`, duration };
+  return { text, basis: `${per} · measured`, spoken: `${duration} ${per}, measured`, duration };
 }
 
 export interface BundleEstimate {
@@ -390,12 +396,12 @@ export function hardwareBundleEstimate(
     return {
       cell: {
         text,
-        basis: 'estimate per frame',
-        spoken: `${duration}, estimate per frame`,
+        basis: 'per frame · rough estimate',
+        spoken: `${duration}, per frame, rough estimate`,
         duration,
       },
-      job: '1080p target, estimate per frame',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+      job: '1080p target · per frame · rough estimate',
+      basisText: `A rough estimate for ${unitName}.`,
     };
   }
   if (kind === 'interpolation') {
@@ -406,12 +412,12 @@ export function hardwareBundleEstimate(
     return {
       cell: {
         text,
-        basis: 'estimate per frame',
-        spoken: `${duration}, estimate per frame`,
+        basis: 'per frame · rough estimate',
+        spoken: `${duration}, per frame, rough estimate`,
         duration,
       },
-      job: '1080p, estimate per frame made',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+      job: '1080p · per frame made · rough estimate',
+      basisText: `A rough estimate for ${unitName}.`,
     };
   }
   if (kind === 'photo_bundle') {
@@ -423,12 +429,12 @@ export function hardwareBundleEstimate(
     return {
       cell: {
         text,
-        basis: 'estimate',
-        spoken: `${duration} for a 1 MP photo, estimate`,
+        basis: 'rough estimate',
+        spoken: `${duration} for a 1 MP photo, rough estimate`,
         duration,
       },
       job: '1 MP photo to 16 MP',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+      basisText: `A rough estimate for ${unitName}.`,
     };
   }
   if (kind === 'reflection') {
@@ -440,12 +446,12 @@ export function hardwareBundleEstimate(
     return {
       cell: {
         text,
-        basis: 'estimate',
-        spoken: `${duration} for a 12 MP photo, estimate`,
+        basis: 'rough estimate',
+        spoken: `${duration} for a 12 MP photo, rough estimate`,
         duration,
       },
       job: '12 MP photo',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+      basisText: `A rough estimate for ${unitName}.`,
     };
   }
   // kind === 'edit'
@@ -476,15 +482,15 @@ export function hardwareBundleEstimate(
   return {
     cell: {
       text,
-      basis: 'estimate per edit',
-      spoken: `${duration}, estimate per edit`,
+      basis: 'per edit · rough estimate',
+      spoken: `${duration}, per edit, rough estimate`,
       duration,
     },
     job:
       options?.speed === 'lightning'
-        ? '4 steps, estimate per edit'
-        : 'default steps, estimate per edit',
-    basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+        ? '4 steps · per edit · rough estimate'
+        : 'default steps · per edit · rough estimate',
+    basisText: `A rough estimate for ${unitName}.`,
   };
 }
 
@@ -524,7 +530,7 @@ export function timeBasisText(
     return 'No time yet. It appears after one job with this model, or after the Benchmark in Settings.';
   }
   if (time.basis === 'hardware') {
-    return `Hardware estimate for ${unit}. Running this model once saves your real speed forever.`;
+    return `A rough estimate for ${unit}.`;
   }
   if (time.perRun) {
     return `Measured in your own jobs on ${unit}. The time does not depend on the photo's size.`;

@@ -242,12 +242,10 @@ describe('Found and Suggested (4.1)', () => {
     });
   });
 
-  it('leaves out a time it cannot know, and the ? says why', () => {
+  it('leaves out an unknown time without a misleading explanation', () => {
     const view = suggestionView(plan(), context({ addedSeconds: undefined }))!;
     expect((view.suggested as { cost: string }).cost).toBe('');
-    expect(view.found.tip).toContain(
-      'No time is shown because this model has not been timed on this computer.',
-    );
+    expect(view.found.tip).not.toContain('No time is shown');
     const download = suggestionView(
       plan({ download_bytes: 464_000_000 }),
       context({ addedSeconds: undefined }),

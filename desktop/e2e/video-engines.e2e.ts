@@ -74,11 +74,11 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(flashRow).toHaveAttribute('aria-pressed', 'true');
   await expect(flashRow).toBeInViewport();
   await expect(flashRow.locator('.time b')).toHaveText('≈ 1.4 s');
-  await expect(flashRow.locator('.time span').first()).toHaveText('per frame');
+  await expect(flashRow.locator('.time span').first()).toHaveText('per frame · measured');
   await expect(flashRow).not.toContainText(/Quality|Speed/);
 
   const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
-  await expect(seedRow.locator('.time span').first()).toHaveText('estimate per frame');
+  await expect(seedRow.locator('.time span').first()).toHaveText('per frame · rough estimate');
   await expect(seedRow).not.toContainText(/Quality|Speed/);
 
   await library.getByRole('button', { name: 'About Frame by frame' }).click();

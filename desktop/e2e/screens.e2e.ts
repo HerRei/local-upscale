@@ -1151,7 +1151,9 @@ test.describe('screens @visual', () => {
     await page
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
-    await expect(page.locator('.foot-cost')).toHaveText('about 28 min for 12 edits');
+    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText(
+      'about 28 min for 12 edits',
+    );
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-batch-ready');
   });

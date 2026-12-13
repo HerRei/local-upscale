@@ -220,6 +220,14 @@ export interface Scenario {
   startEstimate?: Estimate | null;
   editEstimate?: Estimate | null;
   modelTimes?: ModelTimeAnswer[];
+  modelTimesDefault?: Estimate;
+  trialEstimate?: Estimate;
+  speedProbe?: {
+    models: string[];
+    measured: Estimate;
+    missing?: string[];
+    fail?: 'route' | 'memory' | 'engine';
+  };
   /** Override plan_job behaviour for loading and error tests. */
   plan?: 'error' | { delayMs: number };
   /**
@@ -300,6 +308,7 @@ export interface Scenario {
     delayMs?: number;
     /** The seconds the plan's change adds. */
     seconds?: number;
+    estimate?: Estimate | null;
     /** Checked regions to return instead of the default (0, 0) grid. */
     regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
   };
@@ -965,6 +974,49 @@ function hostScript(scenario: Scenario): void {
     release?.(ending);
     await saveEnded;
   };
+  function stopSpeedProbe(): void {
+    const probe = snapshot?.runtime.speed_probe;
+    if (!probe || probe.state !== 'running') return;
+    probe.state = 'stopped';
+    if (probe.items[probe.done]) probe.items[probe.done].state = 'stopped';
+    snapshot.runtime.active_job_id = '';
+    if (probe.done > 0 && scenario.speedProbe?.measured)
+      scenario.startEstimate = scenario.speedProbe.measured;
+    snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
+    emit('state-changed', null);
+  }
+  function advanceSpeedProbe(): void {
+    const probe = snapshot?.runtime.speed_probe;
+    if (!probe || probe.state !== 'running') return;
+    const item = probe.items[probe.done];
+    if (scenario.speedProbe?.fail) {
+      item.state = 'failed';
+      item.code = scenario.speedProbe.fail;
+      probe.state = 'failed';
+    } else {
+      item.state = 'measured';
+      probe.done += 1;
+      probe.fraction = probe.done / probe.total;
+      if (probe.done === probe.total) {
+        probe.state = 'done';
+        scenario.startEstimate = scenario.speedProbe?.measured;
+        if (scenario.modelTimes)
+          scenario.modelTimes = scenario.modelTimes.map((row) =>
+            probe.items.some((entry: Json) => entry.model_id === row.model_id)
+              ? { ...row, estimate: scenario.speedProbe?.measured ?? row.estimate }
+              : row,
+          );
+      } else {
+        probe.items[probe.done].state = 'running';
+        probe.current_model_id = probe.items[probe.done].model_id;
+      }
+    }
+    if (probe.state !== 'running') {
+      snapshot.runtime.active_job_id = '';
+      snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
+    }
+    emit('state-changed', null);
+  }
   win.__fakeHost = {
     calls,
     events,
@@ -972,6 +1024,7 @@ function hostScript(scenario: Scenario): void {
     failOnce,
     answers,
     emit,
+    advanceSpeedProbe,
     finishDownload,
     failDownload,
     progressDownload,
@@ -1876,6 +1929,7 @@ function hostScript(scenario: Scenario): void {
       added_cost: 0,
       download_bytes: 0,
     };
+    if (config.estimate !== undefined) plan.estimate = config.estimate;
     const stages: Json[] = settings.fix_stages ?? [];
     const sign = JSON.stringify([
       stages,
@@ -1893,6 +1947,8 @@ function hostScript(scenario: Scenario): void {
         ? refuse('several_photos', { count: selected.length })
         : refuse('no_photo');
     if (settings.task === 'edit') return refuse('edit');
+    if (settings.selected_model_id === '__custom__')
+      return refuse('main_model', { model_id: 'custom' });
     if (settings.content === 'illustration')
       return refuse('not_photo', { content: 'illustration' });
     if (settings.output_scale === 3 && settings.task !== 'denoise')
@@ -2280,9 +2336,20 @@ function hostScript(scenario: Scenario): void {
         return planLocally(snapshot!, args.settings, args.options ?? {});
       }
       case 'estimate_start':
-        return args.estimateV1 ? scenario.startEstimate ?? null : scenario.estimateSeconds ?? null;
+        return args.estimateV1
+          ? (scenario.startEstimate ?? scenario.estimateSeconds ?? null)
+          : (scenario.estimateSeconds ?? null);
+      case 'estimate_model_trials':
+        return ((args.modelIds as string[]) ?? []).map((model_id) => ({
+          model_id,
+          model_label:
+            snapshot.catalog.models.find((entry: Json) => entry.model_id === model_id)?.name ??
+            model_id,
+          seconds: null,
+          estimate: scenario.trialEstimate ?? null,
+        }));
       case 'estimate_edit': {
-        if (args.estimateV1) return scenario.editEstimate ?? null;
+        if (args.estimateV1 && scenario.editEstimate !== undefined) return scenario.editEstimate;
         const same = (call: HostCall) => {
           const a = (call.args as { input: Json }).input;
           const b = args.input as Json;
@@ -2299,6 +2366,7 @@ function hostScript(scenario: Scenario): void {
           : null;
       }
       case 'start_edit': {
+        stopSpeedProbe();
         const input = args.input as Json;
         const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
         // While jobs run the host appends: one waiting job per photo, behind the others. An
@@ -2858,6 +2926,7 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        stopSpeedProbe();
         const range = (args.input as Json | undefined)?.video_range as
           { start_frame: number; end_frame: number } | undefined;
         if (scenario.sectionRun && range) {
@@ -3189,8 +3258,76 @@ function hostScript(scenario: Scenario): void {
           scenario.diagnosticSummary ??
           JSON.stringify({ platform: 'macos', app_version: '0.4.0-beta' }, null, 2)
         );
-      case 'model_times':
-        return scenario.modelTimes ?? [];
+      case 'model_times': {
+        if (!scenario.modelTimesDefault) return scenario.modelTimes ?? [];
+        const supplied = new Map((scenario.modelTimes ?? []).map((row) => [row.model_id, row]));
+        return [
+          ...snapshot.catalog.models,
+          ...snapshot.catalog.video_models,
+          ...(snapshot.catalog.photo_models ?? []),
+          ...(snapshot.catalog.interpolation_models ?? []),
+          ...(snapshot.edit.models ?? []),
+        ].map(
+          (entry: Json) =>
+            supplied.get(entry.model_id) ?? {
+              model_id: entry.model_id,
+              estimate: scenario.modelTimesDefault,
+            },
+        );
+      }
+      case 'start_model_trials': {
+        stopSpeedProbe();
+        const media = snapshot.media.find((entry: Json) => entry.id === args.mediaId);
+        const jobs = ((args.modelIds as string[]) ?? []).map((modelId, index) => ({
+          id: `trial-${index + 1}`,
+          media_id: args.mediaId,
+          media_name: media?.name ?? '',
+          media_kind: 'image',
+          model_id: modelId,
+          status: index === 0 ? 'running' : 'queued',
+          progress: 0,
+          elapsed_seconds: 0,
+          output_path: '',
+          error: '',
+          created_at: Date.now() + index,
+        }));
+        snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
+        snapshot.runtime.active_job_id = jobs.at(-1)?.id ?? '';
+        emit('state-changed', null);
+        return jobs.map((job) => job.id).reverse();
+      }
+      case 'improve_estimate': {
+        const models = scenario.speedProbe?.models ?? [];
+        const id = 'speed-probe-1';
+        snapshot.runtime.active_job_id = id;
+        snapshot.runtime.speed_probe = {
+          state: models.length ? 'running' : 'done',
+          scope_key: id,
+          done: 0,
+          total: models.length,
+          fraction: 0,
+          current_model_id: models[0] ?? '',
+          items: [
+            ...models.map((model_id, index) => ({
+              model_id,
+              state: index === 0 ? 'running' : 'waiting',
+            })),
+            ...(scenario.speedProbe?.missing ?? []).map((model_id) => ({
+              model_id,
+              state: 'missing',
+            })),
+          ],
+        };
+        if (!models.length) {
+          snapshot.runtime.active_job_id = '';
+          snapshot.runtime.speed_revision = (snapshot.runtime.speed_revision ?? 0) + 1;
+        }
+        emit('state-changed', null);
+        return id;
+      }
+      case 'cancel_improve_estimate':
+        stopSpeedProbe();
+        return null;
       case 'model_speeds':
         return {
           speeds: scenario.modelSpeeds?.speeds ?? [],
@@ -3669,6 +3806,7 @@ export async function hostCalls(page: Page, command: string): Promise<HostCall[]
 }
 
 type FakeHostControls = {
+  advanceSpeedProbe: () => void;
   events: HostEvent[];
   playSave: () => Promise<void>;
   finishSave: () => Promise<void>;

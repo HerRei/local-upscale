@@ -69,9 +69,11 @@ test('the panel of a batch is the panel of one photo, but for the count on the c
   const lone = await context.newPage();
   for (const on of [page, lone]) await on.setViewportSize({ width: 1440, height: 900 });
   await ready(lone, { ...editBatch, photos: 1 });
-  await expect(lone.locator('.foot-cost')).toHaveText('about 2:20');
+  await expect(lone.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
   await ready(page);
-  await expect(page.locator('.foot-cost')).toHaveText('about 28 min for 12 edits');
+  await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText(
+    'about 28 min for 12 edits',
+  );
   const one = await tops(lone);
   const twelve = await tops(page);
   expect(twelve.length).toBe(one.length);
