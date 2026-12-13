@@ -84,6 +84,11 @@ def main():
         stop_children_on_termination()
 
         raise SystemExit(compare_main(sys.argv[2:]))
+    if sys.platform.startswith("linux"):
+        # Before anything imports torch: see torch_import.
+        from localsr.worker import torch_import
+
+        torch_import.install()
     # Before the server's imports, which may fail: the crashed engine's notes are then
     # already settled.
     from localsr.core import gpu_guard
