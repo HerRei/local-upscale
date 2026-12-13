@@ -3744,13 +3744,16 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([video('clip', true)]);
     snapshot.settings.task = 'video';
     snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
-    snapshot.engine!.video_engines.push('flashvsr');
+    snapshot.engine!.video_engines.push('flashvsr', 'kandinsky_vsr');
     const user = await mountWith(snapshot);
     const library = await openGreen2UpscalerLibrary(user);
     expect(
       within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ }),
     ).toBeTruthy();
     expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
+    expect(
+      within(library).getByRole('button', { name: /^Kandinsky VSR 2\.0 — Labs/ }),
+    ).toBeTruthy();
   });
 
   it('marks an unavailable video model in the library and says why', async () => {
@@ -3765,8 +3768,12 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).getByText('2 models · multi-frame detail')).toBeTruthy();
     expect(within(library).queryByText('SeedVR2 engines')).toBeNull();
     const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    const kandinskyRow = within(library).getByRole('button', {
+      name: /^Kandinsky VSR 2\.0 — Labs/,
+    });
     expect(within(row).getByText('Needs 16 GB')).toBeTruthy();
-    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(1);
+    expect(within(kandinskyRow).getByText('Unavailable')).toBeTruthy();
+    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(2);
     await user.click(row);
     expect(
       within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),

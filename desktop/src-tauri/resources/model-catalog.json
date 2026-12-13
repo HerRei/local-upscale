@@ -2624,6 +2624,61 @@
       "variant": ""
     },
     {
+      "architecture": "",
+      "attribution_required": false,
+      "author": "Kandinsky Lab",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2\u00d7 and 2.25\u00d7 on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4\u00d7 on CUDA and ROCm. Other sizes use a final resize. SDR output only.",
+      "engine_id": "localsr.video.kandinsky_vsr",
+      "engine_kind": "kandinsky_vsr",
+      "family": "kandinsky_vsr_2",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/5932d05392420b67c1dac144d74212c442f0079e/Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf?download=true",
+          "filename": "Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+          "role": "transformer",
+          "sha256": "c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75",
+          "size_bytes": 1517321824
+        },
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/5932d05392420b67c1dac144d74212c442f0079e/vae/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "kandinsky_vsr_2_kvae_bf16.safetensors",
+          "role": "vae",
+          "sha256": "76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e",
+          "size_bytes": 3477800286
+        },
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/5932d05392420b67c1dac144d74212c442f0079e/latent_upscaler/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "kandinsky_vsr_2_latent_upscalers.safetensors",
+          "role": "latent_upscaler",
+          "sha256": "ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91",
+          "size_bytes": 7308101968
+        }
+      ],
+      "license_name": "MIT",
+      "license_url": "https://opensource.org/license/mit",
+      "min_unified_memory_gb": 16,
+      "min_vram_gb": 16,
+      "model_id": "kandinsky_vsr_2_q8",
+      "name": "Kandinsky VSR 2.0 \u2014 Labs",
+      "quality_tier": 3,
+      "redistribution_allowed": false,
+      "scales": [
+        2,
+        4
+      ],
+      "source_url": "https://github.com/kandinskylab/kandinsky-6-sr",
+      "speed_tier": 0,
+      "summary": "Video upscaling in two diffusion steps",
+      "support_tier": "labs",
+      "temporal_overlap": 8,
+      "temporal_window": 33,
+      "terms_acceptance_required": false,
+      "variant": ""
+    },
+    {
       "architecture": "Gated Shift-NAFNet",
       "attribution_required": true,
       "author": "Hermes Reisner",

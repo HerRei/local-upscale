@@ -20,8 +20,10 @@
   $: shared = device?.id.startsWith('mps');
   $: separateGpu = device?.id.startsWith('cuda');
   $: engine = model?.engine_kind ?? 'seedvr2';
-  $: flash = engine === 'flashvsr';
-  $: flashReadings = (memoryEngine || engine) === 'flashvsr';
+  $: kandinsky = engine === 'kandinsky_vsr';
+  $: automatic = engine === 'flashvsr' || kandinsky;
+  $: readingEngine = memoryEngine || engine;
+  $: automaticReadings = ['flashvsr', 'kandinsky_vsr'].includes(readingEngine);
   // FlashVSR has no VAE and no clips: it decodes with its own decoder, window by window.
   const flashLabels: Record<string, string> = {
     preparing_clip: 'Preparing window',
@@ -48,16 +50,21 @@
   class:failed={memory?.oom}
   aria-label={`${videoEngineName(engine)} memory`}
 >
-  {#if flash}
+  {#if automatic}
     <strong
       >{shared ? 'Apple GPU · automatic memory management' : 'Automatic memory management'}</strong
     >
     <p>
-      Large frames are split into {shared
-        ? "tiles sized to this Mac's memory, so there is no memory setting."
-        : 'tiles sized to the GPU memory, so there is no memory setting.'}
-      The video is processed in windows of {model?.temporal_window} frames; each starts with {model?.temporal_overlap}
-      frames of run-up from the window before.
+      {#if kandinsky}
+        Available memory determines the window length and how the model loads its weights. The
+        windows overlap, and their shared frames are blended.
+      {:else}
+        Large frames are split into {shared
+          ? "tiles sized to this Mac's memory, so there is no memory setting."
+          : 'tiles sized to the GPU memory, so there is no memory setting.'}
+        The video is processed in windows of {model?.temporal_window} frames; each starts with {model?.temporal_overlap}
+        frames of run-up from the window before.
+      {/if}
     </p>
     <p>
       Requested output: <strong>{outputDimensions || 'Choose a video'}</strong>. Jobs on large
@@ -103,13 +110,13 @@
     <div class="reading-title">
       <strong>{memory.oom ? 'Out of memory' : running ? 'Live memory' : 'Last job memory'}</strong
       ><span
-        >{(flashReadings ? flashLabels[memory.stage] : undefined) ??
+        >{(readingEngine === 'flashvsr' ? flashLabels[memory.stage] : undefined) ??
           labels[memory.stage] ??
           memory.stage}</span
       >
     </div>
     <p>
-      {#if flashReadings}
+      {#if automaticReadings}
         {memory.output_width} × {memory.output_height} · {memory.clip_frames
           ? `windows of ${memory.clip_frames} frames · `
           : ''}automatic memory management
@@ -151,7 +158,7 @@
       </div>
     </dl>
     <p class="explanation">
-      {flashReadings
+      {automaticReadings
         ? ''
         : "Reserved memory includes allocated tensors and PyTorch's cache. "}{memory.oom
         ? 'Readings captured at failure.'

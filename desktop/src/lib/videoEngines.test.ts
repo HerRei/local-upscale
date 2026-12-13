@@ -50,7 +50,7 @@ const mac = (gb: number) => ({
   system_ram_total: gb * GIB,
 });
 const pc = { devices: [device('cpu', 32), device('cuda:0', 24)], system_ram_total: 32 * GIB };
-const macEngine = { video_engines: ['spandrel_image', 'seedvr2', 'flashvsr'] };
+const macEngine = { video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'] };
 const seedOnly = { video_engines: ['spandrel_image', 'seedvr2'] };
 
 describe('FlashVSR availability', () => {
@@ -190,7 +190,7 @@ describe('per-model availability and library helpers', () => {
     const allVideoModels = rawCatalog.video_models as unknown as CatalogVideoModel[];
     const shipped = available(allVideoModels);
     expect(new Set(shipped.map((model) => model.engine_kind))).toEqual(
-      new Set(['seedvr2', 'flashvsr']),
+      new Set(['seedvr2', 'flashvsr', 'kandinsky_vsr']),
     );
     expect(comingSoon(allVideoModels)).toHaveLength(6);
     expect(new Set(comingSoon(allVideoModels).map((model) => model.model_id)).size).toBe(6);
@@ -211,6 +211,13 @@ describe('per-model availability and library helpers', () => {
       expect(byId[id].files[0].size_bytes).toBe(4_758_306_592);
     }
     expect([byId.flashvsr_v11.quality_tier, byId.flashvsr_v11.speed_tier]).toEqual([3, 1]);
+    expect(byId.kandinsky_vsr_2_q8.name).toBe('Kandinsky VSR 2.0 — Labs');
+    expect(videoModelUnavailable(byId.kandinsky_vsr_2_q8, seedOnly, mac(16), 'mps')?.tag).toBe(
+      'Unavailable',
+    );
+    expect(videoModelUnavailable(byId.kandinsky_vsr_2_q8, macEngine, pc, 'cpu')?.tag).toBe(
+      'Unavailable',
+    );
   });
 
   it('lets an engine this version does not know run when the worker lists it', () => {
@@ -233,7 +240,8 @@ describe('per-model availability and library helpers', () => {
   it('lists video models only for video Upscale and skips coming-soon entries', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale');
-    expect(listed).toHaveLength(6);
+    expect(listed).toHaveLength(7);
+    expect(listed.some((model) => model.model_id === 'kandinsky_vsr_2_q8')).toBe(true);
     expect(listed.every((model) => model.availability !== 'coming_soon')).toBe(true);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
     expect(videoModelsForJob(catalog, 'upscale')).toEqual([]);

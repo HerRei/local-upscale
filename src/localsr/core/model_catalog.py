@@ -1822,6 +1822,22 @@ _FLASHVSR_BASE = (
     "https://huggingface.co/JunhaoZhuang/FlashVSR-v1.1/resolve/"
     "2aa7e1f3ab50e743537d1eca243fb0bff442b336"
 )
+# Kandinsky VSR 2.0 (Labs). Immutable revision-pinned URLs:
+# kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF at commit
+# 5932d05392420b67c1dac144d74212c442f0079e (model card: MIT). Sizes and SHA-256 digests are
+# the Hugging Face LFS metadata of that revision. The small configuration files are built
+# into the engine (localsr/video_models/kandinsky_vsr), so only the weights are downloaded;
+# the engine reads only the latent upscaler the job's scale uses from the bank.
+_KVSR_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/"
+    "5932d05392420b67c1dac144d74212c442f0079e"
+)
+KVSR_MIN_VRAM_GB = 16
+KVSR_DESCRIPTION = (
+    "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
+    "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
+    "Other sizes use a final resize. SDR output only."
+)
 
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
@@ -2050,6 +2066,53 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         temporal_overlap=8,
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
+    ),
+    CatalogVideoModel(
+        model_id="kandinsky_vsr_2_q8",
+        name="Kandinsky VSR 2.0 — Labs",
+        description=KVSR_DESCRIPTION,
+        summary="Video upscaling in two diffusion steps",
+        family="kandinsky_vsr_2",
+        engine_kind="kandinsky_vsr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+                size_bytes=1_517_321_824,
+                sha256="c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75",
+                download_url=(
+                    f"{_KVSR_BASE}/Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf?download=true"
+                ),
+            ),
+            ModelFile(
+                role="vae",
+                filename="kandinsky_vsr_2_kvae_bf16.safetensors",
+                size_bytes=3_477_800_286,
+                sha256="76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e",
+                download_url=f"{_KVSR_BASE}/vae/diffusion_pytorch_model.safetensors?download=true",
+            ),
+            ModelFile(
+                role="latent_upscaler",
+                filename="kandinsky_vsr_2_latent_upscalers.safetensors",
+                size_bytes=7_308_101_968,
+                sha256="ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91",
+                download_url=(
+                    f"{_KVSR_BASE}/latent_upscaler/diffusion_pytorch_model.safetensors"
+                    "?download=true"
+                ),
+            ),
+        ),
+        license_name="MIT",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-6-sr",
+        min_unified_memory_gb=16,
+        min_vram_gb=KVSR_MIN_VRAM_GB,
+        # One window of the largest plan (plans.py): 33 frames, 8 shared with the next.
+        temporal_window=33,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=0,
+        scales=(2, 4),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}

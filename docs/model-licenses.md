@@ -483,6 +483,36 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   0 to 8); never a fix or a preset choice. Its training data is not described in the release and
   was not checked.
 
+### Kandinsky VSR 2.0 (`kandinsky_vsr_2_q8`) · Labs
+
+- Source: [kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF)
+  at commit `5932d05392420b67c1dac144d74212c442f0079e`, `license: mit` in its model card, whose
+  License section says: "The GGUF transformer, the KVAE and the latent upscalers are released
+  under the MIT license, like the base model." The base model is
+  [kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers)
+  (`license: mit`, commit `8e0e442f31ddb946d5249da15f4d4ab1eff3bbb4`). Holder: Kandinsky Lab; the
+  reference code, [kandinskylab/kandinsky-6-sr](https://github.com/kandinskylab/kandinsky-6-sr)
+  (commit `45594943c2929538392ca3bf6272621b6dc7740c`), is MIT, "Copyright (c) 2026 kandinskylab".
+  The GGUF repository has no separate `LICENSE` file.
+- Assets, each pinned by the revision above, size and SHA-256 (Hugging Face LFS metadata):
+  - Q8_0 transformer: `Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf`, `1,517,321,824` bytes,
+    SHA-256 `c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75`.
+  - KVAE (BF16): `vae/diffusion_pytorch_model.safetensors`, saved as
+    `kandinsky_vsr_2_kvae_bf16.safetensors`, `3,477,800,286` bytes, SHA-256
+    `76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e`.
+  - Latent upscalers (x2 and x4 in one bank, BF16): `latent_upscaler/diffusion_pytorch_model.safetensors`,
+    saved as `kandinsky_vsr_2_latent_upscalers.safetensors`, `7,308,101,968` bytes, SHA-256
+    `ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91`. The engine reads only
+    the half the job's scale uses.
+- The configuration files of the release (`model_index.json`, `transformer/config.json`,
+  `vae/config.json`, `latent_upscaler/config.json`, `scheduler/scheduler_config.json`) are not
+  downloaded: their values are built into `src/localsr/video_models/kandinsky_vsr`, which runs
+  Diffusers' Kandinsky 6 SR classes (Apache-2.0); see its `NOTICE.md`. Safetensors and GGUF files
+  only; no pickle is read.
+- Labs video model in video Upscale. ×2.25 uses a 1.125× bilinear pre-resize and the ×2 bank.
+  NVIDIA CUDA and AMD ROCm also offer native ×4. Output is resized to the selected Size.
+  Its training data is not described in the release and was not checked.
+
 ### DDColor (`ddcolor_modelscope`)
 
 - Exact upstream asset: `pytorch_model.bin` from
