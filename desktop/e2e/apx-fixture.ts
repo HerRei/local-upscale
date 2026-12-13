@@ -65,3 +65,36 @@ export const quicker: AutopilotAlternative = {
     },
   ],
 };
+
+export const moreDetail: AutopilotAlternative = {
+  kind: 'more_detail',
+  plan_id: 'more-detail-1',
+  change: {
+    fix: '',
+    model_id: '',
+    strength: 1,
+    upscaler_model_id: 'kandinsky_imagesr_2_q8',
+  },
+  estimate: estimate(840, 'anchor'),
+  main_estimate: estimate(540, 'probe'),
+  saved_seconds: -300,
+  download_bytes: 4_400_000_000,
+  generative: { model_id: 'kandinsky_imagesr_2_q8', creativity: 'faithful' },
+  notes: [
+    {
+      code: 'fits',
+      args: { needs_mb: 16_384, has_mb: 16_384, shared_memory: true },
+    },
+    {
+      code: 'look_rule',
+      args: {
+        rule_id: 'damage_4x',
+        data_version: 'guide-2026-12',
+        hf_ratio: 0.14,
+        long_side: 1600,
+      },
+    },
+  ],
+};
+
+export const slowMoreDetail = estimate(42 * 60, 'anchor');

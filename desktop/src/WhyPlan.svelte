@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AutopilotPlan } from './lib/types';
-  import { explainPlan } from './lib/explainPlan';
+  import { explainPlan, keepUnits } from './lib/explainPlan';
 
   export let plan: AutopilotPlan;
   export let modelName: (id: string) => string;
@@ -12,7 +12,6 @@
     /* Storage may be unavailable. */
   }
   $: rows = explainPlan(plan, modelName);
-  const keepUnits = (text: string) => text.replace(/(\d(?:\.\d+)?) (s|min|h)\b/g, '$1\u00a0$2');
   function toggle() {
     open = !open;
     try {

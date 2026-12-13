@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { explainPlan, quickerText } from './explainPlan';
+import { explainPlan, moreDetailText, quickerText } from './explainPlan';
 import type { AutopilotAlternative, AutopilotPlan, Estimate } from './types';
 
 const estimate = (seconds: number, source: Estimate['source'] = 'probe'): Estimate => ({
@@ -133,5 +133,35 @@ describe('explanation and quicker wording', () => {
       time: 'about 5 times as fast · rough estimate',
       detail: 'Photo S instead of Photo M · no Noise fix',
     });
+  });
+
+  it('formats More detail time, Fable warning, and Use title from model name', () => {
+    const alt: AutopilotAlternative = {
+      kind: 'more_detail',
+      plan_id: 'md',
+      change: { fix: '', model_id: '', strength: 1, upscaler_model_id: 'kandinsky_imagesr_2_q8' },
+      saved_seconds: -300,
+      download_bytes: 4_400_000_000,
+      estimate: estimate(840, 'anchor'),
+      main_estimate: estimate(540),
+      generative: { model_id: 'kandinsky_imagesr_2_q8', creativity: 'faithful' },
+      notes: [],
+    };
+    expect(
+      moreDetailText(
+        alt,
+        (id) => (id === 'kandinsky_imagesr_2_q8' ? 'Kandinsky ImageSR 2.0 Q8' : 'a model'),
+        'Apple GPU',
+      ),
+    ).toEqual({
+      time: 'about 14 min · estimate',
+      title: 'Estimated from how fast another model ran here.',
+      warning: 'Kandinsky ImageSR 2.0 Q8 redraws fine detail. It is not recovered from the photo.',
+      useTitle:
+        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.",
+    });
+    expect(moreDetailText(alt, () => 'a model').warning).toBe(
+      'Kandinsky ImageSR redraws fine detail. It is not recovered from the photo.',
+    );
   });
 });
