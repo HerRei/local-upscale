@@ -840,7 +840,7 @@ class _SceneSignals:
     face_count: int
     min_face_px: int
     max_face_px: int
-    face_detector_ran: bool
+    face_detector_source: str
     lowlight: Any = None
     text: Any = None
     scan: dict[str, Any] | None = None
@@ -911,20 +911,20 @@ def _haar_face_sizes(cascade: Any, gray: np.ndarray, scale_back: float, min_px: 
 
 def _detect_faces_readonly(
     views: list[np.ndarray], full_width: int, full_height: int
-) -> tuple[int, int, int, bool]:
+) -> tuple[int, int, int, str]:
     """Read-only CPU face count and pixel sizes across 1..3 representative views; opens no socket."""
     try:
         import cv2
         import numpy as np
     except ImportError:
-        return 0, 0, 0, False
+        return 0, 0, 0, "none"
 
     from localsr.core.model_catalog import FACE_DETECTOR_MODEL
 
     store = _model_store()
     use_landmarker = store.is_installed(FACE_DETECTOR_MODEL)
     best_sizes: list[int] = []
-    ran = False
+    sources: set[str] = set()
 
     for view in views:
         vh, vw = view.shape[:2]
@@ -945,7 +945,7 @@ def _detect_faces_readonly(
                     min_face=max(24.0, 0.035 * max(vh, vw)),
                     refine=False,
                 )
-                ran = True
+                sources.add("landmarker")
                 sizes = [max(1, int(round(max(f.box[2], f.box[3]) * scale_back))) for f in faces]
             except (ImportError, OSError, RuntimeError, ValueError, cv2.error):
                 use_landmarker = False
@@ -953,7 +953,7 @@ def _detect_faces_readonly(
         if not use_landmarker:
             cascade = _haar_cascade()
             if cascade is not None:
-                ran = True
+                sources.add("haar")
                 gray = cv2.cvtColor(
                     np.ascontiguousarray(view[:, :, :3], dtype=np.uint8), cv2.COLOR_RGB2GRAY
                 )
@@ -966,9 +966,10 @@ def _detect_faces_readonly(
         if len(sizes) > len(best_sizes):
             best_sizes = sizes
 
+    source = "mixed" if len(sources) > 1 else next(iter(sources), "none")
     if not best_sizes:
-        return 0, 0, 0, ran
-    return len(best_sizes), min(best_sizes), max(best_sizes), True
+        return 0, 0, 0, source
+    return len(best_sizes), min(best_sizes), max(best_sizes), source
 
 
 def _detect_text_readonly(view_rgb: np.ndarray) -> Any:
@@ -1373,7 +1374,7 @@ def _measure_video(
         content=content,
         scan_kind=scan_info.kind,
     )
-    face_count, min_face_px, max_face_px, face_ran = _detect_faces_readonly(
+    face_count, min_face_px, max_face_px, face_source = _detect_faces_readonly(
         sampled_views, shown_w, shown_h
     )
     flicker = measures.flicker_reading(small_lumas)
@@ -1408,7 +1409,7 @@ def _measure_video(
         face_count=face_count,
         min_face_px=min_face_px,
         max_face_px=max_face_px,
-        face_detector_ran=face_ran,
+        face_detector_source=face_source,
         scan=scan_defect,
         flicker=(flicker, bit_depth),
         shake=shake,
@@ -1517,7 +1518,7 @@ def measure_photo(
         content=content,
     )
     text = _detect_text_readonly(view_rgb)
-    face_count, min_face_px, max_face_px, face_ran = _detect_faces_readonly(
+    face_count, min_face_px, max_face_px, face_source = _detect_faces_readonly(
         [view_rgb], photo.width, photo.height
     )
     signals = _SceneSignals(
@@ -1531,7 +1532,7 @@ def measure_photo(
         face_count=face_count,
         min_face_px=min_face_px,
         max_face_px=max_face_px,
-        face_detector_ran=face_ran,
+        face_detector_source=face_source,
         lowlight=lowlight,
         text=text,
     )
@@ -1691,12 +1692,13 @@ def _attach_scene_signals(
         defects["faces"] = {
             "severity": 0.0,
             "level": "none",
-            "sure": bool(signals.face_detector_ran),
+            "sure": signals.face_detector_source != "none",
             "evidence": {
                 "count": 0,
                 "min_face_px": 0,
                 "max_face_px": 0,
                 "needs_restore": False,
+                "source": signals.face_detector_source,
             },
         }
     else:
@@ -1724,6 +1726,7 @@ def _attach_scene_signals(
                 "min_face_px": signals.min_face_px,
                 "max_face_px": signals.max_face_px,
                 "needs_restore": bool(needs_restore),
+                "source": signals.face_detector_source,
             },
         }
 

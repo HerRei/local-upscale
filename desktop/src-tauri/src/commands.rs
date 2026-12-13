@@ -2012,6 +2012,7 @@ fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()>
     persist_or_restore(state, |state| {
         *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = previous
     })?;
+    crate::autopilot::settings_saved(state);
     reconcile_persisted_grants(state)
 }
 

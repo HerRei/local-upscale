@@ -6,6 +6,13 @@ use crate::{
     types::{DeviceInfo, EngineInfo, PatchRegion, StepStageSelection},
 };
 
+#[path = "tests/look.rs"]
+mod look_tests;
+
+pub(super) fn look_table_json() -> Option<String> {
+    look_tests::LOOK_TABLE.with(|table| table.borrow().clone())
+}
+
 const NAFNET: &str = "nafnet_sidd_width64";
 const SCUNET: &str = "scunet_color_real_psnr";
 const FBCNN: &str = "fbcnn_color";
@@ -124,7 +131,7 @@ impl Harness {
     }
 
     fn plan(&self) -> AutopilotPlan {
-        current_plan(&self.state).unwrap().0.unwrap()
+        current_plan(&self.state).unwrap().plan.unwrap()
     }
 
     /// Asks for a check and returns the request the engine received.
@@ -291,7 +298,7 @@ fn apx_contract_c36_recipe_reports_selected_and_refused_models_and_skipped_steps
 }
 
 #[test]
-fn apx_contract_c36_keeps_the_plan_ids_from_w10() {
+fn apx_contract_c36_keeps_the_main_decision_hash_from_w10() {
     let harness = Harness::new();
     let catalog = lock(&harness.state.catalog).unwrap().clone();
     let settings = lock(&harness.state.settings).unwrap().clone();
@@ -324,7 +331,7 @@ fn apx_contract_c36_keeps_the_plan_ids_from_w10() {
                 regions: vec![],
             },
         );
-        let plan = plan_for(&inputs, &mut book, Some(&key.identity)).unwrap();
+        let plan = plan_for_with_model(&inputs, &mut book, Some(&key.identity), None).unwrap();
         assert_eq!(plan.plan_id, expected);
     }
 }
@@ -796,7 +803,7 @@ fn with_suggestions_off_nothing_is_checked_or_shown() {
     let refused = request_checked(&harness.state, "photo").unwrap_err();
     assert!(refused.to_string().contains("Suggestions are off"));
     assert!(harness.sent().is_empty());
-    assert!(current_plan(&harness.state).unwrap().0.is_none());
+    assert!(current_plan(&harness.state).unwrap().plan.is_none());
     assert!(harness
         .state
         .snapshot()
@@ -1599,7 +1606,7 @@ fn use_refuses_when_the_settings_moved_after_the_plan_was_computed() {
     let harness = Harness::new();
     harness.checked(noise("strong"));
     let plan = harness.plan();
-    let (_, revision) = current_plan(&harness.state).unwrap();
+    let CurrentPlan { revision, .. } = current_plan(&harness.state).unwrap();
     harness.settings(|settings| settings.output_scale = 2);
     assert_ne!(
         settings_revision(&lock(&harness.state.settings).unwrap()),
@@ -2376,7 +2383,7 @@ fn quicker_use_updates_settings_while_a_job_runs() {
     let plan = harness.plan();
     let id = plan.alternatives[0].plan_id.clone();
     lock(&harness.state.runtime).unwrap().active_job_id = "job-running".into();
-    let busy = current_plan(&harness.state).unwrap().0.unwrap();
+    let busy = current_plan(&harness.state).unwrap().plan.unwrap();
     assert_eq!(busy.reason.code, "busy");
     use_checked(&harness.state, &id).unwrap();
     assert_eq!(lock(&harness.state.settings).unwrap().quality, "quick");

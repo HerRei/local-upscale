@@ -19,7 +19,7 @@ pub(super) fn execution_revision(settings: &UiSettings) -> String {
     hex(job.to_string().as_bytes())[..16].to_owned()
 }
 
-fn comparable_time(estimate: &Estimate) -> bool {
+pub(super) fn comparable_time(estimate: &Estimate) -> bool {
     estimate.seconds.is_finite()
         && estimate.seconds > 0.0
         && estimate.low.is_finite()
@@ -194,7 +194,7 @@ fn with_fixes(mut change: AutopilotChange, fixes: Vec<AutopilotFixChange>) -> Au
     change
 }
 
-fn download_bytes(catalog: &CatalogManifest, settings: &UiSettings, size: u32) -> u64 {
+pub(super) fn download_bytes(catalog: &CatalogManifest, settings: &UiSettings, size: u32) -> u64 {
     let mut models = std::collections::BTreeSet::new();
     if size > 1 {
         models.insert(settings.selected_model_id.as_str());
@@ -215,7 +215,10 @@ fn download_bytes(catalog: &CatalogManifest, settings: &UiSettings, size: u32) -
         .step_stages
         .iter()
         .map(|step| step_detector_download(catalog, &step.step));
-    picked.chain(detectors).fold(0, u64::saturating_add)
+    let bundle = crate::catalog::photo_model(catalog, &settings.selected_model_id)
+        .filter(|model| !model.installed)
+        .map_or(0, |model| model.total_size_bytes);
+    picked.chain(detectors).fold(bundle, u64::saturating_add)
 }
 
 pub(super) fn offer(
@@ -287,6 +290,7 @@ pub(super) fn offer(
             saved_seconds,
             download_bytes: download_bytes(inputs.catalog, &quicker, size),
             sets_preset,
+            generative: None,
             notes,
         })
     };

@@ -587,6 +587,22 @@ pub enum OutputLocation {
     Ask,
 }
 
+/// The remembered Look used by photo Suggestions. Old settings use Natural.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestLook {
+    MoreDetail,
+    #[default]
+    #[serde(other)]
+    Natural,
+}
+
+impl SuggestLook {
+    pub(crate) fn is_more_detail(self) -> bool {
+        self == Self::MoreDetail
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct UiSettings {
@@ -780,6 +796,8 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    #[serde(default)]
+    pub suggest_look: SuggestLook,
     /// Automatically guess Content (Photo/Illustration/Film/Old video) when opening media.
     #[serde(default = "default_true")]
     pub auto_detect_content: bool,
@@ -1048,6 +1066,7 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            suggest_look: SuggestLook::Natural,
             auto_detect_content: true,
             hardware_aware_presets: true,
             video_compare_webgl: true,
@@ -1246,6 +1265,10 @@ pub struct AutopilotPlan {
     pub explain: Option<Vec<AutopilotExplainItem>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<AutopilotAlternative>,
+    #[serde(default)]
+    pub look_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_detail_too_slow: Option<crate::estimate::Estimate>,
     /// What the change needs downloaded before Start; `Use` never downloads.
     pub download_bytes: u64,
     /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
@@ -1362,7 +1385,31 @@ pub struct AutopilotAlternative {
     pub download_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sets_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative: Option<AutopilotGenerative>,
     pub notes: Vec<AutopilotReason>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotGenerative {
+    pub model_id: String,
+    pub creativity: AutopilotCreativity,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutopilotCreativity {
+    Faithful,
+    Balanced,
+}
+
+impl AutopilotCreativity {
+    pub(crate) fn level(self) -> u32 {
+        match self {
+            Self::Faithful => 0,
+            Self::Balanced => 4,
+        }
+    }
 }
 
 /// What `Use` wrote: the photo it was for and each field with the value it set.
