@@ -204,7 +204,7 @@ def _signals_record(signals: diagnosis._SceneSignals | None) -> dict[str, Any] |
         "face_count": signals.face_count,
         "min_face_px": signals.min_face_px,
         "max_face_px": signals.max_face_px,
-        "face_detector_ran": signals.face_detector_ran,
+        "face_detector_source": signals.face_detector_source,
         "lowlight": asdict(signals.lowlight) if signals.lowlight is not None else None,
         "text": asdict(signals.text) if signals.text is not None else None,
         "scan": signals.scan,
@@ -237,7 +237,11 @@ def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
         face_count=int(raw["face_count"]),
         min_face_px=int(raw["min_face_px"]),
         max_face_px=int(raw["max_face_px"]),
-        face_detector_ran=bool(raw["face_detector_ran"]),
+        face_detector_source=str(
+            raw["face_detector_source"]
+            if "face_detector_source" in raw
+            else ("haar" if raw.get("face_detector_ran") else "none")
+        ),
         lowlight=measures.LowlightReading(**raw["lowlight"])
         if raw.get("lowlight") is not None
         else None,
@@ -258,6 +262,8 @@ def measurement_record(item_id: str, m: diagnosis.Measurement) -> dict[str, Any]
     }
     if r.rules_jpeg is not None:
         reading["rules_jpeg"] = r.rules_jpeg
+    if r.shadow_noise is not None:
+        reading["shadow_noise"] = r.shadow_noise
     if r.ext_severity is not None:
         reading["ext_severity"] = list(r.ext_severity)
     if r.content_probs is not None:
@@ -293,6 +299,7 @@ def measurement_of(record: dict[str, Any], path: str) -> diagnosis.Measurement:
             texture=r["texture"],
             variance=r["variance"],
             rules_jpeg=r.get("rules_jpeg"),
+            shadow_noise=r.get("shadow_noise"),
             ext_severity=tuple(ext) if ext is not None else None,
             content_probs=tuple(probs) if probs is not None else None,
         ),

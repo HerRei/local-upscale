@@ -55,7 +55,7 @@ import time
 import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -573,6 +573,7 @@ class _Reading:
     texture: list[float] | None = None  # rules only
     variance: dict[str, list[float]] | None = None  # network only
     rules_jpeg: list[float] | None = None  # grid step for hybrid (network noise + rules JPEG)
+    shadow_noise: list[float] | None = None  # gamma-amplified dark-block pixel noise (photos)
     ext_severity: tuple[float, float, float, float] | None = (
         None  # v3: blur, lowlight, halos, prior_upscale
     )
@@ -604,18 +605,22 @@ def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -
         # Boundary of phase p lies before photo column c with c % 8 == p.
         return ((phase[0] - place.x) % 8, (phase[1] - place.y) % 8)
 
+    offsets = [offset(place) for place in places]
+
     def noise(index: int) -> measures.NoiseReading:
-        return measures.noise_sigma(crops[index], offset(places[index]))
+        return measures.noise_sigma(crops[index], offsets[index])
 
     if threads > 1 and len(crops) > 1:
         with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="diagnosis") as pool:
             readings = list(pool.map(noise, range(len(crops))))
     else:
         readings = [noise(i) for i in range(len(crops))]
+    shadow_noise = measures.shadow_noise_reading(crops, offsets)
     return _Reading(
         noise=[r.mean_sigma for r in readings],
         jpeg=jpeg,
         texture=[r.texture_ratio for r in readings],
+        shadow_noise=shadow_noise,
     )
 
 
@@ -810,6 +815,32 @@ def _defects(
             sure = sure and float(np.median(reading.texture)) <= calibration.sure["texture_ratio"]
         if reading.variance is not None and variance_max is not None and name in variance_max:
             sure = sure and float(np.median(reading.variance[name])) <= variance_max[name]
+        if name == "noise" and reading.shadow_noise is not None:
+            shadow_active_raw = [raw for raw in reading.shadow_noise if raw > 0.0]
+            if shadow_active_raw:
+                shadow_pixels = [
+                    calibration.severity("noise", raw) if raw > 0.0 else 0.0
+                    for raw in reading.shadow_noise
+                ]
+                shadow_active_sev = [
+                    p
+                    for raw, p in zip(reading.shadow_noise, shadow_pixels, strict=True)
+                    if raw > 0.0
+                ]
+                shadow_sev = calibration.severity("noise", float(np.median(shadow_active_raw)))
+                shadow_sure = (
+                    not _near_boundary(calibration, shadow_sev)
+                    and _spread(shadow_active_sev) <= calibration.sure["noise_spread"]
+                )
+                if shadow_sev > severity or (shadow_sev >= boundary and not sure and shadow_sure):
+                    pixels = [max(p, sp) for p, sp in zip(pixels, shadow_pixels, strict=True)]
+                    per_crop[name] = pixels
+                    if shadow_sev >= severity:
+                        severity = shadow_sev
+                        level = calibration.level(severity)
+                        sure = bool(shadow_sure)
+                    else:
+                        sure = bool(sure or shadow_sure)
         over = sum(1 for p in pixels if p >= boundary)
         evidence = (
             {"iso": iso, "crops_over": over}
@@ -1316,14 +1347,14 @@ def _measure_video(
 
     rules_reading = _rules(crops, places, threads)
     if model_path is None:
-        reading = rules_reading
+        reading = replace(rules_reading, shadow_noise=None)
         sha256 = model_id = None
     else:
         sha256 = str(model_sha256).lower()
         try:
             net = _network(crops, os.fspath(model_path), sha256, threads)
         except _NetworkRuntimeUnavailable:
-            reading = rules_reading
+            reading = replace(rules_reading, shadow_noise=None)
             sha256 = model_id = None
         else:
             reading = _Reading(
@@ -1490,7 +1521,6 @@ def measure_photo(
             strict=False,
         )
     ]
-    blur = measures.blur_reading(crops, rules_reading.noise)
     lowlight = measures.lowlight_reading(luma_map)
     halos = measures.halo_reading(crops, rules_reading.noise)
     upscale = measures.upscale_reading(
@@ -1506,6 +1536,11 @@ def measure_photo(
         width=photo.width,
         height=photo.height,
     )
+    shadow_noise = rules_reading.shadow_noise if content.kind == "photo" else None
+    reading = replace(reading, shadow_noise=shadow_noise)
+    textures = rules_reading.texture or [1.0] * len(crops)
+    quad_noise = [shadow_noise is not None or t <= 0.80 for t in textures]
+    blur = measures.blur_reading(crops, rules_reading.noise, quadrature_noise=quad_noise)
     blur, lowlight, halos, upscale, content = _fuse_network_signals(
         reading,
         is_video=False,
