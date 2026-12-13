@@ -1406,6 +1406,9 @@ select:focus-visible {
 .foot-cost.has-improve {
   padding-bottom: var(--space-2);
 }
+.detail .library-improve button {
+  scroll-margin-bottom: 110px;
+}
 .library-improve {
   position: relative;
   display: flex;
@@ -6284,7 +6287,6 @@ select {
   gap: var(--space-5);
   padding: var(--space-6);
   overflow: auto;
-  scroll-padding-bottom: 110px;
   background: var(--panel);
 }
 .detail > * {
