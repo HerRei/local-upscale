@@ -5557,6 +5557,7 @@ fn usable_leaderboard_endpoint(endpoint: Option<&str>) -> Result<&str, Leaderboa
 
 fn leaderboard_client() -> Result<reqwest::Client, LeaderboardError> {
     reqwest::Client::builder()
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(8))
         .build()
@@ -5572,11 +5573,9 @@ fn sanitize_leaderboard_url(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// The most the window is told about: the server lists at most this many rows per board.
-const LEADERBOARD_MAX_ENTRIES: usize = 1200;
 /// Ceilings for what is read from the server, so a hostile or broken answer cannot fill memory.
-const LEADERBOARD_GET_LIMIT: usize = 2 * 1024 * 1024;
-const LEADERBOARD_POST_LIMIT: usize = 64 * 1024;
+const LEADERBOARD_GET_LIMIT: usize = 16 * 1024 * 1024;
+const LEADERBOARD_POST_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Reads an answer chunk by chunk and stops at the first chunk that passes `limit`.
 async fn read_limited_body<S, B, E>(stream: S, limit: usize) -> Result<Vec<u8>, LeaderboardError>
@@ -5610,8 +5609,8 @@ async fn read_leaderboard_answer(
     read_limited_body(response.bytes_stream(), limit).await
 }
 
-fn capped_entries(rows: &[serde_json::Value]) -> serde_json::Value {
-    serde_json::Value::Array(rows.iter().take(LEADERBOARD_MAX_ENTRIES).cloned().collect())
+fn board_entries(rows: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::Value::Array(rows.to_vec())
 }
 
 /// The board answer, or a refusal when the body is not a board. An empty board is a board.
@@ -5626,7 +5625,7 @@ fn fetch_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardFetchResponse, Lea
     Ok(LeaderboardFetchResponse {
         status: "ok".into(),
         message: body["message"].as_str().unwrap_or("").to_owned(),
-        entries: capped_entries(rows),
+        entries: board_entries(rows),
         total_runs: body["total_runs"]
             .as_u64()
             .or_else(|| body["total_entries"].as_u64()),
@@ -5663,9 +5662,7 @@ fn submit_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardSubmitResponse, L
         percentile: answer["percentile"].as_u64(),
         total_entries: answer["total_entries"].as_u64(),
         leaderboard_url: sanitize_leaderboard_url(answer["leaderboard_url"].as_str()),
-        entries: answer["entries"]
-            .as_array()
-            .map(|rows| capped_entries(rows)),
+        entries: answer["entries"].as_array().map(|rows| board_entries(rows)),
     })
 }
 

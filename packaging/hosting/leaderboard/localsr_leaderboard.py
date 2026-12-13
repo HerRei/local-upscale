@@ -680,14 +680,10 @@ def entry_json(g: dict) -> dict:
     }
 
 
-def board_payload(groups: list[dict], now: float, limit: int = 300) -> dict:
-    """Bounded list: the top `limit` groups of every bucket. The app filters and ranks itself."""
-    chosen: dict[str, dict] = {}
-    for bucket in BUCKETS:
-        for g in rank_groups(groups, bucket)[:limit]:
-            chosen[g["id"]] = g
+def board_payload(groups: list[dict], now: float) -> dict:
+    """Return all groups so the app can filter and rank the complete board."""
     ranked = sorted(
-        chosen.values(),
+        groups,
         key=lambda g: (-g["overall"], combo_of(g["sub"]["hardware"]).lower(), g["id"]),
     )
     return {
@@ -708,8 +704,8 @@ def placement(groups: list[dict], group_id: str) -> dict:
     total = len(ranked)
     rank = mine["rank"] if mine else None
     pct = None
-    if rank is not None:
-        pct = max(1, min(99, round((total - rank) / (total - 1) * 100))) if total > 1 else 99
+    if rank is not None and total > 1:
+        pct = max(1, min(99, round((total - rank) / (total - 1) * 100)))
     return {"rank": rank, "percentile": pct, "total_entries": total}
 
 
@@ -808,7 +804,11 @@ def render_page(
         '<p class="mut">Updated '
         + _e(time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now)))
         + ". Uploads are optional, anonymous and only happen when a user presses the share button. "
-        "Machine data is self-reported by the app and not independently verified.</p></main></body></html>"
+        "Machine data is self-reported by the app and not independently verified.</p>"
+        '<p class="mut">The service stores the submission and time rounded to the hour, '
+        "but no IP address or other information about the sender. To request removal, "
+        'see <a href="//localsr.com/privacy/">Privacy</a> and describe the hardware; '
+        "the app cannot remove a shared result itself.</p></main></body></html>"
     )
     return "".join(out)
 

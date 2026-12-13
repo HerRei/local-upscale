@@ -439,11 +439,11 @@ describe('a hostile or broken board answer', () => {
     ...over,
   });
 
-  it('keeps at most 1200 rows', () => {
+  it('keeps all valid rows', () => {
     const rows = Array.from({ length: 1500 }, (_, i) =>
       row({ id: `r${i}`, hardware: { cpu: { name: `Box ${i}` }, os: 'macOS', ram_gb: 16 } }),
     );
-    expect(parseCommunityEntries(rows)).toHaveLength(1200);
+    expect(parseCommunityEntries(rows)).toHaveLength(1500);
   });
 
   it('reads only numbers and numeric text, never an object or an array', () => {
@@ -502,4 +502,15 @@ describe('a hostile or broken board answer', () => {
     const keys = place.entries.map((entry) => entry.key);
     expect(new Set(keys).size).toBe(keys.length);
   });
+});
+
+it('keeps every returned community group beyond 1200', () => {
+  const row = serverAnswer.board.entries[0];
+  const rows = Array.from({ length: 1201 }, (_, i) => ({
+    ...row,
+    id: `group-${i}`,
+    hardware_combo: `Chip ${i}`,
+    hardware: { ...row.hardware, cpu: { name: `Chip ${i}` } },
+  }));
+  expect(parseCommunityEntries(rows)).toHaveLength(1201);
 });

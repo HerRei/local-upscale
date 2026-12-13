@@ -94,8 +94,8 @@ describe('the readable list of what is sent', () => {
     expect(by.Timings).toContain('2 tests');
     expect(by.Run).toContain('3 min 12 s');
     expect(by.Run).toContain('steady');
-    expect(by.Run).toContain('not throttled by heat');
-    expect(by['Listed as']).toBe(submission().hardware_combo);
+    expect(by.Run).toContain('thermal state nominal');
+    expect(by['Listed as']).toContain('Apple M3 Pro');
   });
 
   it('reads none for a missing device and names a quick or unsteady run', () => {
@@ -150,7 +150,7 @@ describe('failures are codes, never the raw error', () => {
     expect(fetchFailureText('busy')).toBe('The leaderboard is not available right now.');
     expect(fetchFailureText('not_configured')).toBe('This build has no leaderboard.');
     expect(submitFailureText('unreachable')).toBe(
-      'Could not reach the leaderboard. Nothing was sent.',
+      'Could not confirm whether the result was shared.',
     );
     expect(submitFailureText('refused')).toBe('The leaderboard did not accept this result.');
     expect(submitFailureText('busy')).toBe('The leaderboard is busy. Try again later.');
@@ -188,5 +188,34 @@ describe('the question waits for the Benchmark panel', () => {
     expect(wasBenchmarkAsked(200)).toBe(true);
     forgetBenchmarkAsks();
     expect(wasBenchmarkAsked(200)).toBe(false);
+  });
+});
+
+describe('sharing details match the public result', () => {
+  it('shows the server hardware label derived from the submitted fields', () => {
+    const sub = submission();
+    const by = Object.fromEntries(submissionLines(sub).map((line) => [line.label, line.value]));
+    expect(by['Listed as']).toBe(
+      'Apple M3 Pro · Apple M3 Pro GPU · Apple Neural Engine · 36 GB Unified · macOS',
+    );
+    expect(by['Submitted description']).toBe(sub.hardware_combo);
+  });
+
+  it('describes null picture match, shared video memory and thermal state accurately', () => {
+    const sub = submission();
+    sub.integrity.min_psnr_db = null;
+    sub.integrity.thermal_state = 'unknown';
+    sub.hardware.gpu!.vram_gb = 16;
+    const by = Object.fromEntries(submissionLines(sub).map((line) => [line.label, line.value]));
+    expect(by.Run).toContain('picture match: no dB value');
+    expect(by.Run).toContain('thermal state unknown');
+    expect(by.Graphics).toContain('16 GB video memory');
+    expect(by.Graphics).toContain('shared memory');
+  });
+
+  it('does not claim a timed out submission was never sent', () => {
+    expect(submitFailureText('unreachable')).toBe(
+      'Could not confirm whether the result was shared.',
+    );
   });
 });

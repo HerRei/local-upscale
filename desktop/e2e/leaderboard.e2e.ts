@@ -280,7 +280,7 @@ test.describe('sharing a finished run', () => {
     await refuse(page, 'submit_benchmark_leaderboard', { code: 'unreachable' });
     await dialog.getByRole('button', { name: 'Share', exact: true }).click();
     await expect(
-      dialog.getByText('Could not reach the leaderboard. Nothing was sent.'),
+      dialog.getByText('Could not confirm whether the result was shared.'),
     ).toBeVisible();
     await allow(page, 'submit_benchmark_leaderboard');
     await dialog.getByRole('button', { name: 'Try again' }).click();
