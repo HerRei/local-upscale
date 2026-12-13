@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import av
 import numpy as np
+from av.video.reformatter import VideoReformatter
 from PIL import Image
 
 from .hdr import tone_map_to_sdr
@@ -612,12 +613,28 @@ def probe_video(
         return _video_probe(container, stream, first, flagged=flagged, stream_tags=stream_tags)
 
 
+def _converted_array(
+    frame: av.VideoFrame, reformatter: VideoReformatter | None, **conversion
+) -> np.ndarray:
+    """``frame.to_ndarray(**conversion)``, through ``reformatter`` when one is given.
+
+    A frame's own ``to_ndarray`` and ``reformat`` build a new swscale context for that
+    frame, and with it a new pool of one thread per CPU, so a stream that converts every
+    frame that way starts and stops dozens of threads per frame. One reformatter kept for
+    the whole stream keeps its context and threads; the pixels are the same.
+    """
+    if reformatter is None or not conversion:
+        return frame.to_ndarray(**conversion)
+    return reformatter.reformat(frame, **conversion).to_ndarray()
+
+
 def _frame_rgb(
     stream,
     frame: av.VideoFrame,
     hdr_mode: str,
     high_depth: bool = False,
     stream_tags: tuple[int, int, int, int] | None = None,
+    reformatter: VideoReformatter | None = None,
 ) -> np.ndarray:
     turns, flipped = _display_transform(frame)
     width = square_pixel_width(stream, frame.width)
@@ -636,7 +653,9 @@ def _frame_rgb(
             raise ValueError(
                 "HDR import requires BT.2020 HLG/PQ with a BT.2020 non-constant luminance matrix."
             )
-        rgb = frame.to_ndarray(
+        rgb = _converted_array(
+            frame,
+            reformatter,
             format="gbrpf32le",
             src_colorspace="BT2020",
             dst_colorspace="BT2020",
@@ -651,7 +670,9 @@ def _frame_rgb(
         if _is_yuv_format(frame):
             color = frame_sdr_color(stream, frame, stream_tags)
             matrix = _SWSCALE_MATRIX[color.matrix]
-            rgb = frame.to_ndarray(
+            rgb = _converted_array(
+                frame,
+                reformatter,
                 format="gbrpf32le" if high_depth else "rgb24",
                 src_colorspace=matrix,
                 src_color_range=color.range,
@@ -659,7 +680,9 @@ def _frame_rgb(
                 **scale,
             )
         else:
-            rgb = frame.to_ndarray(format="gbrpf32le" if high_depth else "rgb24", **scale)
+            rgb = _converted_array(
+                frame, reformatter, format="gbrpf32le" if high_depth else "rgb24", **scale
+            )
     rgb = np.rot90(rgb, turns)
     if flipped:
         rgb = np.fliplr(rgb)
@@ -966,6 +989,7 @@ def _timed_frames(
     base_time_base: Fraction | None = None
     retimed_count = 0
     per_source = deinterlace.frames_per_source_frame if deinterlace is not None else 1
+    reformatter = VideoReformatter()
     try:
         for number, frame in enumerate(frames):
             index = int(number / per_source)
@@ -999,7 +1023,14 @@ def _timed_frames(
                 interval = timestamp - pending.timestamp
                 yield replace(pending, duration=interval)
                 pending = None
-            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth, stream_tags=stream_tags)
+            rgb = _frame_rgb(
+                stream,
+                frame,
+                hdr_mode,
+                high_depth,
+                stream_tags=stream_tags,
+                reformatter=reformatter,
+            )
             _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
             if transfer in (16, 18):
                 frame_color = SDR_BT709 if hdr_mode == "tone_map" else None
@@ -1824,6 +1855,9 @@ def _encode_video(
         from itertools import chain
 
         stopped = False
+        # One converter for every frame of the stream: see _converted_array.
+        hdr_reformatter = VideoReformatter()
+        sdr_reformatter = VideoReformatter()
 
         def available_frames():
             nonlocal stopped
@@ -1855,7 +1889,8 @@ def _encode_video(
                 )
             if hdr_format:
                 frame = av.VideoFrame.from_ndarray(np.clip(rgb, 0, 1), format="gbrpf32le")
-                frame = frame.reformat(
+                frame = hdr_reformatter.reformat(
+                    frame,
                     format=pixel_format,
                     src_colorspace="BT2020",
                     dst_colorspace="BT2020",
@@ -1874,7 +1909,8 @@ def _encode_video(
                 frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
             if resolved_sdr_color is not None:
                 sws_matrix = _SWSCALE_MATRIX[resolved_sdr_color.matrix]
-                frame = frame.reformat(
+                frame = sdr_reformatter.reformat(
+                    frame,
                     format=pixel_format,
                     src_colorspace=sws_matrix,
                     dst_colorspace=sws_matrix,
