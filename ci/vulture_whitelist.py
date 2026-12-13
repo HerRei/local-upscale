@@ -277,3 +277,7 @@ do_POST
 do_PUT
 do_PATCH
 do_DELETE
+
+# Kandinsky's streamed blocks (image_models/kandinsky_sr/lowmem.py): bytes copied to the device,
+# which test_kandinsky_lowmem.py compares with two passes over the blocks.
+copied_bytes

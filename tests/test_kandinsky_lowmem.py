@@ -208,9 +208,12 @@ GIB = 2**30
     [
         (15.0, lowmem.LowMemoryPlan()),
         (8.0, lowmem.LowMemoryPlan()),
-        (7.5, lowmem.LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True)),
-        (5.5, lowmem.LowMemoryPlan(True, 1024, 128, True)),
-        (3.5, lowmem.LowMemoryPlan(True, 1024, 128, True)),
+        # Streaming with the whole-tile VAE before any banded VAE (33-klm-rc bench.md: the bands
+        # cost 38.6 dB against the resident tile with the real transformer).
+        (7.5, lowmem.LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direct_q8=True)),
+        (5.5, lowmem.LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direct_q8=True)),
+        (3.5, lowmem.LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direct_q8=True)),
+        (3.0, lowmem.LowMemoryPlan(True, 1024, 128, True)),
         (2.0, lowmem.LowMemoryPlan(True, 512, 64, True)),
     ],
 )
@@ -238,6 +241,54 @@ def test_choose_plan_bf16_bundle_streams_on_eight_gigabytes():
 def test_plan_ladder_needs_shrink():
     needs = [lowmem.plan_need_bytes(p, a, quantized=True) for p, a in lowmem.PLAN_LADDER]
     assert needs == sorted(needs, reverse=True)
+
+
+def test_a_plan_reads_back_from_its_text():
+    for plan, _ in lowmem.PLAN_LADDER:
+        assert lowmem.LowMemoryPlan.parse(str(plan)) == plan
+    assert str(lowmem.LowMemoryPlan()) == "resident"
+    assert lowmem.LowMemoryPlan.parse("resident").is_resident
+    every = lowmem.LowMemoryPlan(True, 512, 64, True, True)
+    assert str(every) == "stream,attn:512,vae:64,direct,map"
+    assert lowmem.LowMemoryPlan.parse(str(every)) == every
+
+
+def test_the_ladder_on_each_device():
+    assert lowmem.plan_ladder("cuda", quantized=True) == list(lowmem.PLAN_LADDER)
+    # Nothing to stream into on the CPU: the unstreamed savers are its only smaller plan.
+    cpu = lowmem.plan_ladder("cpu", quantized=True)
+    assert cpu == list(lowmem.CPU_LADDER) and not any(plan.stream_blocks for plan, _ in cpu)
+    # Apple GPUs stream a Q8 bundle from the mapped file (BF16 has no mapped loader) and skip
+    # the small plan, which needed no less there.
+    mps = lowmem.plan_ladder("mps", quantized=True)
+    assert [activations for _, activations in mps] == ["resident", "whole_vae", "savers"]
+    assert [plan.mapped for plan, _ in mps] == [False, True, True]
+    assert not any(plan.mapped for plan, _ in lowmem.plan_ladder("mps", quantized=False))
+
+
+@pytest.mark.parametrize("quantized", [True, False])
+def test_apple_gpu_needs_are_the_measured_caps_and_shrink(quantized):
+    ladder = lowmem.plan_ladder("mps", quantized=quantized)
+    needs = [
+        lowmem.plan_need_bytes(p, a, quantized=quantized, device_kind="mps") for p, a in ladder
+    ]
+    assert needs == sorted(needs, reverse=True)
+    if quantized:  # the smallest clean caps of bench.md
+        mib = 2**20
+        assert needs[0] == 9737 * mib
+        assert needs[1] == 6 * GIB
+        assert needs[2] == int(4.5 * GIB)
+
+
+def test_choose_plan_on_an_apple_gpu_uses_its_own_needs():
+    plan, need = lowmem.choose_plan(int(9.6 * GIB), quantized=True, device_kind="mps")
+    assert plan is not None and plan.is_resident and need == 9737 * 2**20
+    plan, _ = lowmem.choose_plan(int(4.6 * GIB), quantized=True, device_kind="mps")
+    assert plan == lowmem.LowMemoryPlan(True, 1024, 128, True, mapped=True)
+    assert lowmem.choose_plan(4 * GIB, quantized=True, device_kind="mps")[0] is None
+    assert lowmem.choose_plan(7 * GIB, quantized=True, device_kind="cpu")[0] is None
+    plan, _ = lowmem.choose_plan(8 * GIB, quantized=True, device_kind="cpu")
+    assert plan == lowmem.LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True)
 
 
 def _interleave(qweight: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:

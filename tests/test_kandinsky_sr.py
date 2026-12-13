@@ -521,9 +521,13 @@ def test_q8_runs_on_a_sixteen_gigabyte_mac_and_bf16_needs_more():
         kandinsky_sr.admit(BF16, "mps", "auto", total_ram=16 * GIB)
 
 
-def test_a_gpu_needs_the_release_peak_free():
+def test_a_gpu_needs_room_for_the_smallest_memory_plan():
+    """Since the memory plans (lowmem.py) a GPU needs room for the smallest one, not the
+    resident peak: a 10 GiB card runs BF16 by streaming its blocks."""
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
-        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
+        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, cuda_bf16=True)
+    streamed = kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
+    assert streamed.device == torch.device("cuda:0")
     admitted = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
     assert admitted.compute_dtype == torch.bfloat16 and admitted.device == torch.device("cuda:0")
     older = kandinsky_sr.admit(Q8, "cuda", "auto", cuda_free=10 * GIB, cuda_bf16=False)
@@ -1085,7 +1089,7 @@ def test_a_gpu_admission_reads_the_free_memory_after_emptying_the_cache(monkeypa
     )
     admitted = kandinsky_sr.admit(BF16, "cuda:1", "auto")
     assert admitted.device == torch.device("cuda:1")
-    assert calls == [("device", 1), "empty_cache"]
+    assert calls == [("device", 1), "empty_cache", ("device", torch.device("cuda:1"))]
     # A reading the caller supplies is used as it is.
     calls.clear()
     kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)

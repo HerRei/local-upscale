@@ -1,6 +1,6 @@
-"""Kandinsky ImageSR in less memory (prototype, KLM lane): for 4-8 GB graphics cards and 8 GB Macs.
+"""Memory plans for Kandinsky ImageSR.
 
-Every technique here keeps the arithmetic of the resident pipeline (``engine.py``):
+The plans reduce the memory needed by the resident pipeline (``engine.py``):
 
 - **Block streaming**: the 50 transformer blocks stay in host memory (pinned on CUDA and
   ROCm); each one is copied into one of two device slots just before it runs, and on CUDA and
@@ -11,7 +11,7 @@ Every technique here keeps the arithmetic of the resident pipeline (``engine.py`
   older cards). Every query row's softmax is the same.
 - **Banded VAE**: the VAE's convolutions at 256 px and more run in horizontal bands with a
   one-row halo, and each GroupNorm uses the statistics of the whole tensor (gathered band by
-  band), so the result is the whole-tile VAE's up to rounding, unlike Diffusers' tiling.
+  band). Rounding changes the latent, and the released transformer can amplify that change.
 - **Direct Q8 expansion**: Q8 weights expand straight into the compute dtype (the FP32 product
   is exact and rounded once, as before) without the FP32 copies of the whole layer.
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 import torch.nn as nn
@@ -41,16 +41,17 @@ class LowMemoryPlan:
     vae_band_rows: int | None = None
     direct_q8: bool = False
     # With streaming: the Q8 blocks stay in the memory-mapped GGUF file instead of a host copy,
-    # so the system can drop and re-read them (8 GB Macs); see MappedQ8Linear.
+    # so the system can drop and re-read them; see MappedQ8Linear.
     mapped: bool = False
 
     @classmethod
     def parse(cls, text: str | None) -> LowMemoryPlan:
-        """``"stream,attn:1024,vae:128,direct,map"``; empty or None is the resident plan."""
+        """``"stream,attn:1024,vae:128,direct,map"``; empty, None or ``"resident"`` is the
+        resident plan."""
         values: dict = {}
         for part in (text or "").split(","):
             part = part.strip()
-            if not part:
+            if not part or part == "resident":
                 continue
             name, _, number = part.partition(":")
             if name == "stream":
@@ -70,6 +71,19 @@ class LowMemoryPlan:
     @property
     def is_resident(self) -> bool:
         return self == LowMemoryPlan()
+
+    def __str__(self) -> str:
+        """The plan as ``parse`` reads it, for the job log."""
+        parts = ["stream"] if self.stream_blocks else []
+        if self.attention_chunk:
+            parts.append(f"attn:{self.attention_chunk}")
+        if self.vae_band_rows:
+            parts.append(f"vae:{self.vae_band_rows}")
+        if self.direct_q8:
+            parts.append("direct")
+        if self.mapped:
+            parts.append("map")
+        return ",".join(parts) or "resident"
 
 
 # ----- block streaming ------------------------------------------------------------------------
@@ -491,8 +505,14 @@ def use_banded_vae(vae: nn.Module, rows: int) -> None:
     if rows < 2:
         raise ValueError("VAE bands need at least 2 rows.")
     encoder, decoder = vae.encoder, vae.decoder
+
+    def decode(sample, latent_embeds=None):
+        if latent_embeds is not None:  # spatial-norm decoders only; FLUX's VAE has none
+            raise ValueError("The banded VAE decoder takes no latent embeddings.")
+        return banded_decode(decoder, sample, rows)
+
     encoder.forward = lambda sample: banded_encode(encoder, sample, rows)
-    decoder.forward = lambda sample, latent_embeds=None: banded_decode(decoder, sample, rows)
+    decoder.forward = decode
 
 
 # ----- direct Q8 expansion, memory-mapped Q8 and the plan -------------------------------------
@@ -559,51 +579,101 @@ def apply_plan(pipeline: nn.Module, plan: LowMemoryPlan) -> None:
     pipeline.low_memory = plan
 
 
-# ----- choosing a plan for a CUDA or ROCm GPU -------------------------------------------------
+# ----- choosing a plan ------------------------------------------------------------------------
 
 _MIB = 2**20
 # Live tensors of one 1024 px tile at their peak, in MiB, for BF16 or FP16 compute and VAE (decode
 # under autocast): counted on the meta device (KLM scripts/memacct.py, raw/memacct.jsonl). The
 # resident pipeline's peak is the attention scores on the math path (2 x 1280 MiB); with the
-# savers it is the decoder's full-size tensors at 1024 px.
-_ACTIVATION_MIB = {"resident": 2826, "savers": 1547, "small": 1291}
+# attention in chunks and the whole-tile VAE it is the decoder's GroupNorm and SiLU at 1024 px
+# (memacct q8_attn1024); with the banded VAE the decoder's full-size tensors at 1024 px.
+_ACTIVATION_MIB = {"resident": 2826, "whole_vae": 2562, "savers": 1547, "small": 1291}
 _TRANSFORMER_MIB = {True: 4047, False: 7563}  # all weights on the device: Q8, BF16
 _BLOCK_MIB = {True: 80.7, False: 151.0}  # one of the 50 blocks
 _OUTSIDE_BLOCKS_MIB = 10.4
 _VAE_MIB = 160
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
-# and was measured at 8 GiB on ROCm (the catalog's peak_vram_bytes). KLM job A re-measures it.
+# and ran at an 8 GiB cap on ROCm with Diffusers' VAE tiling. This multiplier estimates
+# workspace on discrete GPUs; the Metal table below uses separate real-weight measurements.
 _OVERHEAD = 1.17
+# Metal budgets for one tile of the real Q8 bundle on an M1 Pro. The resident peak was
+# 9737 MiB (clean at a 9.51 GiB cap). The mapped whole VAE was clean at 6.0 GiB and
+# tiled at 5.0. Mapped savers were clean at 4.5 GiB and tiled at 4.0. The 64-row
+# plan still tiled at 4.5 GiB. BF16 adds the weight difference for the device's slots.
+_MPS_Q8_NEED_MIB = {"resident": 9737, "whole_vae": 6144, "savers": 4608}
+# CPU uses an FP32 VAE. Peaks are from KLM raw/memacct.jsonl (q8_fp32_cpu and
+# q8_fp32_cpu_lowmem); the resident catalog value supersedes this estimate.
+_CPU_ACTIVATION_MIB = {"resident": 3075, "savers": 2249}
 
+# The ladder on graphics cards, largest need first. Streaming and the attention chunks keep the
+# resident arithmetic (bit-identical on Apple GPUs); the banded VAE changes the latent the
+# transformer sees, which the real model turns into a 38.57 dB difference from the
+# resident tile (one 4× crop), so it comes only where the whole-tile VAE does not fit.
 PLAN_LADDER: tuple[tuple[LowMemoryPlan, str], ...] = (
     (LowMemoryPlan(), "resident"),
-    (LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True), "savers"),
+    (LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direct_q8=True), "whole_vae"),
     (LowMemoryPlan(True, 1024, 128, True), "savers"),
     (LowMemoryPlan(True, 512, 64, True), "small"),
 )
+# The CPU has no device memory to stream into.
+CPU_LADDER: tuple[tuple[LowMemoryPlan, str], ...] = (
+    (LowMemoryPlan(), "resident"),
+    (LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True), "savers"),
+)
 
 
-def plan_need_bytes(plan: LowMemoryPlan, activations: str, *, quantized: bool) -> int:
-    """Graphics memory one tile needs under ``plan`` (weights on the device, live tensors, margin)."""
-    if plan.stream_blocks:
-        weights = _OUTSIDE_BLOCKS_MIB + 2 * _BLOCK_MIB[quantized]
-    else:
-        weights = _TRANSFORMER_MIB[quantized]
+def plan_need_bytes(
+    plan: LowMemoryPlan, activations: str, *, quantized: bool, device_kind: str = "cuda"
+) -> int:
+    """Memory one tile needs under ``plan`` on ``device_kind`` (weights on the device, live
+    tensors, margin)."""
+
+    def transformer_weights(q8: bool) -> float:
+        if plan.stream_blocks:
+            return _OUTSIDE_BLOCKS_MIB + 2 * _BLOCK_MIB[q8]
+        return _TRANSFORMER_MIB[q8]
+
+    weights = transformer_weights(quantized)
+    if device_kind == "mps":
+        extra_weights = weights - transformer_weights(True)
+        return int((_MPS_Q8_NEED_MIB[activations] + extra_weights) * _MIB)
+    if device_kind == "cpu":
+        weights += 39 if quantized else 0  # FP32 Q8 bundle's unquantized transformer tensors
+        return int((weights + 320 + _CPU_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
     return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
 
 
+def plan_ladder(device_kind: str, *, quantized: bool) -> list[tuple[LowMemoryPlan, str]]:
+    """The ladder for ``device_kind``. Apple GPUs stream a Q8 bundle's blocks from the
+    memory-mapped file (unified memory: a host copy would take the memory the GPU uses) and
+    skip the small plan, which needed no less than the streamed savers there."""
+    if device_kind == "cpu":
+        return list(CPU_LADDER)
+    if device_kind != "mps":
+        return list(PLAN_LADDER)
+    return [
+        (replace(plan, mapped=quantized) if plan.stream_blocks else plan, activations)
+        for plan, activations in PLAN_LADDER
+        if activations != "small"
+    ]
+
+
 def choose_plan(
-    free_bytes: int, *, quantized: bool, resident_peak_bytes: int | None = None
+    free_bytes: int,
+    *,
+    quantized: bool,
+    resident_peak_bytes: int | None = None,
+    device_kind: str = "cuda",
 ) -> tuple[LowMemoryPlan | None, int]:
-    """The first plan of ``PLAN_LADDER`` that fits ``free_bytes`` of a CUDA or ROCm GPU, and what
-    it needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
+    """The first plan of the ladder for ``device_kind`` that fits ``free_bytes``, and what it
+    needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
     catalog's measured peak when one is given."""
     need = 0
-    for plan, activations in PLAN_LADDER:
+    for plan, activations in plan_ladder(device_kind, quantized=quantized):
         if plan.is_resident and resident_peak_bytes:
             need = int(resident_peak_bytes)
         else:
-            need = plan_need_bytes(plan, activations, quantized=quantized)
+            need = plan_need_bytes(plan, activations, quantized=quantized, device_kind=device_kind)
         if free_bytes >= need:
             return plan, need
     return None, need

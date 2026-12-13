@@ -130,6 +130,20 @@ def _release_cuda_cache(device: str) -> None:
             torch.cuda.empty_cache()
 
 
+def _cuda_index(device: str) -> int:
+    import torch
+
+    index = torch.device(device).index
+    return torch.cuda.current_device() if index is None else index
+
+
+def _cuda_supports_bf16(device: str) -> bool:
+    import torch
+
+    with torch.cuda.device(torch.device(device)):
+        return torch.cuda.is_bf16_supported()
+
+
 def empty_device_cache(device: str) -> None:
     """Collect unreachable Python objects and flush PyTorch's allocator cache for ``device``."""
     import torch
@@ -193,7 +207,7 @@ def can_keep_resident(
         return False
     compute_name, vae_name = _dtypes(kind, precision, model.quantized)
     if kind == "cuda" and compute_name == "bf16":
-        supported = torch.cuda.is_bf16_supported() if cuda_bf16 is None else cuda_bf16
+        supported = _cuda_supports_bf16(device) if cuda_bf16 is None else cuda_bf16
         if not supported:
             compute_name, vae_name = "fp16", "fp16"
     if loaded_compute_dtype is not None and loaded_compute_dtype != COMPUTE_DTYPES[compute_name]:
@@ -205,7 +219,7 @@ def can_keep_resident(
 
     if free_memory is None:
         if kind == "cuda":
-            free_memory = int(torch.cuda.mem_get_info(target_device)[0])
+            free_memory = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
         elif kind == "mps":
             host_memory = read_host_memory(unified=True)
             if host_memory.pressure == "critical":
@@ -246,15 +260,16 @@ def admit(
     """Admit a job for ``device`` from the memory ``model`` needs there.
 
     Apple GPUs share the Mac's memory: the Mac must have ``min_unified_memory_gb``. A CUDA or
-    ROCm GPU needs ``peak_vram_bytes`` free when the job starts, unless the engine already
-    holds the model there (``loaded_on``): its weights are then part of what is in use. The CPU
-    needs the measured peak in RAM. ``total_ram``, ``cuda_free`` and ``cuda_bf16`` replace the
-    readings in tests.
+    ROCm GPU needs room for the smallest memory plan (lowmem.py; ``load`` picks the plan) free
+    when the job starts, unless the engine already holds the model there (``loaded_on``): its
+    weights are then part of what is in use. The CPU needs the measured peak in RAM.
+    ``total_ram``, ``cuda_free`` and ``cuda_bf16`` replace the readings in tests.
     """
     import psutil
     import torch
 
     from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
+    from localsr.image_models.kandinsky_sr.lowmem import choose_plan
 
     kind = device.split(":", 1)[0]
     if kind not in SUPPORTED_DEVICES:
@@ -278,14 +293,12 @@ def admit(
     elif kind == "cuda" and loaded_on != torch.device(device):
         if cuda_free is None:
             _release_cuda_cache(device)
-            cuda_free = int(torch.cuda.mem_get_info(torch.device(device))[0])
-        if cuda_free < model.peak_vram_bytes:
-            raise KandinskyRefused(
-                f"{shown_name(model)} needs about {model.peak_vram_bytes / GIB:.1f} GB of free "
-                f"graphics memory; {cuda_free / GIB:.1f} GB is free on this GPU. Close other "
-                "programs that use it"
-                + (", or choose the Q8 variant." if not model.quantized else ".")
-            )
+            cuda_free = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
+        plan, need = choose_plan(
+            cuda_free, quantized=model.quantized, resident_peak_bytes=model.peak_vram_bytes
+        )
+        if plan is None:
+            raise KandinskyRefused(_graphics_memory_refusal(model, need, cuda_free))
     elif kind == "cpu" and ram < model.peak_memory_bytes + 2 * GIB:
         raise KandinskyRefused(
             f"{shown_name(model)} needs about {(model.peak_memory_bytes + 2 * GIB) / GIB:.0f} GB of "
@@ -293,7 +306,7 @@ def admit(
         )
     compute, vae = _dtypes(kind, precision, model.quantized)
     if kind == "cuda" and compute == "bf16":
-        supported = torch.cuda.is_bf16_supported() if cuda_bf16 is None else cuda_bf16
+        supported = _cuda_supports_bf16(device) if cuda_bf16 is None else cuda_bf16
         if not supported:
             compute, vae = "fp16", "fp16"
     return Admission(
@@ -302,6 +315,130 @@ def admit(
         vae_dtype=COMPUTE_DTYPES[vae],
         backend_id=f"kandinsky-{kind}",
     )
+
+
+def _graphics_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
+    return (
+        f"{shown_name(model)} needs about {need / GIB:.1f} GB of free graphics memory; "
+        f"{free / GIB:.1f} GB is free on this GPU. Close other programs that use it"
+        + (", or choose the Q8 variant." if not model.quantized else ".")
+    )
+
+
+# ----- the memory plan ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MemoryChoice:
+    """The memory plan (lowmem.LowMemoryPlan) a load uses, what it needs and why."""
+
+    plan: Any
+    need_bytes: int
+    resident_need_bytes: int
+    reason: str
+    # No plan fit: the smallest runs anyway, and its VAE falls back to tiles if it must.
+    short: bool = False
+
+    def sentence(self, model: CatalogPhotoModel) -> str:
+        """The job log's line."""
+        resident = (
+            ""
+            if self.plan.is_resident
+            else f"; resident needs about {self.resident_need_bytes / GIB:.1f} GB"
+        )
+        short = (
+            "; no plan fits, so the smallest runs and its VAE may work in parts"
+            if self.short
+            else ""
+        )
+        return (
+            f"{shown_name(model)} memory plan: {self.plan} (needs about "
+            f"{self.need_bytes / GIB:.1f} GB; {self.reason}{resident}{short})."
+        )
+
+
+def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str]:
+    """The memory a Kandinsky load may use on ``device`` and what that number is, or None
+    when the backend cannot say. ``held_bytes`` (the loaded bundle's own tensors there) count
+    as free: they are what the plan decides about.
+
+    CUDA and ROCm: the selected GPU's free memory once PyTorch's cache went back to the
+    driver. Apple GPUs: Metal's recommended working set less what this process holds there.
+    The CPU: the available RAM.
+    """
+    import psutil
+    import torch
+
+    kind = device.split(":", 1)[0]
+    empty_device_cache(device)
+    try:
+        if kind == "cuda":
+            free = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
+            where = f"free on {device}"
+        elif kind == "mps":
+            free = int(torch.mps.recommended_max_memory()) - int(
+                torch.mps.driver_allocated_memory()
+            )
+            where = "of the GPU's working set free on mps"
+        else:
+            free = int(psutil.virtual_memory().available)
+            where = "of RAM available"
+    except (AssertionError, AttributeError, RuntimeError) as error:
+        return None, f"{device} did not say how much memory is free ({error})"
+    free = max(0, free + max(0, int(held_bytes)))
+    return free, f"{free / GIB:.1f} GB {where}"
+
+
+def held_device_bytes(pipeline: Any, device: Any) -> int:
+    """Bytes of ``pipeline``'s tensors on ``device`` (a streamed bundle's host blocks are
+    plain attributes, not counted)."""
+    held: dict[int, int] = {}
+    for tensor in list(pipeline.parameters()) + list(pipeline.buffers()):
+        where = tensor.device
+        if where.type == device.type and device.index in (None, where.index):
+            held[id(tensor)] = tensor.numel() * tensor.element_size()
+    return sum(held.values())
+
+
+def _resident_peak(model: CatalogPhotoModel, kind: str) -> int | None:
+    """The catalog's measured peak where it bounds what ``memory_reading`` reads: a CUDA or
+    ROCm GPU's memory, the CPU's RAM. On Apple GPUs ``peak_memory_bytes`` is the Mac's whole
+    footprint, not the Metal working set: lowmem.py's Metal measurement decides there."""
+    if kind == "cuda":
+        return model.peak_vram_bytes
+    if kind == "cpu":
+        return model.peak_memory_bytes
+    return None
+
+
+def choose_memory_plan(
+    model: CatalogPhotoModel, device: str, budget: int | None, reason: str
+) -> MemoryChoice:
+    """The first plan of the device's ladder (lowmem.py) that fits ``budget`` bytes; resident
+    when the device could not say (None). When none fits, a CUDA or ROCm GPU is refused, as
+    admission refuses it; Apple GPUs and the CPU, which admission judges by the computer's
+    memory, run the smallest plan."""
+    from localsr.image_models.kandinsky_sr.lowmem import (
+        LowMemoryPlan,
+        choose_plan,
+        plan_ladder,
+        plan_need_bytes,
+    )
+
+    kind = device.split(":", 1)[0]
+    peak = _resident_peak(model, kind)
+    ladder = plan_ladder(kind, quantized=model.quantized)
+    resident_need = peak or plan_need_bytes(*ladder[0], quantized=model.quantized, device_kind=kind)
+    if budget is None:
+        return MemoryChoice(LowMemoryPlan(), resident_need, resident_need, reason)
+    plan, need = choose_plan(
+        budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
+    )
+    if plan is not None:
+        return MemoryChoice(plan, need, resident_need, reason)
+    if kind == "cuda":
+        raise KandinskyRefused(_graphics_memory_refusal(model, need, budget))
+    return MemoryChoice(ladder[-1][0], need, resident_need, reason, short=True)
 
 
 def _store() -> ModelStore:
@@ -378,24 +515,43 @@ def load(
     *,
     cancel_event: threading.Event | None = None,
     status: Callable[[str], None] | None = None,
+    memory_budget: int | None = None,
+    log: Callable[[str], None] | None = None,
 ):
-    """The loaded bundle: the engine's cached one when it runs on the same device and dtype,
-    else a fresh load that replaces it in the cache."""
+    """The loaded bundle under the memory plan the device's memory allows (lowmem.py): the
+    engine's cached one when it runs on the same device and dtype with that plan, else a fresh
+    load that replaces it in the cache. Where the resident plan fits, the bundle loads exactly
+    as before the plans existed. ``memory_budget`` (bytes) caps the device's reading, so tests
+    can stand in for a smaller GPU; ``log`` gets the plan and why."""
+    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
     release_limit = getattr(engine, "release_gpu_memory_limit", None)
     if callable(release_limit):
         release_limit(admission.device)
     key = str(directory)
     cached = engine.loaded_entry(key)
-    if (
-        cached is not None
-        and cached[1] == admission.device
+    if cached is not None and not (
+        cached[1] == admission.device
         and cached[2] == admission.compute_dtype
         and getattr(cached[0], "vae_dtype", None) == admission.vae_dtype
     ):
-        engine.keep_loaded(key, cached[0], cached[1], cached[2], admission.backend_id)
-        return cached[0]
-    if cached is not None:
+        cached = None
         engine.release_model(key)
+    device = str(admission.device)
+    held = held_device_bytes(cached[0], admission.device) if cached is not None else 0
+    budget, reason = memory_reading(device, held_bytes=held)
+    if memory_budget is not None and (budget is None or memory_budget < budget):
+        budget, reason = int(memory_budget), f"the memory budget of {memory_budget / GIB:.1f} GB"
+    choice = choose_memory_plan(model, device, budget, reason)
+    if log is not None:
+        log(choice.sentence(model))
+    if cached is not None:
+        if (getattr(cached[0], "low_memory", None) or LowMemoryPlan()) == choice.plan:
+            engine.keep_loaded(key, cached[0], cached[1], cached[2], admission.backend_id)
+            return cached[0]
+        del cached
+        engine.release_model(key)
+        empty_device_cache(device)
     from localsr.image_models.kandinsky_sr.engine import load_bundle
 
     transformer_path, vae_path = bundle_files(model, directory)
@@ -410,6 +566,7 @@ def load(
             compute_dtype=admission.compute_dtype,
             vae_dtype=admission.vae_dtype,
             cancel_event=cancel_event,
+            plan=None if choice.plan.is_resident else choice.plan,
         ),
         cancel_event,
         status,

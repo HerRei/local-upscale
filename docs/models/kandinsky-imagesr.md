@@ -75,14 +75,24 @@ The engine admits a job before it loads the model:
 | Device | Q8 | BF16 |
 | --- | --- | --- |
 | Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
-| NVIDIA CUDA, AMD ROCm | 8.0 GB free graphics memory (cards of 10 GB and more) | 11.5 GB free (16 GB cards) |
+| NVIDIA CUDA, AMD ROCm | Cards with 4 GB or more, using block streaming when needed | Cards with 16 GB or more |
 | CPU | not offered: too slow (see Measurements) | the same |
 
-DirectML, Intel XPU and OpenVINO devices cannot run it. The CUDA and ROCm figures are the
-release's measured peaks with compiled kernels (5.92 GiB for Q8, 9.35 GiB for BF16 at ×4 on an
-H100) plus the 1.9 GiB that its eager, uncompiled runs needed more in the release's own
-comparison, which is how LocalSR runs it. On a 16 GB AMD card (below) Q8 peaked at 11.2 GiB
-allocated and also finished when PyTorch was held to 8 GiB.
+DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memory currently
+available and logs its plan. When the resident plan fits, it keeps the release pipeline.
+Otherwise the transformer can stream its blocks from system memory and process attention in
+chunks. If the whole-tile VAE still needs too much memory, its encoder and decoder can run in
+horizontal bands. The Q8 resident cutoff on CUDA and ROCm is the catalog's 8.0 GiB and
+the streamed whole-tile estimate is 3.31 GiB. The streamed estimates come from tensor
+accounting with a workspace allowance. The 4 GB card tier has been tested with simulated
+budgets.
+
+On the M1 Pro, real Q8 runs established Metal budgets of 9.51 GiB for resident, 6.0 GiB for
+mapped streaming with the whole-tile VAE and 4.5 GiB for mapped streaming with bands. The
+first two produced byte-identical output on a 4× crop. The banded encoder changed the latent
+and the transformer amplified that difference to 38.57 dB PSNR against the resident tile.
+Below the smallest Metal budget, the engine tries that plan and can fall back to the VAE's
+512-pixel tiles.
 
 ## Measurements
 

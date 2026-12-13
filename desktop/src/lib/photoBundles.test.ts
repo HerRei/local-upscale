@@ -68,8 +68,9 @@ describe('photo bundles', () => {
     expect(photoModelUnavailable(q8, engine, capabilities(8, [device('mps', 5)]), 'mps')?.tag).toBe(
       `Needs ${q8.min_unified_memory_gb} GB`,
     );
-    const pc = capabilities(32, [device('cuda:0', 8), device('cuda:1', 16)]);
-    expect(photoModelUnavailable(q8, engine, pc, 'cuda:0')?.tag).toBe(`Needs ${q8.min_vram_gb} GB`);
+    const pc = capabilities(32, [device('cuda:0', 4), device('cuda:1', 16), device('cuda:2', 3)]);
+    expect(photoModelUnavailable(q8, engine, pc, 'cuda:0')).toBeUndefined();
+    expect(photoModelUnavailable(q8, engine, pc, 'cuda:2')?.tag).toBe('Needs 4 GB');
     expect(photoModelUnavailable(q8, engine, pc, 'cuda:1')).toBeUndefined();
     expect(photoModelUnavailable(bf16, engine, pc, 'cuda:1')).toBeUndefined();
     // Both variants are too slow on the CPU (measured): the window hides them there.
@@ -105,13 +106,13 @@ describe('Kandinsky ImageSR names', () => {
   });
 
   it('says what a variant needs on the device', () => {
-    expect(photoModelNeeds(q8, 'cuda:0')).toBe('needs 10 GB of GPU memory');
+    expect(photoModelNeeds(q8, 'cuda:0')).toBe('needs 4 GB of GPU memory');
     expect(photoModelNeeds(bf16, 'cuda:0')).toBe('needs 16 GB of GPU memory');
     expect(photoModelNeeds(q8, 'mps')).toBe('needs 16 GB of memory');
     expect(photoModelNeeds(bf16, 'mps')).toBe('needs 24 GB of memory');
     expect(photoModelNeeds(q8, 'cpu')).toBe('not on the CPU');
     expect(photoModelNeeds(q8, 'directml:0')).toBe('not on this device');
-    expect(photoModelRequirement(q8, 'cuda:0')).toBe('10 GB GPU memory');
+    expect(photoModelRequirement(q8, 'cuda:0')).toBe('4 GB GPU memory');
     expect(photoModelRequirement(q8, 'mps')).toBe('16 GB memory');
     expect(photoModelRequirement(q8, 'cpu')).toBe('Not on the CPU');
   });
