@@ -81,6 +81,7 @@
   import HelpTip from './HelpTip.svelte';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import { timeText } from './lib/timeText';
+  import { measurement } from './lib/improveEstimate';
   import { modal } from './lib/modal';
   import { fitLine, runsOnAccelerator } from './lib/neuralEngine';
   import { shownFit } from './lib/fixRows';
@@ -668,9 +669,10 @@
   })();
 
   async function estimateTrials(key: string): Promise<void> {
+    const sameModels = estimateKey.split('#')[0] === key.split('#')[0];
     estimateKey = key;
     estimateError = '';
-    trialEstimates = [];
+    if (!sameModels) trialEstimates = [];
     if (!trialIds.length || !trialBase || !trialMedia) return;
     const ids = [...trialIds];
     try {
@@ -2693,7 +2695,7 @@
           {/if}
         {/snippet}
         {#if context.slot === 'try'}
-          <div class="trial-summary" aria-live="polite">
+          <div class="trial-summary">
             <h3>{trialIds.length === 1 ? '1 model picked' : `${trialIds.length} models picked`}</h3>
             <p>
               Each runs the full image with your current settings ({keptTrialSettings(settings)}).
@@ -2701,23 +2703,44 @@
             {#if trialIds.length && trialEstimates.length === trialIds.length}
               {#if trialAnswer}
                 {@const text = timeText(trialAnswer, { form: 'line' })}
-                <p title={text.title}>{text.text}{text.label ? ` · ${text.label}` : ''} in total</p>
                 {#if trialMedia && trialBase && snapshot.engine?.features.includes('speed_probe_v1')}
+                  {@const trialScope = {
+                    kind: 'trials' as const,
+                    media_id: trialMedia.id,
+                    model_ids: trialIds,
+                    base: trialBase,
+                  }}
+                  {@const ownsTrial =
+                    $measurement?.scope === JSON.stringify(trialScope) &&
+                    ($measurement.pending ||
+                      (snapshot.runtime.speed_probe?.state === 'running' &&
+                        snapshot.runtime.speed_probe.scope_key === $measurement.id))}
                   <div class="library-improve">
+                    {#if !ownsTrial}<span
+                        title={text.title}
+                        aria-describedby="trial-estimate-description"
+                        ><span aria-hidden="true"
+                          >{text.text}{text.label ? ` · ${text.label}` : ''} in total</span
+                        ><span class="visually-hidden">{text.spoken} in total</span></span
+                      ><span id="trial-estimate-description" class="visually-hidden"
+                        >{text.title}</span
+                      >{/if}
                     <ImproveEstimate
                       estimate={trialAnswer}
-                      scope={{
-                        kind: 'trials',
-                        media_id: trialMedia.id,
-                        model_ids: trialIds,
-                        base: trialBase,
-                      }}
+                      scope={trialScope}
                       progress={snapshot.runtime.speed_probe}
                       {busy}
                       modelName={(id) => modelLabel(id)}
                     />
                   </div>
-                {/if}
+                {:else}<p title={text.title} aria-describedby="trial-estimate-description">
+                    <span aria-hidden="true"
+                      >{text.text}{text.label ? ` · ${text.label}` : ''} in total</span
+                    ><span class="visually-hidden">{text.spoken} in total</span><span
+                      id="trial-estimate-description"
+                      class="visually-hidden">{text.title}</span
+                    >
+                  </p>{/if}
               {:else}<p>{trialTime(trialEstimates)}</p>{/if}
             {/if}
             <p>

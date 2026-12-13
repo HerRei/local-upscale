@@ -2710,6 +2710,14 @@ pub(crate) fn status_for(
 
 /// The plan computed afresh from the state, and the settings revision it was computed from.
 fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> {
+    current_plan_for_use(state, false)
+}
+
+// Use changes settings for later jobs. Queued job requests already have their own inputs.
+fn current_plan_for_use(
+    state: &AppState,
+    allow_busy: bool,
+) -> AppResult<(Option<AutopilotPlan>, String)> {
     let catalog = lock(&state.catalog)?.clone();
     let settings = lock(&state.settings)?.clone();
     let capabilities = lock(&state.capabilities)?.clone();
@@ -2732,7 +2740,7 @@ fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> 
         &capabilities,
         engine.as_ref(),
         &media,
-        busy,
+        busy && !allow_busy,
     );
     Ok((plan, application_revision(&settings)))
 }
@@ -3167,7 +3175,7 @@ pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     let _scheduler = lock(&state.scheduler)?;
     let _io = lock(&state.settings_io)?;
-    let (plan, revision) = current_plan(state)?;
+    let (plan, revision) = current_plan_for_use(state, true)?;
     let changed = || AppError::Validation(CHANGED.into());
     let plan = plan.ok_or_else(changed)?;
     let choice = plan_choice(&plan, plan_id, false).ok_or_else(changed)?;

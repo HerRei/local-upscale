@@ -131,7 +131,40 @@
   let speeds: ModelSpeedsAnswer = NO_SPEEDS;
   let speedKey = '';
 
-  $: plan = snapshot.runtime.autopilot;
+  let plan: AutopilotPlan | undefined;
+  let rememberedPlan: AutopilotPlan | undefined;
+  let rememberedSettings = '';
+  $: {
+    const incoming = snapshot.runtime.autopilot;
+    const currentSettings = JSON.stringify(settings);
+    if (
+      incoming?.reason.code === 'busy' &&
+      rememberedPlan &&
+      incoming.media_id === rememberedPlan.media_id &&
+      (currentSettings === rememberedSettings ||
+        Boolean(
+          incoming.applied &&
+          (incoming.applied.plan_id === rememberedPlan.plan_id ||
+            rememberedPlan.alternatives?.some(
+              (alternative) => alternative.plan_id === incoming.applied?.plan_id,
+            )),
+        ))
+    ) {
+      plan = { ...rememberedPlan, applied: incoming.applied };
+    } else {
+      plan = incoming;
+      if (incoming?.check === 'checked' && incoming.reason.code !== 'busy') {
+        rememberedPlan = incoming;
+        rememberedSettings = currentSettings;
+      } else if (
+        incoming?.reason.code !== 'busy' ||
+        currentSettings !== rememberedSettings ||
+        incoming.media_id !== rememberedPlan?.media_id
+      ) {
+        rememberedPlan = undefined;
+      }
+    }
+  }
   $: models = snapshot.catalog.models;
   $: change = plan?.change;
   $: megapixels = selectedMedia ? (selectedMedia.width * selectedMedia.height) / 1_000_000 : 0;
@@ -602,7 +635,14 @@
             <span class="suggestion-text">{suggested.change}</span>
           {/if}
           {#if planCost || plan?.estimate?.improve}<div class="suggestion-cost estimate-cost">
-              {#if !ownsProbe}<span title={planTitle}>{planCost}</span
+              {#if !ownsProbe}<span
+                  title={planTitle}
+                  aria-describedby="suggest-estimate-description"
+                  >{#if planTime && plan?.estimate}<span aria-hidden="true">{planCost}</span><span
+                      class="visually-hidden"
+                      >{`${plan.estimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${plan.download_bytes > 0 ? `, ${formatBytes(plan.download_bytes)} download` : ''}`}</span
+                    >{:else}{planCost}{/if}</span
+                ><span id="suggest-estimate-description" class="visually-hidden">{planTitle}</span
                 >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || plan?.estimate?.improve}<ImproveEstimate
                   estimate={plan?.estimate}
                   scope={planScope}
@@ -761,13 +801,19 @@
             />
           </div>
           <div class="instead-row">
-            <span>Quicker · {quickerCopy.time}</span><span class="instead-actions">
+            <span
+              >Quicker · {quickerCopy.time.replace(
+                /(\d(?:\.\d+)?) (s|min|h)\b/g,
+                '$1\u00a0$2',
+              )}</span
+            ><span class="instead-actions">
               {#if previewOffered}<button
                   type="button"
                   class="link-button"
                   disabled={locked}
                   aria-label="Preview the quicker plan"
                   on:click={() =>
+                    plan &&
                     preview({
                       ...plan,
                       plan_id: quicker.plan_id,
@@ -796,8 +842,7 @@
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
             <span class="suggestion-text suggestion-refused"
-              >{problem.alternative ? 'Not used' : 'Not applied'}: the photo or the settings
-              changed.</span
+              >Not used: the photo or the settings changed.</span
             >
           {:else}
             <span class="suggestion-text" title={problem.message}

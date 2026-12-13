@@ -647,6 +647,19 @@
       (snapshot.runtime.speed_probe?.state === 'running' &&
         snapshot.runtime.speed_probe.scope_key === $measurement.id)),
   );
+  let footCost: HTMLDivElement | undefined;
+  let reservedCostHeight = 0;
+  let previousCostScope = '';
+  let previouslyOwnedProbe = false;
+  $: costScopeKey = JSON.stringify(estimateScope);
+  $: if (costScopeKey !== previousCostScope) {
+    previousCostScope = costScopeKey;
+    reservedCostHeight = 0;
+  }
+  $: if (ownsProbe !== previouslyOwnedProbe) {
+    if (ownsProbe && footCost) reservedCostHeight = footCost.getBoundingClientRect().height;
+    previouslyOwnedProbe = ownsProbe;
+  }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: canSave =
@@ -2536,6 +2549,8 @@
       {/if}{#if startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1'))}
         <div
           class="foot-line foot-cost"
+          bind:this={footCost}
+          style:min-height={reservedCostHeight ? `${reservedCostHeight}px` : undefined}
           class:has-improve={Boolean(
             estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
           )}

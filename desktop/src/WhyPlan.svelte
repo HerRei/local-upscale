@@ -12,6 +12,7 @@
     /* Storage may be unavailable. */
   }
   $: rows = explainPlan(plan, modelName);
+  const keepUnits = (text: string) => text.replace(/(\d(?:\.\d+)?) (s|min|h)\b/g, '$1\u00a0$2');
   function toggle() {
     open = !open;
     try {
@@ -35,7 +36,9 @@
         {#each rows as row}
           <dt>{row.label}</dt>
           <dd>
-            {row.text}{#each row.rejected as rejected}<div class="rejected">{rejected}</div>{/each}
+            {keepUnits(row.text)}{#each row.rejected as rejected}<div class="rejected">
+                {keepUnits(rejected)}
+              </div>{/each}
           </dd>
         {/each}
       </dl>{:else}<div id="suggest-why" hidden></div>{/if}

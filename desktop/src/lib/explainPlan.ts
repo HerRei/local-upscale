@@ -1,11 +1,11 @@
-import { formatBytes, formatRoughDuration } from './format';
+import { formatBytes } from './format';
 import { strengthLabel } from './fixRows';
 import { timeText } from './timeText';
 import { STEPS } from './steps';
 import type { AutopilotAlternative, AutopilotExplainItem, AutopilotPlan } from './types';
 
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1).replaceAll('_', ' ') : '');
-const duration = (seconds: number) => formatRoughDuration(seconds).replace('≈ ', 'about ');
+const duration = (seconds: number) => timeText(seconds).text;
 const label = (element: string) => {
   const key = element.split(':').pop() ?? element;
   if (key === 'deflicker') return 'De-flicker';

@@ -6284,6 +6284,7 @@ select {
   gap: var(--space-5);
   padding: var(--space-6);
   overflow: auto;
+  scroll-padding-bottom: 110px;
   background: var(--panel);
 }
 .detail > * {
