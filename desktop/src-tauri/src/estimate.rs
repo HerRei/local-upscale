@@ -704,7 +704,7 @@ impl<'a> Estimator<'a> {
                         || (work.device != "cpu"
                             && row.context.requested_precision == "auto"
                             && matches!(precision, "fp32" | "fp16" | "bf16")))))
-            && speeds::model_digest(self.catalog, &key.model_id).as_ref() == Some(&key.model_sha256)
+            && speeds::estimate_checkpoint_matches(self.catalog, key)
     }
 
     fn row_stale(&self, row: &SpeedRow) -> Option<Stale> {

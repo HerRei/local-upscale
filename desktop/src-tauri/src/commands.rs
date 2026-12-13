@@ -5696,9 +5696,14 @@ pub async fn fetch_benchmark_leaderboard() -> Result<LeaderboardFetchResponse, L
 async fn submit_leaderboard_to(
     endpoint: Option<&str>,
     body: String,
+    state: &AppState,
 ) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
     let endpoint = usable_leaderboard_endpoint(endpoint)?;
-    if !serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|value| value.is_object()) {
+    let parsed: Value =
+        serde_json::from_str(&body).map_err(|_| LeaderboardError::code("refused"))?;
+    if !parsed.is_object()
+        || !crate::benchmark_speeds::valid_share_body(state, &parsed).unwrap_or(false)
+    {
         return Err(LeaderboardError::code("refused"));
     }
     let response = leaderboard_client()?
@@ -5729,9 +5734,10 @@ async fn submit_leaderboard_to(
 
 #[tauri::command]
 pub async fn submit_benchmark_leaderboard(
+    state: State<'_, Arc<AppState>>,
     body: String,
 ) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
-    submit_leaderboard_to(leaderboard_endpoint(), body).await
+    submit_leaderboard_to(leaderboard_endpoint(), body, &state).await
 }
 
 /// Only the public board's own address is opened: the address comes from the server's answer.

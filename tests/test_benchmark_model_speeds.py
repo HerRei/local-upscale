@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from test_speed_probe import Clock, FakeEngine
 
 from localsr.core import benchmark_v3
-from localsr.core.model_catalog import CATALOG_BY_ID
+from localsr.core.model_catalog import (
+    CATALOG_BY_ID,
+    CATALOG_REVISION,
+    PHOTO_MODEL_CATALOG,
+    ModelStore,
+)
 
 QUICK = CATALOG_BY_ID["localsr_quick_x4_v1"]
 SPAN = CATALOG_BY_ID["span_photo_x4"]
@@ -39,22 +46,24 @@ def test_the_cleanup_workload_times_at_least_three_seconds(monkeypatch):
     assert timed >= 30 and timed * 0.1 >= benchmark_v3.CLEANUP_MIN_SECONDS
 
 
-class FakeStore:
-    def __init__(self, installed, bundles=()):
+class FakeStore(ModelStore):
+    def __init__(self, root, installed, bundles=()):
+        super().__init__(root)
         self.installed = set(installed)
         self.bundles = set(bundles)
+        for model_id in self.installed:
+            self.path_for(CATALOG_BY_ID[model_id]).touch()
+        for model in PHOTO_MODEL_CATALOG:
+            if model.model_id in self.bundles:
+                self.bundle_dir_for(model).mkdir(exist_ok=True)
+                for file in model.files:
+                    self.bundle_file_path(model, file).touch()
 
     def is_installed(self, model):
         return model.model_id in self.installed
 
-    def path_for(self, model):
-        return f"/models/{model.filename}"
-
     def is_bundle_installed(self, model):
         return model.model_id in self.bundles
-
-    def bundle_dir_for(self, model):
-        return f"/models/{model.family}"
 
 
 DEVICES = [
@@ -138,15 +147,107 @@ def run_benchmark(
     return result, engine, events
 
 
-def test_the_phase_is_off_unless_asked_and_the_result_then_has_no_list(monkeypatch):
-    result, _, _ = run_benchmark(monkeypatch, store=FakeStore({QUICK.model_id}))
+def test_the_phase_is_off_unless_asked_and_the_result_then_has_no_list(monkeypatch, tmp_path):
+    result, _, _ = run_benchmark(monkeypatch, store=FakeStore(tmp_path, {QUICK.model_id}))
     assert "model_speeds" not in result.to_dict()
 
 
-def test_the_phase_times_installed_models_on_the_recommended_device_and_the_neural_engine(
-    monkeypatch,
+def test_model_speed_result_carries_the_checkpoint_digest_for_share_filtering(
+    monkeypatch, tmp_path
 ):
-    store = FakeStore({QUICK.model_id, SPAN.model_id, DDCOLOR.model_id})
+    streamed = []
+    result, _, _ = run_benchmark(
+        monkeypatch,
+        store=FakeStore(tmp_path, {QUICK.model_id}),
+        include_model_speeds=True,
+        model_speed_callback=streamed.append,
+    )
+    rows = result.to_dict()["model_speeds"]
+    assert rows and rows == streamed
+    assert all(row["status"] == "ok" and row["model_id"] == QUICK.model_id for row in rows)
+    assert all(row.get("model_sha256") == QUICK.sha256 for row in rows)
+    assert all(row.get("catalog_revision") == CATALOG_REVISION for row in rows)
+
+
+def test_successful_unverified_model_speed_has_no_checkpoint_digest(monkeypatch, tmp_path):
+    from localsr.core.speed_probe import ProbeItem
+
+    custom = ProbeItem.from_request(
+        {
+            "model_id": QUICK.model_id,
+            "kind": "tiled",
+            "device": "mps",
+            "precision": "auto",
+            "path": "/models/custom.pth",
+            "model_sha256": QUICK.sha256,
+            "catalog_revision": CATALOG_REVISION,
+        }
+    )
+    monkeypatch.setattr(benchmark_v3, "plan_model_speed_items", lambda *_a, **_k: [custom])
+    result, engine, _ = run_benchmark(
+        monkeypatch, store=FakeStore(tmp_path, set()), include_model_speeds=True
+    )
+    (row,) = result.to_dict()["model_speeds"]
+    assert row["status"] == "ok"
+    assert engine.loads[-1][0] == custom.path
+    assert row.get("model_sha256") is None
+    assert row.get("catalog_revision") is None
+
+
+def test_failed_timing_has_no_checkpoint_digest(monkeypatch, tmp_path):
+    process_frame = ModelEngine.process_frame
+
+    def process(engine, **kwargs):
+        if SPAN.filename in engine.current:
+            raise RuntimeError("could not time this route")
+        return process_frame(engine, **kwargs)
+
+    monkeypatch.setattr(ModelEngine, "process_frame", process)
+    result, _, _ = run_benchmark(
+        monkeypatch, store=FakeStore(tmp_path, {SPAN.model_id}), include_model_speeds=True
+    )
+    rows = result.to_dict()["model_speeds"]
+    assert rows and all(row["status"] == "failed" for row in rows)
+    assert all(row.get("model_sha256") is None for row in rows)
+
+
+def test_a_checkpoint_changed_after_planning_has_no_digest(monkeypatch, tmp_path):
+    contents = b"catalog weights"
+    model = replace(QUICK, size_bytes=len(contents), sha256=hashlib.sha256(contents).hexdigest())
+    store = ModelStore(tmp_path)
+    path = store.path_for(model)
+    path.write_bytes(contents)
+    monkeypatch.setattr(benchmark_v3, "MODEL_CATALOG", (model,))
+
+    def progress(update):
+        if update.stage.startswith("models:") and update.event == "started":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"changed weights")
+            replacement.replace(path)
+
+    result, _, _ = run_benchmark(
+        monkeypatch, store=store, include_model_speeds=True, progress_callback=progress
+    )
+    rows = result.to_dict()["model_speeds"]
+    assert rows and all(row["status"] == "ok" for row in rows)
+    assert all(row.get("model_sha256") is None for row in rows)
+    result, _, _ = run_benchmark(monkeypatch, store=store, include_model_speeds=True)
+    assert result.to_dict()["model_speeds"] == []
+
+
+def test_kandinsky_bundle_digest_matches_the_host_and_ignores_file_order():
+    from localsr.core import model_catalog
+
+    bundle = PHOTO_MODEL_CATALOG[0]
+    expected = "404eb3855947839a6fba2b0db821648eebdfb7bcd92b92fca8a1bfb8a3972b97"
+    assert model_catalog.bundle_digest(bundle) == expected
+    assert model_catalog.bundle_digest(replace(bundle, files=bundle.files[::-1])) == expected
+
+
+def test_the_phase_times_installed_models_on_the_recommended_device_and_the_neural_engine(
+    monkeypatch, tmp_path
+):
+    store = FakeStore(tmp_path, {QUICK.model_id, SPAN.model_id, DDCOLOR.model_id})
     result, engine, _ = run_benchmark(monkeypatch, store=store, include_model_speeds=True)
     payload = result.to_dict()
     rows = payload["model_speeds"]
@@ -168,12 +269,12 @@ def test_the_phase_times_installed_models_on_the_recommended_device_and_the_neur
     json.dumps(payload, allow_nan=False)
 
 
-def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch):
+def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch, tmp_path):
     from localsr.core.coreml_runtime import CORE_ML_GPU, NEURAL_ENGINE
 
     gpu_only = CATALOG_BY_ID["realplksr_nomoswebphoto_x4"]
     shared = CATALOG_BY_ID["denoise_realplksr_1x"]
-    store = FakeStore({SPAN.model_id, gpu_only.model_id, shared.model_id})
+    store = FakeStore(tmp_path, {SPAN.model_id, gpu_only.model_id, shared.model_id})
     unit_choices = {
         SPAN.architecture: (NEURAL_ENGINE, CORE_ML_GPU),
         gpu_only.architecture: (CORE_ML_GPU,),
@@ -190,8 +291,10 @@ def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch):
     assert {item.model_id for item in items if item.neural_engine} == {SPAN.model_id}
 
 
-def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_seconds(monkeypatch):
-    store = FakeStore({SPAN.model_id})
+def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_seconds(
+    monkeypatch, tmp_path
+):
+    store = FakeStore(tmp_path, {SPAN.model_id})
     result, engine, _ = run_benchmark(
         monkeypatch,
         store=store,
@@ -207,12 +310,12 @@ def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_second
     assert all(2 <= r["samples"] <= 21 for r in rows)
 
 
-def test_kandinsky_is_timed_only_when_the_request_asks_for_it(monkeypatch):
+def test_kandinsky_is_timed_only_when_the_request_asks_for_it(monkeypatch, tmp_path):
     from localsr.core import speed_probe
     from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
 
     kandinsky = PHOTO_MODEL_CATALOG[0]
-    store = FakeStore({QUICK.model_id}, bundles={kandinsky.model_id})
+    store = FakeStore(tmp_path, {QUICK.model_id}, bundles={kandinsky.model_id})
     ran: list[str] = []
 
     class Runner:
@@ -238,10 +341,14 @@ def test_kandinsky_is_timed_only_when_the_request_asks_for_it(monkeypatch):
     rows = [r for r in result.to_dict()["model_speeds"] if r["model_id"] == kandinsky.model_id]
     assert ran == [kandinsky.model_id]
     assert len(rows) == 1 and rows[0]["unit"] == "tile1024" and rows[0]["status"] == "ok"
+    assert rows[0].get("model_sha256") == (
+        "404eb3855947839a6fba2b0db821648eebdfb7bcd92b92fca8a1bfb8a3972b97"
+    )
+    assert rows[0].get("catalog_revision") == CATALOG_REVISION
 
 
-def test_a_cancel_during_the_phase_stops_the_benchmark(monkeypatch):
-    store = FakeStore({QUICK.model_id, SPAN.model_id})
+def test_a_cancel_during_the_phase_stops_the_benchmark(monkeypatch, tmp_path):
+    store = FakeStore(tmp_path, {QUICK.model_id, SPAN.model_id})
     clock = Clock()
     cancel = threading.Event()
     seen = []
@@ -263,7 +370,7 @@ def test_a_cancel_during_the_phase_stops_the_benchmark(monkeypatch):
     monkeypatch.setattr(benchmark_v3, "MEASURE_TARGET_SECONDS", 0.5)
     monkeypatch.setattr(benchmark_v3, "WARMUP_MAX_SECONDS", 0.5)
     engine = ModelEngine(clock, cancel=cancel)
-    engine.cancel_on_path = "/models/" + SPAN.filename
+    engine.cancel_on_path = str(store.path_for(SPAN))
     with pytest.raises(InterruptedError):
         benchmark_v3.run_benchmark_v3(
             engine=engine,
@@ -279,7 +386,7 @@ def test_a_cancel_during_the_phase_stops_the_benchmark(monkeypatch):
     assert any(stage.startswith("models:") for stage in seen)
 
 
-def test_model_speed_callback_reports_each_row_between_its_stage_updates(monkeypatch):
+def test_model_speed_callback_reports_each_row_between_its_stage_updates(monkeypatch, tmp_path):
     seen = []
     rows = []
 
@@ -293,7 +400,7 @@ def test_model_speed_callback_reports_each_row_between_its_stage_updates(monkeyp
 
     result, _, _ = run_benchmark(
         monkeypatch,
-        store=FakeStore({SPAN.model_id, DDCOLOR.model_id}),
+        store=FakeStore(tmp_path, {SPAN.model_id, DDCOLOR.model_id}),
         include_model_speeds=True,
         progress_callback=progress,
         model_speed_callback=measured,
@@ -305,7 +412,7 @@ def test_model_speed_callback_reports_each_row_between_its_stage_updates(monkeyp
     ]
 
 
-def test_cancelling_during_the_third_measurement_keeps_only_the_first_two(monkeypatch):
+def test_cancelling_during_the_third_measurement_keeps_only_the_first_two(monkeypatch, tmp_path):
     cancel = threading.Event()
     started = []
     rows = []
@@ -329,7 +436,7 @@ def test_cancelling_during_the_third_measurement_keeps_only_the_first_two(monkey
     with pytest.raises(InterruptedError, match="benchmark cancelled"):
         run_benchmark(
             monkeypatch,
-            store=FakeStore({SPAN.model_id, DDCOLOR.model_id}),
+            store=FakeStore(tmp_path, {SPAN.model_id, DDCOLOR.model_id}),
             include_model_speeds=True,
             cancel_event=cancel,
             progress_callback=progress,
@@ -340,7 +447,7 @@ def test_cancelling_during_the_third_measurement_keeps_only_the_first_two(monkey
     assert all(row["status"] == "ok" for row in rows)
 
 
-def test_model_speed_warmup_forwards_live_tiles_and_preview(monkeypatch):
+def test_model_speed_warmup_forwards_live_tiles_and_preview(monkeypatch, tmp_path):
     from localsr.core.tiling import generate_tiles
 
     events = []
@@ -379,7 +486,7 @@ def test_model_speed_warmup_forwards_live_tiles_and_preview(monkeypatch):
     monkeypatch.setattr(ModelEngine, "process_frame", process)
     run_benchmark(
         monkeypatch,
-        store=FakeStore({SPAN.model_id}),
+        store=FakeStore(tmp_path, {SPAN.model_id}),
         include_model_speeds=True,
         speed_tile=128,
         tile_callback=tile_callback,

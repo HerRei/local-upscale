@@ -18,12 +18,14 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 import torch
 
 from .benchmark_v2 import SceneSpec, _scene_tensor, _synchronize, coefficient_of_variation
+from .model_catalog import file_stamp
 from .tiling import generate_tiles
 
 MIN_PASSES = 3
@@ -44,6 +46,31 @@ ProbePreview = Callable[[SceneSpec, torch.Tensor, np.ndarray], None]
 
 
 @dataclass(frozen=True)
+class CheckpointIdentity:
+    model_sha256: str
+    catalog_revision: str
+    files: tuple[tuple[Path, tuple[int, int, int, int, int]], ...]
+
+    @classmethod
+    def capture(
+        cls, digest: str | None, revision: str, paths: Iterable[Path]
+    ) -> CheckpointIdentity | None:
+        if not digest:
+            return None
+        try:
+            files = tuple((path, file_stamp(path.stat())) for path in paths)
+        except OSError:
+            return None
+        return cls(digest, revision, files) if files else None
+
+    def unchanged(self) -> bool:
+        try:
+            return all(file_stamp(path.stat()) == stamp for path, stamp in self.files)
+        except OSError:
+            return False
+
+
+@dataclass(frozen=True)
 class ProbeItem:
     """One model to time, as the request names it."""
 
@@ -57,6 +84,8 @@ class ProbeItem:
     halo: int = DEFAULT_HALO
     neural_engine: bool = False
     factor: int = 4
+    # Set by benchmark planning, never by a speed probe request.
+    checkpoint: CheckpointIdentity | None = None
 
     @classmethod
     def from_request(cls, data: dict[str, Any]) -> ProbeItem:
@@ -101,14 +130,16 @@ class EngineKandinsky:
         self.admission: Any = None
 
     def load(self, item: ProbeItem, directory: str) -> Any:
-        from pathlib import Path
-
         from . import kandinsky_sr
 
         model = kandinsky_sr.photo_model(item.model_id)
         if model is None:
             raise NotTimed("This is not a Kandinsky model of the library.")
         loaded = self.engine.loaded_entry(str(directory))
+        if loaded is not None and item.checkpoint is not None:
+            # Kandinsky's cache is keyed by directory. This timing must use the verified files.
+            self.engine.release_model(str(directory))
+            loaded = None
         self.admission = kandinsky_sr.admit(
             model,
             item.device,

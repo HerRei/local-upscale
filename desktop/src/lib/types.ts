@@ -1145,6 +1145,7 @@ export type BenchmarkPhaseId = 'quick' | 'best' | 'cleanup' | 'model_speeds';
 export interface BenchmarkModelSpeed {
   model_id: string;
   model_sha256?: string | null;
+  catalog_revision?: string | null;
   device: string;
   backend: string;
   precision: string;
@@ -1160,6 +1161,15 @@ export interface BenchmarkModelSpeed {
   reason: string;
   neural_engine: boolean;
   measured_at: number | null;
+}
+
+export interface LeaderboardModelSpeed {
+  model_id: string;
+  device_type: string;
+  precision: string;
+  unit: BenchmarkModelSpeed['unit'];
+  seconds: number;
+  cv_percent: number;
 }
 
 export interface BenchmarkPlanAnswer {

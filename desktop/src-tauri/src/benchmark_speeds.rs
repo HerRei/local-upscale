@@ -7,10 +7,95 @@ use serde_json::Value;
 use crate::{
     error::AppResult,
     estimate::Estimate,
-    speeds::{MeasuredSource, ModelSpeedMeasurement, Sample, SpeedKey},
+    speeds::{backend_for_device, MeasuredSource, ModelSpeedMeasurement, Sample, SpeedKey},
     state::{lock, AppState},
-    types::{BenchmarkResult, CatalogModel},
+    types::{BenchmarkResult, CatalogManifest, CatalogModel},
 };
+
+const MAX_SHARED_SPEEDS: usize = 40;
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedModelSpeed {
+    model_id: String,
+    device_type: String,
+    precision: String,
+    unit: String,
+    seconds: f64,
+    cv_percent: f64,
+}
+
+fn share_rows(catalog: &CatalogManifest, rows: &[ModelSpeedMeasurement]) -> Vec<SharedModelSpeed> {
+    rows.iter()
+        .filter_map(|row| {
+            let seconds = row
+                .seconds
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)?;
+            let device_type = backend_for_device(&row.backend);
+            if row.status != "ok"
+                || row.samples == 0
+                || device_type.is_empty()
+                || row.precision.is_empty()
+                || !matches!(row.unit.as_str(), "out_mp" | "run" | "tile1024")
+            {
+                return None;
+            }
+            row.verified_digest(catalog)?;
+            Some(SharedModelSpeed {
+                model_id: row.model_id.clone(),
+                device_type: device_type.into(),
+                precision: row.precision.clone(),
+                unit: row.unit.clone(),
+                seconds,
+                cv_percent: row.cv_percent.unwrap_or(0.0),
+            })
+        })
+        .take(MAX_SHARED_SPEEDS)
+        .collect()
+}
+
+fn current_share_rows(
+    state: &AppState,
+    completed_at_unix: Option<u64>,
+) -> AppResult<Vec<SharedModelSpeed>> {
+    let catalog = lock(&state.catalog)?;
+    let benchmark = lock(&state.latest_benchmark)?;
+    Ok(benchmark
+        .as_ref()
+        .filter(|run| completed_at_unix.is_none_or(|at| at == run.completed_at_unix))
+        .map(|run| share_rows(&catalog, &run.model_speeds))
+        .unwrap_or_default())
+}
+
+/// The eligible C39 rows for the result the window is preparing to show.
+#[tauri::command]
+pub fn benchmark_share_model_speeds(
+    state: tauri::State<'_, std::sync::Arc<AppState>>,
+    completed_at_unix: u64,
+) -> AppResult<Vec<SharedModelSpeed>> {
+    current_share_rows(&state, Some(completed_at_unix))
+}
+
+/// Recheck the previewed rows at send time so catalog changes cannot leak a stale row.
+pub(crate) fn valid_share_body(state: &AppState, body: &Value) -> AppResult<bool> {
+    let Some(rows) = body.get("model_speeds") else {
+        return Ok(true);
+    };
+    let Ok(rows) = Vec::<SharedModelSpeed>::deserialize(rows) else {
+        return Ok(false);
+    };
+    if rows.is_empty() {
+        return Ok(true);
+    }
+    let mut eligible = current_share_rows(state, None)?;
+    for row in rows {
+        let Some(index) = eligible.iter().position(|entry| *entry == row) else {
+            return Ok(false);
+        };
+        eligible.swap_remove(index);
+    }
+    Ok(true)
+}
 
 pub(crate) fn save(state: &AppState, result: &BenchmarkResult) -> AppResult<()> {
     if result.model_speeds.is_empty() {
@@ -348,4 +433,106 @@ pub fn speed_rows(
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn measurement(
+        catalog: &crate::types::CatalogManifest,
+        model_id: &str,
+    ) -> ModelSpeedMeasurement {
+        ModelSpeedMeasurement {
+            model_id: model_id.into(),
+            model_sha256: crate::speeds::model_digest(catalog, model_id),
+            status: "ok".into(),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float32".into(),
+            unit: "out_mp".into(),
+            seconds: Some(1.0),
+            samples: 3,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn share_filter_uses_the_current_catalog_and_an_engine_digest() {
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        let match_single = measurement(&catalog, "span_photo_x4");
+        let mut match_bundle = measurement(&catalog, "kandinsky_imagesr_2_q8");
+        match_bundle.unit = "tile1024".into();
+        let mismatch = measurement(&catalog, "fbcnn_color");
+        let mut missing = match_single.clone();
+        missing.model_sha256 = None;
+        let mut failed = match_single.clone();
+        failed.status = "route_rejected".into();
+        let removed = measurement(&catalog, "realesrgan_x2plus");
+        catalog
+            .models
+            .retain(|model| model.model_id != removed.model_id);
+        catalog
+            .models
+            .iter_mut()
+            .find(|model| model.model_id == mismatch.model_id)
+            .unwrap()
+            .sha256 = "a".repeat(64);
+        let shared = share_rows(
+            &catalog,
+            &[
+                missing,
+                match_single,
+                failed,
+                mismatch,
+                removed,
+                match_bundle,
+            ],
+        );
+        assert_eq!(
+            serde_json::to_value(shared).unwrap(),
+            json!([
+                {"model_id":"span_photo_x4","device_type":"mps","precision":"float32",
+                 "unit":"out_mp","seconds":1.0,"cv_percent":0.0},
+                {"model_id":"kandinsky_imagesr_2_q8","device_type":"mps","precision":"float32",
+                 "unit":"tile1024","seconds":1.0,"cv_percent":0.0}
+            ])
+        );
+    }
+
+    #[test]
+    fn share_filter_rechecks_the_catalog_before_sending_the_previewed_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+        let catalog = lock(&state.catalog).unwrap().clone();
+        let row = measurement(&catalog, "span_photo_x4");
+        let shared = share_rows(&catalog, std::slice::from_ref(&row));
+        *lock(&state.latest_benchmark).unwrap() = Some(
+            serde_json::from_value(json!({
+                "workload_version":"localsr-benchmark-v3", "backend":"mps", "device":"mps",
+                "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+                "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+                "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+                "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+                "model_speeds":[row]
+            }))
+            .unwrap(),
+        );
+        let mut body = json!({"schema_version":2,"model_speeds":shared});
+        body["model_speeds"][0]["seconds"] = json!(1);
+        assert!(valid_share_body(&state, &body).unwrap());
+        body["model_speeds"][0]["model_sha256"] = json!("private metadata");
+        assert!(!valid_share_body(&state, &body).unwrap());
+        body["model_speeds"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("model_sha256");
+        lock(&state.catalog)
+            .unwrap()
+            .models
+            .retain(|model| model.model_id != row.model_id);
+        assert!(!valid_share_body(&state, &body).unwrap());
+        assert!(valid_share_body(&state, &json!({"schema_version":1})).unwrap());
+    }
 }

@@ -1,5 +1,6 @@
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -2487,6 +2488,14 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}
+
+
+def bundle_digest(model: CatalogVideoModel) -> str | None:
+    """SHA-256 of the compact JSON array of sorted lowercase file digests."""
+    digests = sorted(file.sha256.lower() for file in model.files)
+    if not digests or any(re.fullmatch(r"[0-9a-f]{64}", digest) is None for digest in digests):
+        return None
+    return hashlib.sha256(json.dumps(digests, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 class ModelStore:

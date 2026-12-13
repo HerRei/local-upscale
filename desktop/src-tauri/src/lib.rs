@@ -555,6 +555,7 @@ fn build_application(
                 commands::start_benchmark,
                 benchmark_speeds::benchmark_plan,
                 benchmark_speeds::speed_rows,
+                benchmark_speeds::benchmark_share_model_speeds,
                 speeds::forget_speeds,
                 speed_probe::improve_estimate,
                 speed_probe::cancel_improve_estimate,

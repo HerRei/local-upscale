@@ -42,13 +42,15 @@ from .hardware import cpu_memory_format, cpu_supports_avx2, get_capability_repor
 from .inference import InferenceEngine
 from .model_catalog import (
     CATALOG_BY_ID,
+    CATALOG_REVISION,
     MODEL_CATALOG,
     PHOTO_CATALOG_BY_ID,
     ModelPurpose,
     ModelStore,
+    bundle_digest,
 )
 from .presets import PresetMode, select_model_for_preset
-from .speed_probe import FIXED_SIDE, ProbeItem
+from .speed_probe import FIXED_SIDE, CheckpointIdentity, ProbeItem
 
 WORKLOAD_VERSION = "localsr-benchmark-v3"
 PRECISION = "fp32"
@@ -1170,17 +1172,21 @@ def plan_model_speed_items(
     neural_engine = next((d for d in devices if d.get("neural_engine")), None)
     items: list[ProbeItem] = []
     for model in MODEL_CATALOG:
-        if model.stage not in MODEL_SPEED_STAGES or not store.is_installed(model):
+        if model.stage not in MODEL_SPEED_STAGES:
+            continue
+        path = store.path_for(model)
+        checkpoint = CheckpointIdentity.capture(model.sha256.lower(), CATALOG_REVISION, (path,))
+        if not store.is_installed(model):
             continue
         kind = "fixed" if model.architecture in FIXED_SIDE else "tiled"
-        path = str(store.path_for(model))
         common = {
             "model_id": model.model_id,
             "kind": kind,
-            "path": path,
+            "path": str(path),
             "precision": precision,
             "tile": tile,
             "halo": int(model.recommended_halo),
+            "checkpoint": checkpoint,
         }
         items.append(ProbeItem(device=base, neural_engine=False, **common))
         if (
@@ -1196,6 +1202,11 @@ def plan_model_speed_items(
         from .model_catalog import PHOTO_MODEL_CATALOG
 
         for photo in PHOTO_MODEL_CATALOG:
+            checkpoint = CheckpointIdentity.capture(
+                bundle_digest(photo),
+                CATALOG_REVISION,
+                (store.bundle_file_path(photo, file) for file in photo.files),
+            )
             if store.is_bundle_installed(photo):
                 items.append(
                     ProbeItem(
@@ -1205,6 +1216,7 @@ def plan_model_speed_items(
                         precision=precision,
                         bundle=str(store.bundle_dir_for(photo)),
                         factor=MODEL_SPEED_KANDINSKY_FACTOR,
+                        checkpoint=checkpoint,
                     )
                 )
     return items
@@ -1321,6 +1333,10 @@ def _run_model_speeds(
         row = {key: value for key, value in row.items() if key != "job_id"}
         row["measured_at"] = int(time.time())
         row["requested_precision"] = current.precision
+        checkpoint = current.checkpoint
+        if row["status"] == speed_probe.OK and checkpoint is not None and checkpoint.unchanged():
+            row["model_sha256"] = checkpoint.model_sha256
+            row["catalog_revision"] = checkpoint.catalog_revision
         rows.append(row)
         if model_speed_callback is not None:
             model_speed_callback(row)

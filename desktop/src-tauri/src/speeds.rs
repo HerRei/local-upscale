@@ -68,6 +68,8 @@ pub struct SpeedContext {
     pub backend_version: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub requested_precision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_revision: Option<String>,
 }
 
 impl SpeedContext {
@@ -79,6 +81,7 @@ impl SpeedContext {
                 .unwrap_or_default(),
             backend_version: backend_version.into(),
             requested_precision: String::new(),
+            catalog_revision: None,
         }
     }
 }
@@ -169,27 +172,112 @@ pub fn now() -> u64 {
 }
 
 pub fn model_digest(catalog: &CatalogManifest, model_id: &str) -> Option<String> {
+    fn is_sha256(digest: &str) -> bool {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
     if let Some(model) = catalog
         .models
         .iter()
         .chain(&catalog.step_downloads)
         .find(|m| m.model_id == model_id)
     {
-        return (!model.sha256.is_empty()).then(|| model.sha256.clone());
+        return is_sha256(&model.sha256).then(|| model.sha256.to_ascii_lowercase());
     }
     let bundle = crate::catalog::bundles(catalog).find(|m| m.model_id == model_id)?;
-    if bundle.files.is_empty() || bundle.files.iter().any(|file| file.sha256.is_empty()) {
+    if bundle.files.is_empty() || bundle.files.iter().any(|file| !is_sha256(&file.sha256)) {
         return None;
     }
-    // Each role participates in the identity of a multi-file checkpoint.
-    let mut files: Vec<_> = bundle.files.iter().map(|f| (&f.role, &f.sha256)).collect();
-    files.sort_unstable();
+    // Keep in sync with bundle_digest in model_catalog.py and the worker protocol.
+    let mut digests: Vec<_> = bundle
+        .files
+        .iter()
+        .map(|file| file.sha256.to_ascii_lowercase())
+        .collect();
+    digests.sort_unstable();
+    digest_json(&digests)
+}
+
+fn digest_json(value: &impl Serialize) -> Option<String> {
     Some(
-        Sha256::digest(serde_json::to_vec(&files).ok()?)
+        Sha256::digest(serde_json::to_vec(value).ok()?)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     )
+}
+
+pub(crate) fn estimate_checkpoint_matches(catalog: &CatalogManifest, key: &SpeedKey) -> bool {
+    let Some(digest) = model_digest(catalog, &key.model_id) else {
+        return false;
+    };
+    if key.model_sha256 == digest {
+        return true;
+    }
+    // Estimates saved before benchmark identities used an array of (role, digest) pairs.
+    let Some(bundle) = crate::catalog::bundles(catalog).find(|m| m.model_id == key.model_id) else {
+        return false;
+    };
+    let mut files: Vec<_> = bundle
+        .files
+        .iter()
+        .map(|file| (&file.role, &file.sha256))
+        .collect();
+    files.sort_unstable();
+    digest_json(&files).as_ref() == Some(&key.model_sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kandinsky_bundle_digest_matches_the_engine_and_ignores_file_order() {
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        let model_id = "kandinsky_imagesr_2_q8";
+        let expected = "404eb3855947839a6fba2b0db821648eebdfb7bcd92b92fca8a1bfb8a3972b97";
+        assert_eq!(model_digest(&catalog, model_id).as_deref(), Some(expected));
+        catalog
+            .photo_models
+            .iter_mut()
+            .find(|bundle| bundle.model_id == model_id)
+            .unwrap()
+            .files
+            .reverse();
+        assert_eq!(model_digest(&catalog, model_id).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn old_bundle_digests_still_match_local_estimates() {
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        let row = ModelSpeedMeasurement {
+            model_id: "kandinsky_imagesr_2_q8".into(),
+            model_sha256: Some(
+                "51705b08f9af14f1815d3d95a31f5bcfecb599eae45efddb17a1208f61c4f9b1".into(),
+            ),
+            ..Default::default()
+        };
+        let key = SpeedKey {
+            model_id: row.model_id.clone(),
+            model_sha256: row.model_sha256.clone().unwrap(),
+            device: "mps".into(),
+            backend: "mps".into(),
+            precision: "float32".into(),
+            tile: 0,
+            halo: 0,
+            unit: "tile1024_x4".into(),
+        };
+        assert!(estimate_checkpoint_matches(&catalog, &key));
+        assert!(row.verified_digest(&catalog).is_none());
+        catalog
+            .photo_models
+            .iter_mut()
+            .find(|bundle| bundle.model_id == row.model_id)
+            .unwrap()
+            .files[0]
+            .sha256 = "b".repeat(64);
+        assert!(!estimate_checkpoint_matches(&catalog, &key));
+    }
 }
 
 pub fn is_neural_engine(backend: &str) -> bool {
@@ -358,6 +446,8 @@ pub struct ModelSpeedMeasurement {
     #[serde(deserialize_with = "default_on_null")]
     pub model_id: String,
     pub model_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_revision: Option<String>,
     #[serde(deserialize_with = "default_on_null")]
     pub device: String,
     #[serde(deserialize_with = "default_on_null")]
@@ -388,6 +478,12 @@ pub struct ModelSpeedMeasurement {
 }
 
 impl ModelSpeedMeasurement {
+    pub(crate) fn verified_digest(&self, catalog: &CatalogManifest) -> Option<&str> {
+        let measured = self.model_sha256.as_deref()?;
+        let expected = model_digest(catalog, &self.model_id)?;
+        measured.eq_ignore_ascii_case(&expected).then_some(measured)
+    }
+
     pub fn sample(
         &self,
         catalog: &CatalogManifest,
@@ -405,14 +501,12 @@ impl ModelSpeedMeasurement {
         {
             return None;
         }
-        let digest = model_digest(catalog, &self.model_id)?;
-        if self
-            .model_sha256
-            .as_ref()
-            .is_some_and(|sha| !sha.eq_ignore_ascii_case(&digest))
-        {
-            return None;
-        }
+        let digest = if self.model_sha256.is_none() && source == MeasuredSource::Probe {
+            // Standalone probes resolve and verify their own catalog files before timing.
+            model_digest(catalog, &self.model_id)?
+        } else {
+            self.verified_digest(catalog)?.to_ascii_lowercase()
+        };
         Some(Sample {
             key: SpeedKey {
                 model_id: self.model_id.clone(),
@@ -438,6 +532,7 @@ impl ModelSpeedMeasurement {
                     / 100.0,
                 context: SpeedContext {
                     requested_precision: self.requested_precision.clone(),
+                    catalog_revision: self.catalog_revision.clone(),
                     ..SpeedContext::current(engine, "")
                 },
                 cold: None,

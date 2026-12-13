@@ -8452,6 +8452,9 @@ fn the_save_status_is_the_one_the_engine_sends() {
 }
 
 const MODEL_SPEED_BENCHMARK: &str = "benchmark-model-speeds";
+const SPAN_CHECKPOINT: &str = "3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca";
+const FBCNN_CHECKPOINT: &str = "8b0e4ef23d59cf7ac934a342cb31a17619e4fa4a0b3374a9d78c5174312387e8";
+const MEASUREMENT_CATALOG: &str = "worker-catalog-revision";
 
 fn begin_model_speed_benchmark(state: &AppState) {
     let mut runtime = lock(&state.runtime).unwrap();
@@ -8462,6 +8465,7 @@ fn begin_model_speed_benchmark(state: &AppState) {
 fn benchmark_speed_measurement() -> Value {
     json!({
         "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
+        "model_sha256":SPAN_CHECKPOINT, "catalog_revision":MEASUREMENT_CATALOG,
         "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
         "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
     })
@@ -8505,6 +8509,7 @@ fn benchmark_model_speed_stores_only_valid_catalog_events_as_they_arrive() {
         ("status", json!("route_rejected")),
         ("model_id", json!("external-checkpoint")),
         ("model_sha256", json!("wrong-checksum")),
+        ("model_sha256", Value::Null),
         ("seconds", json!(0)),
     ] {
         let mut invalid = good.clone();
@@ -8520,6 +8525,11 @@ fn benchmark_model_speed_stores_only_valid_catalog_events_as_they_arrive() {
     let rows = lock(&state.database).unwrap().speed_rows().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
     assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
     assert_eq!(
         (row.seconds, row.measured_at, row.samples),
@@ -8588,6 +8598,7 @@ fn benchmark_model_speed_does_not_record_streamed_rows_again_at_completion() {
     gpu["neural_engine"] = json!(false);
     let mut terminal_only = gpu.clone();
     terminal_only["model_id"] = json!("fbcnn_color");
+    terminal_only["model_sha256"] = json!(FBCNN_CHECKPOINT);
     let completion = benchmark_speed_completion(Some(json!([streamed, gpu, terminal_only])));
     assert!(accept_envelope(&state, &completion).unwrap());
     let rows = lock(&state.database).unwrap().speed_rows().unwrap();
@@ -8632,15 +8643,23 @@ fn completed_benchmark_records_only_successful_catalog_model_speeds() {
     rejected["device"] = json!("cuda:0");
     let mut unknown = good.clone();
     unknown["model_id"] = json!("external-checkpoint");
+    let mut unverified = good.clone();
+    unverified.as_object_mut().unwrap().remove("model_sha256");
     activate();
     assert!(accept_envelope(
         &state,
-        &benchmark_speed_completion(Some(json!([good, rejected, unknown])))
+        &benchmark_speed_completion(Some(json!([good, rejected, unknown, unverified])))
     )
     .unwrap());
     let rows = lock(&state.database).unwrap().speed_rows().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
+    assert_eq!(row.samples, 1);
     assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
     assert_eq!(
         (row.seconds, row.measured_at, row.load_seconds),
@@ -8649,6 +8668,12 @@ fn completed_benchmark_records_only_successful_catalog_model_speeds() {
     assert_eq!(row.key.backend, "mps+coreml");
     let saved = serde_json::to_value(settings::load_benchmark(&state.paths).unwrap()).unwrap();
     assert_eq!(saved["model_speeds"][0]["seconds"], 0.028);
+    assert_eq!(saved["model_speeds"][0]["model_sha256"], SPAN_CHECKPOINT);
+    assert_eq!(
+        saved["model_speeds"][0]["catalog_revision"],
+        MEASUREMENT_CATALOG
+    );
+    assert!(saved["model_speeds"][3]["model_sha256"].is_null());
 }
 
 #[test]
@@ -8663,9 +8688,12 @@ fn apxh_03_null_metadata_keeps_the_benchmark_result_readable() {
             {"model_id":"span_photo_x4","device":"mps","status":"route_rejected",
                 "unit":null,"backend":null,"precision":null,"tile":null,"halo":null,"samples":null,"reason":null},
             {"model_id":"fbcnn_color","device":"mps","status":"ok","unit":"out_mp",
-                "backend":"mps","precision":"fp32","seconds":0.75,"samples":3}
+                "backend":"mps","precision":"fp32","seconds":0.75,"samples":3,
+                "model_sha256":FBCNN_CHECKPOINT}
         ]
     })).unwrap();
+    assert_eq!(result.model_speeds.len(), 2);
+    assert_eq!(result.model_speeds[0].model_sha256, None);
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
     crate::benchmark_speeds::save(&state, &result).unwrap();

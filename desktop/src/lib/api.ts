@@ -31,6 +31,7 @@ import type {
   Estimate,
   ImproveEstimateScope,
   ModelTimeAnswer,
+  LeaderboardModelSpeed,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -433,6 +434,12 @@ export interface LeaderboardFetchResponse {
 /** Whether this build has a leaderboard address at all. Nothing is sent to find out. */
 export const benchmarkLeaderboardConfigured = async (): Promise<boolean> =>
   isTauri() ? invoke<boolean>('benchmark_leaderboard_configured') : true;
+
+/** Model speeds whose verified checkpoint matches this app's catalog. */
+export const benchmarkShareModelSpeeds = async (
+  completedAtUnix: number,
+): Promise<LeaderboardModelSpeed[]> =>
+  isTauri() ? invoke('benchmark_share_model_speeds', { completedAtUnix }) : [];
 
 /** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */
 export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {

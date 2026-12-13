@@ -89,7 +89,13 @@ Compatibility rules:
   per finished item, before its `benchmark_stage_completed`. Its data is
   `{job_id, measurement}`. The measurement is the same row as in
   `benchmark_completed.result.model_speeds[]`: the speed probe item fields above without
-  `job_id`, plus `measured_at` (Unix seconds) and `requested_precision`. The model phase
+  `job_id`, plus `measured_at` (Unix seconds) and `requested_precision`. Successful rows
+  for verified checkpoints carry `model_sha256` and `catalog_revision` alongside
+  `model_id`. A single file uses its catalog SHA-256. A bundle uses SHA-256 over the
+  UTF-8 bytes of a compact JSON array of its file SHA-256 strings in lowercase,
+  sorted lexicographically with duplicates retained. The array has no whitespace or
+  trailing newline. The engine checks the files during planning and omits the
+  identity if a file stamp changes before it reports the timing. The model phase
   uses `benchmark_tile` and `benchmark_preview` with the active model's name and device.
   On cancellation, finished items stay delivered and the worker sends `benchmark_cancelled`.
   Hosts can still read the final list from workers that only send `benchmark_completed`.

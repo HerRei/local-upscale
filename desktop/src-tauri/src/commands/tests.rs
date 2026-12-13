@@ -16731,6 +16731,7 @@ fn leaderboard_statuses_map_to_codes() {
 #[test]
 fn a_build_without_a_usable_address_has_no_leaderboard() {
     let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
     for endpoint in [
         None,
         Some("http://example.invalid/v1/leaderboard"),
@@ -16743,7 +16744,7 @@ fn a_build_without_a_usable_address_has_no_leaderboard() {
             "not_configured"
         );
         assert_eq!(
-            rt.block_on(submit_leaderboard_to(endpoint, "{}".into()))
+            rt.block_on(submit_leaderboard_to(endpoint, "{}".into(), &state))
                 .unwrap_err()
                 .code,
             "not_configured"
@@ -16754,12 +16755,13 @@ fn a_build_without_a_usable_address_has_no_leaderboard() {
 #[test]
 fn an_unreachable_server_is_a_code_never_a_sentence_with_the_raw_error() {
     let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
     // Nothing listens on port 1 of the loopback address.
     let endpoint = Some("https://127.0.0.1:1/v1/leaderboard");
     let fetched = rt.block_on(fetch_leaderboard_from(endpoint)).unwrap_err();
     assert_eq!(fetched, LeaderboardError::code("unreachable"));
     let submitted = rt
-        .block_on(submit_leaderboard_to(endpoint, "{\"a\":1}".into()))
+        .block_on(submit_leaderboard_to(endpoint, "{\"a\":1}".into(), &state))
         .unwrap_err();
     assert_eq!(submitted, LeaderboardError::code("unreachable"));
     let text = serde_json::to_string(&fetched).unwrap();
@@ -16769,11 +16771,13 @@ fn an_unreachable_server_is_a_code_never_a_sentence_with_the_raw_error() {
 #[test]
 fn a_body_that_is_not_a_json_object_is_never_sent() {
     let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
     for body in ["", "not json", "[1]", "3"] {
         let error = rt
             .block_on(submit_leaderboard_to(
                 Some("https://127.0.0.1:1/v1/leaderboard"),
                 body.into(),
+                &state,
             ))
             .unwrap_err();
         assert_eq!(error.code, "refused", "{body}");
