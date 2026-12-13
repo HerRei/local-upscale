@@ -46,6 +46,10 @@ pub struct EstimatePart {
     pub stale: Option<Stale>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_model_id: Option<String>,
+    #[serde(skip)]
+    work: Option<Work>,
+    #[serde(skip)]
+    bounds: (f64, f64),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -120,7 +124,7 @@ pub(crate) struct Estimator<'a> {
     context: speeds::SpeedContext,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Work {
     pub model_id: String,
     pub stage: String,
@@ -168,16 +172,16 @@ fn catalog_unit(model: Option<&CatalogModel>) -> &'static str {
     }
 }
 
+pub(crate) fn supports_neural_engine(model: &CatalogModel) -> bool {
+    !model.shared_tile_statistics
+        && matches!(
+            model.architecture.as_str(),
+            "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
+        )
+}
+
 fn route_neural(model: Option<&CatalogModel>, device: &str, neural: bool) -> bool {
-    neural
-        && matches!(device, "mps" | "neural-engine")
-        && model.is_some_and(|m| {
-            !m.shared_tile_statistics
-                && matches!(
-                    m.architecture.as_str(),
-                    "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
-                )
-        })
+    neural && matches!(device, "mps" | "neural-engine") && model.is_some_and(supports_neural_engine)
 }
 
 fn photo_target(data: &Value, media: &MediaItem) -> Option<crate::target_size::TargetPlan> {
@@ -248,22 +252,17 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
     let target = (!video).then(|| photo_target(data, media)).flatten();
     let factor = target.as_ref().map_or(scaled, |plan| plan.model_scale);
     let resample_only = target.as_ref().is_some_and(|plan| plan.resample_only);
-    let photo_bundle = data
-        .as_object()
-        .and_then(crate::queue_timing::photo_bundle_factor);
+    let photo_bundle = data.as_object().and_then(|data| {
+        crate::queue_timing::photo_bundle_factor(data, target.as_ref().map(|plan| plan.model_scale))
+    });
     if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
         stages.push(work(
             &id,
             "upscale",
             "tile1024",
-            crate::queue_timing::photo_bundle_tiles(
-                media.width,
-                media.height,
-                target
-                    .as_ref()
-                    .map_or(bundle_factor, |plan| plan.model_scale),
-            ) as f64,
-            factor,
+            crate::queue_timing::photo_bundle_tiles(media.width, media.height, bundle_factor)
+                as f64,
+            bundle_factor,
         ));
     } else if video && text(data, "model_kind", "spandrel_image") != "spandrel_image" {
         if scaled > 1 || integer(data, "target_resolution", 0) > 0 {
@@ -303,7 +302,7 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
                     factor,
                 ));
             }
-        } else if !id.is_empty() || !text(data, "model_path", "").is_empty() {
+        } else if !resample_only && (!id.is_empty() || !text(data, "model_path", "").is_empty()) {
             let scale = catalog_model(catalog, &id).map_or(factor, |m| m.native_scale.max(1));
             let unit = catalog_unit(catalog_model(catalog, &id));
             let units = if unit == "run" {
@@ -332,16 +331,6 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
         };
         if !interpolation.is_empty() && added > 0.0 {
             stages.push(work(interpolation, "interpolate", "frame", added, 1));
-        }
-        let audio = text(data, "audio_denoise_model_id", "");
-        if data["audio_denoise"] == true && !audio.is_empty() && media.has_audio {
-            stages.push(work(
-                audio,
-                "audio_denoise",
-                "run",
-                media.duration_seconds.max(1.0),
-                1,
-            ));
         }
     }
     stages
@@ -378,6 +367,8 @@ impl Estimate {
                 samples: None,
                 stale: None,
                 anchor_model_id: None,
+                work: None,
+                bounds: (0.0, 0.0),
             },
             0.0,
             None,
@@ -386,7 +377,7 @@ impl Estimate {
     }
 
     fn from_part(
-        part: EstimatePart,
+        mut part: EstimatePart,
         spread: f64,
         class_name: Option<String>,
         device_name: Option<String>,
@@ -399,6 +390,7 @@ impl Estimate {
                 part.seconds * (1.0 + spread),
             )
         };
+        part.bounds = (low, high);
         Self {
             seconds: part.seconds,
             low,
@@ -439,15 +431,42 @@ impl Estimate {
     }
 
     pub(crate) fn added_after(mut self, before: Option<Self>) -> Option<Self> {
-        let Some(before) = before else {
+        let Some(mut before) = before else {
             return Some(self);
         };
         self.seconds -= before.seconds;
-        if self.seconds <= 0.0 {
+        if !self.seconds.is_finite() || self.seconds <= 0.0 {
             return None;
         }
-        self.low = (self.low - before.high).max(0.0);
-        self.high = (self.high - before.low).max(self.seconds);
+        // The range of an identical stage cancels along with its point estimate.
+        let mut common_spread = 0.0;
+        self.parts.retain(|part| {
+            if part.work.is_some() {
+                if let Some(index) = before.parts.iter().position(|prior| prior == part) {
+                    before.parts.remove(index);
+                    common_spread += part.bounds.1 - part.bounds.0;
+                    return false;
+                }
+            }
+            true
+        });
+        self.low = (self.low - before.high + common_spread).clamp(0.0, self.seconds);
+        self.high = (self.high - before.low - common_spread).max(self.seconds);
+        if !self.low.is_finite() || !self.high.is_finite() {
+            return None;
+        }
+        self.whole_job = false;
+        if let Some((weakest, class_name)) = self
+            .parts
+            .iter()
+            .map(|part| (part, &self.class_name))
+            .chain(before.parts.iter().map(|part| (part, &before.class_name)))
+            .max_by_key(|(part, _)| (part_rank(part), std::cmp::Reverse(part.measured_at)))
+        {
+            self.source = weakest.source;
+            self.measured_at = weakest.measured_at;
+            self.class_name = class_name.clone();
+        }
         Some(self)
     }
 
@@ -664,13 +683,14 @@ impl<'a> Estimator<'a> {
         let precision = match key.precision.as_str() {
             "float32" => "fp32",
             "float16" => "fp16",
+            "bfloat16" => "bf16",
             other => other,
         };
         let neural = speeds::is_neural_engine(&key.backend);
         let expected = speeds::backend_for_device(&work.device);
         let backend = speeds::backend_for_device(&key.backend);
         same_device
-            && key.unit == work.unit
+            && key.unit == speeds::speed_unit(work.unit, work.factor)
             && neural == work.neural_engine
             && (neural
                 || backend == expected
@@ -679,8 +699,27 @@ impl<'a> Estimator<'a> {
                 || precision == requested
                 || precision.is_empty()
                 || (requested == "auto"
-                    && (work.unit == "tile1024" || self.device(work).is_none())))
+                    && (work.unit == "tile1024"
+                        || self.device(work).is_none()
+                        || (work.device != "cpu"
+                            && row.context.requested_precision == "auto"
+                            && matches!(precision, "fp32" | "fp16" | "bf16")))))
             && speeds::model_digest(self.catalog, &key.model_id).as_ref() == Some(&key.model_sha256)
+    }
+
+    fn row_stale(&self, row: &SpeedRow) -> Option<Stale> {
+        if !row.context.engine_version.is_empty()
+            && !self.context.engine_version.is_empty()
+            && row.context.engine_version != self.context.engine_version
+        {
+            Some(Stale::Version)
+        } else if row.measured_at > 0
+            && speeds::now().saturating_sub(row.measured_at) > 120 * 86_400
+        {
+            Some(Stale::Age)
+        } else {
+            None
+        }
     }
 
     fn measured(&self, work: &Work, anchor: bool) -> Option<&SpeedRow> {
@@ -705,8 +744,8 @@ impl<'a> Estimator<'a> {
                         0.0
                     }
                 };
-                source_rank(a)
-                    .cmp(&source_rank(b))
+                (self.row_stale(a).is_some(), source_rank(a))
+                    .cmp(&(self.row_stale(b).is_some(), source_rank(b)))
                     .then_with(|| distance(a).total_cmp(&distance(b)))
                     .then_with(|| b.measured_at.cmp(&a.measured_at))
                     .then_with(|| {
@@ -728,6 +767,8 @@ impl<'a> Estimator<'a> {
             samples: None,
             stale: None,
             anchor_model_id: None,
+            work: Some(work.clone()),
+            bounds: (0.0, 0.0),
         };
         let direct = self.measured(work, false);
         let anchor =
@@ -746,18 +787,7 @@ impl<'a> Estimator<'a> {
             };
             part.seconds = row.seconds * work.units * scale;
             part.measured_at = (row.measured_at > 0).then_some(row.measured_at);
-            part.stale = if !row.context.engine_version.is_empty()
-                && !self.context.engine_version.is_empty()
-                && row.context.engine_version != self.context.engine_version
-            {
-                Some(Stale::Version)
-            } else if row.measured_at > 0
-                && speeds::now().saturating_sub(row.measured_at) > 120 * 86_400
-            {
-                Some(Stale::Age)
-            } else {
-                None
-            };
+            part.stale = self.row_stale(row);
             if let Some(row) = direct {
                 part.source = match row.source {
                     MeasuredSource::Job => {
@@ -799,6 +829,10 @@ impl<'a> Estimator<'a> {
         let runs = self.runs.get(&key)?;
         let samples: Vec<_> = runs.iter().map(|r| (r.units, r.seconds)).collect();
         let (rate, spread) = crate::queue_timing::typical_rate_and_spread(&samples)?;
+        let seconds = rate * units;
+        if seconds <= 0.0 || !(seconds * (1.0 + spread)).is_finite() {
+            return None;
+        }
         let at = runs[0].measured_at;
         let device = text(&request["data"], "device", "cpu");
         let device_name = self
@@ -810,12 +844,14 @@ impl<'a> Estimator<'a> {
         let part = EstimatePart {
             model_id: crate::results::request_model(request).0,
             stage: "job".into(),
-            seconds: rate * units,
+            seconds,
             source: EstimateSource::Job,
             measured_at: Some(at),
             samples: Some(runs.len()),
             stale: (speeds::now().saturating_sub(at) > 120 * 86_400).then_some(Stale::Age),
             anchor_model_id: None,
+            work: None,
+            bounds: (0.0, 0.0),
         };
         let mut estimate = Estimate::from_part(part, spread, None, device_name);
         estimate.whole_job = true;
@@ -828,13 +864,37 @@ impl<'a> Estimator<'a> {
         media: &MediaItem,
         loaded: &mut HashSet<(String, String, String, bool)>,
     ) -> Option<Estimate> {
-        if let Some(whole) = self.whole_job(request, media) {
-            return Some(whole);
+        let whole = self.whole_job(request, media);
+        if whole
+            .as_ref()
+            .is_some_and(|estimate| estimate.parts[0].stale.is_none())
+        {
+            return whole;
         }
         let data = &request["data"];
+        if request["type"] == "video_job_request"
+            && data["audio_denoise"] == true
+            && data["fps"].is_null()
+            && data["slow_motion"] != true
+            && media.has_audio
+        {
+            // The engine denoises the source track before trimming. There is no stage rate for it.
+            return whole;
+        }
+        let works = work_for(self.catalog, request, media);
+        // Keep an old whole-job measurement until every stage has a fresh, direct rate.
+        if whole.is_some()
+            && (works.is_empty()
+                || !works.iter().all(|work| {
+                    self.measured(work, false)
+                        .is_some_and(|row| source_rank(row) < 2 && self.row_stale(row).is_none())
+                }))
+        {
+            return whole;
+        }
         let safe = data["safe_memory"] == true;
         let mut parts = Vec::new();
-        for work in work_for(self.catalog, request, media) {
+        for work in works {
             let (mut estimate, load) = self.model(&work, data);
             if let Some(seconds) = load {
                 if safe
@@ -882,6 +942,8 @@ impl<'a> Estimator<'a> {
                         samples: None,
                         stale: None,
                         anchor_model_id: None,
+                        work: None,
+                        bounds: (0.0, 0.0),
                     },
                     0.0,
                     None,
@@ -1040,7 +1102,7 @@ pub(crate) fn reference_work(
         stage: stage.into(),
         device: device.into(),
         precision: settings.precision.clone(),
-        tile: settings.tile_size,
+        tile: settings.tile_size.clamp(64, 1024),
         halo: settings.halo.max(model.map_or(0, |m| m.recommended_halo)),
         neural_engine: route_neural(
             model,
@@ -1162,3 +1224,6 @@ pub(crate) fn attach_queue_estimates(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

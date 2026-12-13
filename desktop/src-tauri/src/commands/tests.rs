@@ -17026,3 +17026,134 @@ fn host_probe_sends_nothing_for_missing_models_or_an_old_engine() {
     );
     assert!(pipe.try_recv().is_err());
 }
+
+#[test]
+fn apxh_03_missing_probe_metadata_does_not_drop_later_items() {
+    let (_directory, state, pipe) = host_probe_state();
+    let id = crate::speed_probe::start_checked(
+        &state,
+        &crate::speed_probe::Scope::Start {
+            media_ids: vec!["a".into()],
+            input: Box::new(estimate_input(4)),
+        },
+    )
+    .unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    let items = request["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (index, item) in items.iter().enumerate() {
+        let mut row = json!({"job_id":id, "model_id":item["model_id"], "device":item["device"]});
+        match index {
+            0 => row["status"] = json!("missing"),
+            1 => {
+                row["status"] = json!("route_rejected");
+                row["unit"] = json!("out_mp");
+                row["tile"] = Value::Null;
+                row["reason"] = Value::Null;
+            }
+            _ => {
+                row["status"] = json!("ok");
+                row["backend"] = json!("cpu");
+                row["precision"] = json!("fp32");
+                row["unit"] = json!("out_mp");
+                row["seconds"] = json!(0.4);
+                row["samples"] = json!(3);
+            }
+        }
+        crate::speed_probe::item(&state, &row).unwrap();
+    }
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert!(crate::speed_probe::done(
+        &mut runtime,
+        &json!({"job_id":id})
+    ));
+    let progress = serde_json::to_value(runtime.speed_probe.as_ref().unwrap()).unwrap();
+    assert_eq!(progress["done"], 3);
+    assert_eq!(progress["state"], "done");
+    assert_eq!(progress["items"][0]["state"], "missing");
+    assert_eq!(progress["items"][1]["state"], "rejected");
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].key.model_id.as_str(),
+        items[2]["model_id"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
+    let (_directory, state) = estimate_state();
+    let app = tauri::test::mock_app();
+    app.manage(state.clone());
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "mps".into(),
+        device_type: "mps".into(),
+        neural_engine: true,
+        ..Default::default()
+    }];
+    for model in &mut lock(&state.catalog).unwrap().models {
+        model.installed = matches!(
+            model.model_id.as_str(),
+            "realplksr_nomoswebphoto_x4" | "span_photo_x4" | "fbcnn_color"
+        );
+        if model.model_id == "fbcnn_color" {
+            model.shared_tile_statistics = true;
+        }
+        if model.model_id == "realplksr_nomoswebphoto_x4" {
+            model.architecture = "PLKSR".into();
+        }
+    }
+    let plan = serde_json::to_value(crate::benchmark_speeds::benchmark_plan(app.state()).unwrap())
+        .unwrap();
+    let rows = serde_json::to_value(
+        crate::benchmark_speeds::speed_rows(app.state(), Some("neural-engine".into())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plan["model_speeds"]["models"], 3);
+    assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 28.0);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["model_id"], "span_photo_x4");
+}
+
+#[test]
+fn apxh_12_stopping_a_probe_clears_the_running_item() {
+    let (_directory, state, pipe) = host_probe_state();
+    let id = crate::speed_probe::start_checked(
+        &state,
+        &crate::speed_probe::Scope::Start {
+            media_ids: vec!["a".into()],
+            input: Box::new(estimate_input(4)),
+        },
+    )
+    .unwrap();
+    pipe.try_recv().unwrap();
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let cancel: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert!(crate::speed_probe::done(
+        &mut runtime,
+        &json!({"job_id":id,"cancelled":true})
+    ));
+    let progress = serde_json::to_value(runtime.speed_probe.as_ref().unwrap()).unwrap();
+    assert_eq!(progress["state"], "stopped");
+    assert_eq!(progress["items"][0]["state"], "stopped");
+    assert_eq!(progress["items"][1]["state"], "waiting");
+    assert_eq!(progress["done"], 0);
+}
+
+#[test]
+fn apxh_13_model_probe_clamps_the_reference_tile() {
+    let (_directory, state, pipe) = host_probe_state();
+    lock(&state.settings).unwrap().tile_size = 0;
+    crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(request["data"]["items"][0]["tile"], 64);
+}

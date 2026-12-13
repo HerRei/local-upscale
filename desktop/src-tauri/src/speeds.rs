@@ -20,6 +20,17 @@ pub struct SpeedKey {
     pub unit: String,
 }
 
+// Kandinsky has different inference work at each factor even though its output tile is always
+// 1024 pixels. Keep the factor in the stored unit so old rows with unknown factors can't match.
+pub(crate) fn speed_unit(unit: &str, factor: u32) -> &str {
+    match (unit, factor) {
+        ("tile1024", 1) => "tile1024_x1",
+        ("tile1024", 2) => "tile1024_x2",
+        ("tile1024", 4) => "tile1024_x4",
+        _ => unit,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasuredSource {
@@ -55,6 +66,8 @@ pub struct SpeedContext {
     pub app_version: String,
     pub engine_version: String,
     pub backend_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub requested_precision: String,
 }
 
 impl SpeedContext {
@@ -65,6 +78,7 @@ impl SpeedContext {
                 .map(|info| format!("{} {}", info.engine_id, info.engine_version))
                 .unwrap_or_default(),
             backend_version: backend_version.into(),
+            requested_precision: String::new(),
         }
     }
 }
@@ -100,14 +114,7 @@ fn lower_middle(mut values: Vec<f64>) -> f64 {
 
 impl SampleWindow {
     pub fn add(&mut self, point: SpeedPoint) {
-        // Legacy entries can overlap across request profiles. The newest entry wins.
-        if self
-            .accepted
-            .last()
-            .is_some_and(|last| point.measured_at < last.measured_at)
-        {
-            return;
-        }
+        // Live samples arrive in recording order even when the wall clock goes backward.
         if self.accepted.len() >= 3 {
             let middle = lower_middle(self.accepted.iter().map(|point| point.seconds).collect());
             if point.seconds < middle / 3.0 || point.seconds > middle * 3.0 {
@@ -246,10 +253,10 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
     if !timing.units.is_finite() || timing.units <= 0.0 {
         return Ok(());
     }
-    let Some(request) = lock(&state.database)?.job_request(job)? else {
+    let Some(message) = lock(&state.database)?.job_request(job)? else {
         return Ok(());
     };
-    let request = &request["data"];
+    let request = &message["data"];
     // The combined upscale and face pass reports one timing for both models.
     if data["stage_kind"] == "upscale"
         && (request["face_model_path"]
@@ -264,6 +271,27 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
     let Some(model_sha256) = model_digest(&*lock(&state.catalog)?, &model_id) else {
         return Ok(());
     };
+    let factor = if timing.unit == "tile1024" {
+        let media = {
+            let db = lock(&state.database)?;
+            let Some(media_id) = db.job_media_id(job)? else {
+                return Ok(());
+            };
+            db.get_media(&media_id)?
+        };
+        let Some(media) = media else {
+            return Ok(());
+        };
+        let Some(work) = crate::estimate::work_for(&*lock(&state.catalog)?, &message, &media)
+            .into_iter()
+            .find(|work| work.model_id == model_id && work.unit == "tile1024")
+        else {
+            return Ok(());
+        };
+        work.factor
+    } else {
+        1
+    };
     let Some(device) = request["device"].as_str() else {
         return Ok(());
     };
@@ -272,6 +300,11 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
         return Ok(());
     };
     let engine = lock(&state.engine)?;
+    let mut context = SpeedContext::current(
+        engine.as_ref(),
+        timing.backend_version.as_deref().unwrap_or(""),
+    );
+    context.requested_precision = request["precision"].as_str().unwrap_or("auto").into();
     let sample = Sample {
         key: SpeedKey {
             model_id,
@@ -281,15 +314,12 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
             precision: timing.precision.unwrap_or_default(),
             tile: timing.tile.unwrap_or_default(),
             halo: timing.halo.unwrap_or_default(),
-            unit: timing.unit,
+            unit: speed_unit(&timing.unit, factor).into(),
         },
         point: SpeedPoint {
             seconds: timing.seconds / timing.units,
             measured_at: now(),
-            context: SpeedContext::current(
-                engine.as_ref(),
-                timing.backend_version.as_deref().unwrap_or(""),
-            ),
+            context,
             cold: timing.cold,
             load_seconds: timing
                 .load_seconds
@@ -313,24 +343,46 @@ pub fn forget_speeds(
     Ok(())
 }
 
+fn default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Both the unscored benchmark phase and a one-off probe use these fields.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSpeedMeasurement {
+    #[serde(deserialize_with = "default_on_null")]
     pub model_id: String,
     pub model_sha256: Option<String>,
+    #[serde(deserialize_with = "default_on_null")]
     pub device: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub backend: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub precision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "default_on_null")]
+    pub requested_precision: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub tile: u32,
+    #[serde(deserialize_with = "default_on_null")]
     pub halo: u32,
+    #[serde(deserialize_with = "default_on_null")]
     pub unit: String,
     pub seconds: Option<f64>,
+    #[serde(deserialize_with = "default_on_null")]
     pub samples: u32,
     pub cv_percent: Option<f64>,
     pub load_seconds: Option<f64>,
+    #[serde(deserialize_with = "default_on_null")]
     pub status: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub reason: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub neural_engine: bool,
     pub measured_at: Option<u64>,
 }
@@ -342,6 +394,7 @@ impl ModelSpeedMeasurement {
         engine: Option<&EngineInfo>,
         source: MeasuredSource,
         fallback_date: u64,
+        factor: u32,
     ) -> Option<Sample> {
         let seconds = self.seconds.filter(|s| s.is_finite() && *s > 0.0)?;
         if self.status != "ok"
@@ -369,7 +422,7 @@ impl ModelSpeedMeasurement {
                 precision: self.precision.clone(),
                 tile: self.tile,
                 halo: self.halo,
-                unit: self.unit.clone(),
+                unit: speed_unit(&self.unit, factor).into(),
             },
             point: SpeedPoint {
                 seconds,
@@ -383,7 +436,10 @@ impl ModelSpeedMeasurement {
                     .filter(|cv| cv.is_finite() && *cv >= 0.0)
                     .unwrap_or_default()
                     / 100.0,
-                context: SpeedContext::current(engine, ""),
+                context: SpeedContext {
+                    requested_precision: self.requested_precision.clone(),
+                    ..SpeedContext::current(engine, "")
+                },
                 cold: None,
             },
             source,

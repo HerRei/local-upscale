@@ -37,7 +37,7 @@ from .benchmark_v2 import (
     _thermal_state,
     coefficient_of_variation,
 )
-from .coreml_runtime import coreml_units_for
+from .coreml_runtime import NEURAL_ENGINE, coreml_units_for
 from .hardware import cpu_memory_format, cpu_supports_avx2, get_capability_report
 from .inference import InferenceEngine
 from .model_catalog import MODEL_CATALOG, ModelPurpose, ModelStore
@@ -1171,7 +1171,12 @@ def plan_model_speed_items(
             "halo": int(model.recommended_halo),
         }
         items.append(ProbeItem(device=base, neural_engine=False, **common))
-        if neural_engine is not None and kind == "tiled" and coreml_units_for(model.architecture):
+        if (
+            neural_engine is not None
+            and kind == "tiled"
+            and not model.shared_tile_statistics
+            and NEURAL_ENGINE in coreml_units_for(model.architecture)
+        ):
             items.append(
                 ProbeItem(device=str(neural_engine["base_device_id"]), neural_engine=True, **common)
             )
@@ -1251,6 +1256,7 @@ def _run_model_speeds(
     def send_row(row: dict) -> None:
         row = {key: value for key, value in row.items() if key != "job_id"}
         row["measured_at"] = int(time.time())
+        row["requested_precision"] = last["item"].precision
         rows.append(row)
         emit("completed", last["item"])
         position["index"] += 1

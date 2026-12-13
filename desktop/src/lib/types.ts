@@ -949,7 +949,7 @@ export interface SpeedProbeProgress {
   current_model_id: string;
   items: {
     model_id: string;
-    state: 'waiting' | 'running' | 'measured' | 'missing' | 'rejected' | 'failed';
+    state: 'waiting' | 'running' | 'measured' | 'missing' | 'rejected' | 'stopped' | 'failed';
     code?: 'route' | 'memory' | 'engine';
   }[];
 }
