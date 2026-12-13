@@ -443,3 +443,83 @@ fn the_portable_default_substitutes_for_a_missing_folder_only_in_folder_mode() {
         assert!(reloaded.take_startup_notices().is_empty());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn beside_results_skip_links_and_unicode_twins_and_go_next_to_the_real_file() {
+    use std::os::unix::fs::symlink;
+    use unicode_normalization::UnicodeNormalization;
+    let (temp, state) = estimate_state();
+    let root = temp.path().canonicalize().unwrap();
+    let default = &state.paths.default_output;
+    let real = root.join("real");
+    let elsewhere = root.join("elsewhere");
+    let unicode = root.join("unicode");
+    for folder in [&real, &elsewhere, &unicode] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    // A photo opened through a linked folder; links already hold its first two result names.
+    symlink(&real, root.join("card")).unwrap();
+    add_photo(&state, "through", &root.join("card/IMG.jpg"), 32, 32);
+    fs::write(elsewhere.join("victim.txt"), b"victim").unwrap();
+    symlink(elsewhere.join("victim.txt"), real.join("IMG.png")).unwrap();
+    symlink(elsewhere.join("missing.png"), real.join("IMG_1.png")).unwrap();
+    // A linked photo: its result belongs next to the file it points to.
+    add_photo(&state, "target", &elsewhere.join("target.jpg"), 32, 32);
+    symlink(elsewhere.join("target.jpg"), real.join("linked.jpg")).unwrap();
+    state.grants.grant_media_file(&real.join("linked.jpg"));
+    // Composed and decomposed spellings of one name.
+    let composed = unicode.join("Caf\u{e9}.jpg");
+    let decomposed = unicode.join("Caf\u{e9}.tif".nfd().collect::<String>());
+    add_photo(&state, "composed", &composed, 32, 32);
+    add_photo(&state, "decomposed", &decomposed, 32, 32);
+    let older = unicode.join("\u{d1}.png".nfd().collect::<String>());
+    fs::write(&older, b"older result").unwrap();
+    add_photo(&state, "older", &unicode.join("\u{d1}.jpg"), 32, 32);
+    let originals: Vec<(PathBuf, Vec<u8>)> = [
+        elsewhere.join("victim.txt"),
+        elsewhere.join("target.jpg"),
+        real.join("IMG.jpg"),
+        composed.clone(),
+        decomposed.clone(),
+        older.clone(),
+    ]
+    .into_iter()
+    .map(|path| {
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    })
+    .collect();
+
+    save_to(&state, "beside", default, "{name}");
+    start_jobs_checked(
+        &state,
+        batch(
+            &["through", "target", "composed", "decomposed", "older"],
+            default,
+        ),
+    )
+    .unwrap();
+    let jobs = queued_paths(&state);
+    assert_eq!(jobs[0].1, real.join("IMG_2.png"));
+    assert_eq!(jobs[1].1, elsewhere.join("target.png"));
+    let twins: Vec<String> = jobs[2..4]
+        .iter()
+        .map(|(_, path)| path.file_name().unwrap().to_str().unwrap().nfc().collect())
+        .collect();
+    assert_eq!(twins, ["Caf\u{e9}.png", "Caf\u{e9}_1.png"]);
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        jobs[4].1.file_name().unwrap().to_str().unwrap(),
+        "\u{d1}_1.png"
+    );
+    write_results(&state, &jobs);
+    for (path, bytes) in &originals {
+        assert_eq!(&fs::read(path).unwrap(), bytes, "{}", path.display());
+    }
+    assert!(fs::symlink_metadata(real.join("IMG_1.png"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!elsewhere.join("missing.png").exists());
+}

@@ -1300,3 +1300,56 @@ def test_beside_photos_are_saved_on_memory_cards_and_never_replace_a_file(tmp_pa
         assert _names(scratch) == []
     finally:
         subprocess.run(["hdiutil", "detach", "-force", str(mount)], capture_output=True)
+
+
+def _platform_dir_identity(path: Path) -> dict[str, int]:
+    """The folder identity the platform's verified publication checks (Windows: volume, index)."""
+    if os.name == "posix":
+        return _identity(path)
+    _, kernel32, *_ = output_publish._win_nt_helpers()
+    handle, identity = output_publish._open_verified_windows_dir(path)
+    kernel32.CloseHandle(handle)
+    return identity
+
+
+def _ignores_letter_case(folder: Path) -> bool:
+    probe = folder / "Letter-Case"
+    probe.write_bytes(b"")
+    try:
+        return (folder / "letter-case").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_verified_beside_publish_never_replaces_a_result_a_case_twin_or_the_original(tmp_path):
+    # Runs the handle-anchored publication of the platform: POSIX link and rename that
+    # refuse an existing name, or Windows NtSetInformationFile with ReplaceIfExists off.
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    original = folder / "IMG_0001.JPG"
+    original.write_bytes(EXISTING)
+    older = folder / "IMG_0001_upscaled_2x.png"
+    older.write_bytes(b"an older result")
+    stage = scratch / ".localsr-image-stage.tmp"
+    stage.write_bytes(b"the new result")
+    with open(stage, "rb") as handle:
+        staged = output_publish.file_identity_of_open_file(handle)
+    identities = {
+        "expected_dir_identity": _platform_dir_identity(folder),
+        "expected_scratch_dir_identity": _platform_dir_identity(scratch),
+        "expected_staged_file_identity": staged,
+    }
+    taken = [older, original]
+    if _ignores_letter_case(folder):
+        taken += [folder / "img_0001_UPSCALED_2x.PNG", folder / "img_0001.jpg"]
+    for destination in taken:
+        with pytest.raises(OutputExistsError):
+            publish_output(stage, destination, **identities)
+        assert original.read_bytes() == EXISTING
+        assert older.read_bytes() == b"an older result"
+        assert stage.read_bytes() == b"the new result"
+        assert _names(folder) == sorted([original.name, older.name, scratch.name])
+    fresh = folder / "IMG_0001_upscaled_2x_1.png"
+    publish_output(stage, fresh, **identities)
+    assert fresh.read_bytes() == b"the new result"
+    assert _names(scratch) == []
+    assert _names(folder) == sorted([original.name, older.name, fresh.name, scratch.name])
