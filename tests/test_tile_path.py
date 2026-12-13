@@ -1124,6 +1124,7 @@ def test_an_unstable_whole_frame_is_recovered_tile_by_tile_as_before():
     assert np.array_equal(whole, tiled)
 
 
+@needs_mps
 @pytest.mark.usefixtures("measured_small_networks")
 def test_a_whole_frame_the_gpu_refuses_for_another_reason_goes_to_the_tiles(monkeypatch):
     network, sizes = _small_pulse()
