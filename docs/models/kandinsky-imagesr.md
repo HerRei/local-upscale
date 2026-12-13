@@ -68,6 +68,23 @@ kandinsky-image-sr 1.1.1 (MIT).
   otherwise or when the job asks for FP16; on the CPU the Q8 weights expand to FP32 per layer and
   the BF16 ones stay BF16.
 
+## MLX on Apple Silicon
+
+LocalSR selects MLX for Q8 BF16 jobs on Apple Silicon when MLX Metal is available and the GPU
+working set has at least 8 GiB available. LocalSR converts the installed GGUF into rotated
+8-bit matrix weights on first use and reports conversion progress.
+The versioned Safetensors cache lives beside the GGUF and takes about 4.49 GB of additional disk
+space. LocalSR checks disk space before converting and rebuilds the cache when the source file
+or conversion format changes.
+
+PyTorch MPS handles jobs when the MLX route is unavailable or fails to prepare or run. Set
+`LOCALSR_KANDINSKY_MLX=0` in the worker's environment to select PyTorch MPS. Both backends
+share the Torch VAE and tile blending. Removing the Q8 model also removes its converted cache.
+
+On a 16 GB M1 Pro, warm 1024-pixel tiles took about 20–21 s with MLX and 29–31 s with the
+whole-VAE streaming MPS plan at ×1, ×2, and ×4. Across six matched crops, the lowest PSNR was
+40.87 dB and the highest LPIPS was 0.00245.
+
 ## Where it runs
 
 The engine admits a job before it loads the model:

@@ -14,6 +14,7 @@ so a large output never sits in memory whole; and every tile reports and may be 
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from .tiling import edge_window, pad_to_min_tile, tile_positions
 from .transformer import (
     KandinskyImageSRBakedTransformer,
     TransformerConfig,
+    baked_timestep_index,
     keeps_fp32,
 )
 
@@ -67,6 +69,7 @@ VAE_CONFIG: dict[str, Any] = {
     "use_quant_conv": False,
 }
 GGUF_ARCHITECTURE = "kandinsky-imagesr"
+logger = logging.getLogger(__name__)
 # Q8_0: 32 weights share one FP16 scale; a block is the scale and 32 signed bytes.
 Q8_BLOCK = 32
 Q8_BLOCK_BYTES = 2 + Q8_BLOCK
@@ -543,6 +546,8 @@ class KandinskyImageSR(nn.Module):
         self.vae_tiled = False
         # The memory savers in use (lowmem.LowMemoryPlan); None is the resident pipeline.
         self.low_memory = None
+        self.uses_mlx = False
+        self._torch_fallback: Callable[[KandinskyImageSR], None] | None = None
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
         vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
@@ -576,13 +581,32 @@ class KandinskyImageSR(nn.Module):
         self.vae_tiled = True
         return work()
 
+    def _predict(self, latent: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+        with _autocast(self.device, self.compute_dtype):
+            if self.transformer is not None:
+                try:
+                    return self.transformer(latent, index)
+                except (RuntimeError, ValueError, OSError) as error:
+                    if self._torch_fallback is None:
+                        raise
+                    logger.warning("Kandinsky ImageSR switched from MLX to PyTorch MPS: %s", error)
+                # Release the failed graph and MLX weights before allocating the Torch model.
+                self.transformer = None
+                from mlx import core as mx
+
+                mx.clear_cache()
+            assert self._torch_fallback is not None
+            self._torch_fallback(self)
+            self.uses_mlx = False
+            self._torch_fallback = None
+            return self.transformer(latent, index)
+
     def infer_tile(self, pixels: torch.Tensor, timestep: float, index: torch.Tensor):
         """One output tile from ``pixels`` (1, 3, tile, tile) on the CPU, at ``timestep``."""
         lq = self._vae_pass(lambda: self._encode(pixels))
         _release_cached(self.device)
         latent = lq.permute(0, 2, 3, 1).unsqueeze(1)
-        with _autocast(self.device, self.compute_dtype):
-            prediction = self.transformer(latent.to(dtype=self.compute_dtype), index)
+        prediction = self._predict(latent.to(dtype=self.compute_dtype), index)
         prediction = prediction.squeeze(1).permute(0, 3, 1, 2).float()
         corrected = lq - timestep * prediction
         del prediction, latent
@@ -609,9 +633,12 @@ class KandinskyImageSR(nn.Module):
         W*factor wide). A set ``cancel_event`` stops before the next tile with InterruptedError.
         """
         timestep = timestep_for(factor, creativity)
-        index = torch.tensor(
-            [self.transformer.timestep_index(timestep)], dtype=torch.long, device=self.device
+        index_value = (
+            self.transformer.timestep_index(timestep)
+            if self.transformer is not None
+            else baked_timestep_index(TransformerConfig(), timestep)
         )
+        index = torch.tensor([index_value], dtype=torch.long, device=self.device)
         picture = image.detach().to("cpu", torch.float32)
         if picture.shape[0] == 1:
             picture = picture.repeat(3, 1, 1)
@@ -714,4 +741,42 @@ def load_bundle(
         from .lowmem import apply_plan
 
         apply_plan(pipeline, plan)
+    return pipeline
+
+
+def load_mlx_bundle(
+    transformer_path: Path,
+    vae_path: Path,
+    *,
+    device: torch.device,
+    compute_dtype: torch.dtype,
+    vae_dtype: torch.dtype,
+    fallback_plan,
+    cancel_event: threading.Event | None = None,
+    status: Callable[[str], None] | None = None,
+) -> KandinskyImageSR:
+    """Prepare the rotated GGUF cache, then load it beside the existing Torch VAE."""
+    from .lowmem import apply_plan
+    from .mlx_cache import prepare
+    from .mlx_dit import TorchMLXDiT
+
+    config = TransformerConfig()
+    cache = prepare(transformer_path, config=config, status=status, cancel_event=cancel_event)
+    transformer = TorchMLXDiT(config, cache)
+    vae = load_vae(vae_path, device, vae_dtype)
+    pipeline = KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
+    pipeline.uses_mlx = True
+
+    def restore_torch(current: KandinskyImageSR) -> None:
+        streamed = fallback_plan.stream_blocks
+        current.transformer = load_gguf_transformer(
+            transformer_path,
+            torch.device("cpu") if streamed else device,
+            compute_dtype,
+            mapped=streamed and fallback_plan.mapped,
+        )
+        if not fallback_plan.is_resident:
+            apply_plan(current, fallback_plan)
+
+    pipeline._torch_fallback = restore_torch
     return pipeline

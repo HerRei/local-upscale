@@ -86,6 +86,16 @@ def keeps_fp32(name: str) -> bool:
     return any(part in FP32_NAME_PARTS for part in name.split("."))
 
 
+def baked_timestep_index(config: TransformerConfig, timestep: float) -> int:
+    """Find the release's table row for a supported timestep."""
+    for index, value in enumerate(config.baked_timesteps):
+        if abs(float(value) - float(timestep)) <= 1e-6:
+            return index
+    raise ValueError(
+        f"timestep {timestep} is not baked; available values: {list(config.baked_timesteps)}"
+    )
+
+
 class KandinskyImageSRBakedBlock(nn.Module):
     """Kandinsky 5 visual block with zero-text cross-attention replaced by a table."""
 
@@ -166,13 +176,7 @@ class KandinskyImageSRBakedTransformer(nn.Module):
 
     def timestep_index(self, timestep: float) -> int:
         """The table row of ``timestep``; a value the release did not bake is refused."""
-        for index, value in enumerate(self.config.baked_timesteps):
-            if abs(float(value) - float(timestep)) <= 1e-6:
-                return index
-        raise ValueError(
-            f"timestep {timestep} is not baked; available values: "
-            f"{list(self.config.baked_timesteps)}"
-        )
+        return baked_timestep_index(self.config, timestep)
 
     def forward(self, hidden_states: torch.Tensor, timestep_index: torch.Tensor) -> torch.Tensor:
         """Predict the flow for one latent tile.

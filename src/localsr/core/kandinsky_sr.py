@@ -9,6 +9,9 @@ The model itself lives in ``localsr.image_models.kandinsky_sr``.
 from __future__ import annotations
 
 import gc
+import os
+import platform
+import sys
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -18,6 +21,7 @@ from typing import Any
 
 import numpy as np
 
+from localsr.core.disk_space import DiskFullError
 from localsr.core.memory_errors import Refusal
 from localsr.core.model_catalog import (
     PHOTO_CATALOG_BY_ID,
@@ -43,6 +47,7 @@ LOAD_SECONDS = 900.0
 SUPPORTED_DEVICES = ("mps", "cuda", "cpu")
 # Apple GPUs: the release's BF16 (docs/models/kandinsky-imagesr.md has the measurements).
 MPS_DTYPE = "bf16"
+MLX_MIN_BYTES = 8 * GIB
 
 _stores: dict[str, ModelStore] = {}
 _stores_lock = threading.Lock()
@@ -507,6 +512,35 @@ def bundle_files(model: CatalogPhotoModel, directory: Path) -> tuple[Path, Path]
     return roles["transformer"], roles["vae"]
 
 
+def _apple_silicon() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def _mlx_available() -> bool:
+    from localsr.core.video_engines import mlx_installed, mlx_usable
+
+    if not mlx_installed() or not mlx_usable():
+        return False
+    try:
+        from mlx import core as mx
+
+        return mx.is_available(mx.gpu)
+    except (ImportError, OSError, RuntimeError):
+        return False
+
+
+def _use_mlx(model: CatalogPhotoModel, device: str, budget: int | None) -> bool:
+    return (
+        device == "mps"
+        and model.quantized
+        and budget is not None
+        and budget >= MLX_MIN_BYTES
+        and os.getenv("LOCALSR_KANDINSKY_MLX", "1") == "1"
+        and _apple_silicon()
+        and _mlx_available()
+    )
+
+
 def load(
     engine: Any,
     model: CatalogPhotoModel,
@@ -523,6 +557,7 @@ def load(
     load that replaces it in the cache. Where the resident plan fits, the bundle loads exactly
     as before the plans existed. ``memory_budget`` (bytes) caps the device's reading, so tests
     can stand in for a smaller GPU; ``log`` gets the plan and why."""
+    from localsr.image_models.kandinsky_sr.engine import load_bundle, load_mlx_bundle
     from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
 
     release_limit = getattr(engine, "release_gpu_memory_limit", None)
@@ -543,18 +578,60 @@ def load(
     if memory_budget is not None and (budget is None or memory_budget < budget):
         budget, reason = int(memory_budget), f"the memory budget of {memory_budget / GIB:.1f} GB"
     choice = choose_memory_plan(model, device, budget, reason)
-    if log is not None:
-        log(choice.sentence(model))
+    use_mlx = admission.dtype_name == "bfloat16" and _use_mlx(model, device, budget)
     if cached is not None:
-        if (getattr(cached[0], "low_memory", None) or LowMemoryPlan()) == choice.plan:
+        cached_mlx = getattr(cached[0], "uses_mlx", False)
+        plan_matches = (getattr(cached[0], "low_memory", None) or LowMemoryPlan()) == choice.plan
+        if use_mlx and cached_mlx:
+            if log is not None:
+                log(f"{shown_name(model)} uses the cached MLX ConvRot Q8 transformer on Apple GPU.")
+            engine.keep_loaded(key, cached[0], cached[1], cached[2], "kandinsky-mlx")
+            return cached[0]
+        if not use_mlx and not cached_mlx and plan_matches:
+            if log is not None:
+                log(choice.sentence(model))
             engine.keep_loaded(key, cached[0], cached[1], cached[2], admission.backend_id)
             return cached[0]
         del cached
         engine.release_model(key)
         empty_device_cache(device)
-    from localsr.image_models.kandinsky_sr.engine import load_bundle
 
     transformer_path, vae_path = bundle_files(model, directory)
+    if use_mlx:
+        # A cached MLX pipeline can be reused down to this budget on later jobs.
+        fallback_plan = choose_memory_plan(model, device, MLX_MIN_BYTES, reason).plan
+        try:
+            pipeline = _bounded(
+                "Preparing Kandinsky ImageSR MLX",
+                LOAD_SECONDS,
+                lambda: load_mlx_bundle(
+                    transformer_path,
+                    vae_path,
+                    device=admission.device,
+                    compute_dtype=admission.compute_dtype,
+                    vae_dtype=admission.vae_dtype,
+                    fallback_plan=fallback_plan,
+                    cancel_event=cancel_event,
+                    status=status,
+                ),
+                cancel_event,
+                status,
+            )
+        except InterruptedError:
+            raise
+        except (DiskFullError, ImportError, OSError, RuntimeError, ValueError) as error:
+            if log is not None:
+                log(f"Kandinsky ImageSR MLX could not start. Using PyTorch MPS. {error}")
+        else:
+            if log is not None:
+                log(f"{shown_name(model)} uses the MLX ConvRot Q8 transformer on Apple GPU.")
+            engine.keep_loaded(
+                key, pipeline, admission.device, admission.compute_dtype, "kandinsky-mlx"
+            )
+            return pipeline
+
+    if log is not None:
+        log(choice.sentence(model))
     pipeline = _bounded(
         f"Loading {shown_name(model)}",
         LOAD_SECONDS,
