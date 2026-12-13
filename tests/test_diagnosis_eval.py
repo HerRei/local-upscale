@@ -241,6 +241,19 @@ def test_measure_resumes_from_its_cache(tmp_path, monkeypatch):
     direct.pop("elapsed_seconds")
     assert rows[0][1] == direct
 
+    current = records["a"]["signals"]
+    cached = evaluation._signals_of(current)
+    assert cached.face_detector_source == current["face_detector_source"]
+    legacy = {key: value for key, value in current.items() if key != "face_detector_source"}
+    assert (
+        evaluation._signals_of({**legacy, "face_detector_ran": True}).face_detector_source
+        == "unknown"
+    )
+    assert (
+        evaluation._signals_of({**legacy, "face_detector_ran": False}).face_detector_source
+        == "none"
+    )
+
 
 def test_ap_data_real_manifest_is_read_as_it_is(tmp_path):
     rows = [
