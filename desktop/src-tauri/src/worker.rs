@@ -1932,7 +1932,7 @@ fn handle_worker_envelope(
         && !terminal
         && !matches!(
             envelope.message_type.as_str(),
-            "video_memory" | "speed_probe_item"
+            "video_memory" | "speed_probe_item" | "benchmark_model_speed"
         )
     {
         return;
@@ -2382,6 +2382,7 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "benchmark_progress"
             | "benchmark_tile"
             | "benchmark_preview"
+            | "benchmark_model_speed"
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
@@ -2412,7 +2413,11 @@ fn stale_reason(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<Option
     let dispatched = {
         let runtime = lock(&state.runtime)?;
         !id.is_empty()
-            && (runtime.active_job_id == id || runtime.active_batch_job_ids.contains(&id))
+            && if kind == "benchmark_model_speed" {
+                runtime.active_job_id == id && runtime.benchmark.is_some()
+            } else {
+                runtime.active_job_id == id || runtime.active_batch_job_ids.contains(&id)
+            }
     };
     if !dispatched {
         let shown: String = id.chars().take(64).collect();
@@ -3641,6 +3646,7 @@ pub(crate) fn apply_job_envelope(
                     &string(data, "stage"),
                     integer(data, "stage_index"),
                     integer(data, "stage_count"),
+                    event == "completed",
                 );
             }
             runtime.status_title = "Benchmark running".into();
@@ -3653,6 +3659,11 @@ pub(crate) fn apply_job_envelope(
             } else {
                 format!("{stage} · {event}.")
             };
+        }
+        "benchmark_model_speed" => {
+            if let Err(error) = crate::benchmark_speeds::item(state, data) {
+                eprintln!("LocalSR could not save a benchmark speed measurement: {error}");
+            }
         }
         "benchmark_completed" => {
             let Ok(mut result) = serde_json::from_value::<BenchmarkResult>(data["result"].clone())
@@ -3742,7 +3753,7 @@ pub(crate) fn apply_job_envelope(
             runtime.take_active_job();
             runtime.progress = 0.0;
             runtime.status_title = "Benchmark cancelled".into();
-            runtime.status_detail = "No partial benchmark result was stored.".into();
+            runtime.status_detail = "The benchmark score was discarded.".into();
         }
         "benchmark_failed" => {
             let mut runtime = lock(&state.runtime)?;

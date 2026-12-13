@@ -1148,6 +1148,7 @@ export interface BenchmarkModelSpeed {
   device: string;
   backend: string;
   precision: string;
+  requested_precision?: string;
   tile: number;
   halo: number;
   unit: 'out_mp' | 'run' | 'tile1024';
@@ -1357,6 +1358,11 @@ export interface PortableInfo {
 export interface WorkerEnvelope {
   type: string;
   data: Record<string, unknown>;
+}
+
+export interface BenchmarkModelSpeedEvent extends WorkerEnvelope {
+  type: 'benchmark_model_speed';
+  data: { job_id: string; measurement: BenchmarkModelSpeed };
 }
 
 export interface StartBatchInput {

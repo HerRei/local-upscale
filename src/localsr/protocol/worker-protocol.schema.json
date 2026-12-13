@@ -812,6 +812,7 @@
                 "benchmark_stage_completed",
                 "benchmark_preview",
                 "benchmark_tile",
+                "benchmark_model_speed",
                 "benchmark_completed",
                 "benchmark_cancelled",
                 "benchmark_failed",

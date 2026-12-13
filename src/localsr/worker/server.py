@@ -49,6 +49,7 @@ from localsr.protocol.messages import (
     BenchmarkCancelled,
     BenchmarkCompleted,
     BenchmarkFailed,
+    BenchmarkModelSpeed,
     BenchmarkPreview,
     BenchmarkProgress,
     BenchmarkStageCompleted,
@@ -2139,6 +2140,9 @@ class WorkerServer:
             speed_precision=str(data.get("precision") or "auto"),
             speed_tile=int(data.get("tile") or 256),
             progress_callback=stage_progress,
+            model_speed_callback=lambda measurement: send_message(
+                BenchmarkModelSpeed(job_id=job_id, measurement=measurement)
+            ),
             preview_callback=lambda render: send_message(
                 BenchmarkPreview(job_id=job_id, render=render)
             ),

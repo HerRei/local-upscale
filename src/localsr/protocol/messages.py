@@ -736,6 +736,15 @@ class BenchmarkProgress:
 
 
 @dataclass
+class BenchmarkModelSpeed:
+    job_id: str
+    measurement: dict[str, object]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "benchmark_model_speed", "data": asdict(self)}, allow_nan=False)
+
+
+@dataclass
 class BenchmarkCompleted:
     job_id: str
     result: dict[str, object]

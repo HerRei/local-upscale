@@ -88,7 +88,9 @@ class ModelEngine(FakeEngine):
         return super().process_frame(**kwargs)
 
 
-def run_benchmark(monkeypatch, *, store, clock=None, **options):
+def run_benchmark(
+    monkeypatch, *, store, clock=None, cancel_event=None, progress_callback=None, **options
+):
     clock = clock or Clock()
     quick = {
         "preset": "quick",
@@ -118,12 +120,18 @@ def run_benchmark(monkeypatch, *, store, clock=None, **options):
         )
     )
     events: list = []
+
+    def progress(update):
+        events.append(update)
+        if progress_callback is not None:
+            progress_callback(update)
+
     result = benchmark_v3.run_benchmark_v3(
         engine=engine,
         model_adapter=adapter,
-        cancel_event=threading.Event(),
+        cancel_event=cancel_event or threading.Event(),
         store=store,
-        progress_callback=events.append,
+        progress_callback=progress,
         clock=clock,
         **options,
     )
@@ -271,6 +279,120 @@ def test_a_cancel_during_the_phase_stops_the_benchmark(monkeypatch):
     assert any(stage.startswith("models:") for stage in seen)
 
 
+def test_model_speed_callback_reports_each_row_between_its_stage_updates(monkeypatch):
+    seen = []
+    rows = []
+
+    def progress(update):
+        if update.stage.startswith("models:"):
+            seen.append((update.event, update.stage.rsplit(":", 1)[1]))
+
+    def measured(row):
+        rows.append(row)
+        seen.append(("measured", row["model_id"]))
+
+    result, _, _ = run_benchmark(
+        monkeypatch,
+        store=FakeStore({SPAN.model_id, DDCOLOR.model_id}),
+        include_model_speeds=True,
+        progress_callback=progress,
+        model_speed_callback=measured,
+    )
+    assert rows == result.to_dict()["model_speeds"]
+    assert len(rows) == 3
+    assert seen == [
+        (event, row["model_id"]) for row in rows for event in ("started", "measured", "completed")
+    ]
+
+
+def test_cancelling_during_the_third_measurement_keeps_only_the_first_two(monkeypatch):
+    cancel = threading.Event()
+    started = []
+    rows = []
+    passes_on_third = 0
+    process_frame = ModelEngine.process_frame
+
+    def progress(update):
+        if update.stage.startswith("models:") and update.event == "started":
+            started.append(update.stage)
+
+    def process(engine, **kwargs):
+        nonlocal passes_on_third
+        if len(started) == 3:
+            passes_on_third += 1
+            if passes_on_third == 2:
+                cancel.set()
+                raise InterruptedError("cancelled during timing")
+        return process_frame(engine, **kwargs)
+
+    monkeypatch.setattr(ModelEngine, "process_frame", process)
+    with pytest.raises(InterruptedError, match="benchmark cancelled"):
+        run_benchmark(
+            monkeypatch,
+            store=FakeStore({SPAN.model_id, DDCOLOR.model_id}),
+            include_model_speeds=True,
+            cancel_event=cancel,
+            progress_callback=progress,
+            model_speed_callback=rows.append,
+        )
+    assert len(started) == 3 and passes_on_third == 2
+    assert [row["model_id"] for row in rows] == [stage.rsplit(":", 1)[1] for stage in started[:2]]
+    assert all(row["status"] == "ok" for row in rows)
+
+
+def test_model_speed_warmup_forwards_live_tiles_and_preview(monkeypatch):
+    from localsr.core.tiling import generate_tiles
+
+    events = []
+    passes = []
+    process_frame = ModelEngine.process_frame
+
+    def process(engine, **kwargs):
+        callback = kwargs.get("tile_callback")
+        if "span" not in engine.current:
+            return process_frame(engine, **kwargs)
+        passes.append(callback is not None)
+        if callback is None:
+            return process_frame(engine, **kwargs)
+        side = kwargs["img_tensor"].shape[1]
+        size = kwargs["tile_size"]
+        tile = next(generate_tiles(side, side, size, kwargs["halo"], 4))
+        callback("started", tile, None, 0, 4, side * 4, side * 4, size)
+        out = process_frame(engine, **kwargs)
+        callback(
+            "completed", tile, out[:, : tile.out_h, : tile.out_w], 1, 4, side * 4, side * 4, size
+        )
+        return out
+
+    def tile_callback(model, device, scene, scale, phase, _tile, pixels, done, count, *_rest):
+        if model["model"].model_id == SPAN.model_id:
+            events.append((phase, device["id"], scene.scene_id))
+            assert (scale, done, count) == (4, int(phase == "completed"), 4)
+            assert (pixels is not None) == (phase == "completed")
+
+    def preview_callback(render):
+        if render["model_name"] == SPAN.name:
+            events.append(("preview", render["device"], render["scene_id"]))
+            assert render["input_width"] == 256 and render["output_width"] == 1024
+            assert render["output_data_url"].startswith("data:image/jpeg;base64,")
+
+    monkeypatch.setattr(ModelEngine, "process_frame", process)
+    run_benchmark(
+        monkeypatch,
+        store=FakeStore({SPAN.model_id}),
+        include_model_speeds=True,
+        speed_tile=128,
+        tile_callback=tile_callback,
+        preview_callback=preview_callback,
+    )
+    assert events == [
+        (phase, device, "probe-2x2")
+        for device in ("mps", "neural-engine")
+        for phase in ("reset", "started", "completed", "preview")
+    ]
+    assert len(passes) > 2 and sum(passes) == 2
+
+
 def bench_request(**extra):
     return {
         "job_id": "b1",
@@ -295,7 +417,7 @@ def test_the_request_can_skip_the_phase_ask_for_kandinsky_and_name_precision_and
             validate_benchmark_request(bench_request(**bad))
 
 
-def run_worker_benchmark(monkeypatch, tmp_path, **extra):
+def run_worker_benchmark(monkeypatch, tmp_path, *, on_run=None, messages=None, **extra):
     from localsr.worker import server as module
 
     quick = {
@@ -304,7 +426,12 @@ def run_worker_benchmark(monkeypatch, tmp_path, **extra):
         "model": QUICK,
         "model_path": str(tmp_path / QUICK.filename),
     }
-    monkeypatch.setattr(module, "send_message", lambda _event: None)
+
+    def send_message(event):
+        if messages is not None:
+            messages.append(json.loads(event.to_json()))
+
+    monkeypatch.setattr(module, "send_message", send_message)
     monkeypatch.setattr(benchmark_v3, "resolve_benchmark_preset_models", lambda **_k: ([quick], []))
     monkeypatch.setattr("localsr.core.hardware.get_capability_report", lambda: {"devices": []})
     monkeypatch.setattr(benchmark_v3, "enumerate_benchmark_devices", lambda *_a: DEVICES)
@@ -312,6 +439,8 @@ def run_worker_benchmark(monkeypatch, tmp_path, **extra):
 
     def fake_run(**kwargs):
         seen.update(kwargs)
+        if on_run is not None:
+            on_run(kwargs, quick)
         return SimpleNamespace(to_dict=lambda: {"workload_version": "localsr-benchmark-v3"})
 
     monkeypatch.setattr(benchmark_v3, "run_benchmark_v3", fake_run)
@@ -338,3 +467,31 @@ def test_the_worker_runs_the_phase_by_default_and_passes_the_requests_options(
     assert (seen["speed_precision"], seen["speed_tile"]) == ("fp16", 512)
     seen = run_worker_benchmark(monkeypatch, tmp_path, skip_model_speeds=True)
     assert seen["include_model_speeds"] is False
+
+
+def test_the_worker_sends_model_tiles_previews_and_measurements_before_completion(
+    monkeypatch, tmp_path
+):
+    messages = []
+    measurement = {"model_id": QUICK.model_id, "device": "mps", "status": "ok"}
+    preview = {"device": "mps", "scene_id": "probe-2x2", "model_name": QUICK.name}
+
+    def on_run(callbacks, model):
+        scene = SimpleNamespace(scene_id="probe-2x2")
+        callbacks["tile_callback"](
+            model, DEVICES[2], scene, 4, "reset", None, None, 0, 4, 1024, 1024, 128
+        )
+        callbacks["preview_callback"](preview)
+        callbacks["model_speed_callback"](measurement)
+
+    run_worker_benchmark(monkeypatch, tmp_path, on_run=on_run, messages=messages)
+    assert [message["type"] for message in messages] == [
+        "benchmark_started",
+        "benchmark_tile",
+        "benchmark_preview",
+        "benchmark_model_speed",
+        "benchmark_completed",
+    ]
+    assert messages[1]["data"]["model_name"] == QUICK.name
+    assert messages[2]["data"] == {"job_id": "b1", "render": preview}
+    assert messages[3]["data"] == {"job_id": "b1", "measurement": measurement}

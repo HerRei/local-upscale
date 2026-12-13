@@ -85,6 +85,14 @@ Compatibility rules:
   keeps the items already sent. A model that is not installed is `missing`: nothing is ever
   downloaded, and only the library's own files are timed. The probe takes the job slot and is
   refused with `speed_probe_done` and an error while a job runs.
+- The benchmark's unscored model-speed phase sends one `benchmark_model_speed` event
+  per finished item, before its `benchmark_stage_completed`. Its data is
+  `{job_id, measurement}`. The measurement is the same row as in
+  `benchmark_completed.result.model_speeds[]`: the speed probe item fields above without
+  `job_id`, plus `measured_at` (Unix seconds) and `requested_precision`. The model phase
+  uses `benchmark_tile` and `benchmark_preview` with the active model's name and device.
+  On cancellation, finished items stay delivered and the worker sends `benchmark_cancelled`.
+  Hosts can still read the final list from workers that only send `benchmark_completed`.
 - An engine that lists the feature `video_inverse_telecine` answers `scan_check_request`
   (`request_id`, `media_path`, optional `external_ffmpeg`) with `scan_check` (`request_id`,
   `media_path`, `scan`, `field_order`, `frames`, `combed`, `progressive`, `residual`,

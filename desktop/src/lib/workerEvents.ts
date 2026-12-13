@@ -703,7 +703,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.active_job_id = '';
       next.runtime.progress = 0;
       next.runtime.status_title = 'Benchmark cancelled';
-      next.runtime.status_detail = 'No partial benchmark result was stored.';
+      next.runtime.status_detail = 'The benchmark score was discarded.';
       break;
     case 'benchmark_failed':
       next.runtime.active_job_id = '';

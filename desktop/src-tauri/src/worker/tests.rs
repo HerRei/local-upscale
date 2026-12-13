@@ -8451,53 +8451,193 @@ fn the_save_status_is_the_one_the_engine_sends() {
     );
 }
 
+const MODEL_SPEED_BENCHMARK: &str = "benchmark-model-speeds";
+
+fn begin_model_speed_benchmark(state: &AppState) {
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(true));
+}
+
+fn benchmark_speed_measurement() -> Value {
+    json!({
+        "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
+        "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
+        "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
+    })
+}
+
+fn benchmark_measurement_event(row: Value) -> WorkerEnvelope {
+    envelope(
+        "benchmark_model_speed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "measurement": row}),
+    )
+}
+
+fn benchmark_speed_completion(rows: Option<Value>) -> WorkerEnvelope {
+    let mut result = json!({
+        "workload_version": "localsr-benchmark-v3.1", "backend": "mps",
+        "device": "mps", "model_id": "span_photo_x4", "model_name": "SPAN",
+        "scale": 4, "input_width": 256, "input_height": 256, "warmup_count": 1,
+        "measured_frame_count": 3, "median_inference_ms": 10, "p95_inference_ms": 11,
+        "end_to_end_fps": 10, "processed_megapixels_per_second": 5, "total_elapsed_seconds": 8,
+        "peak_memory_bytes": null, "score": 1000
+    });
+    if let Some(rows) = rows {
+        result["model_speeds"] = rows;
+    }
+    envelope(
+        "benchmark_completed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "result": result}),
+    )
+}
+
 #[test]
-fn completed_benchmark_records_only_successful_catalog_model_speeds() {
+fn benchmark_model_speed_stores_only_valid_catalog_events_as_they_arrive() {
     let directory = tempfile::tempdir().unwrap();
     let state =
         Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
-    let id = "benchmark-model-speeds";
-    let send = |rows: Option<Value>| {
-        lock(&state.runtime).unwrap().begin_active_job(id.into());
-        let mut result = json!({
-            "workload_version": "localsr-benchmark-v3.1", "backend": "mps",
-            "device": "mps", "model_id": "span_photo_x4", "model_name": "SPAN",
-            "scale": 4, "input_width": 256, "input_height": 256, "warmup_count": 1,
-            "measured_frame_count": 3, "median_inference_ms": 10, "p95_inference_ms": 11,
-            "end_to_end_fps": 10, "processed_megapixels_per_second": 5, "total_elapsed_seconds": 8,
-            "peak_memory_bytes": null, "score": 1000
-        });
-        if let Some(rows) = rows {
-            result["model_speeds"] = rows;
-        }
-        assert!(accept_envelope(
-            &state,
-            &envelope(
-                "benchmark_completed",
-                json!({
-                    "job_id":id, "result":result,
-                })
-            )
-        )
-        .unwrap());
-    };
-    send(None);
+    let good = benchmark_speed_measurement();
+    let event = benchmark_measurement_event(good.clone());
+    let stray_was_accepted = accept_envelope(&state, &event).unwrap();
+    begin_model_speed_benchmark(&state);
+    for (field, value) in [
+        ("status", json!("route_rejected")),
+        ("model_id", json!("external-checkpoint")),
+        ("model_sha256", json!("wrong-checksum")),
+        ("seconds", json!(0)),
+    ] {
+        let mut invalid = good.clone();
+        invalid[field] = value;
+        accept_envelope(&state, &benchmark_measurement_event(invalid)).unwrap();
+    }
     assert!(lock(&state.database)
         .unwrap()
         .speed_rows()
         .unwrap()
         .is_empty());
-    let good = json!({
-        "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
-        "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
-        "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
-    });
+    assert!(accept_envelope(&state, &event).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.samples),
+        (0.028, 1234, 1)
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    assert!(!stray_was_accepted);
+    assert!(should_emit_state_changed("benchmark_model_speed"));
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+}
+
+#[test]
+fn benchmark_model_speed_keeps_finished_measurements_when_cancelled_without_saving_score() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut gpu = benchmark_speed_measurement();
+    gpu["neural_engine"] = json!(false);
+    gpu["backend"] = json!("mps");
+    assert!(accept_envelope(&state, &benchmark_measurement_event(gpu)).unwrap());
+    assert!(accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap());
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "benchmark_cancelled",
+            json!({"job_id": MODEL_SPEED_BENCHMARK}),
+        )
+    )
+    .unwrap());
+    let late = accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap();
+    assert_eq!(
+        lock(&state.database).unwrap().speed_rows().unwrap().len(),
+        2
+    );
+    assert!(!late);
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+    assert!(settings::load_benchmark(&state.paths).is_none());
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+}
+
+#[test]
+fn benchmark_model_speed_does_not_record_streamed_rows_again_at_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut streamed = benchmark_speed_measurement();
+    streamed["backend"] = json!("mps");
+    let event = benchmark_measurement_event(streamed.clone());
+    assert!(accept_envelope(&state, &event).unwrap());
+    assert!(accept_envelope(&state, &event).unwrap());
+    let live = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(live.iter().map(|row| row.samples).collect::<Vec<_>>(), [1]);
+    // The Neural Engine request fell back to the GPU. Both timings belong to the same
+    // database row, while only the earlier request was already recorded.
+    let mut gpu = streamed.clone();
+    gpu["neural_engine"] = json!(false);
+    let mut terminal_only = gpu.clone();
+    terminal_only["model_id"] = json!("fbcnn_color");
+    let completion = benchmark_speed_completion(Some(json!([streamed, gpu, terminal_only])));
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    let saved = settings::load_benchmark(&state.paths).unwrap();
+    assert_eq!(saved.score, 1000.0);
+    assert_eq!(saved.model_speeds.len(), 3);
+    // A second benchmark is a new sample, even if it reports the same device and model.
+    begin_model_speed_benchmark(&state);
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let after = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        after.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [2, 4]
+    );
+}
+
+#[test]
+fn completed_benchmark_records_only_successful_catalog_model_speeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let activate = || {
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    };
+    activate();
+    assert!(accept_envelope(&state, &benchmark_speed_completion(None)).unwrap());
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    let good = benchmark_speed_measurement();
     let mut rejected = good.clone();
     rejected["status"] = json!("route_rejected");
     rejected["device"] = json!("cuda:0");
     let mut unknown = good.clone();
     unknown["model_id"] = json!("external-checkpoint");
-    send(Some(json!([good, rejected, unknown])));
+    activate();
+    assert!(accept_envelope(
+        &state,
+        &benchmark_speed_completion(Some(json!([good, rejected, unknown])))
+    )
+    .unwrap());
     let rows = lock(&state.database).unwrap().speed_rows().unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];

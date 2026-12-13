@@ -20,9 +20,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import numpy as np
 import torch
 
 from .benchmark_v2 import SceneSpec, _scene_tensor, _synchronize, coefficient_of_variation
+from .tiling import generate_tiles
 
 MIN_PASSES = 3
 MIN_SECONDS = 2.0
@@ -37,6 +39,8 @@ OK = "ok"
 MISSING = "missing"
 ROUTE_REJECTED = "route_rejected"
 FAILED = "failed"
+
+ProbePreview = Callable[[SceneSpec, torch.Tensor, np.ndarray], None]
 
 
 @dataclass(frozen=True)
@@ -75,7 +79,9 @@ class KandinskyRunner(Protocol):
 
     def load(self, item: ProbeItem, directory: str) -> Any: ...
 
-    def run_one_tile(self, handle: Any, item: ProbeItem) -> None: ...
+    def run_one_tile(
+        self, handle: Any, item: ProbeItem
+    ) -> tuple[torch.Tensor, np.ndarray] | None: ...
 
     def resolved(self, handle: Any) -> tuple[str, str]: ...
 
@@ -118,15 +124,14 @@ class EngineKandinsky:
             status=self.status,
         )
 
-    def run_one_tile(self, handle: Any, item: ProbeItem) -> None:
-        import numpy as np
-
+    def run_one_tile(self, handle: Any, item: ProbeItem) -> tuple[torch.Tensor, np.ndarray]:
         from localsr.image_models.kandinsky_sr import DEFAULT_CREATIVITY
 
         from . import kandinsky_sr
 
-        side = KANDINSKY_TILE // item.factor
-        picture = _scene_tensor(SceneSpec("probe-kandinsky", side, side, side, "probe"))
+        scene = _kandinsky_scene(item)
+        picture = _scene_tensor(scene)
+        side = scene.width
         target = np.zeros((3, side * item.factor, side * item.factor), dtype=np.uint8)
         kandinsky_sr.run_into(
             handle,
@@ -136,6 +141,7 @@ class EngineKandinsky:
             target,
             cancel_event=self.cancel_event,
         )
+        return picture, target
 
     def resolved(self, handle: Any) -> tuple[str, str]:
         admission = self.admission
@@ -242,6 +248,28 @@ def _resolved(engine: Any, path: str) -> tuple[str, str]:
     return "", ""
 
 
+def _show_single_tile(
+    callback: Callable[..., None],
+    scene: SceneSpec,
+    scale: int,
+    pixels: np.ndarray | None = None,
+) -> None:
+    tile = next(generate_tiles(scene.width, scene.height, scene.tile_size, 0, scale))
+    done = int(pixels is not None)
+    callback(
+        scene,
+        scale,
+        "completed" if done else "started",
+        tile,
+        pixels,
+        done,
+        1,
+        tile.out_w,
+        tile.out_h,
+        scene.tile_size,
+    )
+
+
 def _probe_loaded_model(
     item: ProbeItem,
     job_id: str,
@@ -253,6 +281,8 @@ def _probe_loaded_model(
     clock: Callable[[], float],
     minimum_seconds: float,
     cap_seconds: float,
+    tile_callback: Callable[..., None] | None,
+    preview_callback: ProbePreview | None,
 ) -> dict[str, Any]:
     info = model_adapter.inspect(path)
     scale = int(getattr(info, "scale", 1) or 1)
@@ -265,66 +295,71 @@ def _probe_loaded_model(
     def sync() -> None:
         _synchronize(torch_device)
 
-    if item.kind == "fixed":
-        architecture = str(getattr(info, "architecture", ""))
+    architecture = str(getattr(info, "architecture", ""))
+    fixed = item.kind == "fixed"
+    if fixed:
         side = FIXED_SIDE.get(architecture)
         if side is None:
             return _row(
                 item, job_id, FAILED, f"{architecture or 'This model'} is not a fixed-size model."
             )
-        scene = _scene_tensor(SceneSpec("probe-fixed", side, side, side, "probe"))
-
-        if architecture == "DDColor":
-
-            def run_pass() -> None:
-                engine.process_frame(
-                    img_tensor=scene,
-                    model_info=info,
-                    tile_size=side,
-                    halo=0,
-                    cancel_event=cancel_event,
-                    progress_callback=lambda *_args: None,
-                    safe_memory=False,
-                    device=torch_device,
-                )
-        else:
-
-            def run_pass() -> None:
-                rgb = scene.unsqueeze(0).to(device=torch_device, dtype=dtype)
-                with torch.inference_mode():
-                    engine.active_model(rgb)
-
+        scene = SceneSpec("probe-fixed", side, side, side, "probe")
+        scale = 1
         units = 1.0
-        passes = 1
     else:
         side = 2 * item.tile
-        scene = _scene_tensor(SceneSpec("probe-2x2", side, side, item.tile, "probe"))
+        scene = SceneSpec("probe-2x2", side, side, item.tile, "probe")
         units = (side * scale) ** 2 / 1e6
+    source = _scene_tensor(scene)
 
-        def run_pass() -> None:
-            engine.process_frame(
-                img_tensor=scene,
-                model_info=info,
-                tile_size=item.tile,
-                halo=item.halo,
-                cancel_event=cancel_event,
-                progress_callback=lambda *_args: None,
-                safe_memory=False,
-                device=torch_device,
-            )
+    def run_pass(tile_events: Callable[..., None] | None = None) -> Any:
+        if fixed and architecture == "BiRefNet":
+            rgb = source.unsqueeze(0).to(device=torch_device, dtype=dtype)
+            with torch.inference_mode():
+                return engine.active_model(rgb)
+        return engine.process_frame(
+            img_tensor=source,
+            model_info=info,
+            tile_size=scene.tile_size,
+            halo=0 if fixed else item.halo,
+            cancel_event=cancel_event,
+            progress_callback=lambda *_args: None,
+            safe_memory=False,
+            device=torch_device,
+            **({"tile_callback": tile_events} if tile_events is not None else {}),
+        )
 
-        passes = 0
+    render_seconds = 0.0
+
+    def render_tile(*args) -> None:
+        assert tile_callback is not None
+        nonlocal render_seconds
+        started = clock()
+        tile_callback(scene, scale, *args)
+        render_seconds += clock() - started
 
     # One warm pass (compiling, caches), not timed. A pass that alone fills the cap is the
-    # sample: another would double a wait of minutes.
+    # sample: another would double a wait of minutes. Keep rendering out of that sample too.
+    if cancel_event.is_set():
+        raise InterruptedError("speed probe cancelled")
+    if fixed and tile_callback is not None:
+        _show_single_tile(tile_callback, scene, scale)
     sync()
     warm_started = clock()
-    run_pass()
+    output = run_pass(render_tile if tile_callback is not None and not fixed else None)
     sync()
-    warm = max(1e-9, clock() - warm_started)
-    if warm >= cap_seconds and item.kind == "tiled":
+    warm = max(1e-9, clock() - warm_started - render_seconds)
+    if fixed and architecture == "BiRefNet" and (tile_callback or preview_callback):
+        mask = output.sigmoid().squeeze().mul(255).round().byte().cpu().numpy()
+        output = np.stack([mask] * 3)
+    if fixed and tile_callback is not None:
+        _show_single_tile(tile_callback, scene, scale, output)
+    if preview_callback is not None:
+        preview_callback(scene, source, output)
+    del output
+    if warm >= cap_seconds and not fixed:
         timings = [warm]
-    elif passes == 1:
+    elif fixed:
         timings = timed_passes(
             run_pass,
             clock=clock,
@@ -356,6 +391,11 @@ def _probe_loaded_model(
     )
 
 
+def _kandinsky_scene(item: ProbeItem) -> SceneSpec:
+    side = KANDINSKY_TILE // item.factor
+    return SceneSpec("probe-kandinsky", side, side, side, "probe")
+
+
 def _probe_kandinsky(
     item: ProbeItem,
     job_id: str,
@@ -363,13 +403,24 @@ def _probe_kandinsky(
     *,
     runner: KandinskyRunner,
     clock: Callable[[], float],
+    tile_callback: Callable[..., None] | None,
+    preview_callback: ProbePreview | None,
 ) -> dict[str, Any]:
     started = clock()
     handle = runner.load(item, directory)
     load_seconds = clock() - started
+    scene = _kandinsky_scene(item)
+    if tile_callback is not None:
+        _show_single_tile(tile_callback, scene, item.factor)
     t0 = clock()
-    runner.run_one_tile(handle, item)
+    render = runner.run_one_tile(handle, item)
     seconds = max(1e-9, clock() - t0)
+    if render is not None:
+        source, output = render
+        if tile_callback is not None:
+            _show_single_tile(tile_callback, scene, item.factor, output)
+        if preview_callback is not None:
+            preview_callback(scene, source, output)
     backend, precision = runner.resolved(handle)
     return _row(
         item,
@@ -396,6 +447,8 @@ def probe_item(
     fatal: Callable[[BaseException], bool] = lambda _error: False,
     minimum_seconds: float = MIN_SECONDS,
     cap_seconds: float = CAP_SECONDS,
+    tile_callback: Callable[..., None] | None = None,
+    preview_callback: ProbePreview | None = None,
 ) -> dict[str, Any]:
     """The message data for one item. Cancelling raises InterruptedError; a failure that
     ``fatal`` names (the device was lost) is raised too, every other one is a row."""
@@ -409,7 +462,15 @@ def probe_item(
         if item.kind == "kandinsky":
             if kandinsky is None:
                 return _row(item, job_id, FAILED, "Kandinsky cannot be timed by this engine.")
-            return _probe_kandinsky(item, job_id, location, runner=kandinsky, clock=clock)
+            return _probe_kandinsky(
+                item,
+                job_id,
+                location,
+                runner=kandinsky,
+                clock=clock,
+                tile_callback=tile_callback,
+                preview_callback=preview_callback,
+            )
         return _probe_loaded_model(
             item,
             job_id,
@@ -420,6 +481,8 @@ def probe_item(
             clock=clock,
             minimum_seconds=minimum_seconds,
             cap_seconds=cap_seconds,
+            tile_callback=tile_callback,
+            preview_callback=preview_callback,
         )
     except InterruptedError:
         raise
@@ -448,6 +511,8 @@ def run_speed_probe(
     minimum_seconds: float = MIN_SECONDS,
     cap_seconds: float = CAP_SECONDS,
     on_start: Callable[[ProbeItem], None] | None = None,
+    tile_callback: Callable[..., None] | None = None,
+    preview_callback: ProbePreview | None = None,
 ) -> tuple[int, bool]:
     """Time each item in order and hand its row to ``send_item`` as soon as it is done, so a
     cancel keeps what is finished. Returns (items sent, cancelled)."""
@@ -472,6 +537,8 @@ def run_speed_probe(
                     fatal=fatal,
                     minimum_seconds=minimum_seconds,
                     cap_seconds=cap_seconds,
+                    tile_callback=tile_callback,
+                    preview_callback=preview_callback,
                 )
             except InterruptedError:
                 return sent, True

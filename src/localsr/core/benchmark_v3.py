@@ -40,7 +40,13 @@ from .benchmark_v2 import (
 from .coreml_runtime import NEURAL_ENGINE, coreml_units_for
 from .hardware import cpu_memory_format, cpu_supports_avx2, get_capability_report
 from .inference import InferenceEngine
-from .model_catalog import MODEL_CATALOG, ModelPurpose, ModelStore
+from .model_catalog import (
+    CATALOG_BY_ID,
+    MODEL_CATALOG,
+    PHOTO_CATALOG_BY_ID,
+    ModelPurpose,
+    ModelStore,
+)
 from .presets import PresetMode, select_model_for_preset
 from .speed_probe import FIXED_SIDE, ProbeItem
 
@@ -400,6 +406,30 @@ def _verify_backend_execution(
     return True, None
 
 
+def _render_preview(
+    scene: SceneSpec, source: torch.Tensor, output: np.ndarray, device: str, model_name: str
+) -> dict:
+    import base64
+
+    from .video_io import thumbnail_jpeg, uint8_chw_to_rgb_hwc
+
+    def data_url(array):
+        jpeg = thumbnail_jpeg(uint8_chw_to_rgb_hwc(array), max_dimension=640, quality=90)
+        return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+
+    return {
+        "device": device,
+        "scene_id": scene.scene_id,
+        "model_name": model_name,
+        "input_width": scene.width,
+        "input_height": scene.height,
+        "output_width": int(output.shape[2]),
+        "output_height": int(output.shape[1]),
+        "input_data_url": data_url((source * 255).round().byte().numpy()),
+        "output_data_url": data_url(output),
+    }
+
+
 def _run_v3_device_model(
     *,
     engine: InferenceEngine,
@@ -700,29 +730,7 @@ def _run_v3_device_model(
             _synchronize(torch_device)
             preview = None
             if preview_callback is not None:
-                import base64
-
-                from .video_io import thumbnail_jpeg, uint8_chw_to_rgb_hwc
-
-                source = (scene_tensor * 255).round().byte().numpy()
-
-                def data_url(array):
-                    jpeg = thumbnail_jpeg(
-                        uint8_chw_to_rgb_hwc(array), max_dimension=640, quality=90
-                    )
-                    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-
-                preview = {
-                    "device": device_id,
-                    "scene_id": scene.scene_id,
-                    "model_name": model.name,
-                    "input_width": scene.width,
-                    "input_height": scene.height,
-                    "output_width": int(warm_out.shape[2]),
-                    "output_height": int(warm_out.shape[1]),
-                    "input_data_url": data_url(source),
-                    "output_data_url": data_url(warm_out),
-                }
+                preview = _render_preview(scene, scene_tensor, warm_out, device_id, model.name)
                 preview_callback(preview)
 
             timings: list[float] = []
@@ -875,6 +883,7 @@ def run_benchmark_v3(
     progress_callback: Callable[[StageUpdate], None] | None = None,
     preview_callback: Callable[[dict], None] | None = None,
     tile_callback: Callable[..., None] | None = None,
+    model_speed_callback: Callable[[dict], None] | None = None,
     clock: Callable[[], float] = time.perf_counter,
     include_model_speeds: bool = False,
     include_kandinsky: bool = False,
@@ -1075,6 +1084,9 @@ def run_benchmark_v3(
             include_kandinsky=include_kandinsky,
             cancel_event=cancel_event,
             progress_callback=progress_callback,
+            preview_callback=preview_callback,
+            tile_callback=tile_callback,
+            model_speed_callback=model_speed_callback,
             stage_offset=scored_stages,
             stage_count=total_stages,
             clock=clock,
@@ -1210,12 +1222,15 @@ def _run_model_speeds(
     include_kandinsky: bool,
     cancel_event: threading.Event,
     progress_callback: Callable[[StageUpdate], None] | None,
+    preview_callback: Callable[[dict], None] | None,
+    tile_callback: Callable[..., None] | None,
+    model_speed_callback: Callable[[dict], None] | None,
     stage_offset: int,
     stage_count: int,
     clock: Callable[[], float],
 ) -> list[dict]:
     """Time the planned models. The rows are a speed probe's, without the job id and with the
-    Unix time they were measured. A cancel ends the whole benchmark."""
+    Unix time they were measured. A cancel ends the benchmark after delivering any finished rows."""
     if winner_id is None:
         return []
     items = plan_model_speed_items(
@@ -1227,11 +1242,13 @@ def _run_model_speeds(
         include_kandinsky=include_kandinsky,
     )
     rows: list[dict] = []
-    position = {"index": 0}
+    position = 0
+
+    def device_id(item: ProbeItem) -> str:
+        return NEURAL_ENGINE_DEVICE_ID if item.neural_engine else item.device
 
     def stage_name(item: ProbeItem) -> str:
-        device = NEURAL_ENGINE_DEVICE_ID if item.neural_engine else item.device
-        return f"models:{device}:{item.model_id}"
+        return f"models:{device_id(item)}:{item.model_id}"
 
     def emit(event: Literal["started", "completed"], item: ProbeItem) -> None:
         if progress_callback is not None:
@@ -1239,7 +1256,7 @@ def _run_model_speeds(
                 StageUpdate(
                     event=event,
                     stage=stage_name(item),
-                    stage_index=stage_offset + position["index"],
+                    stage_index=stage_offset + position,
                     stage_count=stage_count,
                     completed_units=0,
                     total_units=0,
@@ -1247,19 +1264,68 @@ def _run_model_speeds(
                 )
             )
 
-    last: dict[str, ProbeItem] = {}
+    current: ProbeItem
+    model_entry: dict
+    device_entry: dict
+    device_entries = {device["id"]: device for device in devices}
 
     def on_start(item: ProbeItem) -> None:
-        last["item"] = item
+        nonlocal current, model_entry, device_entry
+        current = item
+        catalog = PHOTO_CATALOG_BY_ID if item.kind == "kandinsky" else CATALOG_BY_ID
+        model_entry = {"model": catalog[item.model_id]}
+        device_entry = device_entries[device_id(item)]
         emit("started", item)
 
+    def render_tile(scene, scale, phase, tile, pixels, done, count, width, height, size):
+        assert tile_callback is not None
+        if phase == "started" and done == 0:
+            # Adjacent models on the same device reuse the same scene.
+            tile_callback(
+                model_entry,
+                device_entry,
+                scene,
+                scale,
+                "reset",
+                None,
+                None,
+                0,
+                count,
+                width,
+                height,
+                size,
+            )
+        tile_callback(
+            model_entry,
+            device_entry,
+            scene,
+            scale,
+            phase,
+            tile,
+            pixels,
+            done,
+            count,
+            width,
+            height,
+            size,
+        )
+
+    def render_preview(scene, source, output):
+        assert preview_callback is not None
+        preview_callback(
+            _render_preview(scene, source, output, device_entry["id"], model_entry["model"].name)
+        )
+
     def send_row(row: dict) -> None:
+        nonlocal position
         row = {key: value for key, value in row.items() if key != "job_id"}
         row["measured_at"] = int(time.time())
-        row["requested_precision"] = last["item"].precision
+        row["requested_precision"] = current.precision
         rows.append(row)
-        emit("completed", last["item"])
-        position["index"] += 1
+        if model_speed_callback is not None:
+            model_speed_callback(row)
+        emit("completed", current)
+        position += 1
 
     def resolve(item: ProbeItem) -> str:
         location = item.bundle if item.kind == "kandinsky" else item.path
@@ -1280,8 +1346,10 @@ def _run_model_speeds(
         minimum_seconds=MODEL_SPEED_MIN_SECONDS,
         cap_seconds=MODEL_SPEED_CAP_SECONDS,
         on_start=on_start,
+        tile_callback=render_tile if tile_callback is not None else None,
+        preview_callback=render_preview if preview_callback is not None else None,
     )
-    if cancelled:
+    if cancelled or cancel_event.is_set():
         raise InterruptedError("benchmark cancelled")
     return rows
 

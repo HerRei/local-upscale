@@ -1,10 +1,13 @@
 //! The unscored model-speed phase of the full benchmark.
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     error::AppResult,
     estimate::Estimate,
-    speeds::MeasuredSource,
+    speeds::{MeasuredSource, ModelSpeedMeasurement, Sample, SpeedKey},
     state::{lock, AppState},
     types::{BenchmarkResult, CatalogModel},
 };
@@ -13,19 +16,86 @@ pub(crate) fn save(state: &AppState, result: &BenchmarkResult) -> AppResult<()> 
     if result.model_speeds.is_empty() {
         return Ok(());
     }
+    let stored = lock(&state.runtime)?
+        .benchmark
+        .as_ref()
+        .map(|run| run.stored.clone())
+        .unwrap_or_default();
+    let samples = samples(state, &result.model_speeds, result.completed_at_unix)?;
+    lock(&state.database)?.record_speeds(
+        samples
+            .into_iter()
+            .filter(|(sample, neural_engine)| {
+                !stored
+                    .iter()
+                    .any(|(key, neural)| key == &sample.key && neural == neural_engine)
+            })
+            .map(|(sample, _)| sample),
+    )
+}
+
+fn samples(
+    state: &AppState,
+    rows: &[ModelSpeedMeasurement],
+    fallback_date: u64,
+) -> AppResult<Vec<(Sample, bool)>> {
     let engine = lock(&state.engine)?.clone();
-    let catalog = lock(&state.catalog)?.clone();
-    let samples = result.model_speeds.iter().filter_map(|row| {
-        row.sample(
-            &catalog,
-            engine.as_ref(),
-            MeasuredSource::Benchmark,
-            result.completed_at_unix,
-            // The benchmark's Kandinsky workload has always timed one x4 tile.
-            4,
-        )
-    });
-    lock(&state.database)?.record_speeds(samples)
+    let catalog = lock(&state.catalog)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            row.sample(
+                &catalog,
+                engine.as_ref(),
+                MeasuredSource::Benchmark,
+                fallback_date,
+                // The benchmark's Kandinsky workload has always timed one x4 tile.
+                4,
+            )
+            .map(|sample| (sample, row.neural_engine))
+        })
+        .collect())
+}
+
+pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
+    let Ok(row) = ModelSpeedMeasurement::deserialize(&data["measurement"]) else {
+        return Ok(());
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut samples = samples(state, std::slice::from_ref(&row), now)?;
+
+    let database = lock(&state.database)?;
+    let mut runtime = lock(&state.runtime)?;
+    if data["job_id"].as_str() != Some(runtime.active_job_id.as_str()) {
+        return Ok(());
+    }
+    let Some(run) = runtime.benchmark.as_mut() else {
+        return Ok(());
+    };
+    if let Some((sample, neural_engine)) = samples.pop().filter(|(sample, neural_engine)| {
+        !run.stored
+            .iter()
+            .any(|(key, neural)| key == &sample.key && neural == neural_engine)
+    }) {
+        database.record_speed(&sample)?;
+        run.stored.push((sample.key, neural_engine));
+    }
+    let device = if row.neural_engine {
+        "neural-engine"
+    } else {
+        &row.device
+    };
+    if run
+        .current_model
+        .as_ref()
+        .is_some_and(|(route, model)| route == device && model == &row.model_id)
+    {
+        run.current_model = None;
+    }
+    Ok(())
 }
 
 fn eligible(model: &CatalogModel) -> bool {
@@ -54,6 +124,9 @@ pub struct BenchmarkProgress {
     first_model: Option<u64>,
     #[serde(skip)]
     current_model: Option<(String, String)>,
+    #[serde(skip)]
+    // Both requested routes can resolve to the same database key.
+    stored: Vec<(SpeedKey, bool)>,
 }
 
 impl BenchmarkProgress {
@@ -76,10 +149,11 @@ impl BenchmarkProgress {
             model_total: None,
             first_model: None,
             current_model: None,
+            stored: Vec::new(),
         }
     }
 
-    pub fn stage(&mut self, label: &str, index: u64, total: u64) {
+    pub fn stage(&mut self, label: &str, index: u64, total: u64, completed: bool) {
         let phase = label.split(':').next().unwrap_or_default();
         let phase = if phase == "models" {
             "model_speeds"
@@ -104,10 +178,14 @@ impl BenchmarkProgress {
             self.model_index = Some(index.saturating_sub(first) + 1);
             self.model_total = Some(total.saturating_sub(first) + 1);
             // Device ids may contain a colon (for example cuda:0).
-            self.current_model = label
-                .strip_prefix("models:")
-                .and_then(|label| label.rsplit_once(':'))
-                .map(|(device, model)| (device.into(), model.into()));
+            self.current_model = if completed {
+                None
+            } else {
+                label
+                    .strip_prefix("models:")
+                    .and_then(|label| label.rsplit_once(':'))
+                    .map(|(device, model)| (device.into(), model.into()))
+            };
         }
     }
 }
