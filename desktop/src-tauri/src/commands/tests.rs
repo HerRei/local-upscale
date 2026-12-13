@@ -11454,6 +11454,34 @@ mod kandinsky {
     }
 
     #[test]
+    fn removing_q8_removes_its_rotated_weights_and_keeps_the_shared_vae() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let bundle = state.model_root().join("kandinsky_imagesr_2");
+        fs::create_dir_all(&bundle).unwrap();
+        let gguf = bundle.join("Kandinsky-ImageSR-2.0-x1-Q8_0.gguf");
+        let rotated = gguf.with_extension("mlx-convrot-q8.safetensors");
+        let vae = bundle.join("flux1_schnell_vae.safetensors");
+        for file in [&gguf, &rotated, &vae] {
+            fs::write(file, b"model data").unwrap();
+        }
+        lock(&state.catalog)
+            .unwrap()
+            .photo_models
+            .iter_mut()
+            .find(|model| model.model_id == "kandinsky_imagesr_2_bf16")
+            .unwrap()
+            .installed = true;
+
+        assert!(remove_catalog_bundle(&state, Q8).unwrap());
+        assert!(!gguf.exists());
+        assert!(vae.exists());
+        assert!(
+            !rotated.exists(),
+            "the generated MLX cache still occupies disk space"
+        );
+    }
+
+    #[test]
     fn the_catalog_lists_both_variants_as_photo_bundles_with_their_licences() {
         let catalog = crate::catalog::bundled_catalog().unwrap();
         let ids: Vec<_> = catalog

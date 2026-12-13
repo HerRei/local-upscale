@@ -1127,6 +1127,7 @@ def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatc
     from localsr.image_models.kandinsky_sr import engine as k_engine
 
     fractions: list[tuple[str, float]] = []
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     # The backend is only pretended: the real cache clear crashes where Metal is not usable (CI).
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
@@ -1203,6 +1204,7 @@ def _run_noise_kandinsky_pair(
     fix_path.write_bytes(b"fix")
 
     events: list[str] = []
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(

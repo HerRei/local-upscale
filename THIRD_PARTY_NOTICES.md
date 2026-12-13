@@ -161,6 +161,12 @@ notice, not a replacement for their license texts.
   Kandinsky 5 blocks of Diffusers (Apache-2.0). The transformer weights (MIT, Kandinsky Lab) and
   the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs) are optional downloads pinned by size
   and SHA-256, not included in installers. Source: https://github.com/kandinskylab/kandinsky-image-sr.
+  The Apple Silicon MLX backend derives its rotated 8-bit cache from the existing 4,243,504,000-byte
+  GGUF at revision `c81ed13a3095b61319473e1c32ae620e0a68db9d`, SHA-256
+  `4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7`. The cache inherits the
+  transformer's MIT license. The MLX implementation uses the published ConvRot method and the
+  existing Apple MLX runtime. Model provenance and reference releases are listed in
+  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16--labs).
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
@@ -173,7 +179,7 @@ notice, not a replacement for their license texts.
   are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights (Apache-2.0)
   are an optional, checksum-pinned download and are not included in installers.
 - **MLX** (Apple silicon packages only): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023
-  Apple Inc.; they run FlashVSR on the GPU.
+  Apple Inc. They run FlashVSR and the Kandinsky ImageSR Q8 MLX backend on the GPU.
 - **RIFE frame interpolation** — the IFNet network code from Practical-RIFE (MIT, copyright
   2021 hzwer), with the license text in `src/localsr/video_models/rife/NOTICE.md`. The RIFE 4.26
   checkpoint (MIT, per the Practical-RIFE README) is an optional, checksum-pinned download and is

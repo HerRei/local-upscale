@@ -460,6 +460,21 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
     `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`. It is the AutoencoderKL
     of [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell),
     Apache-2.0, copyright Black Forest Labs.
+- The Apple Silicon MLX backend generates its rotated 8-bit weights locally from the same
+  MIT-licensed Q8_0 asset above. It uses the existing MLX wheels (MIT, copyright 2023 Apple Inc.)
+  and a LocalSR implementation of the published ConvRot method. The following MIT reference
+  artifacts are by Kandinsky Lab (copyright 2026 kandinskylab and 2026 gen-ai-team). LocalSR
+  references their method and converts the installed GGUF on-device.
+  - Official INT8 ConvRot at `6765eaa767918e1745f2c3f3138d00782a05fd65`,
+    `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors`,
+    4,002,479,920 bytes, SHA-256 `0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084`.
+    [Hugging Face](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/tree/6765eaa767918e1745f2c3f3138d00782a05fd65)
+  - Official W4A8 ConvRot at `c2ddce62c716f7b7b5f552eeea96b6dcb15988b7`,
+    `Kandinsky-ImageSR-2.0-W4A8-ConvRot.safetensors`,
+    2,282,267,860 bytes, SHA-256 `230402d7e2fb34a3b1babc8bb2f6df7cf4a5e001f72f2a9f063cc4fae6d064fd`.
+    [Hugging Face](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-W4A8-ConvRot/tree/c2ddce62c716f7b7b5f552eeea96b6dcb15988b7)
+  - Official ConvRot runtime and exporter at `908daa1a26cf942b1ecb06a0b02cab5776e39bb6`.
+    [Kandinsky ImageSR runtime](https://github.com/kandinskylab/kandinsky-image-sr/tree/908daa1a26cf942b1ecb06a0b02cab5776e39bb6)
 - The configuration files of the release (`model_index.json`, `transformer/config.json`,
   `vae/config.json`) are not downloaded: their values are built into
   `src/localsr/image_models/kandinsky_sr`, which vendors the pipeline under MIT (see its

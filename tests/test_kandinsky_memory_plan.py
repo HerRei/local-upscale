@@ -78,6 +78,7 @@ def bundles(monkeypatch, tmp_path):
 
     monkeypatch.setattr(E, "load_bundle", load_bundle)
     monkeypatch.setattr(kandinsky_sr, "memory_reading", memory_reading)
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     directory = tmp_path / "bundle"
     directory.mkdir()
     return SimpleNamespace(calls=calls, reading=reading, directory=directory)

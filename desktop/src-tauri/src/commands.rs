@@ -12646,6 +12646,13 @@ fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
     }
     drop(database);
     for path in files {
+        if model_id == "kandinsky_imagesr_2_q8" && path.extension().is_some_and(|ext| ext == "gguf")
+        {
+            let cache = path.with_extension("mlx-convrot-q8.safetensors");
+            if cache.is_file() {
+                fs::remove_file(cache)?;
+            }
+        }
         if path.is_file() {
             fs::remove_file(&path)?;
         }
