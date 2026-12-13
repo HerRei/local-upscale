@@ -282,9 +282,11 @@ RGB PSNR in dB and luma SSIM against the noisy detail crop.
 | Bayer | `ShadowWeightedL1.onnx` | 10,073,980 | `76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9` |
 | X-Trans | `xtrans_fixed_exposure_no_conditioning_400.onnx` | 9,996,092 | `51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55` |
 
-Ryan Mueller (rymuelle) confirmed the MIT licence on 2026-11-08 in response to a question naming exactly
-these two files. “Yes, they are covered by the MIT license. Please make use of them!”
+Ryan Mueller (rymuelle, the repository owner) confirmed on 2026-11-08 that the MIT licence covers exactly
+these two files, answering the RedLnx developer's question in
 [RawForge issue #15](https://github.com/rymuelle/RawForge/issues/15#issuecomment-6728062172)
+([archived copy](https://web.archive.org/web/20261213165254/https://api.github.com/repos/rymuelle/RawForge/issues/comments/6728062172)):
+“Yes, they are covered by the MIT license. Please make use of them!”
 
 LocalSR downloads both files directly from the author's
 [`onnx_v1.0.0` release](https://github.com/rymuelle/RawForge/releases/tag/onnx_v1.0.0) and
@@ -295,9 +297,13 @@ TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0)
 
 The [RawForge README](https://github.com/rymuelle/RawForge#acknowledgments) thanks Benoit Brummer and
 Christophe De Vleeschouwer for the [Raw Natural Image Noise Dataset](https://doi.org/10.14428/DVN/DEQCIM)
-(RawNIND, Open Data @ UCLouvain, CC BY-SA 4.0) and the authors of
-[NAFNet](https://doi.org/10.48550/arXiv.2208.04677). Whether share-alike applies to the trained
-weights is unsettled.
+(RawNIND, Open Data @ UCLouvain, V1) and the authors of [NAFNet](https://doi.org/10.48550/arXiv.2208.04677).
+The author's training code downloads RawNIND
+([`download_rawnind.sh`](https://github.com/rymuelle/Restorer/blob/feature/mps/download_rawnind.sh)).
+RawNIND's Dataverse record licenses it under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Its attribution and share-alike conditions apply when the dataset, or material adapted from it, is shared.
+LocalSR shares neither RawNIND nor these files, and names RawNIND as a courtesy. Whether weights trained
+on CC BY-SA data are adapted material is legally unsettled, so LocalSR does not mirror them.
 
 ## Train our own (fallback)
 
@@ -317,8 +323,9 @@ Bayer model, so no colour matrix is needed inside the network.
    Prepared as non-overlapping 512 x 512 Bayer patches stored as `uint16` with zstd, using about a third of
    each image: roughly 25 to 40 GB, which fits a Kaggle private dataset (about 100 GB total, community-reported,
    to confirm in the account). The **share-alike question** is not ours to settle: whether weights trained on
-   CC BY-SA images must be CC BY-SA. Creative Commons lists BY-SA 4.0 as one-way compatible with GPL-3.0 (to verify against its
-   page), which would suit a GPL-licensed model; it needs a decision together with LocalSR's own licence decision.
+   CC BY-SA images must be CC BY-SA. Creative Commons lists BY-SA 4.0 as one-way compatible with GPLv3
+   ([FAQ](https://creativecommons.org/faq/#artificial-intelligence-and-cc-licenses); the compatibility is with GPLv3, not
+   AGPLv3 directly), which would suit a GPL-licensed model; it needs a decision together with LocalSR's own licence decision.
 2. *CC0 route*: raw.pixls.us has 1,874 per-sample CC0 files of which this evaluation used 11. Clean (ISO 200
    or lower) files plus a noise model fitted per camera and ISO from real noisy CC0 samples (the evaluation's
    `noisefit` gives var = a x + b per file; fits for three cameras are in the report). No data licence question at all; the risk is
