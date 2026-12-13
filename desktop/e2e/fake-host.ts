@@ -151,6 +151,7 @@ export interface Scenario {
   installed?: string[];
   /** Catalog model ids that are not installed and that LocalSR may not download itself. */
   needsFile?: string[];
+  termsRequired?: string[];
   /** Optional `expected_size_bytes` overrides by model id for coming-soon stand-ins. */
   expectedSizeBytes?: Record<string, number>;
   settings?: Record<string, unknown>;
@@ -1207,6 +1208,11 @@ function hostScript(scenario: Scenario): void {
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = false;
       model.automated_download_allowed = false;
+    }
+    for (const id of scenario.termsRequired ?? []) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.terms_acceptance_required = true;
     }
     if (scenario.expectedSizeBytes) {
       const allModels = [
@@ -3474,6 +3480,14 @@ function hostScript(scenario: Scenario): void {
           });
           emit('state-changed', null);
         });
+      }
+      case 'remove_model': {
+        const model = snapshot.catalog.models.find((m: Json) => m.model_id === args.modelId);
+        if (win.__fakeHost.failRemoveId === args.modelId) throw 'could not remove';
+        if (!model?.installed) throw 'the model is not installed';
+        model.installed = false;
+        emit('state-changed', null);
+        return null;
       }
       case 'cancel_download': {
         if (!scenario.concurrentDownloads) return null;

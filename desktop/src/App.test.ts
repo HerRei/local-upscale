@@ -2260,7 +2260,7 @@ describe('LocalSR desktop interface', () => {
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('notes missing preset models and never triggers a download from the benchmark panel', async () => {
+  it('offers a download and an installed-only benchmark when one preset is missing', async () => {
     const snapshot = readySnapshot();
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
@@ -2269,15 +2269,15 @@ describe('LocalSR desktop interface', () => {
     await chooseMenuItem('view.performance');
     const dialog = within(screen.getByRole('dialog'));
     expect(
-      dialog.getByText(/Missing preset model:.*Only downloaded models take part/i),
-    ).toBeTruthy();
-    expect(dialog.queryByRole('button', { name: /Download/i })).toBeNull();
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+      (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    await user.click(dialog.getByRole('button', { name: 'Run with what is installed' }));
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('blocks benchmark start when neither preset model is downloaded without offering downloads', async () => {
+  it('offers downloads when neither preset model is installed', async () => {
     const snapshot = readySnapshot();
     snapshot.catalog.models.find((model) => model.model_id === 'localsr_quick_x4_v1')!.installed =
       false;
@@ -2287,12 +2287,11 @@ describe('LocalSR desktop interface', () => {
     await mountWith(snapshot);
     await chooseMenuItem('view.performance');
     const dialog = within(screen.getByRole('dialog'));
-    const runBtn = dialog.getByRole('button', { name: 'Run Benchmark' }) as HTMLButtonElement;
-    expect(runBtn.disabled).toBe(true);
     expect(
-      dialog.getByText(/Missing preset models:.*Download at least one preset model/i),
-    ).toBeTruthy();
-    expect(dialog.queryByRole('button', { name: /Download/i })).toBeNull();
+      (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(dialog.queryByRole('button', { name: 'Run with what is installed' })).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 

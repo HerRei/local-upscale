@@ -323,7 +323,36 @@
   let editRuntimeOverride = '';
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
-  let benchmarkSetup: 'idle' | 'starting' = 'idle';
+  let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
+  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
+  let benchmarkAddedIds: string[] = readBenchmarkAdded();
+  let benchmarkDownloadId = '';
+  let benchmarkCancelled = false;
+  let benchmarkRemovalMessage = '';
+  let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function readBenchmarkAdded(): string[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
+      return Array.isArray(value)
+        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  function setBenchmarkAdded(ids: string[]): void {
+    benchmarkAddedIds = ids;
+    try {
+      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
+    } catch {
+      /* Keep in memory. */
+    }
+  }
+  function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
+    if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
+  }
+
   let benchmarkError = '';
   let benchmarkTile: WorkerEnvelope | undefined;
   let downloadErrors: Record<string, string> = {};
@@ -1359,17 +1388,45 @@
       ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
       : snapshot.runtime.worker !== 'ready'
         ? 'Waiting for the inference engine to become ready.'
-        : snapshot.runtime.active_job_id && !benchmarkRunning
+        : (snapshot.runtime.active_job_id && !benchmarkRunning) ||
+            startingJob ||
+            movingModels ||
+            preparing
           ? 'Finish or cancel the current work before benchmarking.'
           : activeDownload
             ? 'Wait for the current model download to finish before benchmarking.'
             : !benchmarkPresetModels.length
               ? 'The benchmark preset models are unavailable in this catalog.'
-              : !benchmarkInstalledPresets.length
-                ? `Missing preset models: ${benchmarkMissingPresets
-                    .map((entry) => `${entry.model.name} (${entry.label})`)
-                    .join(' and ')}. Download at least one preset model before benchmarking.`
-                : '';
+              : '';
+  $: benchmarkAddedModels = benchmarkAddedIds.flatMap((id) => {
+    const model = snapshot.catalog.models.find((item) => item.model_id === id && item.installed);
+    return model ? [model] : [];
+  });
+  $: if (
+    !benchmarkRunning &&
+    snapshot.runtime.models_in_queue?.some((id) => benchmarkAddedIds.includes(id))
+  ) {
+    setBenchmarkAdded([]);
+  }
+  $: benchmarkDownloadView = {
+    missing: benchmarkMissingPresets.map((entry) => entry.model),
+    installed: benchmarkInstalledPresets.map((entry) => entry.model),
+    added: benchmarkAddedModels,
+    downloading: benchmarkDownloadId,
+    progress: downloadMap.get(benchmarkDownloadId)?.progress ?? 0,
+    removalBusy:
+      benchmarkSetup !== 'idle' ||
+      Boolean(snapshot.runtime.active_job_id) ||
+      Boolean(activeDownload) ||
+      startingJob ||
+      movingModels ||
+      preparing,
+    removalMessage: benchmarkRemovalMessage,
+    onShortRun: () => void runBenchmark(true),
+    onCancelDownload: () => void cancelBenchmarkDownload(),
+    onRemove: () => void removeBenchmarkModels(),
+    onKeep: () => setBenchmarkAdded([]),
+  };
   $: customModelNeedsOptIn =
     settings.selected_model_id === '__custom__' &&
     Boolean(settings.custom_model_path) &&
@@ -4398,6 +4455,7 @@
     try {
       measurementAnnouncement.set('');
       await api.startModelTrials(media.id, modelIds, trialBase);
+      keepBenchmarkModelsUsed(modelIds);
       unpinResults([media.id]);
       closeLibrary();
       await refresh();
@@ -4454,6 +4512,8 @@
   async function removeModel(model: CatalogModel | CatalogVideoModel | EditModel): Promise<void> {
     try {
       await api.removeModel(model.model_id);
+      if (benchmarkAddedIds.includes(model.model_id))
+        setBenchmarkAdded(benchmarkAddedIds.filter((id) => id !== model.model_id));
       await refresh();
     } catch (error) {
       showModal('Could not remove the model', String(error));
@@ -6289,7 +6349,14 @@
     startingJob = true;
     try {
       measurementAnnouncement.set('');
-      await api.startJobs(makeStartInput([media.id], task, false, frames));
+      const input = makeStartInput([media.id], task, false, frames);
+      await api.startJobs(input);
+      keepBenchmarkModelsUsed([
+        input.model_id,
+        input.video_model_id,
+        ...input.fix_stages.map((stage) => stage.model_id),
+        ...(input.step_stages ?? []).map((stage) => stage.model_id),
+      ]);
       await refresh();
       const job = snapshot.jobs.find(
         (entry) => entry.media_id === media.id && !before.has(entry.id),
@@ -7679,6 +7746,12 @@
     try {
       measurementAnnouncement.set('');
       await api.startJobs(input);
+      keepBenchmarkModelsUsed([
+        input.model_id,
+        input.video_model_id,
+        ...input.fix_stages.map((stage) => stage.model_id),
+        ...(input.step_stages ?? []).map((stage) => stage.model_id),
+      ]);
       editBatch = null;
       unpinResults(ids);
       // An add during a run never moves the view or the selected file (EQ-2).
@@ -8751,15 +8824,135 @@
     }
   }
 
-  async function runBenchmark(): Promise<void> {
+  async function runBenchmark(installedOnly = false): Promise<void> {
     if (benchmarkSetup !== 'idle' || benchmarkRunning || benchmarkStartBlockReason) return;
+    if (installedOnly && !benchmarkInstalledPresets.length) return;
+    const targets = installedOnly ? [] : benchmarkMissingPresets.map((entry) => entry.model);
+    const restricted = targets.find(
+      (model) => model.terms_acceptance_required || !model.automated_download_allowed,
+    );
+    if (restricted) {
+      settingsOpen = false;
+      if (modalTitle) closeModal();
+      openLibrary('browse', undefined, restricted.model_id);
+      return;
+    }
     benchmarkError = '';
+    benchmarkCancelled = false;
+    benchmarkSetup = targets.length ? 'downloading' : 'starting';
     try {
+      for (const model of targets) {
+        if (benchmarkCancelled) return;
+        // Never join, cancel, or claim a download started elsewhere.
+        if (
+          snapshot.runtime.active_job_id ||
+          activeDownload ||
+          inflightDownloads.has(model.model_id)
+        )
+          return;
+        benchmarkDownloadId = model.model_id;
+        let request: Promise<void> | undefined;
+        try {
+          request = api.downloadModel(model.model_id, false);
+          inflightDownloads.set(model.model_id, request);
+          await request;
+          setBenchmarkAdded([...new Set([...benchmarkAddedIds, model.model_id])]);
+          await refresh();
+          await tick();
+        } catch (error) {
+          if (!benchmarkCancelled && !String(error).includes('download cancelled')) {
+            benchmarkError =
+              downloadFailures[model.model_id]?.reason === 'offline'
+                ? 'Could not reach the model server. Check your connection, or a firewall or antivirus that blocks it.'
+                : `Could not download ${model.name}. Check your connection.`;
+          }
+          return;
+        } finally {
+          if (request && inflightDownloads.get(model.model_id) === request)
+            inflightDownloads.delete(model.model_id);
+          benchmarkDownloadId = '';
+        }
+      }
+      await refresh();
+      await tick();
+      if (
+        benchmarkCancelled ||
+        benchmarkRunning ||
+        benchmarkStartBlockReason ||
+        (!installedOnly && benchmarkMissingPresets.length)
+      )
+        return;
       benchmarkSetup = 'starting';
       await api.startBenchmark();
       await refresh();
     } catch (error) {
       benchmarkError = `Benchmark could not start: ${String(error)}`;
+    } finally {
+      benchmarkSetup = 'idle';
+    }
+  }
+
+  async function cancelBenchmarkDownload(): Promise<void> {
+    if (benchmarkSetup !== 'downloading') return;
+    benchmarkCancelled = true;
+    const id = benchmarkDownloadId;
+    if (!id) return;
+    // The host may register the request just after the click.
+    for (let attempt = 0; attempt < 30 && benchmarkDownloadId === id; attempt += 1) {
+      try {
+        await api.cancelDownload(id);
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+
+  async function removeBenchmarkModels(): Promise<void> {
+    if (
+      benchmarkSetup !== 'idle' ||
+      snapshot.runtime.active_job_id ||
+      activeDownload ||
+      startingJob ||
+      movingModels ||
+      preparing
+    )
+      return;
+    benchmarkSetup = 'removing';
+    benchmarkRemovalMessage = '';
+    let freed = 0;
+    try {
+      for (const id of [...benchmarkAddedIds]) {
+        const model = snapshot.catalog.models.find(
+          (item) => item.model_id === id && item.installed,
+        );
+        if (!model) continue;
+        if (
+          snapshot.runtime.active_job_id ||
+          activeDownload ||
+          startingJob ||
+          movingModels ||
+          preparing
+        )
+          break;
+        try {
+          await api.removeModel(id);
+          freed += model.size_bytes || 0;
+          setBenchmarkAdded(benchmarkAddedIds.filter((item) => item !== id));
+          await refresh();
+          await tick();
+        } catch {
+          benchmarkRemovalMessage = `Could not remove ${model.name}. Try again.`;
+          return;
+        }
+      }
+      if (freed) {
+        benchmarkRemovalMessage = `Removed. ${formatBytes(freed)} freed.`;
+        clearTimeout(benchmarkRemovalTimer);
+        benchmarkRemovalTimer = setTimeout(() => {
+          benchmarkRemovalMessage = '';
+        }, 3000);
+      }
     } finally {
       benchmarkSetup = 'idle';
     }
@@ -10140,7 +10333,8 @@
     benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
     benchmarkBlockReason={benchmarkStartBlockReason}
     {benchmarkError}
-    onRunBenchmark={runBenchmark}
+    onRunBenchmark={() => runBenchmark()}
+    {benchmarkDownloadView}
     onCancelBenchmark={() => void api.cancelJobs(false)}
     onExportBenchmark={exportBenchmark}
     onFetchBenchmarkLeaderboard={api.fetchBenchmarkLeaderboard}
@@ -10433,28 +10627,35 @@
             >.
           </p>
 
-          {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length}
-            <p class="benchmark-intro">
-              Missing preset model{benchmarkMissingPresets.length > 1 ? 's' : ''}: {benchmarkMissingPresets
-                .map((entry) => `${entry.model.name} (${entry.label})`)
-                .join(', ')}. Only downloaded models take part.
-            </p>
-          {/if}
           <div class="benchmark-actions">
             <button
               class="button primary"
-              disabled={cancelling ||
-                (!benchmarkRunning &&
-                  (benchmarkSetup !== 'idle' || Boolean(benchmarkStartBlockReason)))}
-              on:click={benchmarkRunning ? cancelWork : runBenchmark}
+              disabled={benchmarkRunning
+                ? cancelling
+                : benchmarkSetup !== 'idle' || Boolean(benchmarkStartBlockReason)}
+              title={benchmarkStartBlockReason ||
+                (benchmarkMissingPresets.length
+                  ? `Downloads ${benchmarkMissingPresets.map((entry) => entry.model.name).join(', ')} for the test.`
+                  : undefined)}
+              on:click={() => (benchmarkRunning ? cancelWork() : runBenchmark())}
               >{cancelling && benchmarkRunning
                 ? 'Cancelling…'
                 : benchmarkRunning
                   ? 'Cancel Benchmark'
-                  : benchmarkSetup === 'starting'
-                    ? 'Starting benchmark…'
-                    : 'Run Benchmark'}</button
+                  : benchmarkError && benchmarkMissingPresets.length
+                    ? 'Try again'
+                    : benchmarkMissingPresets.length
+                      ? `Download ${formatBytes(benchmarkMissingPresets.reduce((sum, entry) => sum + entry.model.size_bytes, 0))}, then run`
+                      : 'Run Benchmark'}</button
             >
+            {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length && !benchmarkRunning && benchmarkSetup === 'idle'}
+              <button
+                class="link-button"
+                disabled={Boolean(benchmarkStartBlockReason)}
+                title={`Runs the short test with ${benchmarkInstalledPresets.map((entry) => entry.model.name).join(', ')}.`}
+                on:click={() => runBenchmark(true)}>Run with what is installed</button
+              >
+            {/if}
             {#if snapshot.latest_benchmark}<button
                 class="button"
                 disabled={benchmarkRunning}
@@ -10463,13 +10664,40 @@
                 >Export JSON…</button
               >{/if}
           </div>
-          {#if benchmarkError}<p class="error-message" role="alert">{benchmarkError}</p>{/if}
-          {#if benchmarkSetup !== 'idle'}
-            <p role="status">Starting the benchmark across all available devices…</p>
-          {:else if !benchmarkRunning && benchmarkStartBlockReason}
-            <p role="status">{benchmarkStartBlockReason}</p>
+          {#if benchmarkDownloadId}
+            <p role="status">
+              Downloading {benchmarkPresetModels.find(
+                (entry) => entry.model.model_id === benchmarkDownloadId,
+              )?.model.name ?? benchmarkDownloadId}… {Math.round(
+                downloadMap.get(benchmarkDownloadId)?.progress ?? 0,
+              )}%
+            </p>
+            <button class="button compact" on:click={cancelBenchmarkDownload}
+              >Cancel download</button
+            >
           {/if}
-
+          {#if benchmarkError}<p class="error-message" role="alert">{benchmarkError}</p>{/if}
+          {#if !benchmarkRunning && benchmarkStartBlockReason}<p role="status">
+              {benchmarkStartBlockReason}
+            </p>{/if}
+          {#if snapshot.latest_benchmark && !benchmarkRunning && benchmarkAddedModels.length}
+            <p>
+              Downloaded for this test: {benchmarkAddedModels.map((model) => model.name).join(', ')} ({formatBytes(
+                benchmarkAddedModels.reduce((sum, model) => sum + model.size_bytes, 0),
+              )}).
+              <button
+                class="link-button"
+                disabled={benchmarkDownloadView.removalBusy}
+                title={benchmarkDownloadView.removalBusy
+                  ? 'Finish or cancel the current work first.'
+                  : 'Quick and Best use these models. If you remove them, LocalSR downloads them again when you upscale.'}
+                on:click={removeBenchmarkModels}>Remove them</button
+              >
+              ·
+              <button class="link-button" on:click={() => setBenchmarkAdded([])}>Keep</button>
+            </p>
+          {/if}
+          {#if benchmarkRemovalMessage}<p role="status">{benchmarkRemovalMessage}</p>{/if}
           {#if benchmarkRunning}
             <div class="benchmark-running-card" role="status" aria-live="polite">
               <div>

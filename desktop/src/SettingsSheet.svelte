@@ -2,6 +2,7 @@
   import Progress from './Progress.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import BenchmarkPanel from './BenchmarkPanel.svelte';
+  import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -33,6 +34,7 @@
   export let benchmarkBusy = false;
   export let benchmarkBlockReason = '';
   export let benchmarkError = '';
+  export let benchmarkDownloadView: BenchmarkDownloadView | undefined = undefined;
   export let onRunBenchmark: () => Promise<void> | void = () => undefined;
   export let onCancelBenchmark: () => Promise<void> | void = () => undefined;
   export let onExportBenchmark: () => Promise<void> | void = () => undefined;
@@ -899,6 +901,7 @@
               busy={benchmarkBusy}
               blockReason={benchmarkBlockReason}
               error={benchmarkError}
+              downloadView={benchmarkDownloadView}
               onRun={onRunBenchmark}
               onCancel={onCancelBenchmark}
               onExport={onExportBenchmark}

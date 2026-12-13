@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
+  import { formatBytes } from './lib/format';
+  import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { modal } from './lib/modal';
   import {
     buildLeaderboardSubmission,
@@ -51,6 +53,7 @@
   export let busy = false;
   export let blockReason = '';
   export let error = '';
+  export let downloadView: BenchmarkDownloadView | undefined = undefined;
   export let initialCommunityEntries: unknown = undefined;
   export let onRun: () => Promise<void> | void = () => {};
   export let onCancel: () => Promise<void> | void = () => {};
@@ -433,12 +436,41 @@
             type="button"
             class="button primary compact"
             disabled={busy || Boolean(blockReason)}
-            title={blockReason || undefined}
-            on:click={() => void onRun()}>{summary ? 'Run again' : 'Run benchmark'}</button
+            title={blockReason ||
+              (downloadView?.missing.length
+                ? `Downloads ${downloadView.missing.map((model) => model.name).join(', ')} for the test.`
+                : undefined)}
+            on:click={() => void onRun()}
+            >{error && downloadView?.missing.length
+              ? 'Try again'
+              : downloadView?.missing.length
+                ? `Download ${formatBytes(downloadView.missing.reduce((sum, model) => sum + model.size_bytes, 0))}, then run`
+                : summary
+                  ? 'Run again'
+                  : 'Run benchmark'}</button
           >
         {/if}
       </div>
     </div>
+    {#if downloadView?.missing.length && downloadView.installed.length && !running && !downloadView.downloading}
+      <button
+        type="button"
+        class="link-button"
+        disabled={busy || Boolean(blockReason)}
+        title={`Runs the short test with ${downloadView.installed.map((model) => model.name).join(', ')}.`}
+        on:click={downloadView.onShortRun}>Run with what is installed</button
+      >
+    {/if}
+    {#if downloadView?.downloading}
+      <p role="status">
+        Downloading {downloadView.missing.find(
+          (model) => model.model_id === downloadView?.downloading,
+        )?.name ?? downloadView.downloading}… {Math.round(downloadView.progress)}%
+      </p>
+      <button type="button" class="button compact" on:click={downloadView.onCancelDownload}
+        >Cancel download</button
+      >
+    {/if}
     <p class="setting-desc benchmark-hw-note">
       Tests CPU (with core-thread check), GPU, and Neural Engine across LocalSR's upscaling and
       cleanup workloads with PSNR accuracy verification. Results stay on this computer unless you
@@ -558,6 +590,25 @@
           >
         {/if}
       </div>
+      {#if downloadView?.added.length && !showUploadPrompt}
+        <p class="benchmark-upload-notice">
+          Downloaded for this test: {downloadView.added.map((model) => model.name).join(', ')} ({formatBytes(
+            downloadView.added.reduce((sum, model) => sum + model.size_bytes, 0),
+          )}).
+          <button
+            type="button"
+            class="link-button"
+            disabled={downloadView.removalBusy}
+            title={downloadView.removalBusy
+              ? 'Finish or cancel the current work first.'
+              : 'Quick and Best use these models. If you remove them, LocalSR downloads them again when you upscale.'}
+            on:click={downloadView.onRemove}>Remove them</button
+          >
+          ·
+          <button type="button" class="link-button" on:click={downloadView.onKeep}>Keep</button>
+        </p>
+      {/if}
+      {#if downloadView?.removalMessage}<p role="status">{downloadView.removalMessage}</p>{/if}
       {#if canShare && !isCurrentRunShared && !summary.uploadEligible}
         <p class="benchmark-upload-notice benchmark-share-reason" role="status">
           {summary.ineligibleReason}
