@@ -7141,6 +7141,7 @@ fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() 
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,

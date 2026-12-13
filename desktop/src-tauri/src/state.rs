@@ -364,10 +364,16 @@ impl AppState {
             let database = lock(&self.database)?;
             let mut runtime = lock(&self.runtime)?;
             crate::compare::refresh(&database, &mut runtime.compare)?;
+            let mut snapshot_runtime = runtime.clone();
+            snapshot_runtime.active_ask_output_directory = database
+                .active_run_destination()?
+                .1
+                .map(|directory| directory.to_string_lossy().into_owned());
+            snapshot_runtime.output_fallbacks = database.output_fallback_notes();
             (
                 database.list_media()?,
                 database.list_jobs()?,
-                runtime.clone(),
+                snapshot_runtime,
                 database.queue_summary()?,
                 database.queued_model_ids()?,
             )
@@ -562,6 +568,28 @@ impl AppState {
         detected
     }
 
+    pub(crate) fn resolve_portable_output_mode(
+        &self,
+        previous: &UiSettings,
+        next: &mut UiSettings,
+    ) {
+        use crate::types::OutputLocation;
+        let Some(fallback) = &self.output_fallback else {
+            return;
+        };
+        let was_folder = previous.output_location.unwrap_or_default() == OutputLocation::Folder;
+        let will_be_folder = next.output_location.unwrap_or_default() == OutputLocation::Folder;
+        if was_folder && !will_be_folder && previous.output_directory == next.output_directory {
+            fallback.restore(next);
+        } else if !was_folder
+            && will_be_folder
+            && next.output_directory == fallback.stored
+            && crate::portable_copy::output_folder_missing(&next.output_directory)
+        {
+            next.output_directory.clone_from(&fallback.session);
+        }
+    }
+
     pub fn persist_settings(&self) -> AppResult<()> {
         let _io = lock(&self.settings_io)?;
         self.write_settings()
@@ -570,8 +598,10 @@ impl AppState {
     /// Write the settings as they are now. The caller holds `settings_io`.
     pub fn write_settings(&self) -> AppResult<()> {
         let mut ui = lock(&self.settings)?.clone();
-        if let Some(fallback) = &self.output_fallback {
-            fallback.restore(&mut ui);
+        if ui.output_location.unwrap_or_default() == crate::types::OutputLocation::Folder {
+            if let Some(fallback) = &self.output_fallback {
+                fallback.restore(&mut ui);
+            }
         }
         let recipes = lock(&self.recipes)?.clone();
         settings::save(&self.paths, &ui, &recipes)

@@ -424,6 +424,8 @@ pub struct VideoJobRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_temporary_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output_dir_identity: Option<crate::verified_dir::FileIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_directory: Option<String>,
 }
 

@@ -1,3 +1,5 @@
+mod destinations;
+
 use std::{
     collections::HashSet,
     fs,
@@ -6,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use destinations::{Destinations, OutputSpace};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
@@ -179,20 +182,17 @@ pub(crate) fn start_edit_checked(
     let runtime = edit_runtime(state, &input.runtime_path)?;
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
-    // Photos that a launch (a plugin) asked to be saved in a folder of their own go there,
-    // checked as in `start_jobs_checked`; the saved output folder only when a photo goes there.
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &input.photo_ids(), &input.launch_ids)?;
-    let directory = if photos.iter().any(|media| {
-        launch_bindings
-            .get(&media.id)
-            .and_then(|binding| binding.folder.as_ref())
-            .is_none()
-    }) {
-        Some(prepare_output_directory(state, &input.output_directory)?)
-    } else {
-        None
-    };
+    let destinations = Destinations::resolve(
+        state,
+        &photos,
+        &launch_bindings,
+        !input.launch_ids.is_empty(),
+        false,
+        &input.output_directory,
+        input.ask_output_directory.as_deref(),
+    )?;
     let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
     let edit_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let edit_model_slug = model_slug(&input.model_id);
@@ -204,19 +204,19 @@ pub(crate) fn start_edit_checked(
         date: &edit_date,
         seed: &edit_seed,
     };
-    for folder in directory.iter().chain(
-        launch_bindings
-            .values()
-            .filter_map(|binding| binding.folder.as_ref())
-            .map(|verified| &verified.path),
-    ) {
-        check_edit_room_with_pattern(
-            folder,
-            &output_name_pattern,
-            &edit_values,
-            platform_path_limit(),
-        )?;
+    let mut checked = HashSet::new();
+    for photo in &photos {
+        let folder = &destinations.by_media[&photo.id].path;
+        if checked.insert(folder) {
+            check_edit_room_with_pattern(
+                folder,
+                &output_name_pattern,
+                &edit_values,
+                platform_path_limit(),
+            )?;
+        }
     }
+    destinations.remember_picker_choice(state)?;
     let has_edit_mask = lock(&state.engine)?
         .as_ref()
         .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_MASK_FEATURE));
@@ -245,72 +245,78 @@ pub(crate) fn start_edit_checked(
     let mut admitted = Vec::with_capacity(photos.len());
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
-    let admission = lock(&state.database)?.admit_jobs(|reserved| {
-        photos
-            .iter()
-            .map(|media| -> AppResult<NewJob> {
-                let id = Uuid::new_v4().to_string();
-                admitted.push((media.path.clone(), id.clone()));
-                let launch_binding = launch_bindings.get(&media.id);
-                let launch_folder = launch_binding.and_then(|binding| binding.folder.as_ref());
-                let folder = launch_folder
-                    .map(|verified| &verified.path)
-                    .or(directory.as_ref())
-                    .ok_or_else(|| {
-                        AppError::Validation("This photo has no output folder.".into())
-                    })?;
-                let output = edit_output_path_with_pattern(
-                    folder,
-                    &media.path,
-                    &id,
-                    &output_name_pattern,
-                    &edit_values,
-                    reserved,
-                    platform_path_limit(),
-                );
-                let mut request = build_edit_request(
-                    &id,
-                    &media.path,
-                    &output,
-                    &model,
-                    bundle_dir.clone(),
-                    &runtime,
-                    &input,
-                    custom_files.clone(),
-                    edit_vram_limit_mb,
-                    edit_allow_any_size,
-                    edit_allow_over_minimum,
-                    lightning_lora.as_deref(),
-                    mask_paths.get(&media.id).cloned(),
-                    reference_paths.clone(),
-                );
-                if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
-                    edit.expected_output_dir_identity =
-                        launch_folder.map(|verified| verified.identity);
-                    edit.expected_source_file_identity = launch_binding
-                        .and_then(|binding| binding.source_file_id)
-                        .or_else(|| {
-                            state
-                                .verified_media_identities
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&media.path).copied())
-                        })
-                        // The photo as it is now (EQ H-4): another file there later fails
-                        // the edit when its turn comes (`queued_source_changed`).
-                        .or_else(|| {
-                            crate::verified_dir::regular_file_identity(Path::new(&media.path)).ok()
-                        });
-                }
-                Ok(NewJob {
-                    id,
-                    media_id: media.id.clone(),
-                    request_json: serde_json::to_string(&request)?,
-                    // No mark for a launch's folder: an edit is never retried on the CPU.
-                    ui_json: String::new(),
+    let admission = lock(&state.database).and_then(|database| {
+        let queued = database.admit_jobs(|reserved| {
+            let mut space = OutputSpace::default();
+            for reference in &reference_originals {
+                reserved.insert(Path::new(reference));
+            }
+            let jobs = photos
+                .iter()
+                .map(|media| -> AppResult<NewJob> {
+                    let id = Uuid::new_v4().to_string();
+                    admitted.push((media.path.clone(), id.clone()));
+                    let launch_binding = launch_bindings.get(&media.id);
+                    let destination = &destinations.by_media[&media.id];
+                    let output = edit_output_path_with_pattern(
+                        &destination.path,
+                        &media.path,
+                        &id,
+                        &output_name_pattern,
+                        &edit_values,
+                        reserved,
+                        platform_path_limit(),
+                    );
+                    let mut request = build_edit_request(
+                        &id,
+                        &media.path,
+                        &output,
+                        &model,
+                        bundle_dir.clone(),
+                        &runtime,
+                        &input,
+                        custom_files.clone(),
+                        edit_vram_limit_mb,
+                        edit_allow_any_size,
+                        edit_allow_over_minimum,
+                        lightning_lora.as_deref(),
+                        mask_paths.get(&media.id).cloned(),
+                        reference_paths.clone(),
+                    );
+                    if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                        edit.expected_output_dir_identity = destination.identity;
+                        edit.expected_source_file_identity = launch_binding
+                            .and_then(|binding| binding.source_file_id)
+                            .or_else(|| {
+                                state
+                                    .verified_media_identities
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&media.path).copied())
+                            })
+                            // The photo as it is now (EQ H-4): another file there later fails
+                            // the edit when its turn comes (`queued_source_changed`).
+                            .or_else(|| {
+                                crate::verified_dir::regular_file_identity(Path::new(&media.path))
+                                    .ok()
+                            });
+                    }
+                    let request = serde_json::to_value(request)?;
+                    space.include(&request, media, 1);
+                    Ok(NewJob {
+                        id,
+                        media_id: media.id.clone(),
+                        request_json: request.to_string(),
+                        // No mark for a launch's folder: an edit is never retried on the CPU.
+                        ui_json: String::new(),
+                    })
                 })
-            })
-            .collect()
+                .collect::<AppResult<Vec<_>>>()?;
+            space.check()?;
+            Ok(jobs)
+        })?;
+        destinations.record(&database);
+        Ok(queued)
     });
     if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
         let _ = fs::remove_dir_all(folder);
@@ -918,35 +924,82 @@ pub fn take_launch_intents(state: State<'_, Arc<AppState>>) -> AppResult<Vec<Lau
     Ok(std::mem::take(&mut *lock(&state.launch_intents)?))
 }
 
-#[tauri::command]
-pub fn scan_media_folder(state: State<'_, Arc<AppState>>, path: String) -> AppResult<Vec<String>> {
-    scan_media_folder_checked(&state, &path)
+#[derive(serde::Serialize)]
+pub struct FolderScan {
+    pub paths: Vec<String>,
+    pub results_left_out: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_directory: Option<PathBuf>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum FolderScanReply {
+    Paths(Vec<String>),
+    Details(FolderScan),
+}
+
+#[tauri::command]
+pub fn scan_media_folder(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    with_details: Option<bool>,
+) -> AppResult<FolderScanReply> {
+    let result = scan_media_folder_details(&state, &path)?;
+    Ok(if with_details == Some(true) {
+        FolderScanReply::Details(result)
+    } else {
+        FolderScanReply::Paths(result.paths)
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn scan_media_folder_checked(state: &AppState, path: &str) -> AppResult<Vec<String>> {
+    Ok(scan_media_folder_details(state, path)?.paths)
+}
+
+fn scan_media_folder_details(state: &AppState, path: &str) -> AppResult<FolderScan> {
+    use crate::types::OutputLocation;
+
     state.grants.check_media_folder(Path::new(path))?;
     let directory = canonical_directory(path)?;
+    let mode = lock(&state.settings)?.output_location.unwrap_or_default();
+    let (results, output_directory) = {
+        let database = lock(&state.database)?;
+        (
+            if mode == OutputLocation::Beside {
+                database.completed_output_paths()?
+            } else {
+                HashSet::new()
+            },
+            (mode == OutputLocation::Folder && !database.has_inflight_jobs()?)
+                .then(|| directory.join("LocalSR Results")),
+        )
+    };
     let mut paths = Vec::new();
+    let mut results_left_out = 0;
     for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let path = entry.path();
-        // A name that is not valid text cannot be sent to the window and back: its
-        // lossy copy would name another file or none.
+        let path = entry?.path();
+        // A name that is not valid text cannot be sent to the window and back.
         let Some(text) = path.to_str() else {
             continue;
         };
-        if path.is_file()
-            && media_kind(&path).is_some()
-            && state.grants.check_media_input(&path).is_ok()
-        {
-            paths.push(text.to_owned());
-            if paths.len() >= MAX_MEDIA_ITEMS {
-                break;
+        if path.is_file() && media_kind(&path).is_some() {
+            if let Ok(source) = state.grants.check_media_input(&path) {
+                if results.contains(source.to_string_lossy().as_ref()) {
+                    results_left_out += 1;
+                } else if paths.len() < MAX_MEDIA_ITEMS {
+                    paths.push(text.to_owned());
+                }
             }
         }
     }
     paths.sort_by_key(|path| path.to_lowercase());
-    Ok(paths)
+    Ok(FolderScan {
+        paths,
+        results_left_out,
+        output_directory,
+    })
 }
 
 #[tauri::command]
@@ -1951,6 +2004,7 @@ fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()>
         // Read and replace under one guard, so a switch saved in between is kept.
         let mut current = lock(&state.settings)?;
         keep_update_switches(&current, &mut settings);
+        state.resolve_portable_output_mode(&current, &mut settings);
         std::mem::replace(&mut *current, settings)
     };
     persist_or_restore(state, |state| {
@@ -2855,18 +2909,6 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
-    for folder in launch_bindings
-        .values()
-        .filter_map(|binding| binding.folder.as_ref())
-    {
-        check_output_room_with_pattern(
-            &folder.path,
-            &input,
-            &output_name_pattern,
-            &batch_date,
-            platform_path_limit(),
-        )?;
-    }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     // A file whose other jobs wait or run is taken (EQ H-2); the same job twice is refused
@@ -3024,55 +3066,25 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     for (_, photo_input, photo_selection) in &mut runnable {
         apply_effective_tile_size(state, photo_input, photo_selection)?;
     }
-    // The clip of a video section is a cache file, never in the output folder.
-    // Otherwise, the saved output folder is prepared and checked only when a job writes there.
-    let output_directory = if input.video_range.is_some() {
-        let directory = prepare_section_directory(state)?;
-        check_output_room_with_pattern(
-            &directory,
-            &input,
-            &output_name_pattern,
-            &batch_date,
-            platform_path_limit(),
-        )?;
-        Some(directory)
-    } else if runnable.iter().any(|(item, ..)| {
-        launch_bindings
-            .get(&item.id)
-            .and_then(|binding| binding.folder.as_ref())
-            .is_none()
-    }) {
-        let directory = prepare_output_directory(state, &input.output_directory)?;
-        check_output_room_with_pattern(
-            &directory,
-            &input,
-            &output_name_pattern,
-            &batch_date,
-            platform_path_limit(),
-        )?;
-        Some(directory)
-    } else {
-        None
-    };
-    let destination = |id: &str| -> AppResult<&PathBuf> {
-        if input.video_range.is_some() {
-            return output_directory
-                .as_ref()
-                .ok_or_else(|| AppError::Validation("This video has no section folder.".into()));
-        }
-        launch_bindings
-            .get(id)
-            .and_then(|binding| binding.folder.as_ref())
-            .map(|verified| &verified.path)
-            .or(output_directory.as_ref())
-            .ok_or_else(|| AppError::Validation("This photo has no output folder.".into()))
-    };
-    refuse_when_disk_is_short(
-        &input,
-        &selection,
-        &runnable[0].0,
-        destination(&runnable[0].0.id)?,
+    let destinations = Destinations::resolve(
+        state,
+        runnable.iter().map(|(media, ..)| media),
+        &launch_bindings,
+        !input.launch_ids.is_empty(),
+        input.video_range.is_some(),
+        &input.output_directory,
+        input.ask_output_directory.as_deref(),
     )?;
+    for (item, photo_input, _) in &runnable {
+        check_output_room_with_pattern(
+            &destinations.by_media[&item.id].path,
+            photo_input,
+            &output_name_pattern,
+            &batch_date,
+            platform_path_limit(),
+        )?;
+    }
+    destinations.remember_picker_choice(state)?;
     let engine = lock(&state.engine)?.clone();
     // A job whose result goes to a launch's folder is marked, so a retry never goes there.
     let launch_ui_json = ui_json(Some(&ResultUi {
@@ -3081,8 +3093,10 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
     let mut admitted = Vec::with_capacity(runnable.len());
-    let queued = lock(&state.database)?.admit_jobs(|reserved| {
-        runnable
+    let database = lock(&state.database)?;
+    let queued = database.admit_jobs(|reserved| {
+        let mut space = OutputSpace::default();
+        let jobs = runnable
             .iter()
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
@@ -3094,9 +3108,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     } else {
                         launch_binding.and_then(|binding| binding.folder.as_ref())
                     };
-                    let directory = destination(&item.id)?;
+                    let destination = &destinations.by_media[&item.id];
                     let output = section_output_path_with_pattern(
-                        directory,
+                        &destination.path,
                         &item.path,
                         photo_input,
                         reserved,
@@ -3114,8 +3128,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         engine.as_ref(),
                     )?;
                     if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
-                        job.expected_output_dir_identity =
-                            launch_folder.map(|verified| verified.identity);
+                        job.expected_output_dir_identity = destination.identity;
                         job.expected_source_file_identity = launch_binding
                             .and_then(|binding| binding.source_file_id)
                             .or_else(|| {
@@ -3131,10 +3144,19 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                                     .ok()
                             });
                     }
+                    if let crate::protocol::WorkerJobRequest::Video(ref mut video) = request {
+                        video.expected_output_dir_identity = destination.identity;
+                    }
+                    let native = match photo_selection {
+                        ModelSelection::Image { native_scale, .. } => u64::from(*native_scale),
+                        ModelSelection::Temporal { .. } => 1,
+                    };
+                    let request = serde_json::to_value(request)?;
+                    space.include(&request, item, native);
                     Ok(NewJob {
                         id: job_id,
                         media_id: item.id.clone(),
-                        request_json: serde_json::to_string(&request)?,
+                        request_json: request.to_string(),
                         ui_json: if launch_folder.is_some() {
                             launch_ui_json.clone()
                         } else {
@@ -3143,8 +3165,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     })
                 },
             )
-            .collect()
+            .collect::<AppResult<Vec<_>>>()?;
+        space.check()?;
+        Ok(jobs)
     })?;
+    destinations.record(&database);
+    drop(database);
     hold_queued_models(state, &queued);
     if !queued.is_empty() {
         crate::speed_probe::stop_for_start(state);
@@ -3572,9 +3598,9 @@ pub(crate) fn queued_refusal_code(error: &str) -> Option<&'static str> {
 /// a stage mask is one the host drew or media the user added, a reference image is media the
 /// user added or a copy the host made of one, and each model, bundle and own file is in a
 /// model folder or was chosen by the user. An empty or missing field names
-/// nothing. The output folder was checked when the job was queued and is not checked again,
-/// so a job queued before another output folder was saved, also before a restart, still
-/// writes where it was queued to. The folders the host makes for the job
+/// nothing. Admission authorizes the recorded output folder for this job, so changing Save
+/// to cannot revoke it, including after a restart. Scratch preparation verifies a directory
+/// identity if admission captured one. The folders the host makes for the job
 /// (`cancellation::prepare`, `offer_step_files`) and the programs (`use_current_programs`)
 /// are set when the job is sent, whatever the queue file holds.
 fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
@@ -4005,7 +4031,26 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
             (Ok(parent), Ok(sections)) if parent == sections
         );
     if !own_section_folder {
-        state.grants.check_output_folder(output_parent)?;
+        if let Err(error) = state.grants.check_output_folder(output_parent) {
+            // Retry is a new admission. Beside authorizes only this accepted media's
+            // parent and only while Beside is selected.
+            if lock(&state.settings)?.output_location != Some(crate::types::OutputLocation::Beside)
+                || state
+                    .grants
+                    .beside_output_parent(Path::new(&media.path), media.image_sequence)?
+                    != output_parent
+            {
+                return Err(error);
+            }
+            let directory = destinations::check_beside_folder(output_parent)
+                .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
+            if let Some(identity) = directory.identity {
+                let identity = serde_json::to_value(identity)?;
+                if request["data"]["expected_output_dir_identity"].is_null() {
+                    request["data"]["expected_output_dir_identity"] = identity;
+                }
+            }
+        }
     }
 
     let new_job_id = Uuid::new_v4().to_string();
@@ -4537,16 +4582,7 @@ fn admit_model_trials(
     let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
     let trial_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let candidates = trial_candidates(state, media_id, model_ids, base, true)?;
-    let directory = prepare_output_directory(state, &base.output_directory)?;
-    check_output_room_with_pattern(
-        &directory,
-        base,
-        &output_name_pattern,
-        &trial_date,
-        platform_path_limit(),
-    )?;
-    let database = lock(&state.database)?;
-    let media = database
+    let media = lock(&state.database)?
         .get_media(media_id)?
         .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
     state.grants.check_media_input(Path::new(&media.path))?;
@@ -4555,28 +4591,49 @@ fn admit_model_trials(
             "Choose an available image with a ready preview.".into(),
         ));
     }
-    refuse_when_disk_is_short(
-        &candidates[0].input,
-        &candidates[0].selection,
-        &media,
-        &directory,
+    let destinations = Destinations::resolve(
+        state,
+        [&media],
+        &std::collections::HashMap::new(),
+        false,
+        false,
+        &base.output_directory,
+        base.ask_output_directory.as_deref(),
     )?;
+    let destination = &destinations.by_media[media_id];
+    for candidate in &candidates {
+        check_output_room_with_pattern(
+            &destination.path,
+            &candidate.input,
+            &output_name_pattern,
+            &trial_date,
+            platform_path_limit(),
+        )?;
+        refuse_when_disk_is_short(
+            &candidate.input,
+            &candidate.selection,
+            &media,
+            &destination.path,
+        )?;
+    }
+    destinations.remember_picker_choice(state)?;
     let engine = lock(&state.engine)?.clone();
     let mut ids = Vec::with_capacity(candidates.len());
+    let database = lock(&state.database)?;
     let queued = database.admit_jobs(|reserved| {
         candidates
             .iter()
             .map(|candidate| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
                 let output = unique_output_path_with_pattern(
-                    &directory,
+                    &destination.path,
                     &media.path,
                     &candidate.input,
                     reserved,
                     &output_name_pattern,
                     &trial_date,
                 );
-                let message = build_job_message_for_engine(
+                let mut message = build_job_message_for_engine(
                     &id,
                     &media,
                     &output,
@@ -4585,6 +4642,10 @@ fn admit_model_trials(
                     &candidate.selection,
                     engine.as_ref(),
                 )?;
+                if let Some(identity) = destination.identity {
+                    message["data"]["expected_output_dir_identity"] =
+                        serde_json::to_value(identity)?;
+                }
                 ids.push(id.clone());
                 Ok(NewJob {
                     id,
@@ -4599,6 +4660,7 @@ fn admit_model_trials(
             })
             .collect()
     })?;
+    destinations.record(&database);
     drop(database);
     hold_queued_models(state, &queued);
     crate::speed_probe::stop_for_start(state);
@@ -7313,12 +7375,22 @@ pub async fn choose_output_directory(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     current: String,
+    for_start: Option<bool>,
 ) -> AppResult<Option<String>> {
-    let picked = pick_folder(app, "Choose output folder", &current).await?;
-    if let Some(folder) = &picked {
-        state.grants.grant_output_folder(folder);
-    }
-    Ok(picked.map(|path| path.to_string_lossy().into_owned()))
+    let title = if for_start == Some(true) {
+        "Choose where to save"
+    } else {
+        "Choose output folder"
+    };
+    let picked = pick_folder(app, title, &current).await?;
+    Ok(accept_output_pick(&state, picked))
+}
+
+fn accept_output_pick(state: &AppState, picked: Option<PathBuf>) -> Option<String> {
+    picked.map(|folder| {
+        state.grants.grant_output_folder(&folder);
+        folder.to_string_lossy().into_owned()
+    })
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -7490,6 +7562,7 @@ pub(crate) fn preview_batch_input(
         primary_params: settings.primary_params.clone(),
         custom_model_path: settings.custom_model_path.clone(),
         output_directory: settings.output_directory.clone(),
+        ask_output_directory: None,
         output_format: settings.output_format.clone(),
         output_bit_depth: settings.output_bit_depth,
         output_scale: settings.output_scale,
@@ -8787,9 +8860,14 @@ fn prepare_start_input(
 fn validate_start(input: &StartBatchInput, state: &AppState) -> AppResult<()> {
     validate_start_input(input, external_codecs_available(state))?;
     state.programs.check(&input.external_ffmpeg_path)?;
-    // A launch's own start checks the saved output folder only when a job writes there
-    // (`start_jobs_checked`, through `prepare_output_directory`).
-    if !input.output_directory.trim().is_empty() && input.launch_ids.is_empty() {
+    // A captured Folder destination also belongs to the request used by estimates.
+    // Beside, Ask, launch folders and section clips resolve their own destination at admission.
+    if !input.output_directory.trim().is_empty()
+        && input.launch_ids.is_empty()
+        && input.video_range.is_none()
+        && lock(&state.settings)?.output_location.unwrap_or_default()
+            == crate::types::OutputLocation::Folder
+    {
         state
             .grants
             .check_output_folder(Path::new(&input.output_directory))?;
@@ -10974,6 +11052,7 @@ fn build_job_request(
                 audio_denoise_bundle_dir: active_audio.map(|resolved| resolved.bundle_dir.clone()),
                 scratch_directory: None,
                 output_temporary_directory: None,
+                expected_output_dir_identity: None,
                 temporary_directory: None,
             })))
         }
@@ -11046,6 +11125,7 @@ fn build_job_request(
                 audio_denoise_bundle_dir: active_audio.map(|resolved| resolved.bundle_dir.clone()),
                 scratch_directory: None,
                 output_temporary_directory: None,
+                expected_output_dir_identity: None,
                 temporary_directory: None,
             })))
         }

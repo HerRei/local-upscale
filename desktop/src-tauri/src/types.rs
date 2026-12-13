@@ -303,6 +303,9 @@ pub struct JobRecord {
     pub status: String,
     pub progress: f64,
     pub output_path: String,
+    /// The frozen destination of a waiting or running job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_output_path: Option<String>,
     pub error: String,
     pub created_at: i64,
     #[serde(default)]
@@ -572,6 +575,15 @@ pub struct CustomModel {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputLocation {
+    #[default]
+    Folder,
+    Beside,
+    Ask,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct UiSettings {
@@ -616,6 +628,8 @@ pub struct UiSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub output_directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_location: Option<OutputLocation>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub output_name_pattern: String,
     pub output_format: String,
@@ -964,6 +978,7 @@ impl Default for UiSettings {
             output_scale: steps.param_default_u32("upscale", "output_scale"),
             target_size: None,
             output_directory: String::new(),
+            output_location: None,
             output_name_pattern: String::new(),
             output_format: "png".into(),
             output_bit_depth: default_output_bit_depth(),
@@ -1408,6 +1423,53 @@ pub struct QueueSummary {
     pub seconds: f64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFallbackKind {
+    Photo,
+    Video,
+    File,
+}
+
+impl OutputFallbackKind {
+    pub(crate) fn for_media(media: &MediaItem) -> Self {
+        match media.kind.as_str() {
+            "image" => Self::Photo,
+            "video" => Self::Video,
+            _ => Self::File,
+        }
+    }
+
+    pub(crate) fn note(self, count: u32, folder: String) -> OutputFallbackNote {
+        let noun = match self {
+            Self::Photo => "photo",
+            Self::Video => "video",
+            Self::File => "file",
+        };
+        let message = if count == 1 {
+            format!("1 {noun} can't be saved next to its original, so it goes to {folder}.")
+        } else {
+            format!(
+                "{count} {noun}s can't be saved next to their originals, so they go to {folder}."
+            )
+        };
+        OutputFallbackNote {
+            kind: self,
+            count,
+            folder,
+            message,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct OutputFallbackNote {
+    pub kind: OutputFallbackKind,
+    pub count: u32,
+    pub folder: String,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1464,6 +1526,12 @@ pub struct RuntimeStatus {
     /// finished; the next Start that begins a new queue clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_summary: Option<QueueSummary>,
+    /// The folder picked at the start of this active Ask run, if there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ask_output_directory: Option<String>,
+    /// Files sent to the stored folder by the latest successful Start or Add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_fallbacks: Vec<OutputFallbackNote>,
     /// The engine stopped too often and the host gave up restarting it; `retry_engine`
     /// may start it again. A protocol mismatch or any other failure never sets this.
     #[serde(default)]
@@ -1817,6 +1885,8 @@ impl Default for RuntimeStatus {
             thermal_status: "Not exposed by this backend".into(),
             hardware_note: String::new(),
             queue_summary: None,
+            active_ask_output_directory: None,
+            output_fallbacks: Vec::new(),
             engine_retry: false,
             cancel_grace_seconds: 0,
             resumed_queued_jobs: 0,
@@ -2130,6 +2200,9 @@ pub struct StartBatchInput {
     pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
     pub custom_model_path: String,
     pub output_directory: String,
+    /// The native picker result for this idle Ask start. Appends need no picker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_output_directory: Option<String>,
     pub output_format: String,
     #[serde(default = "default_output_bit_depth")]
     pub output_bit_depth: u8,

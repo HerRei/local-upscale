@@ -1036,6 +1036,7 @@ fn input(task: &str) -> StartBatchInput {
         fix_stages: Vec::new(),
         custom_model_path: String::new(),
         output_directory: String::new(),
+        ask_output_directory: None,
         output_format: "png".into(),
         output_bit_depth: 8,
         output_scale: 4,
@@ -4211,6 +4212,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     seed: 1,
                     accepted_terms: true,
                     output_directory: ungranted_dir.to_string_lossy().into_owned(),
+                    ask_output_directory: None,
                     edit_text_encoder: "auto".into(),
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
@@ -4238,6 +4240,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     seed: 1,
                     accepted_terms: true,
                     output_directory: String::new(),
+                    ask_output_directory: None,
                     edit_text_encoder: "auto".into(),
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
@@ -4923,6 +4926,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
@@ -5012,6 +5016,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: te.into(),
         edit_vae: vae.into(),
         edit_vram_limit_mb: None,
@@ -5167,6 +5172,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -5315,6 +5321,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -5563,6 +5570,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -7539,6 +7547,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         seed: 42,
         accepted_terms: false,
         output_directory: "/out".into(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -7565,6 +7574,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         seed: 7,
         accepted_terms: false,
         output_directory: "/out".into(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -8490,6 +8500,7 @@ fn estimate_edit_needs_two_runs() {
         seed: 1,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -10275,6 +10286,7 @@ pub(crate) mod edit_batches {
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
@@ -11863,7 +11875,7 @@ fn adding_already_listed_media_during_an_inflight_job_returns_its_id_without_err
 }
 
 #[test]
-fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
+fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory
         .path()
@@ -11882,6 +11894,7 @@ fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_out
         },
         &folder,
     );
+    c27_save_destinations::save_to(&state, "ask", &state.paths.default_output, "");
     let mut input = estimate_input(4);
     input.media_ids = vec!["a".into()];
     input.launch_ids = vec!["L".into()];
@@ -12123,8 +12136,9 @@ mod video_section {
     }
 
     #[test]
-    fn a_section_sends_the_engine_its_frames_and_writes_into_the_cache() {
+    fn c27_a_section_sends_the_engine_its_frames_and_writes_into_the_cache_in_ask() {
         let (directory, state) = section_state();
+        c27_save_destinations::save_to(&state, "ask", &state.paths.default_output, "");
         start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
         let (_, request) = only_job(&state);
         let data = &request["data"];
@@ -14482,7 +14496,7 @@ fn hfs_adding_5000_small_files_and_duplicates_scales_cleanly() {
 }
 
 #[test]
-fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
+fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let directory = tempfile::tempdir().unwrap();
     let canonical_root = fs::canonicalize(directory.path()).unwrap();
     let (state, models) = trial_state(&canonical_root.join("app"), 1, upscaler);
@@ -14546,15 +14560,38 @@ fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     options.media_ids = vec![media_id];
     options.model_id = models[0].clone();
     options.video_model_id = "frame_by_frame".into();
+    options.video_container = "sequence".into();
+    options.video_codec = "png16".into();
+    options.video_bit_depth = 10;
     options.device = "mps".into();
     options.output_directory = out_dir.to_string_lossy().into_owned();
 
-    start_jobs_checked(&state, options).unwrap();
+    c27_save_destinations::save_to(&state, "beside", &out_dir, "");
+    start_jobs_checked(&state, options.clone()).unwrap();
     let queued = lock(&state.database)
         .unwrap()
         .next_queued_job()
         .unwrap()
         .unwrap();
+    let queued_output = lock(&state.database)
+        .unwrap()
+        .requested_output(&queued.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Path::new(&queued_output).parent(), seq_dir.parent());
+    assert_eq!(Path::new(&queued_output).extension().unwrap(), "frames");
+    let mut dispatch: Value = serde_json::from_str(&queued.request_json).unwrap();
+    assert!(dispatch["data"]["expected_output_dir_identity"].is_object());
+    let mut scratch = crate::cancellation::Cancellation::default();
+    scratch.prepare(&queued.id, &mut dispatch).unwrap();
+    assert!(dispatch["data"]
+        .get("expected_output_dir_identity")
+        .is_none());
+    assert_eq!(
+        Path::new(dispatch["data"]["temporary_directory"].as_str().unwrap()).parent(),
+        seq_dir.parent()
+    );
+    scratch.finish().unwrap();
     {
         let db = lock(&state.database).unwrap();
         db.set_job_status(&queued.id, "running").unwrap();
@@ -14570,6 +14607,41 @@ fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let parsed: serde_json::Value = serde_json::from_str(&retried.request_json).unwrap();
     assert_eq!(parsed["data"]["device"], "cpu");
     assert_eq!(parsed["data"]["image_sequence"], true);
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+    }
+    let first = insert_image_sequence(&state, &seq_dir.join("frame_0001.png")).unwrap();
+    let first_id = {
+        let db = lock(&state.database).unwrap();
+        db.update_media_probe(
+            &first,
+            "video",
+            64,
+            64,
+            2,
+            24.0,
+            2.0 / 24.0,
+            "prev",
+            "",
+            "",
+            false,
+            "progressive",
+        )
+        .unwrap();
+        db.get_media_by_path(&first).unwrap().unwrap().id
+    };
+    options.media_ids = vec![first_id];
+    start_jobs_checked(&state, options).unwrap();
+    let dispatch = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&dispatch.request_json).unwrap();
+    let output = Path::new(request["data"]["output_video_path"].as_str().unwrap());
+    assert_eq!(output.parent(), seq_dir.parent());
 }
 
 #[test]
@@ -17157,3 +17229,5 @@ fn apxh_13_model_probe_clamps_the_reference_tile() {
     let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
     assert_eq!(request["data"]["items"][0]["tile"], 64);
 }
+
+mod c27_save_destinations;

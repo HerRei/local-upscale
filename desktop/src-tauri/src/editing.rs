@@ -294,6 +294,9 @@ pub struct StartEditInput {
     pub seed: u32,
     pub accepted_terms: bool,
     pub output_directory: String,
+    /// The native picker result for this idle Ask start. Appends need no picker.
+    #[serde(default)]
+    pub ask_output_directory: Option<String>,
     #[serde(default = "default_edit_placement")]
     pub edit_text_encoder: String,
     #[serde(default = "default_edit_placement")]
@@ -1677,6 +1680,7 @@ mod tests {
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,

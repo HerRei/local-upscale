@@ -1124,8 +1124,15 @@ impl Database {
                     request["data"]["output_scale"].as_u64() == Some(1)
                         && crate::catalog::photo_bundle_scales(&model_id).is_some()
                 });
+            let status: String = row.get(4)?;
+            let planned_output_path = matches!(
+                status.as_str(),
+                "queued" | "starting" | "running" | "cancelling"
+            )
+            .then(|| request.as_ref().and_then(request_output).map(str::to_owned))
+            .flatten();
             let error: String = row.get(7)?;
-            let error_code = (row.get::<_, String>(4)? == "failed")
+            let error_code = (status == "failed")
                 .then(|| crate::commands::queued_refusal_code(&error))
                 .flatten()
                 .map(str::to_owned);
@@ -1146,9 +1153,10 @@ impl Database {
                 media_id: row.get(1)?,
                 media_name: row.get(2)?,
                 media_kind: row.get(3)?,
-                status: row.get(4)?,
+                status,
                 progress: row.get(5)?,
                 output_path: row.get(6)?,
+                planned_output_path,
                 error,
                 created_at: row.get(8)?,
                 work_key,
@@ -1197,8 +1205,9 @@ impl Database {
     }
 
     /// Queue jobs in one transaction, with the output-name reservation and the check that
-    /// none of them is a job that already waits or runs inside it. `build` receives every
-    /// output path that unfinished jobs reserve and returns the jobs to insert; nothing is
+    /// none of them is a job that already waits or runs inside it. `build` receives the listed
+    /// sources and every output path that unfinished jobs reserve, then returns the jobs to insert.
+    /// Nothing is
     /// written if it fails or if one job is already in the queue (EQ H-2: a file can have
     /// several jobs in the queue, but not the same one twice). Returns the jobs it queued.
     pub fn admit_jobs<F>(&self, build: F) -> AppResult<Vec<NewJob>>
@@ -1208,6 +1217,21 @@ impl Database {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
+        // A result name may never be an input name, even on a volume that allows
+        // distinct case spellings. Include listed sources from earlier presses too.
+        {
+            let mut paths = transaction.prepare_cached("SELECT path, image_sequence FROM media")?;
+            for source in paths.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))? {
+                let (path, sequence) = source?;
+                let path = Path::new(&path);
+                reserved.insert(path);
+                if sequence {
+                    if let Some(parent) = path.parent() {
+                        reserved.insert(parent);
+                    }
+                }
+            }
+        }
         let jobs = build(&mut reserved)?;
         // The jobs of each file that wait or run, and those admitted with them, by what they do.
         let mut queued: HashMap<&str, HashSet<String>> = HashMap::new();
@@ -1234,18 +1258,13 @@ impl Database {
         }
         let now = now_millis();
         // A queue that is empty starts a new run; jobs added while one runs join it.
-        if !jobs.is_empty() && !self.has_inflight_jobs()? {
-            let last: i64 =
-                transaction.query_row("SELECT COALESCE(MAX(rowid), 0) FROM jobs", [], |row| {
-                    row.get(0)
-                })?;
-            if let Ok(mut run) = self.queue_run.lock() {
-                *run = crate::queue_timing::QueueRun {
-                    after_rowid: Some(last),
-                    skipped: 0,
-                };
-            }
-        }
+        let before_run = if !jobs.is_empty() && !self.has_inflight_jobs()? {
+            Some(transaction.query_row("SELECT COALESCE(MAX(rowid), 0) FROM jobs", [], |row| {
+                row.get(0)
+            })?)
+        } else {
+            None
+        };
         for job in &jobs {
             transaction.execute(
                 "INSERT INTO jobs (id, media_id, status, request_json, ui_json, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?5)",
@@ -1253,8 +1272,47 @@ impl Database {
             )?;
         }
         transaction.commit()?;
+        if let (Some(last), Ok(mut run)) = (before_run, self.queue_run.lock()) {
+            *run = crate::queue_timing::QueueRun {
+                after_rowid: Some(last),
+                ..Default::default()
+            };
+        }
         Ok(jobs)
         })
+    }
+
+    pub(crate) fn active_run_destination(&self) -> AppResult<(bool, Option<PathBuf>)> {
+        let busy = self.has_inflight_jobs()?;
+        let folder = if busy {
+            self.queue_run
+                .lock()
+                .ok()
+                .and_then(|run| run.ask_output_directory.clone())
+        } else {
+            None
+        };
+        Ok((busy, folder))
+    }
+
+    pub(crate) fn note_output_destinations(
+        &self,
+        ask_directory: Option<PathBuf>,
+        fallbacks: Vec<crate::types::OutputFallbackNote>,
+    ) {
+        if let Ok(mut run) = self.queue_run.lock() {
+            if let Some(directory) = ask_directory {
+                run.ask_output_directory = Some(directory);
+            }
+            run.output_fallbacks = fallbacks;
+        }
+    }
+
+    pub(crate) fn output_fallback_notes(&self) -> Vec<crate::types::OutputFallbackNote> {
+        self.queue_run
+            .lock()
+            .map(|run| run.output_fallbacks.clone())
+            .unwrap_or_default()
     }
 
     /// Notes files that Start left out of the queue run it just began.
@@ -1267,8 +1325,12 @@ impl Database {
     /// How the current queue run ended, once none of its jobs waits or runs and it had two
     /// or more (C19). Video sections are not part of a queue.
     pub fn queue_summary(&self) -> AppResult<Option<crate::types::QueueSummary>> {
-        let run = self.queue_run.lock().map(|run| *run).unwrap_or_default();
-        let Some(after) = run.after_rowid else {
+        let (after, skipped) = self
+            .queue_run
+            .lock()
+            .map(|run| (run.after_rowid, run.skipped))
+            .unwrap_or_default();
+        let Some(after) = after else {
             return Ok(None);
         };
         if self.has_inflight_jobs()? {
@@ -1288,7 +1350,7 @@ impl Database {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(crate::queue_timing::summarize(&rows, run.skipped))
+        Ok(crate::queue_timing::summarize(&rows, skipped))
     }
 
     /// The finished attempts of one media, newest first, independently of the
@@ -1768,6 +1830,14 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    pub(crate) fn completed_output_paths(&self) -> AppResult<HashSet<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT output_path FROM jobs WHERE status='completed' AND output_path != ''",
+        )?;
+        let paths = statement.query_map([], |row| row.get(0))?;
+        Ok(paths.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn is_completed_output(&self, path: &str) -> AppResult<bool> {
@@ -2362,7 +2432,13 @@ fn same_job_key(request_json: &str) -> String {
         .get_mut("data")
         .and_then(serde_json::Value::as_object_mut)
     {
-        for key in ["job_id", "output_path", "output_video_path", "tile_size"] {
+        for key in [
+            "job_id",
+            "output_path",
+            "output_video_path",
+            "expected_output_dir_identity",
+            "tile_size",
+        ] {
             data.remove(key);
         }
         // Each Start copies its references into a folder of its own; the copy's name says

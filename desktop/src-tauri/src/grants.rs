@@ -409,6 +409,28 @@ impl GrantRegistry {
         }
     }
 
+    /// Return the one folder a Beside job on this admitted source may use. A
+    /// sequence is represented by its folder or by its first frame. Either way
+    /// its result is a sibling of the folder.
+    /// This does not grant the folder to any other command.
+    pub(crate) fn beside_output_parent(
+        &self,
+        source: &Path,
+        image_sequence: bool,
+    ) -> AppResult<PathBuf> {
+        let source = self.check_media_input(source)?;
+        let parent = source.parent();
+        let output = if image_sequence && source.is_file() {
+            parent.and_then(Path::parent)
+        } else {
+            parent
+        };
+        output
+            .filter(|parent| self.lexically_allowed(parent))
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::Validation(OUTPUT_REFUSAL.into()))
+    }
+
     pub fn check_media_folder(&self, path: &Path) -> AppResult<PathBuf> {
         let resolved = self.resolve_requested(path, MEDIA_REFUSAL)?;
         let allowed = self

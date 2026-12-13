@@ -1136,6 +1136,7 @@ pub fn build_start_input(
         },
         custom_model_path: settings.custom_model_path.clone(),
         output_directory: settings.output_directory.clone(),
+        ask_output_directory: None,
         output_scale: settings.output_scale,
         target_size: settings
             .target_size

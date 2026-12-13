@@ -392,10 +392,12 @@ pub fn summarize(rows: &[OutcomeRow], skipped: u32) -> Option<crate::types::Queu
 
 /// Where the current queue run began: the last job row before its first job, and how many
 /// files Start left out of it. Kept by the database, which sees every job being queued.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct QueueRun {
     pub after_rowid: Option<i64>,
     pub skipped: u32,
+    pub ask_output_directory: Option<std::path::PathBuf>,
+    pub output_fallbacks: Vec<crate::types::OutputFallbackNote>,
 }
 
 #[cfg(test)]

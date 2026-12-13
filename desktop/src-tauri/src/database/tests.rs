@@ -378,7 +378,8 @@ fn admission_keeps_ui_metadata_out_of_worker_requests_and_rolls_back() {
         .admit_jobs(|_| Err(AppError::Validation("no".into())))
         .is_err());
     db.admit_jobs(|reserved| {
-        assert!(reserved.is_empty());
+        assert!(reserved.contains(Path::new("/tmp/a.png")));
+        assert!(!reserved.contains(Path::new("/out/a.png")));
         Ok(vec![job("one", "m", request, ui)])
     })
     .unwrap();

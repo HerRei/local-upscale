@@ -461,10 +461,35 @@ pub fn request_need(
                     (((height as f64 * grown) as u64) / 2 * 2).max(2),
                 )
             };
-            Some((
-                folder.to_path_buf(),
-                video_bytes(output_width, output_height, media.frame_count, false),
-            ))
+            let frames = data["start_frame"]
+                .as_u64()
+                .zip(data["end_frame"].as_u64())
+                .map(|(start, end)| end.saturating_sub(start).saturating_add(1))
+                .unwrap_or(media.frame_count);
+            let need = if data["container"] == "sequence" {
+                // Uncompressed 16-bit RGB worst case, row overhead and a sidecar.
+                output_width
+                    .saturating_mul(output_height)
+                    .saturating_mul(6)
+                    .saturating_add(output_height.saturating_mul(2))
+                    .saturating_add(4096)
+                    .saturating_mul(frames.max(1))
+            } else {
+                video_bytes(output_width, output_height, frames, false)
+            };
+            Some((folder.to_path_buf(), need))
+        }
+        "edit_job_request" => {
+            let folder = Path::new(data["output_path"].as_str()?).parent()?;
+            let max_dimension = data["max_dimension"].as_u64()?;
+            let need =
+                encoded_bound("png", max_dimension, max_dimension, false, 8).saturating_mul(2);
+            let need = if data["mask_path"].is_string() {
+                need.max(encoded_bound("png", width, height, false, 8))
+            } else {
+                need
+            };
+            Some((folder.to_path_buf(), need))
         }
         _ => None,
     }

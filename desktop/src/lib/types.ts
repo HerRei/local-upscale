@@ -191,6 +191,8 @@ export interface StartEditInput {
   seed: number;
   accepted_terms: boolean;
   output_directory: string;
+  /** The folder picked for this idle Ask start. */
+  ask_output_directory?: string;
   edit_text_encoder?: EditPlacement;
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
@@ -357,6 +359,8 @@ export interface JobRecord {
   status: JobStatus;
   progress: number;
   output_path: string;
+  /** The frozen output path of a waiting or running job. */
+  planned_output_path?: string;
   error: string;
   created_at: number;
   work_key?: string;
@@ -563,6 +567,8 @@ export interface RecipeStage {
   mask_path?: string;
 }
 
+export type OutputLocation = 'folder' | 'beside' | 'ask';
+
 export interface UiSettings {
   appearance: 'dark' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
@@ -609,6 +615,8 @@ export interface UiSettings {
   /** A photo's output size instead of the factor `output_scale` (which stays for when it is cleared). */
   target_size?: TargetSizeSetting | null;
   output_directory: string;
+  /** The stored folder stays available in every mode. Missing means Folder. */
+  output_location?: OutputLocation;
   output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
   preserve_metadata: boolean;
@@ -954,7 +962,25 @@ export interface SpeedProbeProgress {
   }[];
 }
 
+export interface FolderScan {
+  paths: string[];
+  results_left_out: number;
+  /** When adding this folder should also change Save to. */
+  output_directory?: string;
+}
+
+export interface OutputFallbackNote {
+  kind: 'photo' | 'video' | 'file';
+  count: number;
+  folder: string;
+  message: string;
+}
+
 export interface RuntimeStatus {
+  /** The picker choice from the current Ask run, for appending without another picker. */
+  active_ask_output_directory?: string;
+  /** Files redirected to the stored folder by the latest successful Start or Add. */
+  output_fallbacks?: OutputFallbackNote[];
   speed_probe?: SpeedProbeProgress;
   speed_revision?: number;
   benchmark?: {
@@ -1347,6 +1373,8 @@ export interface StartBatchInput {
   primary_params?: Record<string, number>;
   custom_model_path: string;
   output_directory: string;
+  /** The folder picked for this idle Ask start. */
+  ask_output_directory?: string;
   output_format: string;
   output_bit_depth?: 8 | 16;
   output_scale: number;
