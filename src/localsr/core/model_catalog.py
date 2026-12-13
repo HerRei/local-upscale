@@ -2331,8 +2331,8 @@ class CatalogPhotoModel(CatalogVideoModel):
     It installs like a video bundle (its own directory, pinned files, SHA-256 checks) but is
     a photo job's main model: ``scales`` are the factors it runs at natively, ``parameters``
     the step parameters its stage may carry. ``min_unified_memory_gb`` and ``min_vram_gb``
-    say where it can run; the engine admits a job from ``peak_memory_bytes`` (Apple GPUs,
-    measured) and ``peak_vram_bytes`` (CUDA and ROCm, the release's numbers plus margin).
+    say where it can run; ``peak_memory_bytes`` and ``peak_vram_bytes`` describe the
+    resident pipeline. The Kandinsky engine chooses a plan from the memory available.
     """
 
     parameters: tuple[str, ...] = ()
@@ -2400,7 +2400,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices, and not for video. "
             "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
-            "10 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
+            "4 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
             "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
         ),
         summary="One-step diffusion for photos, Q8",
@@ -2422,7 +2422,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         min_unified_memory_gb=16,
-        min_vram_gb=10,
+        min_vram_gb=4,
         temporal_window=0,
         temporal_overlap=0,
         quality_tier=QualityTier.ULTRA,

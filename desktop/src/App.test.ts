@@ -20033,11 +20033,11 @@ describe('Kandinsky ImageSR', () => {
   });
 
   it('says on a GPU what it needs and lists the tags by the card`s memory', async () => {
-    const user = await mountWith(kandinskySnapshot({ gpuGb: 12 }));
+    const user = await mountWith(kandinskySnapshot({ gpuGb: 4 }));
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const quants = within(library).getByRole('list', { name: 'Quantisations' });
-    const q8Btn = within(quants).getByRole('button', { name: /^Compact, Q8, .*, needs 10 GB/ });
+    const q8Btn = within(quants).getByRole('button', { name: /^Compact, Q8, .*, needs 4 GB/ });
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {

@@ -995,7 +995,7 @@ describe('Generative', () => {
     ]);
     for (const [name, value] of [
       ['Download', '4.4 GB'],
-      ['Needs', '10 GB GPU memory'],
+      ['Needs', '4 GB GPU memory'],
       ['Scale', 'Same size, 2×, 4×'],
       ['Creativity', 'Three stops'],
     ]) {

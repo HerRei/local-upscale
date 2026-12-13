@@ -12,9 +12,10 @@ const QUICK = 'localsr_quick_x4_v1';
 
 /** Q8 downloaded and chosen. */
 const installed = { ...kandinsky, installed: [QUICK, Q8] };
-/** Quick chosen and a card that can hold the model: the start of the choosing test. */
+/** Quick chosen on a card that meets the Q8 minimum. */
 const quick = {
   ...kandinsky,
+  memoryGb: 4,
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
   concurrentDownloads: true,
 };
@@ -220,11 +221,11 @@ test.describe('Kandinsky ImageSR', () => {
     const library = await openLibrary(page);
     const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await expect(familyRow).toHaveCount(1);
-    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 10 GB');
+    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB');
     await familyRow.click();
     const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
     await expect(quants).toHaveCount(2);
-    await expect(quants.nth(0)).toContainText('needs 10 GB');
+    await expect(quants.nth(0)).toContainText('needs 4 GB');
     await expect(quants.nth(1)).toContainText('needs 16 GB');
     for (const index of [0, 1]) {
       await quants.nth(index).click();

@@ -2650,6 +2650,7 @@ class ImageJobRunner:
                 admission,
                 cancel_event=self.cancel_event,
                 status=status,
+                log=self._log,
             )
             self._check_cancelled()
             progress.tile_work_scale = kandinsky_sr.tile_work_scale(
