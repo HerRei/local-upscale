@@ -170,6 +170,44 @@ test('6 refused main plan uses the agreed wording', async ({ page }) => {
   await expect(card).toContainText('Not used: the photo or the settings changed.');
 });
 
+for (const theme of ['light', 'dark'] as const) {
+  for (const choice of ['main', 'quicker'] as const) {
+    test(`refusal stays visible and preserves focus: ${choice}, ${theme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await suggest(page, {
+        ...suggestion(),
+        suggestions: { ...suggestion().suggestions, refuseUse: true },
+      });
+      const card = page.getByRole('group', { name: 'Custom recipe' });
+      const use = card.getByRole('button', {
+        name: choice === 'main' ? 'Use' : 'Use the quicker plan',
+        exact: true,
+      });
+      const refusal = card.locator('.suggestion-refused');
+      const expectVisible = async () => {
+        await expect(refusal).toHaveText('Not used: the photo or the settings changed.');
+        await expect
+          .poll(() =>
+            refusal.evaluate((element) => {
+              const scroll = element.closest('.inspector-scroll') as HTMLElement;
+              const message = element.getBoundingClientRect();
+              const rect = scroll.getBoundingClientRect();
+              const top = rect.top + scroll.clientTop;
+              return message.top >= top && message.bottom <= top + scroll.clientHeight;
+            }),
+          )
+          .toBe(true);
+      };
+      await use.click();
+      await expectVisible();
+      await use.focus();
+      await page.keyboard.press('Enter');
+      await expectVisible();
+      await expect(use).toBeFocused();
+    });
+  }
+}
+
 test('fixture retry assigns a new probe ID', async ({ page }) => {
   await open(page, { ...basic(), speedProbe: { models: [model], measured, fail: 'memory' } });
   const line = page.locator('.foot-cost');

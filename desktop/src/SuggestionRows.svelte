@@ -549,6 +549,14 @@
           Boolean(problem)))),
   );
 
+  // Reveal a newly inserted refusal without moving keyboard focus or animating the inspector.
+  function revealRefusal(node: HTMLElement): void {
+    requestAnimationFrame(() => {
+      if (node.isConnected)
+        node.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    });
+  }
+
   async function doUse(planId: string): Promise<void> {
     problem = null;
     const alternative = planId !== plan?.plan_id;
@@ -841,7 +849,7 @@
           {#if problem.where === 'check'}
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
-            <span class="suggestion-text suggestion-refused"
+            <span use:revealRefusal class="suggestion-text suggestion-refused"
               >Not used: the photo or the settings changed.</span
             >
           {:else}
@@ -945,7 +953,7 @@
         <div class="panel-key"></div>
         <div class="suggestion-line">
           {#if refused}
-            <span class="suggestion-text suggestion-refused"
+            <span use:revealRefusal class="suggestion-text suggestion-refused"
               >Not used: the photo or the settings changed.</span
             >
           {:else}
@@ -1033,6 +1041,9 @@
   .suggestion-found,
   .suggestion-suggested {
     align-items: start;
+  }
+  .suggestion-refused {
+    scroll-margin-bottom: 1px;
   }
   .suggestion-other .suggestion-text,
   .suggestion-refused {
