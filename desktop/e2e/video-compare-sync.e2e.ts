@@ -417,8 +417,11 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     await timeline.fill('0.5');
     await expect.poll(() => sampleFrames(canvases)).toEqual([15, 15]);
     const audioGroup = compare.getByRole('radiogroup', { name: 'Audio' });
+    const originalSrc = await audio.getAttribute('src');
+    expect(originalSrc).toBeTruthy();
     await audioGroup.getByRole('radio', { name: 'Audio of slot 2: 30 fps result' }).click();
     await expect.poll(() => audio.evaluate((n) => (n as HTMLAudioElement).muted)).toBe(false);
+    await expect.poll(async () => (await audio.getAttribute('src')) !== originalSrc).toBe(true);
     const chosenSrc = await audio.getAttribute('src');
     expect(chosenSrc).toBeTruthy();
 
