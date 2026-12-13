@@ -245,7 +245,7 @@ test.describe('Edit quality', () => {
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(2);
     await showPane(page, 'enhance');
-    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
+    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('about 2 min');
     // Turning Lightning off is other work: no time until it has run twice.
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);

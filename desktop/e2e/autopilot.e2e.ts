@@ -317,11 +317,11 @@ test('a failed download says so with Try again, and a second try starts it again
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
-test('a refused Use reads Not applied, with no instruction', async ({ page }, testInfo) => {
+test('a refused Use reads Not used, with no instruction', async ({ page }, testInfo) => {
   await open(page, scenario({ refuseUse: true }));
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Use' }).click();
-  const line = card(page).getByText('Not applied: the photo or the settings changed.');
+  const line = card(page).getByText('Not used: the photo or the settings changed.');
   await expect(line).toBeVisible();
   await expect(card(page).getByText(/Check again/)).toHaveCount(0);
   await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();

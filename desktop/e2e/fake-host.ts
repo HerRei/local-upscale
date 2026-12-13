@@ -1935,6 +1935,7 @@ function hostScript(scenario: Scenario): void {
     applied: null as Json | null,
     seq: 0,
   };
+  let probeSequence = 0;
   const NAFNET = 'nafnet_sidd_width64';
   const finding = (defect: string, level: string): Json => ({
     defect,
@@ -1944,7 +1945,7 @@ function hostScript(scenario: Scenario): void {
     evidence:
       defect === 'noise' ? { iso: 6400, crops_over: 8 } : { table_quality: 40, grid_crops: 7 },
   });
-  function autopilotPlan(): Json | undefined {
+  function autopilotPlan(forUse = false): Json | undefined {
     const config = scenario.suggestions;
     if (!config || !snapshot?.settings.suggestions) return undefined;
     const settings = snapshot.settings;
@@ -2057,6 +2058,22 @@ function hostScript(scenario: Scenario): void {
         noise: 0.8,
         jpeg: 0.1,
       }));
+    // The native snapshot recomputes checked plans while a job or probe is active
+    // or a job is queued (state.rs:449-461, autopilot.rs:2572-2574).
+    if (
+      !forUse &&
+      (snapshot.runtime.active_job_id ||
+        snapshot.runtime.active_batch_job_ids?.length ||
+        snapshot.jobs.some((job: Json) => job.status === 'queued'))
+    ) {
+      delete plan.change;
+      delete plan.estimate;
+      delete plan.alternatives;
+      plan.explain = [
+        { element: 'check', action: 'skip', because: [{ code: 'busy', args: {} }], rejected: [] },
+      ];
+      return refuse('busy');
+    }
     if (kind === 'none') {
       plan.reason = { code: 'no_confident_finding', args: {} };
       plan.plan_id = `ap-none-${plan.media_id}`;
@@ -2083,7 +2100,7 @@ function hostScript(scenario: Scenario): void {
     return plan;
   }
   function useSuggestion(planId: string): void {
-    const plan = autopilotPlan();
+    const plan = autopilotPlan(true);
     const alternative = plan?.alternatives?.find((entry: Json) => entry.plan_id === planId);
     if (
       scenario.suggestions?.refuseUse ||
@@ -3390,7 +3407,7 @@ function hostScript(scenario: Scenario): void {
       }
       case 'improve_estimate': {
         const models = scenario.speedProbe?.models ?? [];
-        const id = 'speed-probe-1';
+        const id = `speed-probe-${++probeSequence}`;
         snapshot.runtime.active_job_id = id;
         snapshot.runtime.speed_probe = {
           state: models.length ? 'running' : 'done',

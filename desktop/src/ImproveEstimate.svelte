@@ -18,6 +18,7 @@
   let awaitingAnnouncement = false;
   let submittedEstimate: Estimate | null | undefined;
   let previousId = '';
+  let stopRequested = false;
   $: key = scope ? JSON.stringify(scope) : '';
   $: own = Boolean($measurement && $measurement.scope === key);
   $: running = Boolean(progress?.state === 'running');
@@ -98,14 +99,19 @@
             ? `${modelName(failedItem?.model_id ?? '')} could not run on ${estimate?.device_name || 'this device'}.`
             : 'The engine stopped. Try again.';
       measurementAnnouncement.set('Could not measure.');
-    } else if (progress.state === 'done') {
+    } else if (progress.state === 'done' || (progress.state === 'stopped' && stopRequested)) {
       measurementOutcome.set({ scope: $measurement?.scope ?? key, progress });
       if (progress.items.every((item) => item.state === 'missing')) {
         measurementAnnouncement.set(`0 of ${progress.items.length} measured. No time yet.`);
+      } else if (progress.state === 'stopped' && progress.done === 0) {
+        measurementAnnouncement.set(
+          `0 of ${progress.items.length} measured. ${timeText(estimate, { form: 'line' }).spoken}.`,
+        );
       } else {
         awaitingAnnouncement = true;
       }
     }
+    stopRequested = false;
     awaitingFocus = document.activeElement === control;
     measurement.set(null);
   }
@@ -123,8 +129,12 @@
     measurementAnnouncement.set(`${lead} ${timeText(estimate, { form: 'line' }).spoken}.`);
   }
   async function restoreFocus(): Promise<void> {
-    const target = container?.parentElement;
+    const parent = container?.parentElement;
     await tick();
+    const target = parent?.classList.contains('library-improve')
+      ? ((parent.querySelector('[aria-describedby]') as HTMLElement | null) ??
+        (parent.previousElementSibling as HTMLElement | null))
+      : parent;
     if (target && !control?.isConnected) {
       target.tabIndex = -1;
       target.focus();
@@ -132,10 +142,11 @@
   }
   async function press(): Promise<void> {
     if (ours) {
-      measurementAnnouncement.set('');
+      stopRequested = true;
       try {
         await cancelImproveEstimate();
       } catch {
+        stopRequested = false;
         failure = 'The engine stopped. Try again.';
         measurementAnnouncement.set('Could not measure.');
       }
@@ -147,9 +158,9 @@
     submittedEstimate = estimate;
     measurement.set({ scope: key, id: '', pending: true });
     measurementAnnouncement.set(
-      scope.kind === 'trials' || !offer
+      !offer
         ? 'Measuring models.'
-        : `Measuring ${offer.models} ${offer.models === 1 ? 'model' : 'models'}, ${timeText(offer.seconds, { form: 'line' }).text}.`,
+        : `Measuring ${scope.kind === 'trials' ? scope.model_ids.length : offer.models} ${(scope.kind === 'trials' ? scope.model_ids.length : offer.models) === 1 ? 'model' : 'models'}, ${timeText(offer.seconds, { form: 'line' }).spoken.replace(/, from your jobs$/, '')}.`,
     );
     try {
       const id = await improveEstimate(scope);
@@ -207,6 +218,13 @@
   }
   button[aria-disabled='true'] {
     opacity: var(--disabled-opacity);
+  }
+  :global(.foot-cost) .progress-text {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .bar {
     position: absolute;

@@ -2369,3 +2369,15 @@ fn autopilot_never_suggests_coming_soon_models() {
         );
     }
 }
+
+#[test]
+fn quicker_use_updates_settings_while_a_job_runs() {
+    let harness = apx_best_quicker_fixture();
+    let plan = harness.plan();
+    let id = plan.alternatives[0].plan_id.clone();
+    lock(&harness.state.runtime).unwrap().active_job_id = "job-running".into();
+    let busy = current_plan(&harness.state).unwrap().0.unwrap();
+    assert_eq!(busy.reason.code, "busy");
+    use_checked(&harness.state, &id).unwrap();
+    assert_eq!(lock(&harness.state.settings).unwrap().quality, "quick");
+}

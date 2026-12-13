@@ -1406,6 +1406,9 @@ select:focus-visible {
 .foot-cost.has-improve {
   padding-bottom: var(--space-2);
 }
+.detail .library-improve button {
+  scroll-margin-bottom: 110px;
+}
 .library-improve {
   position: relative;
   display: flex;
@@ -8053,7 +8056,7 @@ label.setting-label {
   display: block;
   color: var(--secondary);
   font-size: var(--text-sm);
-  white-space: nowrap;
+  white-space: normal;
 }
 .row .time span.long-edit-basis {
   white-space: normal;
