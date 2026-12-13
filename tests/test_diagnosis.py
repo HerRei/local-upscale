@@ -14,6 +14,7 @@ import socket
 import struct
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1306,13 +1307,16 @@ def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     assert plain["defects"]["faces"]["sure"] is True
 
     # Small face on an 800 x 600 photo -> needs_restore True, clear/strong.
-    monkeypatch.setattr(diagnosis, "_detect_faces_readonly", lambda views, w, h: (2, 95, 110, True))
+    monkeypatch.setattr(
+        diagnosis, "_detect_faces_readonly", lambda views, w, h: (2, 95, 110, "landmarker")
+    )
     small_faces = diagnosis.check_photo(save(tmp_path / "group.png", scene(800, 600)))
     assert small_faces["defects"]["faces"]["evidence"] == {
         "count": 2,
         "min_face_px": 95,
         "max_face_px": 110,
         "needs_restore": True,
+        "source": "landmarker",
     }
     assert small_faces["defects"]["faces"]["level"] == "strong"
     assert small_faces["defects"]["faces"]["sure"] is True
@@ -1320,12 +1324,39 @@ def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     # Large clean face on a 10 MP studio photo (recommended_scale == 1, no noise/blur/jpeg) ->
     # reported in Found (`slight`, count=1) with needs_restore False so it is not over-smoothed.
     monkeypatch.setattr(
-        diagnosis, "_detect_faces_readonly", lambda views, w, h: (1, 720, 720, True)
+        diagnosis, "_detect_faces_readonly", lambda views, w, h: (1, 720, 720, "landmarker")
     )
     studio = diagnosis.check_photo(save(tmp_path / "studio.png", scene(3800, 2700)))
     assert studio["defects"]["faces"]["evidence"]["count"] == 1
     assert studio["defects"]["faces"]["evidence"]["needs_restore"] is False
     assert studio["defects"]["faces"]["level"] == "slight"
+
+
+@pytest.mark.parametrize(
+    ("installed", "break_landmarker", "source"),
+    [(True, False, "landmarker"), (True, True, "haar"), (False, False, "haar")],
+)
+def test_face_diagnosis_records_detector_source(
+    clean_png, monkeypatch, installed, break_landmarker, source
+):
+    from localsr.core import face_detection
+
+    def landmarker_for(_path):
+        if break_landmarker:
+            raise RuntimeError("landmarker could not load")
+        return SimpleNamespace(detect=lambda *_args, **_kwargs: [])
+
+    store = SimpleNamespace(
+        is_installed=lambda _model: installed, path_for=lambda _model: clean_png
+    )
+    monkeypatch.setattr(diagnosis, "_model_store", lambda: store)
+    # Keep the text detector out of the fixture.
+    monkeypatch.setattr(diagnosis, "_detect_text_readonly", lambda view: None)
+    monkeypatch.setattr(face_detection, "landmarker_for", landmarker_for)
+    faces = diagnosis.check_photo(clean_png)["defects"]["faces"]
+    assert faces["sure"] is True
+    assert faces["evidence"]["count"] == 0
+    assert faces["evidence"]["source"] == source
 
 
 def test_content_distinguishes_photo_illustration_film_and_monochrome(tmp_path):

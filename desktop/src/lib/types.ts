@@ -582,6 +582,7 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  suggest_look?: 'natural' | 'more_detail';
   /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
   auto_detect_content?: boolean;
   /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
@@ -876,7 +877,13 @@ export interface AutopilotAlternative {
   saved_seconds: number;
   download_bytes: number;
   sets_preset?: string;
+  generative?: AutopilotGenerative;
   notes: AutopilotReason[];
+}
+
+export interface AutopilotGenerative {
+  model_id: string;
+  creativity: 'faithful' | 'balanced';
 }
 
 /** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
@@ -892,6 +899,8 @@ export interface AutopilotPlan {
   estimate?: Estimate | null;
   explain?: AutopilotExplainItem[];
   alternatives?: AutopilotAlternative[];
+  look_available?: boolean;
+  more_detail_too_slow?: Estimate;
   plan_id: string;
   media_id: string;
   quality: string;

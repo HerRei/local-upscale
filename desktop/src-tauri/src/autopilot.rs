@@ -36,14 +36,15 @@ use crate::{
     state::{emit_state_changed, lock, AppState},
     types::{
         AutopilotApplied, AutopilotChange, AutopilotExplainItem, AutopilotFinding,
-        AutopilotFixChange, AutopilotPlan, AutopilotReason, AutopilotRegion, CapabilityInfo,
-        CatalogManifest, CatalogModel, EngineInfo, FixStageSelection, MediaItem, StartBatchInput,
-        StepStageSelection, UiSettings, WorkerEnvelope,
+        AutopilotFixChange, AutopilotGenerative, AutopilotPlan, AutopilotReason, AutopilotRegion,
+        CapabilityInfo, CatalogManifest, CatalogModel, EngineInfo, FixStageSelection, MediaItem,
+        StartBatchInput, StepStageSelection, UiSettings, WorkerEnvelope,
     },
     worker::send,
 };
 
 mod explain;
+mod look;
 mod quicker;
 
 /// The engine feature that answers `diagnose_request`.
@@ -334,7 +335,9 @@ struct Applied {
     target_size_before: Option<crate::target_size::TargetSizeSetting>,
     /// Selected main model (`selected_model_id`): `(written, before)`.
     primary: Option<(String, String)>,
+    creativity: Option<(u32, Option<serde_json::Map<String, Value>>)>,
     deflicker: Option<(bool, bool)>,
+    look_card: Option<(FileIdentity, Box<AutopilotPlan>)>,
 }
 
 impl Applied {
@@ -376,6 +379,12 @@ impl Applied {
         if let Some((written, _)) = &self.primary {
             fields.insert("selected_model_id".into(), json!(written));
         }
+        if let Some((written, _)) = &self.creativity {
+            fields.insert(
+                "primary_params".into(),
+                json!({(crate::commands::CREATIVITY_PARAM): written}),
+            );
+        }
         if let Some((written, _)) = &self.deflicker {
             fields.insert("deflicker".into(), json!(written));
         }
@@ -388,6 +397,33 @@ impl Applied {
             kind: self.kind.clone(),
             fields,
         }
+    }
+
+    fn keeps_look_card(&self, settings: &UiSettings) -> bool {
+        settings.task == "upscale"
+            && self
+                .primary
+                .as_ref()
+                .is_some_and(|(model, _)| settings.selected_model_id == *model)
+    }
+
+    fn look_card(
+        &self,
+        settings: &UiSettings,
+        media_id: &str,
+        identity: Option<&FileIdentity>,
+    ) -> Option<AutopilotPlan> {
+        let (used_identity, original) = self.look_card.as_ref()?;
+        if media_id != self.media_id
+            || identity != Some(used_identity)
+            || !self.keeps_look_card(settings)
+        {
+            return None;
+        }
+        let mut plan = (**original).clone();
+        plan.state = "matches".into();
+        plan.applied = Some(self.view());
+        Some(plan)
     }
 }
 
@@ -448,6 +484,22 @@ pub(crate) fn switched_off(state: &AppState) {
     if let Ok(mut book) = lock(&state.autopilot) {
         book.checks.clear();
         book.cache.clear();
+    }
+}
+
+/// A later manual switch away from this bundle ends the card's applied Look state.
+pub(crate) fn settings_saved(state: &AppState) {
+    let Ok(settings) = lock(&state.settings).map(|settings| settings.clone()) else {
+        return;
+    };
+    if let Some(applied) = lock(&state.autopilot)
+        .ok()
+        .as_mut()
+        .and_then(|book| book.applied.as_mut())
+    {
+        if applied.look_card.is_some() && !applied.keeps_look_card(&settings) {
+            applied.look_card = None;
+        }
     }
 }
 
@@ -781,7 +833,7 @@ pub(crate) fn settings_revision(settings: &UiSettings) -> String {
         .iter()
         .filter(|(slot, _)| slot.starts_with("fix/") || slot.starts_with("upscale/"))
         .collect();
-    let read = json!({
+    let mut read = json!({
         "suggestions": settings.suggestions,
         "task": settings.task,
         "video_task": settings.video_task,
@@ -800,6 +852,9 @@ pub(crate) fn settings_revision(settings: &UiSettings) -> String {
         "fix_pins": pins,
         "device_id": settings.device_id,
     });
+    if settings.suggest_look.is_more_detail() {
+        read["suggest_look"] = json!(settings.suggest_look);
+    }
     hex(read.to_string().as_bytes())[..16].to_owned()
 }
 
@@ -2470,7 +2525,9 @@ pub(crate) fn plan_for(
     book: &mut AutopilotBook,
     identity: Option<&FileIdentity>,
 ) -> Option<AutopilotPlan> {
-    plan_for_with_model(inputs, book, identity, None)
+    let mut plan = plan_for_with_model(inputs, book, identity, None)?;
+    look::with_table(|table| bind_look_revision(&mut plan, table));
+    Some(plan)
 }
 
 fn plan_for_with_model(
@@ -2632,6 +2689,11 @@ fn plan_for_with_model(
     Some(plan)
 }
 
+fn bind_look_revision(plan: &mut AutopilotPlan, table: &look::LookTable) {
+    let entry = json!([plan.plan_id, table.version()]);
+    plan.plan_id = hex(entry.to_string().as_bytes())[..32].to_owned();
+}
+
 /// The plan as the snapshot shows it, from the copies the snapshot already took.
 pub(crate) fn status_for(
     state: &AppState,
@@ -2642,6 +2704,19 @@ pub(crate) fn status_for(
     media: &[MediaItem],
     busy: bool,
 ) -> Option<AutopilotPlan> {
+    status_with_identity(state, catalog, settings, capabilities, engine, media, busy)
+        .map(|(plan, _)| plan)
+}
+
+fn status_with_identity(
+    state: &AppState,
+    catalog: &CatalogManifest,
+    settings: &UiSettings,
+    capabilities: &CapabilityInfo,
+    engine: Option<&EngineInfo>,
+    media: &[MediaItem],
+    busy: bool,
+) -> Option<(AutopilotPlan, Option<FileIdentity>)> {
     if !settings.suggestions {
         return None;
     }
@@ -2670,8 +2745,31 @@ pub(crate) fn status_for(
         };
     let mut plan = {
         let mut book = lock(&state.autopilot).ok()?;
+        if let [photo] = inputs.selected.as_slice() {
+            if let Some(applied) = book
+                .applied
+                .as_ref()
+                .and_then(|applied| applied.look_card(settings, &photo.id, identity.as_ref()))
+            {
+                return Some((applied, identity));
+            }
+        }
         plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)?
     };
+    look::with_table(|table| {
+        bind_look_revision(&mut plan, table);
+        add_estimates_and_alternatives(state, &inputs, table, &mut plan);
+    });
+    Some((plan, identity))
+}
+
+fn add_estimates_and_alternatives(
+    state: &AppState,
+    inputs: &Inputs,
+    table: &look::LookTable,
+    plan: &mut AutopilotPlan,
+) {
+    let settings = inputs.settings;
     if let [photo] = inputs.selected.as_slice() {
         let mut proposed = settings.clone();
         if let Some(change) = &plan.change {
@@ -2698,26 +2796,29 @@ pub(crate) fn status_for(
                 .and_then(|after| after.added_after(estimate(settings)));
         }
         if let Some(total) = &total {
-            let alternative = quicker::offer(&inputs, &plan, &proposed, total, estimate);
+            let alternative = quicker::offer(inputs, plan, &proposed, total, estimate);
             plan.alternatives.extend(alternative);
         }
+        look::offer(table, inputs, plan, &proposed, total.as_ref(), estimate);
         if let Some(explain) = &mut plan.explain {
             explain::add_estimates(explain, settings, &proposed, total.as_ref(), estimate);
         }
     }
-    Some(plan)
+}
+
+struct CurrentPlan {
+    plan: Option<AutopilotPlan>,
+    identity: Option<FileIdentity>,
+    revision: String,
 }
 
 /// The plan computed afresh from the state, and the settings revision it was computed from.
-fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> {
+fn current_plan(state: &AppState) -> AppResult<CurrentPlan> {
     current_plan_for_use(state, false)
 }
 
 // Use changes settings for later jobs. Queued job requests already have their own inputs.
-fn current_plan_for_use(
-    state: &AppState,
-    allow_busy: bool,
-) -> AppResult<(Option<AutopilotPlan>, String)> {
+fn current_plan_for_use(state: &AppState, allow_busy: bool) -> AppResult<CurrentPlan> {
     let catalog = lock(&state.catalog)?.clone();
     let settings = lock(&state.settings)?.clone();
     let capabilities = lock(&state.capabilities)?.clone();
@@ -2733,7 +2834,7 @@ fn current_plan_for_use(
         let runtime = lock(&state.runtime)?;
         !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
     };
-    let plan = status_for(
+    let status = status_with_identity(
         state,
         &catalog,
         &settings,
@@ -2742,7 +2843,14 @@ fn current_plan_for_use(
         &media,
         busy && !allow_busy,
     );
-    Ok((plan, application_revision(&settings)))
+    let (plan, identity) = status
+        .map(|(plan, identity)| (Some(plan), identity))
+        .unwrap_or_default();
+    Ok(CurrentPlan {
+        plan,
+        identity,
+        revision: application_revision(&settings),
+    })
 }
 
 fn application_revision(settings: &UiSettings) -> String {
@@ -2757,6 +2865,7 @@ struct PlanChoice<'a> {
     change: &'a AutopilotChange,
     sets_preset: Option<&'a str>,
     kind: Option<&'a str>,
+    generative: Option<&'a AutopilotGenerative>,
 }
 
 fn plan_choice<'a>(
@@ -2775,6 +2884,7 @@ fn plan_choice<'a>(
             change: plan.change.as_ref()?,
             sets_preset: None,
             kind: None,
+            generative: None,
         });
     }
     let alternative = plan
@@ -2785,6 +2895,7 @@ fn plan_choice<'a>(
         change: &alternative.change,
         sets_preset: alternative.sets_preset.as_deref(),
         kind: Some(&alternative.kind),
+        generative: alternative.generative.as_ref(),
     })
 }
 
@@ -2794,7 +2905,13 @@ fn write_choice(
     media_id: &str,
     plan_id: &str,
 ) -> Applied {
-    let mut applied = write_change(settings, choice.change, media_id, plan_id);
+    let mut applied = write_change_with_generative(
+        settings,
+        choice.change,
+        media_id,
+        plan_id,
+        choice.generative,
+    );
     if let Some(quality) = choice.sets_preset {
         applied.quality = Some((
             quality.to_owned(),
@@ -2809,7 +2926,7 @@ pub(crate) fn estimate_plan_input(
     state: &AppState,
     plan_id: &str,
 ) -> AppResult<(String, crate::types::StartBatchInput)> {
-    let (plan, revision) = current_plan(state)?;
+    let CurrentPlan { plan, revision, .. } = current_plan(state)?;
     let changed = || AppError::Validation("The photo or the settings changed.".into());
     let plan = plan.ok_or_else(changed)?;
     let choice = plan_choice(&plan, plan_id, true).ok_or_else(changed)?;
@@ -2946,6 +3063,16 @@ fn write_change(
     media_id: &str,
     plan_id: &str,
 ) -> Applied {
+    write_change_with_generative(settings, change, media_id, plan_id, None)
+}
+
+fn write_change_with_generative(
+    settings: &mut UiSettings,
+    change: &AutopilotChange,
+    media_id: &str,
+    plan_id: &str,
+    generative: Option<&AutopilotGenerative>,
+) -> Applied {
     let mut applied_fixes = Vec::new();
     for item in effective_fixes(change) {
         let before = apply_fix_item(&mut settings.fix_stages, &item);
@@ -3003,7 +3130,12 @@ fn write_change(
             }
         } else {
             target_size_before = settings.target_size.take();
-            let new_task = if scale == 1 { "denoise" } else { "upscale" }.to_owned();
+            let new_task = if scale == 1 && generative.is_none() {
+                "denoise"
+            } else {
+                "upscale"
+            }
+            .to_owned();
             if settings.task != new_task {
                 let prev_t = std::mem::replace(&mut settings.task, new_task.clone());
                 task_change = Some((new_task, prev_t));
@@ -3035,6 +3167,11 @@ fn write_change(
             (want, prev)
         })
     });
+    let creativity = generative.map(|model| {
+        let previous = settings.primary_params.clone();
+        set_creativity(&mut settings.primary_params, model.creativity.level());
+        (model.creativity.level(), previous)
+    });
 
     Applied {
         media_id: media_id.to_owned(),
@@ -3049,8 +3186,16 @@ fn write_change(
         video_task: video_task_change,
         target_size_before,
         primary,
+        creativity,
         deflicker,
+        look_card: None,
     }
+}
+
+fn set_creativity(params: &mut Option<serde_json::Map<String, Value>>, value: u32) {
+    params
+        .get_or_insert_with(serde_json::Map::new)
+        .insert(crate::commands::CREATIVITY_PARAM.into(), json!(value));
 }
 
 /// Puts back the fields that still hold what `Use` wrote; a row the user changed since keeps
@@ -3129,6 +3274,24 @@ fn revert(settings: &mut UiSettings, applied: &Applied) {
             settings.selected_model_id.clone_from(previous);
         }
     }
+    if let Some((written, previous)) = &applied.creativity {
+        let key = crate::commands::CREATIVITY_PARAM;
+        if let Some(params) = &mut settings.primary_params {
+            if params.get(key).and_then(Value::as_u64) == Some(u64::from(*written)) {
+                match previous.as_ref().and_then(|old| old.get(key)) {
+                    Some(value) => {
+                        params.insert(key.into(), value.clone());
+                    }
+                    None => {
+                        params.remove(key);
+                        if params.is_empty() && previous.is_none() {
+                            settings.primary_params = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some((written, previous)) = &applied.deflicker {
         if settings.deflicker == *written {
             settings.deflicker = *previous;
@@ -3175,11 +3338,20 @@ pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     let _scheduler = lock(&state.scheduler)?;
     let _io = lock(&state.settings_io)?;
-    let (plan, revision) = current_plan_for_use(state, true)?;
+    let CurrentPlan {
+        plan,
+        identity,
+        revision,
+    } = current_plan_for_use(state, true)?;
     let changed = || AppError::Validation(CHANGED.into());
     let plan = plan.ok_or_else(changed)?;
     let choice = plan_choice(&plan, plan_id, false).ok_or_else(changed)?;
-    let (previous, applied) = {
+    let original = if choice.generative.is_some() {
+        Some(identity.ok_or_else(changed)?)
+    } else {
+        None
+    };
+    let (previous, mut applied) = {
         let mut settings = lock(&state.settings)?;
         // Another window save may have landed since the plan was computed.
         if application_revision(&settings) != revision {
@@ -3192,6 +3364,13 @@ pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
     if let Err(error) = state.write_settings() {
         *lock(&state.settings)? = previous;
         return Err(error);
+    }
+    if let Some(identity) = original {
+        let mut original = plan;
+        original.alternatives.clear();
+        original.look_available = false;
+        original.more_detail_too_slow = None;
+        applied.look_card = Some((identity, Box::new(original)));
     }
     lock(&state.autopilot)?.applied = Some(applied);
     Ok(())
@@ -3234,7 +3413,7 @@ pub(crate) fn apply_alternative(
     if slot != "b" {
         return Err(AppError::Validation(PREVIEW_SLOT.into()));
     }
-    let (plan, revision) = current_plan(state)?;
+    let CurrentPlan { plan, revision, .. } = current_plan(state)?;
     let changed = || AppError::Validation(CHANGED.into());
     let plan = plan
         .filter(|plan| plan.media_id == media_id)
@@ -3256,7 +3435,12 @@ pub(crate) fn apply_alternative(
             input.video_task = if scale == 1 { "denoise" } else { "upscale" }.into();
         } else {
             input.target_size = None;
-            input.task = if scale == 1 { "denoise" } else { "upscale" }.into();
+            input.task = if scale == 1 && choice.generative.is_none() {
+                "denoise"
+            } else {
+                "upscale"
+            }
+            .into();
         }
     }
     let at_same =
@@ -3265,6 +3449,9 @@ pub(crate) fn apply_alternative(
         input.model_id = last_fix_model(&input.fix_stages);
     } else if let Some(up_id) = &change.upscaler_model_id {
         input.model_id.clone_from(up_id);
+    }
+    if let Some(generative) = choice.generative {
+        set_creativity(&mut input.primary_params, generative.creativity.level());
     }
     Ok(())
 }
