@@ -396,6 +396,33 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   upscaler or a preset choice. Its training data (the generalization set of the paper's
   repository) was not re-checked.
 
+### TreeNet and TreeNet X-Trans (`rawdenoise_treenet`, `rawdenoise_treenet_xtrans`) · Labs
+
+| Sensor | RawForge release asset | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Bayer | `ShadowWeightedL1.onnx` | 10,073,980 | `76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9` |
+| X-Trans | `xtrans_fixed_exposure_no_conditioning_400.onnx` | 9,996,092 | `51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55` |
+
+Ryan Mueller (rymuelle) confirmed the MIT licence on 2026-11-08 in response to a question naming exactly
+these two files. “Yes, they are covered by the MIT license. Please make use of them!”
+[RawForge issue #15](https://github.com/rymuelle/RawForge/issues/15#issuecomment-6728062172)
+
+LocalSR downloads both files directly from the author's
+[`onnx_v1.0.0` release](https://github.com/rymuelle/RawForge/releases/tag/onnx_v1.0.0) and
+checks their size and SHA-256. LocalSR does not redistribute them. Mirroring would need the
+training-data question settled first.
+
+TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0)
+
+The [RawForge README](https://github.com/rymuelle/RawForge#acknowledgments) thanks Benoit Brummer and
+Christophe De Vleeschouwer for the [Raw Natural Image Noise Dataset](https://doi.org/10.14428/DVN/DEQCIM)
+(RawNIND, Open Data @ UCLouvain, CC BY-SA 4.0) and the authors of
+[NAFNet](https://doi.org/10.48550/arXiv.2208.04677). Whether share-alike applies to the trained
+weights is unsettled.
+
+LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
+`treenet_denoise.onnx` and `treenet_denoise_xtrans.onnx`, respectively.
+
 ### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`) · Labs
 
 - Source: [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr)

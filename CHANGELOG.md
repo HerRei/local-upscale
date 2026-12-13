@@ -9,6 +9,10 @@
   not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
   runs with your system's own libraries.
 
+- **RAW noise in Labs.** Clean camera sensor data before the photo is developed. Quick and Best
+  use TreeNet for Bayer files, and Fujifilm X-Trans files use TreeNet X-Trans. Both are by
+  Ryan Mueller (RawForge), under MIT and trained on RawNIND (CC BY-SA 4.0).
+
 ## [0.7.4-beta] - 2026-12-11
 
 - **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is

@@ -1183,6 +1183,8 @@ describe('Examples', () => {
       'qwen_edit_2511_q6_k',
       'qwen_edit_2511_q8_0',
       'qwen_edit_2511_small', // the same picture as Compact (Q2_K), its nearest size
+      'rawdenoise_treenet', // RAW example input
+      'rawdenoise_treenet_xtrans', // RAW example input
       'seedvr2_7b_q4', // made on a large GPU; none yet, and none borrowed
       'seedvr2_7b_sharp_q4',
     ]);
@@ -1202,6 +1204,8 @@ describe('Examples', () => {
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
       'localsr_illustration_x4_v1',
+      'rawdenoise_treenet',
+      'rawdenoise_treenet_xtrans',
       'seedvr2_7b_q4',
       'seedvr2_7b_sharp_q4',
     ]);
@@ -1499,7 +1503,14 @@ describe('Step models', () => {
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
         !model.purposes.some((purpose) =>
-          ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].includes(purpose),
+          [
+            'background',
+            'inpaint',
+            'lowlight',
+            'face_recovery',
+            'diagnosis',
+            'rawdenoise',
+          ].includes(purpose),
         ),
     );
     // The fix group counts the fix models only; Installed counts the two step models too.
@@ -1592,7 +1603,14 @@ describe('Step models', () => {
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
         !model.purposes.some((purpose) =>
-          ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].includes(purpose),
+          [
+            'background',
+            'inpaint',
+            'lowlight',
+            'face_recovery',
+            'diagnosis',
+            'rawdenoise',
+          ].includes(purpose),
         ),
     );
     expect(rail(/^Fix noise, blur, JPEG, colour/)).toBe(
@@ -1610,6 +1628,23 @@ describe('Step models', () => {
     }
     expect(within(detail).queryByRole('button', { name: /Use for/ })).toBeNull();
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
+  });
+
+  it('credits RawForge and RawNIND for both installed TreeNet models', async () => {
+    const user = userEvent.setup();
+    renderLibrary((value) => install(value, ['rawdenoise_treenet', 'rawdenoise_treenet_xtrans']));
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    for (const name of [/^TreeNet\s*Cleans/, /^TreeNet X-Trans\s*Cleans/]) {
+      await user.click(screen.getByRole('button', { name }));
+      const detail = screen.getByLabelText('Model details');
+      expect(
+        within(detail).getByText(
+          /TreeNet by Ryan Mueller \(RawForge\), MIT; trained on RawNIND \(CC BY-SA 4\.0\)/,
+        ),
+      ).toBeTruthy();
+      expect(within(detail).getByText('Labs')).toBeTruthy();
+      expect(within(detail).queryByRole('button', { name: /Use for/ })).toBeNull();
+    }
   });
 
   it('does not list HVI-CIDNet while it is not installed', async () => {

@@ -51,6 +51,8 @@
     areasValue,
     marksTitle,
     marksValue,
+    RAW_DENOISE_STEP,
+    rawDenoiseModel,
     REMOVE_FEATURE,
     REMOVE_STEP,
     REPAIR_STEP,
@@ -90,6 +92,7 @@
 
   export let settings: UiSettings;
   export let mediaKind: 'image' | 'video';
+  export let rawInput = false;
   export let features: readonly string[];
   export let plan: readonly PlanStage[];
   export let models: readonly CatalogModel[];
@@ -251,6 +254,7 @@
     .filter(
       (step) =>
         step === STABILISE_STEP ||
+        step === RAW_DENOISE_STEP ||
         step === REPAIR_STEP ||
         step === REMOVE_STEP ||
         step === DEREFLECT_STEP ||
@@ -259,6 +263,8 @@
     );
   $: repairFill = repairModel(models, features);
   $: lowModel = lowLightModel(models);
+  $: rawModel = rawDenoiseModel(models);
+  $: rawDownload = plan.find((stage) => stage.kind === RAW_DENOISE_STEP)?.sizeBytes ?? 0;
   $: lowEntry = (settings.step_stages ?? []).find((selection) => selection.step === LOWLIGHT_STEP);
   $: lowListed = features.includes(LOWLIGHT_FEATURE);
   $: lowDevice = lowLightDevice(activeDevice, devices);
@@ -284,10 +290,13 @@
     ...(repairFill ? [REPAIR_STEP] : []),
     ...(reflectionSizes.length > 0 ? [DEREFLECT_STEP] : []),
     ...(lowModel ? [LOWLIGHT_STEP] : []),
+    ...(rawModel ? [RAW_DENOISE_STEP] : []),
   ]);
   $: rows = allRows.filter(
     (row) =>
-      (!onlyIds || onlyIds.includes(row.id)) && (!excludeIds || !excludeIds.includes(row.id)),
+      (row.id !== RAW_DENOISE_STEP || rawInput) &&
+      (!onlyIds || onlyIds.includes(row.id)) &&
+      (!excludeIds || !excludeIds.includes(row.id)),
   );
   // Low light's slider: what the pointer shows while it moves. Nothing is saved until release.
   let lowOpen = false;
@@ -473,6 +482,9 @@
     ) {
       return 'Not available while HDR is preserved.';
     }
+    if (row.id === RAW_DENOISE_STEP && ticked && rawDownload) {
+      return `${row.title.replace(/\.$/, '')} · ${formatBytes(rawDownload)} download`;
+    }
     if (row.id === TEMPORAL_STEP && !temporalListed) return FINISH_ENGINE_REASON;
     if (row.id === STABILISE_STEP && !features.includes(STABILISE_FEATURE)) {
       return 'This engine cannot stabilise. Update LocalSR.';
@@ -525,13 +537,15 @@
               ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
               : row.id === REMOVE_STEP
                 ? { step: row.id, params: { remove_method: 'auto' } }
-                : row.choice
-                  ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-                  : row.amount && lowModel
-                    ? lowLightStage(lowModel, row.amount.fallback)
-                    : row.sizes
-                      ? reflectionTick()
-                      : { step: row.id },
+                : row.id === RAW_DENOISE_STEP && rawModel
+                  ? { step: row.id, model_id: rawModel.model_id }
+                  : row.choice
+                    ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                    : row.amount && lowModel
+                      ? lowLightStage(lowModel, row.amount.fallback)
+                      : row.sizes
+                        ? reflectionTick()
+                        : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.

@@ -55,9 +55,11 @@ def test_catalog_has_pinned_optional_downloads():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
         "localsr_diagnosis_v2",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 28
+    assert len({model.filename for model in MODEL_CATALOG}) == 30
     upstream_hat = [
         model
         for model in MODEL_CATALOG
@@ -73,6 +75,36 @@ def test_catalog_has_pinned_optional_downloads():
         "PolyForm-Shield-1.0.0",
     }
     assert all(len(model.sha256) == 64 for model in MODEL_CATALOG)
+
+
+def test_the_catalog_has_exactly_the_two_files_the_author_licensed_with_their_pins():
+    release = "https://github.com/rymuelle/RawForge/releases/download/onnx_v1.0.0/"
+    # The two files rymuelle/RawForge#15 (2026-11-08) names as MIT, straight from the release.
+    pins = {
+        "rawdenoise_treenet": (
+            "ShadowWeightedL1.onnx",
+            10_073_980,
+            "76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9",
+        ),
+        "rawdenoise_treenet_xtrans": (
+            "xtrans_fixed_exposure_no_conditioning_400.onnx",
+            9_996_092,
+            "51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55",
+        ),
+    }
+    serving = [model for model in MODEL_CATALOG if ModelPurpose.RAWDENOISE in model.purposes]
+    assert sorted(model.model_id for model in serving) == sorted(pins)
+    for model in serving:
+        asset, size, digest = pins[model.model_id]
+        assert model.download_url == release + asset
+        assert (model.size_bytes, model.sha256) == (size, digest)
+        assert model.purposes == (ModelPurpose.RAWDENOISE,)
+        assert model.license_name == "MIT" and model.native_scale == 1
+        assert not model.preset_eligible and model.filename.endswith(".onnx")
+    # No other RawForge file is offered anywhere in the catalog.
+    assert [model.model_id for model in MODEL_CATALOG if "rymuelle" in model.download_url] == [
+        model.model_id for model in serving
+    ]
 
 
 def test_model_download_is_atomic_and_checksum_verified(tmp_path):

@@ -319,8 +319,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append(GAN_FEATURE)
         features.append("text_detect")
     else:
-        # Text recovery finds its lines with an ONNX model on the CPU.
-        features = [feature for feature in features if feature != "image_text"]
+        # Text recovery finds its lines, and RAW denoise runs TreeNet, with ONNX models on the CPU.
+        features = [
+            feature for feature in features if feature not in ("image_text", "image_raw_denoise")
+        ]
     from localsr.core.remove_generative import feature_available as generative_fill_available
     from localsr.core.remove_objects import GENERATIVE_FEATURE
 

@@ -281,3 +281,8 @@ do_DELETE
 # Kandinsky's streamed blocks (image_models/kandinsky_sr/lowmem.py): bytes copied to the device,
 # which test_kandinsky_lowmem.py compares with two passes over the blocks.
 copied_bytes
+
+# RAW denoise (docs/design/raw-denoise.md): the packed-Bayer form of a mosaic, inverse of the
+# unpack_bayer the step uses, and the number of windows a photo takes; both asserted by the tests.
+packed_bayer
+window_count

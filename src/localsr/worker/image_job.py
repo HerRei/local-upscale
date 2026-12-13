@@ -21,7 +21,7 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, repair
+from localsr.core import kandinsky_sr, raw_denoise, repair
 from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
@@ -817,11 +817,13 @@ def _run_fix_model_stage(
 
 def _engine_model(stage: PipelineStage) -> bool:
     """Whether the inference engine loads the stage's model. A step that runs without a model
-    and may name one (Dust & scratches) runs it on ONNX Runtime itself, and a step whose model
-    is a native bundle (Reflections) runs it in the editing runtime."""
+    and may name one (Dust & scratches) runs it on ONNX Runtime itself, a step whose model
+    is a native bundle (Reflections) runs it in the editing runtime, and RAW denoise runs its
+    ONNX model while the photo is decoded."""
     step = step_registry.STEPS_BY_ID.get(stage.step_id)
     return bool(stage.model_path) and (
-        step is None or (step.needs_model and not step.native_bundle)
+        step is None
+        or (step.needs_model and not step.native_bundle and step.id != raw_denoise.STEP_ID)
     )
 
 
@@ -1803,12 +1805,32 @@ class ImageJobRunner:
                 self._log("Loading image...")
                 manager = ImageManager()
                 manager.fill_transparent = _mixes_colours(pipeline, data)
+                # RAW denoise is the decode of a camera RAW photo, not a stage on its pixels.
+                raw_index, raw_stage = next(
+                    (
+                        (position, stage)
+                        for position, stage in enumerate(pipeline.preprocess_stages)
+                        if stage.step_id == raw_denoise.STEP_ID
+                    ),
+                    (None, None),
+                )
                 load_kw: dict[str, Any] = {}
+                raw_windows: list[int] = []
+                if raw_stage is not None:
+                    progress.start(raw_index, raw_stage)
+                    load_kw["raw_denoise"] = self._raw_denoise_request(
+                        raw_stage, progress, raw_windows
+                    )
                 if bit_depth == 16:
                     load_kw["bit_depth"] = 16
                 if data.get("expected_source_file_identity") is not None:
                     load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
                 image = manager.load(data["image_path"], **load_kw)
+                if raw_stage is not None:
+                    progress.work_finished()
+                    if not raw_windows:
+                        # The photo was developed the ordinary way: nothing of the step to time.
+                        progress.skip_measurement()
                 height, width = image["tensor"].shape[-2:]
                 target_pixels = (
                     (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
@@ -1825,6 +1847,9 @@ class ImageJobRunner:
                     target_pixels=target_pixels,
                     alpha=manager.alpha_channel is not None,
                 )
+                if raw_stage is not None:
+                    # After configure_work, so its speed is learnt per megapixel of the photo.
+                    progress.complete(raw_index, raw_stage)
                 self._log("Starting inference pipeline...")
                 processing_started_at = time.monotonic()
                 working_image = image
@@ -1844,6 +1869,8 @@ class ImageJobRunner:
                     )
                 resized_before_finish = False
                 for index, stage in enumerate(pipeline.preprocess_stages):
+                    if stage.step_id == raw_denoise.STEP_ID:
+                        continue
                     if (
                         pipeline.primary is None
                         and target_pixels is not None
@@ -2056,6 +2083,32 @@ class ImageJobRunner:
         self._log(f"Text recovery found {len(boxes)} lines of text.")
         self._text_found = (mask, len(boxes))
         return mask
+
+    def _raw_denoise_request(
+        self, stage: PipelineStage, progress: ImageJobProgress, windows: list[int]
+    ) -> raw_denoise.RawDenoiseRequest:
+        """The loader's request for the job's RAW denoise stage: its model, the ISO the user set,
+        and progress and stop callbacks that work like any step's. ``windows`` gets the count
+        of windows done, so the caller can tell whether the network ran at all."""
+        iso = resolved_step_params(stage.step_id, stage.params)["iso"]
+        seconds = raw_denoise.SECONDS_PER_WINDOW.get(stage.model_id, 0.3)
+
+        def report(done: int, total: int) -> None:
+            windows[:] = [done]
+            progress.pieces(
+                done,
+                total,
+                seconds_each=seconds,
+                detail=f"Cleaning RAW noise: {done} of {total}",
+            )
+
+        return raw_denoise.RawDenoiseRequest(
+            model_id=stage.model_id,
+            model_path=stage.model_path,
+            iso=None if iso is None else int(iso),
+            progress=report,
+            should_stop=self.cancel_event.is_set,
+        )
 
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""

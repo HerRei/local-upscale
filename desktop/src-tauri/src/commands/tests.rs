@@ -1565,6 +1565,49 @@ fn try_others_keeps_fix_stage_masks_and_non_raw_dng_tiff_fallback() {
 }
 
 #[test]
+fn raw_denoise_reaches_only_the_camera_raw_photos_of_a_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+    let photo = lock(&state.database)
+        .unwrap()
+        .get_media("media")
+        .unwrap()
+        .unwrap();
+    let mut base = input("upscale");
+    base.model_id = ids[0].clone();
+    base.step_stages = vec![
+        crate::types::StepStageSelection {
+            step: "raw_denoise".into(),
+            model_id: Some("rawdenoise_treenet".into()),
+            ..Default::default()
+        },
+        crate::types::StepStageSelection {
+            step: "lowlight".into(),
+            model_id: Some("cidnet_lowlight".into()),
+            ..Default::default()
+        },
+    ];
+    let steps_of = |media: &crate::types::MediaItem| -> Vec<String> {
+        input_for_photo(&state, &base, media, false)
+            .unwrap()
+            .step_stages
+            .into_iter()
+            .map(|selection| selection.step)
+            .collect()
+    };
+    // A PNG of the batch keeps its other steps and never gets RAW denoise.
+    assert_eq!(steps_of(&photo), ["lowlight"]);
+    for name in ["photo.NEF", "photo.raf", "photo.dng"] {
+        let raw = crate::types::MediaItem {
+            path: directory.path().join(name).to_string_lossy().into_owned(),
+            name: name.into(),
+            ..photo.clone()
+        };
+        assert_eq!(steps_of(&raw), ["raw_denoise", "lowlight"], "{name}");
+    }
+}
+
+#[test]
 fn a_pair_decodes_each_result_once_and_never_the_original() {
     let directory = tempfile::tempdir().unwrap();
     let db = crate::database::Database::open(&directory.path().join("q.db")).unwrap();

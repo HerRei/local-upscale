@@ -28,6 +28,7 @@ loading. Restoration weights are not included in installers.
 | BiRefNet | 1× | Developer-only background removal | 444.5 MB | MIT |
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
 | HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
+| TreeNet and TreeNet X-Trans | 1× | Cleans RAW sensor data before develop · Labs | 10.1 and 10.0 MB | MIT |
 | WindowSeat (Q4, Q3, Q2) | 1× | Removes reflections in Reflections · Labs | 13.5, 10.2, 7.9 GB | Apache-2.0 |
 | LocalSR Faces | 1× | Restores faces in Faces · Labs | 68.5 MB | Apache-2.0 |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |

@@ -143,6 +143,39 @@ test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
 });
 
+test('RAW noise is a Labs step that downloads both sensor models for a RAW photo', async ({
+  page,
+}) => {
+  const rawStep = { step: 'raw_denoise', model_id: 'rawdenoise_treenet' };
+  const scenario = asPhoto({
+    ...ready,
+    features: [...(ready.features ?? []), 'image_raw_denoise'],
+    settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+  });
+  await openApp(page, { ...scenario, photoPaths: ['/fixture/camera.NEF'] });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const row = fix(page, 'RAW noise');
+  await expect(row.locator('../..')).toContainText('Labs');
+  await row.check();
+  await expect(page.getByRole('button', { name: 'Download 20 MB, then upscale' })).toBeVisible();
+  await expect.poll(() => planText(page)).toContain('RAW noise');
+
+  await openApp(page, {
+    ...scenario,
+    settings: { ...scenario.settings, step_stages: [rawStep] },
+  });
+  await showPane(page, 'enhance');
+  await expect(fix(page, 'RAW noise')).toHaveCount(0);
+  await expect(page.locator('.foot-plan')).not.toHaveAttribute('title', /RAW noise/);
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  await expect(
+    page
+      .getByText('Nothing to run. Pick what to fix, or choose a larger size.', { exact: true })
+      .first(),
+  ).toBeVisible();
+});
+
 test('photo rows stay put as fixes and Same size are chosen', async ({ page }) => {
   await openApp(page, asPhoto(ready));
   await showPane(page, 'enhance');

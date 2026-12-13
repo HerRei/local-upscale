@@ -66,11 +66,13 @@ _DEREFLECT_TILES_KEPT = 32
 _REMOVE_FILLS_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
 REMOVE_STEP = "remove"
+RAW_DENOISE_STEP = "raw_denoise"
 
 GENERATIVE_NOTE = "The Generative fill shows in the result, not in the preview."
 NO_PAINT_NOTE = "No paint in this square."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
+RAW_DENOISE_NOTE = "RAW denoise happens as the photo is opened, so it shows only after Start."
 
 
 def _strength_of(chip: PipelineStage) -> float:
@@ -1119,6 +1121,8 @@ class PatchRunner:
             return TEXT_NOTE
         if step is not None and step.output_alpha:
             return ALPHA_NOTE
+        if step is not None and step.id == RAW_DENOISE_STEP:
+            return RAW_DENOISE_NOTE
         return ""
 
     @staticmethod

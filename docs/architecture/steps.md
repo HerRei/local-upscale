@@ -35,6 +35,7 @@ Each `StepDefinition` in `STEPS` declares:
 - A photo's mask for a `requires_mask` step is its found marks (engine feature `dust_find`, `dust_find_request`, `core/dust_detect.py`) with the person's strokes drawn over them in order (`repair_mask::draw_mask_over`): found plus painted minus erased. The host keeps the found marks in a packed file of its own (`found_marks.rs`) and counts them in `repair_marks` (`repair_found` is the found part); a search bumps `repair_rev` like a stroke change, so the mask file is drawn again. `docs/dust-detection.md` has the method and the measured numbers.
 - `output_alpha`: the step's handler returns a matte that becomes the image's alpha; a photo job with such a step saves as PNG unless its format keeps alpha (PNG, TIFF, WebP).
 - `native_bundle`: the step's models are bundles of the editing catalog (`src/localsr/core/edit_catalog.json`, entries of kind `step_model` whose `task` is the step's `model_task`) that the native editing runtime runs, not models the engine loads. The host lists them as `EditSetup.step_models`, a job's entry names one by `model_id`, the plan row carries it as `edit_model_id` (TypeScript `editModel`) so it downloads with the start like Quick's add-on, and the stage is sent with the bundle's folder as `model_path`, resolved at start and again at send time (`installed_step_bundle` in `commands.rs`). The engine lists the step's feature only when its own runtime can run it. Only `dereflect` sets it.
+- RAW denoise (`raw_denoise`, task `rawdenoise`, engine feature `image_raw_denoise`, a Labs row of the Fix list) is a model step whose models are ONNX files that the engine runs itself, so `_engine_model` leaves it out of the engine's model cache. It is not a stage on pixels: `ImageJobRunner.run` takes it out of the stage loop and hands it to `ImageManager.load`, which develops a camera RAW photo through it instead of LibRaw (`core/raw_denoise.py`) and keeps the ordinary develop, with a note, for any photo it cannot take. The stage's `model_id` names TreeNet (`rawdenoise_treenet`, for Quick and Best); The plan downloads both sensor graphs so the worker can use TreeNet X-Trans for Fujifilm X-Trans files when it reads the sensor layout. The host leaves the stage out of the start input of a photo that is not a camera RAW file (`input_for_photo` in `commands.rs`). Its one parameter, `iso`, is optional (the file's EXIF, else 3200). Design: `docs/design/raw-denoise.md`.
 - `parameters`: `StepParameter` entries naming each parameter's type, default, choices, numeric bounds, `nullable`, and `required`.
 
 ## Step order
@@ -45,7 +46,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | --- | --- |
 | `audio` | `audio_denoise` (10) |
 | `geometry` | `deinterlace` (10), `stabilise` (20) |
-| `cleanup` | `remove` (2), `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6), `temporal_denoise` (7, video) |
+| `cleanup` | `raw_denoise` (1), `remove` (2), `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6), `temporal_denoise` (7, video) |
 | `restore` | `blur` (10), `jpeg` (20), `noise` (30), `colour` (40) |
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | none (`face_restore` was removed; the host keeps `settings.rs` `drop_the_old_faces_step` to clean old saved settings) |

@@ -5,6 +5,7 @@
   import {
     highDepthBlockReason,
     highDepthLock,
+    isRawName,
     isSequenceName,
     resultActionLabels,
   } from './lib/outputFormats';
@@ -1451,7 +1452,7 @@
   // A step that needs paint (Dust & scratches) is work only for a photo that has it.
   $: openMaskedSteps = selectedImage ? paintedSteps(selectedImage) : [];
   $: hasStepWork =
-    activeStepStages(settings, usingTemporalVideo, undefined, openMaskedSteps).length > 0;
+    activeStepStages(planSettings, usingTemporalVideo, undefined, openMaskedSteps).length > 0;
   // The ticked steps that need paint are all there is to run: a photo without paint is not started.
   $: paintOnlyWork =
     noRestoreModel &&
@@ -2426,8 +2427,18 @@
   const planClient = createPlanClient(fetchPlan);
   const planState = planClient.state;
   let planErrorRecorded = false;
+  $: plansRaw = settings.batch_mode
+    ? queueSelection.some((media) => media.kind === 'image' && isRawName(media.path))
+    : Boolean(selectedMedia?.kind === 'image' && isRawName(selectedMedia.path));
+  $: planSettings =
+    !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
+      ? {
+          ...settings,
+          step_stages: settings.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+        }
+      : settings;
   $: if (!booting) {
-    planClient.request(snapshot, settings, {
+    planClient.request(snapshot, planSettings, {
       has_audio: audioHasSource,
       masked_steps: openMaskedSteps,
       // Only a target size is worked out from the photos: the plan is not asked again for another photo.

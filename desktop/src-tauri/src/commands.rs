@@ -2894,6 +2894,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         return Err(AppError::Validation("An update is being installed".into()));
     }
     let _ = state.reconcile_catalog_on_disk();
+    omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
     prepare_start_input(state, &mut input, StartScope::Job)?;
 
     // Do not hash the complete model library on the UI command path. A
@@ -3202,6 +3203,33 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     Ok(())
 }
 
+/// A saved RAW step may outlive the RAW files in a batch. Leave it out before resolving models.
+fn omit_raw_denoise_for_non_raw_batch(
+    state: &AppState,
+    input: &mut StartBatchInput,
+) -> AppResult<()> {
+    if !input
+        .step_stages
+        .iter()
+        .any(|stage| stage.step == "raw_denoise")
+    {
+        return Ok(());
+    }
+    let database = lock(&state.database)?;
+    for id in &input.media_ids {
+        if database
+            .get_media(id)?
+            .is_some_and(|media| media.kind == "image" && is_raw_photo(&media.path))
+        {
+            return Ok(());
+        }
+    }
+    input
+        .step_stages
+        .retain(|stage| stage.step != "raw_denoise");
+    Ok(())
+}
+
 /// The engine feature that lets any step that takes a mask carry one (`supports_mask` in the
 /// engine's registry); the window sees it as the host feature `step_areas`.
 pub(crate) const STEP_AREAS_ENGINE_FEATURE: &str = "image_step_areas";
@@ -3220,7 +3248,8 @@ fn input_for_photo(
     if media.kind == "video" {
         return Ok(photo_input);
     }
-    if photo_input.output_format == "dng" && !is_raw_photo(&media.path) {
+    let raw = is_raw_photo(&media.path);
+    if photo_input.output_format == "dng" && !raw {
         // Only a camera RAW photo has the camera's colours a DNG keeps: any other photo of the
         // batch is saved as a 16-bit TIFF, as the plan says (`job_plan::NOT_RAW_FORMAT`).
         photo_input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
@@ -3242,6 +3271,9 @@ fn input_for_photo(
     }
     let mut kept = Vec::with_capacity(photo_input.step_stages.len());
     for mut selection in std::mem::take(&mut photo_input.step_stages) {
+        if selection.step == "raw_denoise" && !raw {
+            continue;
+        }
         let step = steps.step(&selection.step);
         if step.is_some_and(|step| step.requires_mask) {
             let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? else {
@@ -4854,6 +4886,7 @@ pub(crate) fn start_estimate_items(
         return Ok(Vec::new());
     }
     input.media_ids.clone_from(&media_ids);
+    omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
     prepare_start_input(state, &mut input, StartScope::Job)?;
     let mut missing = Vec::new();
     let selection =
@@ -7534,6 +7567,9 @@ pub(crate) fn preview_batch_input(
             let steps = crate::steps::registry();
             let mut kept = Vec::with_capacity(step_stages.len());
             for selection in step_stages {
+                if selection.step == "raw_denoise" && !is_raw_photo(&item.path) {
+                    continue;
+                }
                 if steps
                     .step(&selection.step)
                     .is_some_and(|step| step.requires_mask)
@@ -10456,6 +10492,11 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
     if model.purposes.iter().any(|purpose| purpose == "lowlight") {
         return Err(AppError::Validation(
             "the Low light model cannot be used as the primary model".into(),
+        ));
+    }
+    if model.purposes.iter().any(|purpose| purpose == "rawdenoise") {
+        return Err(AppError::Validation(
+            "the RAW denoise models cannot be used as the primary model".into(),
         ));
     }
     if model.purposes.iter().any(|purpose| purpose == "face") {

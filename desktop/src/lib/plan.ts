@@ -179,6 +179,7 @@ export interface PlanStage {
     | 'repair'
     | 'dereflect'
     | 'lowlight'
+    | 'raw_denoise'
     | 'deinterlace'
     | 'stabilise'
     | 'sdr_to_hdr'
@@ -542,10 +543,19 @@ export function resolvePlan(
     if (step.needs_model) {
       // Like a fix: the chosen model's row, or a row that waits for one.
       const model = stepStageModel(snapshot.catalog.models, step, selection);
-      return attachStepDownloads(
-        stageFor(kind, 'step', step.label, model) ?? missingStage(kind, 'step', step.label),
-        step,
-      );
+      const stage =
+        stageFor(kind, 'step', step.label, model) ?? missingStage(kind, 'step', step.label);
+      const xtrans =
+        model?.model_id === 'rawdenoise_treenet' ? byId('rawdenoise_treenet_xtrans') : undefined;
+      if (xtrans && !xtrans.installed) {
+        // The worker reads the sensor layout from the RAW data. Both graphs must be available.
+        stage.downloads = [xtrans];
+        stage.sizeBytes += xtrans.size_bytes;
+        stage.installed = false;
+        stage.canDownload ||= xtrans.automated_download_allowed;
+        stage.needsFile ||= !xtrans.automated_download_allowed;
+      }
+      return attachStepDownloads(stage, step);
     }
     return attachStepDownloads(
       {
@@ -892,12 +902,12 @@ export function withKeptBytes(
 
 /**
  * A model that only a step uses (background removal, the Dust & scratches fill, Low light, Faces,
- * or Photo Check for Suggestions): never an upscaler, a fix or Restore's model. Mirrors
- * `validate_model_for_task` in commands.rs.
+ * Photo Check for Suggestions, or RAW denoise): never an upscaler, a fix or Restore's model.
+ * Mirrors `validate_model_for_task` in commands.rs.
  */
 export function isStepModel(model: CatalogModel): boolean {
-  return ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].some((purpose) =>
-    model.purposes.includes(purpose),
+  return ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis', 'rawdenoise'].some(
+    (purpose) => model.purposes.includes(purpose),
   );
 }
 
