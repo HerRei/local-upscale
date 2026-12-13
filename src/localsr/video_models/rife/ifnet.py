@@ -166,14 +166,23 @@ class IFNet(nn.Module):
         one plane at a time, only the last block's warped frames are kept at full
         resolution, and the flow update and the final blend work in place.
         """
-        if f0 is None:
+        owns_f0 = f0 is None
+        owns_f1 = f1 is None
+        if owns_f0:
             f0 = self.encode(img0[:, :3])
-        if f1 is None:
+        if owns_f1:
             f1 = self.encode(img1[:, :3])
         blocks = [self.block0, self.block1, self.block2, self.block3, self.block4]
-        full_timestep = (img0[:, :1].clone() * 0 + 1) * timestep
-        timesteps = [_resize(full_timestep, 1.0 / scale) for scale in scale_list[: len(blocks)]]
-        del full_timestep
+        height, width = img0.shape[2], img0.shape[3]
+        timesteps = [
+            torch.full(
+                (1, 1, max(1, int(height / scale)), max(1, int(width / scale))),
+                float(timestep),
+                dtype=img0.dtype,
+                device=img0.device,
+            )
+            for scale in scale_list[: len(blocks)]
+        ]
         flow = None
         mask = None
         tmp = None
@@ -190,6 +199,7 @@ class IFNet(nn.Module):
                     timesteps[i],
                 ]
                 tmp = block.low(inputs, None, scale=scale)
+                del inputs
                 flow = _resize(tmp[:, :4], scale).mul_(scale)
             else:
                 # The previous block's features, at full resolution in the original, are
@@ -210,6 +220,7 @@ class IFNet(nn.Module):
                     _resize(mask, 1.0 / scale),
                     feat,
                 ]
+                low_img0 = low_img1 = None
                 tmp = block.low(inputs, flow, scale=scale)
                 del inputs, feat
                 # flow + upsampled update, one plane at a time and in place.
@@ -224,15 +235,28 @@ class IFNet(nn.Module):
                 following = 1.0 / scale_list[i + 1]
                 low_img0 = self.warp(img0, flow[:, :2], following)[:, :3]
                 low_img1 = self.warp(img1, flow[:, 2:4], following)[:, :3]
-        # warped_img0 * mask + warped_img1 * (1 - mask), with warped_img1 made one plane
-        # at a time and added in place.
-        mask = torch.sigmoid(mask)
-        merged = self.warp(img0, flow[:, :2]).mul_(mask)
-        inverse = 1 - mask
-        del mask
-        sampled = self._sampler(img1, flow[:, 2:4])
+            else:
+                tmp = None
+                if owns_f0:
+                    f0 = None
+                if owns_f1:
+                    f1 = None
+        del timesteps
+        # warped_img0 * mask + warped_img1 * (1 - mask), with both frames sampled one plane
+        # at a time so no full-resolution 3-channel warped copy is held.
+        mask = torch.sigmoid_(mask)
+        merged = torch.empty_like(img0)
+        sampled0 = self._sampler(img0, flow[:, :2])
         for plane in range(merged.shape[1]):
-            merged[:, plane : plane + 1].add_(sampled(img1[:, plane : plane + 1]).mul_(inverse))
+            merged[:, plane : plane + 1].copy_(sampled0(img0[:, plane : plane + 1]).mul_(mask))
+        del sampled0
+        inverse = 1.0 - mask
+        del mask
+        sampled1 = self._sampler(img1, flow[:, 2:4])
+        del flow
+        for plane in range(merged.shape[1]):
+            merged[:, plane : plane + 1].add_(sampled1(img1[:, plane : plane + 1]).mul_(inverse))
+        del sampled1, inverse
         return merged
 
 

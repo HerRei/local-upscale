@@ -421,6 +421,15 @@ def no_video_stream_message(path: str | Path, container: av.container.InputConta
     return f"{name} has no video."
 
 
+def _effective_codec_threads(requested: int, width: int, height: int) -> int:
+    """Cap FFmpeg frame-threading so 4K codecs do not spawn 10-16+ full-frame thread buffers."""
+    if requested > 0:
+        return min(8, int(requested))
+    pixels = max(0, int(width)) * max(0, int(height))
+    limit = 4 if pixels >= 3840 * 2160 else (6 if pixels >= 1920 * 1080 else 8)
+    return max(1, min(limit, os.cpu_count() or limit))
+
+
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
     with av.open(
@@ -436,7 +445,9 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
             **stream.codec_context.options,
             "max_pixels": str(MAX_INPUT_PIXELS),
         }
-        stream.codec_context.thread_count = max(0, min(8, thread_count))
+        stream.codec_context.thread_count = _effective_codec_threads(
+            thread_count, int(stream.width or 0), int(stream.height or 0)
+        )
         if frame_threads:
             try:
                 stream.thread_type = "FRAME"
@@ -618,8 +629,9 @@ def _frame_rgb(
     hdr_mode: str,
     high_depth: bool = False,
     stream_tags: tuple[int, int, int, int] | None = None,
+    display_transform: tuple[int, bool] | None = None,
 ) -> np.ndarray:
-    turns, flipped = _display_transform(frame)
+    turns, flipped = _display_transform(frame) if display_transform is None else display_transform
     width = square_pixel_width(stream, frame.width)
     require_pixel_budget(frame.width, frame.height)
     require_pixel_budget(width, frame.height)
@@ -964,6 +976,7 @@ def _timed_frames(
     pending: TimedVideoFrame | None = None
     origin: Fraction | None = None
     base_time_base: Fraction | None = None
+    display_transform: tuple[int, bool] | None = None
     retimed_count = 0
     per_source = deinterlace.frames_per_source_frame if deinterlace is not None else 1
     try:
@@ -999,7 +1012,19 @@ def _timed_frames(
                 interval = timestamp - pending.timestamp
                 yield replace(pending, duration=interval)
                 pending = None
-            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth, stream_tags=stream_tags)
+            if display_transform is None:
+                # Read DISPLAYMATRIX once per stream: PyAV's VideoFrame.side_data caches a
+                # SideDataContainer referencing the frame, creating a reference cycle that
+                # pins every decoded 4K AVFrame in RAM until a full cyclic GC runs.
+                display_transform = _display_transform(frame)
+            rgb = _frame_rgb(
+                stream,
+                frame,
+                hdr_mode,
+                high_depth,
+                stream_tags=stream_tags,
+                display_transform=display_transform,
+            )
             _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
             if transfer in (16, 18):
                 frame_color = SDR_BT709 if hdr_mode == "tone_map" else None
@@ -1733,11 +1758,14 @@ def _encode_video(
             hdr_metadata=hdr_metadata,
             video_bit_depth=10 if high_depth else video_bit_depth,
         )
+    effective_threads = _effective_codec_threads(encoder_threads, int(width), int(height))
     spec = encode_spec(
         video_codec,
         crf=crf,
         hdr=bool(hdr_format),
-        threads=encoder_threads,
+        threads=effective_threads
+        if (encoder_threads > 0 or int(width) * int(height) >= 1920 * 1080)
+        else 0,
         fast=fast,
         video_bit_depth=video_bit_depth,
         ffv1_pixel_format=ffv1_pixel_format,
@@ -1774,7 +1802,7 @@ def _encode_video(
             # WebKit) uses that duration for every frame of a variable-rate file, so a
             # seek lands on an earlier frame whose assumed duration overlaps the target.
             stream.codec_context.framerate = Fraction(0, 1)
-        stream.codec_context.thread_count = max(0, min(8, encoder_threads))
+        stream.codec_context.thread_count = effective_threads
         stream.time_base = time_base
         stream.codec_context.time_base = time_base
         stream.width = int(width)
@@ -1854,14 +1882,17 @@ def _encode_video(
                     f"frame {frame_count} has shape {rgb.shape}; expected ({height}, {width}, 3)"
                 )
             if hdr_format:
-                frame = av.VideoFrame.from_ndarray(np.clip(rgb, 0, 1), format="gbrpf32le")
-                frame = frame.reformat(
+                clipped = np.clip(rgb, 0.0, 1.0)
+                raw_frame = av.VideoFrame.from_ndarray(clipped, format="gbrpf32le")
+                clipped = None
+                frame = raw_frame.reformat(
                     format=pixel_format,
                     src_colorspace="BT2020",
                     dst_colorspace="BT2020",
                     src_color_range=2,
                     dst_color_range=1,
                 )
+                del raw_frame
                 frame.color_primaries, frame.color_trc, frame.colorspace, frame.color_range = (
                     9,
                     transfer,
@@ -1895,6 +1926,10 @@ def _encode_video(
             for packet in stream.encode(frame):
                 mux(packet)
             frame_count += 1
+            # Release frame N before pulling frame N+1 from the pipeline.
+            frame = None
+            rgb = None
+            item = None
         if stopped and (not _should_keep_partial(keep_partial) or not frame_count):
             raise InterruptedError("video job cancelled")
         if stopped and stage_callback is not None:

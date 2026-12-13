@@ -283,11 +283,14 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
             if strength < 1.0:
                 output = mix_with_input(strength, tensor, output)
             if step_ctx.report_tiles:
-                next_tensor = (
-                    torch.from_numpy(np.array(output, copy=True)).float()
-                    if ctx.float_frames
-                    else torch.from_numpy(np.array(output, copy=True)).float().div_(255.0)
-                )
+                if step_ctx.is_final_stage and not ctx.preserve_hdr:
+                    next_tensor = None
+                else:
+                    next_tensor = (
+                        torch.from_numpy(np.array(output, copy=True)).float()
+                        if ctx.float_frames
+                        else torch.from_numpy(np.array(output, copy=True)).float().div_(255.0)
+                    )
                 yield replace(item, out_chw=output, tensor=next_tensor)
             else:
                 yield item.with_pixels(uint8_chw_to_rgb_hwc(output))
@@ -530,14 +533,16 @@ def _frame_begin_stage(ctx: VideoChainContext) -> VideoStreamStage:
             analysis = item.analysis
             if ctx.config.deflicker and analysis is None:
                 analysis = prepare_analysis_frame(rgb)
-            tensor = ctx.working_tensor(item)
+            # Defer float32 tensor conversion until a neural stage asks for it via
+            # ``ctx.working_tensor(item)``, so non-neural jobs (stabilise, temporal denoise,
+            # RIFE, SDR-to-HDR) never allocate an unused 100 MB float32 copy at 4K.
             out_chw = rgb.transpose(2, 0, 1) if ctx.colour_index is not None else None
             yield replace(
                 item,
                 frame_index=output_frame_index,
                 source_rgb=rgb if (ctx.preserve_hdr or ctx.use_face_aware) else None,
                 analysis=analysis,
-                tensor=tensor,
+                tensor=None,
                 out_chw=out_chw,
             )
 
@@ -1031,16 +1036,46 @@ def _dispatch_preprocess_stage(
     return handler(stage, step_ctx)
 
 
+# Per-queue frame-byte budgets for background prefetch queues. Keeps decode/encode
+# overlap at 4K (at least 1 frame in flight) without holding 600 MB of 4K float32 frames.
+_INPUT_PREFETCH_BUDGET_BYTES = 64 * 1024 * 1024
+_OUTPUT_PREFETCH_BUDGET_BYTES = 32 * 1024 * 1024
+
+
+def _prefetch_depth(
+    width: int, height: int, bytes_per_pixel: int, max_depth: int, budget_bytes: int
+) -> int:
+    if width <= 0 or height <= 0:
+        return max_depth
+    frame_bytes = max(1, int(width) * int(height) * max(1, int(bytes_per_pixel)))
+    return max(1, min(max_depth, budget_bytes // frame_bytes))
+
+
 def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     """Build the ordered stream stages from ``ctx.config`` without executing them."""
     stages: list[VideoStreamStage] = []
     finishing = [
         stage for stage in ctx.config.postprocess_stages if stage.step_id in SHARPENING_STEPS
     ]
+    scale = max(1, int(getattr(ctx, "output_scale", 1) or 1))
+    out_width = int(getattr(ctx, "output_width", 0) or 0)
+    out_height = int(getattr(ctx, "output_height", 0) or 0)
+    input_width = out_width // scale if out_width > 0 else 0
+    input_height = out_height // scale if out_height > 0 else 0
+    float_frames = bool(getattr(ctx, "float_frames", False))
+    sdr_to_hdr = getattr(ctx, "sdr_to_hdr", None)
+    input_bpp = 12 if float_frames else 3
+    output_bpp = 12 if (float_frames or sdr_to_hdr is not None) else 3
+    input_prefetch = _prefetch_depth(
+        input_width, input_height, input_bpp, 4, _INPUT_PREFETCH_BUDGET_BYTES
+    )
+    output_prefetch = _prefetch_depth(
+        out_width, out_height, output_bpp, 2, _OUTPUT_PREFETCH_BUDGET_BYTES
+    )
     if ctx.config.postprocess_stages or ctx.config.faces is not None:
         stages.append(_require_sdr_for_finish(ctx))
     if ctx.colour_index is None:
-        stages.append(lambda s: ctx.prefetch_fn(s, 4))
+        stages.append(lambda s, d=input_prefetch: ctx.prefetch_fn(s, d))
     # Geometry and Temporal denoise run on the decoded frames in registry order (Deinterlace,
     # Stabilise, then Temporal denoise), before frames are added and before the side data of
     # the live pictures is taken.
@@ -1118,7 +1153,7 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     if ctx.sdr_to_hdr is not None:
         stages.append(_sdr_to_hdr_stage(ctx))
     if ctx.colour_index is None:
-        stages.append(lambda s: ctx.prefetch_fn(s, 2))
+        stages.append(lambda s, d=output_prefetch: ctx.prefetch_fn(s, d))
     return stages
 
 

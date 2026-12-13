@@ -25,6 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from localsr.core.memory_errors import is_device_out_of_memory
+from localsr.core.rocm_env import configure_rocm_miopen_for_device
 
 from .ifnet import IFNet
 
@@ -85,6 +86,9 @@ class RifeSynthesizer:
         self.memory_relief: Callable[[], bool] | None = None
         self._relieve_each_pair = False
         self.device = torch_device_for(device_str)
+        configure_rocm_miopen_for_device(
+            self.device.type, getattr(self.device, "index", None), torch_module=torch
+        )
         if self.device.type == "cpu" and not device_str.startswith("cpu") and status_callback:
             status_callback("Frame interpolation runs on the CPU with this hardware choice.")
         model = IFNet()
@@ -108,10 +112,13 @@ class RifeSynthesizer:
         self.model = model.eval().to(self.device, torch.float16 if self.half else torch.float32)
 
     def _tensor(self, rgb: np.ndarray, padded: tuple[int, int]) -> torch.Tensor:
-        tensor = torch.from_numpy(np.ascontiguousarray(rgb[..., :3])).to(self.device)
-        tensor = tensor.permute(2, 0, 1).unsqueeze(0)
-        tensor = tensor.to(torch.float16 if self.half else torch.float32) / 255.0
+        raw = torch.from_numpy(np.ascontiguousarray(rgb[..., :3])).to(self.device)
+        tensor = raw.permute(2, 0, 1).unsqueeze(0).to(torch.float16 if self.half else torch.float32)
+        del raw
+        tensor.div_(255.0)
         height, width = rgb.shape[:2]
+        if padded == (height, width):
+            return tensor
         return F.pad(tensor, (0, padded[1] - width, 0, padded[0] - height))
 
     def synthesize(
@@ -177,17 +184,25 @@ class RifeSynthesizer:
         multiple = max(_MODULO, int(_MODULO / scale))
         padded = (math.ceil(height / multiple) * multiple, math.ceil(width / multiple) * multiple)
         img0, img1 = self._tensor(first, padded), self._tensor(second, padded)
-        f0, f1 = self.model.encode(img0), self.model.encode(img1)
+        # For a single timestep (e.g. x2), let IFNet compute and release f0/f1 before the
+        # final full-resolution warp instead of pinning 268 MB across the whole call at 4K.
+        reuse_features = len(timesteps) > 1
+        f0 = self.model.encode(img0) if reuse_features else None
+        f1 = self.model.encode(img1) if reuse_features else None
         scales = [level / scale for level in _SCALE_LIST]
         frames = []
-        for step in timesteps:
+        for idx, step in enumerate(timesteps):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             merged = self.model(img0, img1, float(step), scales, f0, f1)
+            if idx + 1 == len(timesteps):
+                # Drop pair tensors before materialising the output frame on CPU.
+                f0 = f1 = None
             pixels = merged.clamp_(0, 1).mul_(255).round_()[0, :, :height, :width].byte()
+            del merged
             frames.append(np.ascontiguousarray(pixels.permute(1, 2, 0).cpu().numpy()))
-            # Not held while the next timestep runs.
-            del merged, pixels
+            del pixels
+        del img0, img1, f0, f1
         return frames
 
 
