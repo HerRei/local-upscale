@@ -1232,6 +1232,10 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 with staged_handle:
                     staged_handle.write(result_bytes)
                     staged_handle.flush()
+                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
+                    staged_id = file_identity_of_open_file(staged_handle)
+                    if staged_id is not None:
+                        publish_kw["expected_staged_file_identity"] = staged_id
                 published_sha256 = publish_output(staged_path, output, save_cancel, **publish_kw)
             except BaseException:
                 unlink_verified_child(

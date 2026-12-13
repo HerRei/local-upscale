@@ -240,3 +240,23 @@ impl OutputSpace {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::cannot_write;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_locked_card_or_a_read_only_folder_falls_back_and_other_errors_stop_the_start() {
+        assert!(cannot_write(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(cannot_write(&Error::from(ErrorKind::ReadOnlyFilesystem)));
+        // What macOS and Linux report for a card whose lock switch is on.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert!(cannot_write(&Error::from_raw_os_error(libc::EROFS)));
+        // ERROR_WRITE_PROTECT: a write-protected removable drive on Windows.
+        #[cfg(windows)]
+        assert!(cannot_write(&Error::from_raw_os_error(19)));
+        assert!(!cannot_write(&Error::from(ErrorKind::NotFound)));
+        assert!(!cannot_write(&Error::from(ErrorKind::Other)));
+    }
+}

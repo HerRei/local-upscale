@@ -1640,6 +1640,10 @@ class ImageManager:
                     else:
                         out_img.save(tmp_handle, format=fmt, **kwargs)
                     tmp_handle.flush()
+                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
+                    staged_identity = file_identity_of_open_file(tmp_handle)
+                    if staged_identity is not None:
+                        publish_kw["expected_staged_file_identity"] = staged_identity
             else:
                 if fmt in ["jpg", "jpeg"]:
                     out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
@@ -1855,6 +1859,10 @@ class ImageManager:
                             ppi=ppi,
                         )
                     tmp_handle.flush()
+                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
+                    staged_identity = file_identity_of_open_file(tmp_handle)
+                    if staged_identity is not None:
+                        publish_kw["expected_staged_file_identity"] = staged_identity
             else:
                 if fmt == "png":
                     write_png_16(
