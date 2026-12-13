@@ -638,3 +638,132 @@ test('Close ends a plan comparison without changing fixes; Use on the card ticks
   await expect(controls).toBeVisible();
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
 });
+
+test('Why this plan opens by keyboard and is remembered after restart', async ({
+  page,
+}, testInfo) => {
+  const { explanation, quicker } = await import('./apx-fixture');
+  await open(page, { ...scenario({ explain: explanation, alternatives: [quicker] }), photos: 2 });
+  await suggestButton(page).click();
+  const toggle = card(page).getByRole('button', { name: /Why this plan/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await shot(page, 'suggest-why-closed', testInfo);
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(card(page)).toContainText('It helped in 8 of 9 test photos like this.');
+  await expect(card(page)).toContainText('about 3 min instead of 1 min');
+  await shot(page, 'suggest-why-open', testInfo);
+  await shot(page, 'suggest-instead-quicker', testInfo);
+  await showPane(page, 'media');
+  await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+  await showPane(page, 'enhance');
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: /Why this plan/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await page.reload();
+  await showPane(page, 'enhance');
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: /Why this plan/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+});
+
+test('Quicker Use switches to Quick and Undo restores the preset', async ({ page }) => {
+  const { explanation, quicker } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({ explain: explanation, alternatives: [quicker] }),
+    settings: {
+      ...ready.settings,
+      selected_model_id: 'realplksr_nomoswebphoto_x4',
+      quality: 'best',
+      suggestions: true,
+    },
+  });
+  await suggestButton(page).click();
+  const modelBefore = await page.locator('.upscale-model-name-text').textContent();
+  await card(page).getByRole('button', { name: 'Use the quicker plan' }).click();
+  await expect(page.locator('.upscale-model-name-text')).not.toHaveText(modelBefore ?? '');
+  expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('quicker-1');
+  await expect(card(page).getByText('Quicker plan in use')).toBeVisible();
+  await expect(
+    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(
+    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page).getByText('Quicker plan in use')).toHaveCount(0);
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+  await expect(page.locator('.upscale-model-name-text')).toHaveText(modelBefore ?? '');
+});
+
+test('Quicker refuses a stale ID and refreshes the plan', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, scenario({ alternatives: [quicker], refuseUse: true }));
+  await suggestButton(page).click();
+  const before = (await hostCalls(page, 'get_snapshot_changes')).length;
+  await card(page).getByRole('button', { name: 'Use the quicker plan' }).click();
+  await expect(card(page).getByText('Not used: the photo or the settings changed.')).toBeVisible();
+  expect((await hostCalls(page, 'get_snapshot_changes')).length).toBeGreaterThan(before);
+});
+
+test('rough Quicker uses a ratio', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(
+    page,
+    scenario({
+      alternatives: [{ ...quicker, estimate: { ...quicker.estimate, source: 'catalog' } }],
+    }),
+  );
+  await suggestButton(page).click();
+  await expect(card(page)).toContainText('about 5 times as fast · rough estimate');
+});
+
+test('Preview the quicker plan sends its own ID in slot B', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, patchScenario({ alternatives: [quicker] }));
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview the quicker plan' }).click();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'request_patch_preview')).some(
+        (call) => call.args.slot === 'b' && call.args.alternative === 'quicker-1',
+      ),
+    )
+    .toBe(true);
+});
+
+test('Quicker is hidden for video even when an old or malformed host offers it', async ({
+  page,
+}) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, { ...scenario({ alternatives: [quicker] }), video: true, task: 'video' });
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: 'Use the quicker plan' })).toHaveCount(0);
+});
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`Why and Quicker in ${appearance} @visual`, async ({ page }, testInfo) => {
+    const { explanation, quicker } = await import('./apx-fixture');
+    await open(page, {
+      ...scenario({ explain: explanation, alternatives: [quicker] }),
+      settings: { ...ready.settings, quality: 'best', suggestions: true, appearance },
+    });
+    await suggestButton(page).click();
+    await expect(card(page)).toHaveScreenshot(`suggest-why-closed-${appearance}.png`);
+    await shot(page, `suggest-why-closed-${appearance}`, testInfo);
+    await card(page)
+      .getByRole('button', { name: /Why this plan/ })
+      .click();
+    await expect(card(page)).toHaveScreenshot(`suggest-why-open-${appearance}.png`);
+    await shot(page, `suggest-why-open-${appearance}`, testInfo);
+    await expect(card(page).locator('.instead')).toHaveScreenshot(
+      `suggest-instead-quicker-${appearance}.png`,
+    );
+    await shot(page, `suggest-instead-quicker-${appearance}`, testInfo);
+  });
+}

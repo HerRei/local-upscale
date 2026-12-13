@@ -403,3 +403,29 @@ for (const [name, appearance, colourBlind] of [
     expect(maxContrast).toBeGreaterThanOrEqual(3);
   });
 }
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`open Why this plan has no serious axe violations in ${appearance}`, async ({ page }) => {
+    const { default: AxeBuilder } = await import('@axe-core/playwright');
+    const { explanation, quicker } = await import('./apx-fixture');
+    await openApp(page, {
+      ...ready,
+      features: [...(ready.features ?? []), 'diagnosis', 'fix_strength', 'stage_params_and_masks'],
+      installed: [...(ready.installed ?? []), 'nafnet_sidd_width64', 'fbcnn_color'],
+      settings: { ...ready.settings, quality: 'best', suggestions: true, appearance },
+      suggestions: { explain: explanation, alternatives: [quicker] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Suggest', exact: true }).click();
+    await page.getByRole('button', { name: /Why this plan/ }).click();
+    const results = await new AxeBuilder({ page })
+      .include('[aria-label="Custom recipe"]')
+      .analyze();
+    expect(
+      results.violations.filter((violation) =>
+        ['critical', 'serious'].includes(violation.impact ?? ''),
+      ),
+    ).toEqual([]);
+  });
+}

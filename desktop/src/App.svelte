@@ -6582,6 +6582,9 @@
     suggestionPick &&
     snapshot.runtime.autopilot &&
     snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
+    !snapshot.runtime.autopilot.alternatives?.some(
+      (alternative) => alternative.plan_id === suggestionPick?.planId,
+    ) &&
     snapshot.runtime.autopilot.change
   ) {
     suggestionPick = {
@@ -9090,7 +9093,18 @@
     toggleFix,
     checkPhoto: api.requestDiagnosis,
     cancelCheckDownload: cancelDownloadById,
-    useSuggestion: api.useSuggestion,
+    useSuggestion: async (planId) => {
+      try {
+        await api.useSuggestion(planId);
+      } catch (error) {
+        if (
+          (error instanceof Error ? error.message : String(error)) ===
+          'The photo or the settings changed.'
+        )
+          await refresh();
+        throw error;
+      }
+    },
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
     dismissSuggestion: () => {

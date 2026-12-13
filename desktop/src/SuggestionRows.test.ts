@@ -83,6 +83,108 @@ function props(autopilot: AutopilotPlan | undefined, settings: Partial<UiSetting
 }
 
 describe('Suggestions in YOUR PHOTO', () => {
+  it('opens Why this plan and remembers it for the next photo', async () => {
+    localStorage.removeItem('localsr.suggest.why.v1');
+    const user = userEvent.setup();
+    const start = props(
+      plan({
+        ...found,
+        explain: [
+          {
+            element: 'upscaler',
+            action: 'set',
+            chosen: 'photo',
+            because: [{ code: 'content_fit', args: { content: 'photo' } }],
+            rejected: [],
+          },
+        ],
+      }),
+    );
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    const toggle = await screen.findByRole('button', { name: /Why this plan/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('localsr.suggest.why.v1')).toBe('true');
+  });
+  it('keeps the old card when explanations and alternatives are absent', async () => {
+    const start = props(plan(found));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByRole('button', { name: 'Use' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Why this plan/ })).toBeNull();
+    expect(screen.queryByText('Instead')).toBeNull();
+  });
+
+  it('restores the disclosure when a new card is mounted', async () => {
+    localStorage.setItem('localsr.suggest.why.v1', 'true');
+    const start = props(
+      plan({
+        ...found,
+        explain: [
+          {
+            element: 'step:faces',
+            action: 'skip',
+            because: [{ code: 'faces_sharp', args: { count: 1 } }],
+            rejected: [],
+          },
+        ],
+      }),
+    );
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(
+      (await screen.findByRole('button', { name: /Why this plan/ })).getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(screen.getByText('Left off: the one face is large and sharp.')).toBeTruthy();
+    localStorage.removeItem('localsr.suggest.why.v1');
+  });
+
+  it('uses the quicker alternative ID and shows Undo after a refreshed main plan', async () => {
+    const user = userEvent.setup();
+    const estimate = (seconds: number) => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source: 'probe' as const,
+      measured_at: null,
+      parts: [],
+    });
+    const alternative = {
+      kind: 'quicker',
+      plan_id: 'q1',
+      change: found.change!,
+      estimate: estimate(120),
+      main_estimate: estimate(540),
+      saved_seconds: 420,
+      download_bytes: 0,
+      sets_preset: 'quick',
+      notes: [],
+    };
+    const start = props(plan({ ...found, alternatives: [alternative] }));
+    const view = render(SuggestionRows, { ...start, card: true, previewOffered: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByText(/Quicker · about 2 min instead of 9 min/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Use the quicker plan' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('q1');
+    const applied = props(
+      plan({ ...found, applied: { media_id: 'a', plan_id: 'q1', kind: 'quicker', fields: {} } }),
+    );
+    await view.rerender({ ...applied, card: true });
+    expect(await screen.findByText('Quicker plan in use')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(applied.undo).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['single fix', found.change!],
     ['multi-field recipe', { ...found.change!, output_scale: 2, content: 'photo' as const }],

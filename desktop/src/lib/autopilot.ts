@@ -523,6 +523,17 @@ function recipeCheckedTip(plan: AutopilotPlan, context: SuggestionContext): stri
 
 /** The sentences behind the `?` beside `Found` of a checked photo, in the copy's order. */
 function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
+  if (plan.explain?.length) {
+    const sentences = evidenceSentences(plan.findings, plan.regions.length);
+    if (plan.change && plan.state === 'suggest') {
+      sentences.push(
+        'Use applies this plan in one step, and Undo reverts any setting you have not changed since.',
+      );
+      if (context.previewOffered)
+        sentences.push('Preview compares your current settings with the suggested plan.');
+    }
+    return sentences.join(' ');
+  }
   if (isRecipePlan(plan)) return recipeCheckedTip(plan, context);
   const sentences = evidenceSentences(plan.findings, plan.regions.length);
   const change = plan.change;
@@ -677,6 +688,14 @@ export function suggestionView(
       break;
   }
 
+  // An alternative remains undoable even when the refreshed main recommendation differs.
+  if (applied?.kind === 'quicker' && applied.media_id === plan.media_id) {
+    return view(
+      { text: 'Quicker plan in use', tip: '' },
+      { text: 'Quicker plan in use', undo: true },
+    );
+  }
+
   // Checked.
   const words = foundWords(plan, context);
   if (!words) {
@@ -807,6 +826,7 @@ export function carriesOn(
   previewed:
     | {
         mediaId: string;
+        planId?: string;
         change: Partial<AutopilotChange> & Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'>;
       }
     | null
@@ -816,8 +836,14 @@ export function carriesOn(
   if (!previewed || !plan) return false;
   return (
     plan.media_id === previewed.mediaId &&
-    plan.state === 'suggest' &&
-    sameChange(previewed.change, plan.change)
+    ((plan.state === 'suggest' && sameChange(previewed.change, plan.change)) ||
+      Boolean(
+        plan.alternatives?.some(
+          (alternative) =>
+            alternative.plan_id === previewed.planId &&
+            sameChange(previewed.change, alternative.change),
+        ),
+      ))
   );
 }
 

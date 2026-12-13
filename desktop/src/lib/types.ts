@@ -796,7 +796,7 @@ export interface PatchStep {
 /** A reason code and its values; the window turns it into words (docs/design/autopilot.md, 8.3). */
 export interface AutopilotReason {
   code: string;
-  args: Record<string, number | string | string[]>;
+  args: Record<string, number | string | boolean | string[]>;
 }
 
 /** One defect the photo check looked for. Only a sure `clear` or `strong` reaches the planner. */

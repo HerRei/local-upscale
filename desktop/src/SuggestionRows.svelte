@@ -6,6 +6,8 @@
    */
   import { tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import WhyPlan from './WhyPlan.svelte';
+  import { quickerText } from './lib/explainPlan';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import { timeText } from './lib/timeText';
   import { modelDisplayName } from './lib/modelNames';
@@ -122,6 +124,7 @@
   /** What a refused or failed request said; `where` is the row it belongs under. */
   let problem: {
     where: 'check' | 'use' | 'undo';
+    alternative?: boolean;
     message: string;
     retry: () => Promise<void>;
   } | null = null;
@@ -354,6 +357,19 @@
   });
 
   $: suggested = view?.suggested;
+  $: quicker =
+    !isVideo &&
+    plan?.check === 'checked' &&
+    ['suggest', 'matches'].includes(plan.state) &&
+    !plan.applied
+      ? plan.alternatives?.find(
+          (entry) =>
+            entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
+        )
+      : undefined;
+  $: quickerCopy = quicker
+    ? quickerText(quicker, (id) => modelDisplayName(snapshot, id, true))
+    : undefined;
   $: planTime =
     plan && 'estimate' in plan
       ? timeText(plan.estimate, {
@@ -502,9 +518,10 @@
 
   async function doUse(planId: string): Promise<void> {
     problem = null;
+    const alternative = planId !== plan?.plan_id;
     const outcome = await runUse(use, planId);
     if (outcome.ok) return;
-    problem = { where: 'use', message: outcome.message, retry: () => doUse(planId) };
+    problem = { where: 'use', alternative, message: outcome.message, retry: () => doUse(planId) };
   }
 
   async function run(where: 'check' | 'undo', task: () => Promise<void>): Promise<void> {
@@ -597,6 +614,10 @@
                   modelName={(id) => modelDisplayName(snapshot, id, true)}
                 />{/if}
             </div>{/if}
+          {#if plan?.check === 'checked'}<WhyPlan
+              {plan}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
           <div class="suggestion-buttons">
             {#if previewOffered}<button
                 type="button"
@@ -618,7 +639,9 @@
           </div>
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
-            <span class="recipe-draft-title">Custom recipe active</span>
+            <span class="recipe-draft-title"
+              >{plan?.applied?.kind === 'quicker' ? 'In use' : 'Custom recipe active'}</span
+            >
             <div class="recipe-draft-links">
               {#if onSaveRecipe}<button
                   type="button"
@@ -636,10 +659,9 @@
             </div>
           </div>
           <div class="recipe-draft-finding">
-            <span>{view.found.text}</span>{#if view.found.tip}<HelpTip
-                label="Found"
-                text={view.found.tip}
-              />{/if}
+            <span
+              >{plan?.applied?.kind === 'quicker' ? 'Quicker plan in use' : view.found.text}</span
+            >{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
           </div>
         {:else}
           <div class="recipe-draft-head">
@@ -724,7 +746,49 @@
               </div>
             {/if}
           {/if}
+          {#if plan?.check === 'checked' && (plan.state === 'matches' || plan.state === 'nothing_at_quality')}<WhyPlan
+              {plan}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
         {/if}
+      {/if}
+      {#if quicker && quickerCopy && plan}
+        <div class="instead">
+          <div class="instead-head">
+            Instead <HelpTip
+              label="Instead"
+              text="Other plans for this photo. Use takes one in place of the suggestion; Undo brings your settings back."
+            />
+          </div>
+          <div class="instead-row">
+            <span>Quicker · {quickerCopy.time}</span><span class="instead-actions">
+              {#if previewOffered}<button
+                  type="button"
+                  class="link-button"
+                  disabled={locked}
+                  aria-label="Preview the quicker plan"
+                  on:click={() =>
+                    preview({
+                      ...plan,
+                      plan_id: quicker.plan_id,
+                      change: quicker.change,
+                      state: 'suggest',
+                    })}>Preview</button
+                >{/if}
+              <button
+                type="button"
+                class="button compact"
+                disabled={locked}
+                aria-label="Use the quicker plan"
+                title={quicker.sets_preset === 'quick'
+                  ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
+                  : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
+                on:click={() => void doUse(quicker.plan_id)}>Use</button
+              >
+            </span>
+          </div>
+          {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
+        </div>
       {/if}
       {#if problem}
         <div class="suggestion-line" role="status">
@@ -732,7 +796,8 @@
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
             <span class="suggestion-text suggestion-refused"
-              >Not applied: the photo or the settings changed.</span
+              >{problem.alternative ? 'Not used' : 'Not applied'}: the photo or the settings
+              changed.</span
             >
           {:else}
             <span class="suggestion-text" title={problem.message}
@@ -852,6 +917,32 @@
   </div>{/if}
 
 <style>
+  .instead {
+    font-size: var(--text-md);
+    border-top: 1px solid var(--section-divider);
+    padding-top: var(--space-2);
+  }
+  .instead-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 500;
+  }
+  .instead-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .instead-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .instead-detail {
+    color: var(--secondary);
+    font-size: var(--text-sm);
+  }
   .suggestion-rows {
     display: grid;
     gap: var(--space-3);

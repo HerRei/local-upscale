@@ -2,7 +2,12 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
-import type { Estimate, ModelTimeAnswer } from '../src/lib/types';
+import type {
+  AutopilotAlternative,
+  AutopilotExplainItem,
+  Estimate,
+  ModelTimeAnswer,
+} from '../src/lib/types';
 
 /**
  * Declarative description of what the fake host reports. Everything not named here
@@ -309,6 +314,8 @@ export interface Scenario {
     /** The seconds the plan's change adds. */
     seconds?: number;
     estimate?: Estimate | null;
+    explain?: AutopilotExplainItem[];
+    alternatives?: AutopilotAlternative[];
     /** Checked regions to return instead of the default (0, 0) grid. */
     regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
   };
@@ -1984,6 +1991,7 @@ function hostScript(scenario: Scenario): void {
           media_id: suggestion.applied.media_id,
           plan_id: suggestion.applied.plan_id,
           fields: suggestion.applied.fields,
+          kind: suggestion.applied.kind,
         }
       : undefined;
     if (!phase) {
@@ -2005,6 +2013,8 @@ function hostScript(scenario: Scenario): void {
       return plan;
     }
     plan.check = 'checked';
+    if (config.explain) plan.explain = config.explain;
+    if (config.alternatives && !suggestion.applied) plan.alternatives = config.alternatives;
     const kind = config.finding ?? 'noise';
     plan.findings = [
       finding('noise', kind === 'noise' || kind === 'both' ? 'strong' : 'none'),
@@ -2046,15 +2056,23 @@ function hostScript(scenario: Scenario): void {
   }
   function useSuggestion(planId: string): void {
     const plan = autopilotPlan();
+    const alternative = plan?.alternatives?.find((entry: Json) => entry.plan_id === planId);
     if (
       scenario.suggestions?.refuseUse ||
       !plan ||
-      plan.plan_id !== planId ||
-      plan.state !== 'suggest' ||
+      (!alternative && (plan.plan_id !== planId || plan.state !== 'suggest')) ||
       !plan.change
     )
       throw new Error('The photo or the settings changed.');
     const settings = snapshot!.settings;
+    const previousQuality = settings.quality;
+    const previousUpscaler = settings.selected_model_id;
+    if (alternative) {
+      plan.change = alternative.change;
+      if (alternative.sets_preset) settings.quality = alternative.sets_preset;
+      if (alternative.change.upscaler_model_id)
+        settings.selected_model_id = alternative.change.upscaler_model_id;
+    }
     const stages: Json[] = (settings.fix_stages ??= []);
     const found = stages.find((stage: Json) => stage.fix === plan.change.fix);
     const before = found ? structuredClone(found) : null;
@@ -2063,7 +2081,11 @@ function hostScript(scenario: Scenario): void {
     suggestion.seq += 1;
     suggestion.applied = {
       media_id: plan.media_id,
-      plan_id: plan.plan_id,
+      plan_id: planId,
+      kind: alternative?.kind,
+      previousQuality,
+      previousUpscaler,
+      writtenUpscaler: alternative?.change.upscaler_model_id,
       fields: {
         fix: plan.change.fix,
         tick: before === null,
@@ -2083,6 +2105,10 @@ function hostScript(scenario: Scenario): void {
       if (applied.fields.tick) settings.fix_stages = stages.filter((stage: Json) => stage !== row);
       else row.model_id = applied.fields.previous_model;
     }
+    if (applied.kind === 'quicker' && settings.quality === 'quick')
+      settings.quality = applied.previousQuality;
+    if (applied.writtenUpscaler && settings.selected_model_id === applied.writtenUpscaler)
+      settings.selected_model_id = applied.previousUpscaler;
     suggestion.applied = null;
     suggestion.seq += 1;
   }
@@ -2684,9 +2710,12 @@ function hostScript(scenario: Scenario): void {
             throw 'The suggested plan is previewed in slot b, on its own.';
           }
           const altPlan = autopilotPlan();
+          const selectedAlternative = altPlan?.alternatives?.find(
+            (entry: Json) => entry.plan_id === args.alternative,
+          );
           if (
             !altPlan ||
-            altPlan.plan_id !== args.alternative ||
+            (altPlan.plan_id !== args.alternative && !selectedAlternative) ||
             altPlan.media_id !== args.mediaId ||
             !['suggest', 'matches'].includes(altPlan.state) ||
             !altPlan.change
@@ -2696,7 +2725,8 @@ function hostScript(scenario: Scenario): void {
           const FIX_ORDER = ['blur', 'jpeg', 'noise', 'colour'];
           const next = structuredClone(effectiveInput);
           const stages: Json[] = (next.fix_stages ??= []);
-          const change = altPlan.change;
+          const change = selectedAlternative?.change ?? altPlan.change;
+          if (change.upscaler_model_id) next.model_id = change.upscaler_model_id;
           const existing = stages.find((stage: Json) => stage.fix === change.fix);
           const params = change.strength < 1 - 0.005 ? { strength: change.strength } : undefined;
           if (existing) {
