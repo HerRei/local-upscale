@@ -5,7 +5,7 @@ Only the "dev-tools" groups of .github/dependabot.yml qualify, and only when eve
 updated dependency is on ALLOWLIST, every update is minor or patch, every commit on
 the PR is a verified Dependabot commit and only the expected manifest/lock files
 changed. Anything unknown fails closed. Run by .github/workflows/dependabot-automerge.yml
-(pull_request_target, no checkout of the PR), which enables or disables GitHub's
+(pull_request, script from main, no checkout of the PR), which enables or disables GitHub's
 auto-merge from the verdict.
 """
 
