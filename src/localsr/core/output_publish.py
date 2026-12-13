@@ -747,6 +747,16 @@ def _posix_unlink_if_identity(dir_fd: int, name: str, expected_dev: int, expecte
         pass
 
 
+def _posix_unlink_if_open_file(dir_fd: int, name: str, fd: int) -> None:
+    """Remove `name` only while it is still the file open as `fd`. The number is read now:
+    FAT32 and exFAT give a file a new number when it first gets data."""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return
+    _posix_unlink_if_identity(dir_fd, name, st.st_dev, st.st_ino)
+
+
 def _posix_hash_fd(fd: int) -> str:
     hasher = hashlib.sha256()
     os.lseek(fd, 0, os.SEEK_SET)
@@ -907,7 +917,6 @@ def _publish_posix_anchored(
                 | getattr(os, "O_CLOEXEC", 0)
             )
             stage_fd = os.open(stage_name, stage_flags, 0o600, dir_fd=dst_dir_fd)
-            stage_st = os.fstat(stage_fd)
             staged_published = False
             try:
                 os.lseek(src_fd, 0, os.SEEK_SET)
@@ -918,6 +927,8 @@ def _publish_posix_anchored(
                         view = view[written:]
                 os.fsync(stage_fd)
                 _fchmod_new_file_mode(stage_fd)
+                # Read once the data is in: FAT32 and exFAT number a file by its first cluster.
+                stage_st = os.fstat(stage_fd)
                 if _posix_try_link_open_fd(stage_fd, dst_dir_fd, dst_name, destination):
                     staged_published = True
                 else:
@@ -936,8 +947,10 @@ def _publish_posix_anchored(
                         dst_dir_fd, dst_name, stage_st.st_dev, stage_st.st_ino
                     )
             finally:
-                _posix_unlink_if_identity(dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino)
-                os.close(stage_fd)
+                try:
+                    _posix_unlink_if_open_file(dst_dir_fd, stage_name, stage_fd)
+                finally:
+                    os.close(stage_fd)
             if staged_published:
                 _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
                 return digest
@@ -956,7 +969,6 @@ def _publish_posix_anchored(
                 claim_fd = os.open(dst_name, claim_flags, 0o666, dir_fd=dst_dir_fd)
             except FileExistsError:
                 raise OutputExistsError(destination) from None
-            claim_st = os.fstat(claim_fd)
             try:
                 os.lseek(src_fd, 0, os.SEEK_SET)
                 while chunk := os.read(src_fd, 1 << 20):
@@ -965,11 +977,12 @@ def _publish_posix_anchored(
                         written = os.write(claim_fd, view)
                         view = view[written:]
                 os.fsync(claim_fd)
+                claim_st = os.fstat(claim_fd)
                 _posix_verify_published_entry(
                     dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino
                 )
             except BaseException:
-                _posix_unlink_if_identity(dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino)
+                _posix_unlink_if_open_file(dst_dir_fd, dst_name, claim_fd)
                 os.close(claim_fd)
                 raise
             os.close(claim_fd)

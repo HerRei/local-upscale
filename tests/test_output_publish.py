@@ -1109,3 +1109,194 @@ def test_hfs_plus_nfd_expansion_is_refused_or_shortened_cleanly(tmp_path):
         assert valid.is_file()
     finally:
         subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)
+
+
+# FAT32 and exFAT under macOS give an empty file a temporary number and, once it holds data,
+# the number of its first cluster: a number read while a file is still empty is not the one
+# it has later. Folders keep theirs. "Next to each original" saves onto such cards.
+_STAT_EXTRA = (
+    "st_atime",
+    "st_mtime",
+    "st_ctime",
+    "st_atime_ns",
+    "st_mtime_ns",
+    "st_ctime_ns",
+    "st_blksize",
+    "st_blocks",
+    "st_rdev",
+    "st_flags",
+    "st_gen",
+    "st_birthtime",
+    "st_birthtime_ns",
+)
+
+
+def _number_files_like_fat(monkeypatch) -> None:
+    def renumbered(result):
+        if not stat.S_ISREG(result.st_mode) or result.st_size:
+            return result
+        fields = list(result)
+        fields[stat.ST_INO] = result.st_ino ^ (1 << 62)
+        extra = {name: getattr(result, name) for name in _STAT_EXTRA if hasattr(result, name)}
+        return os.stat_result(fields, extra)
+
+    for name in ("stat", "fstat", "lstat"):
+        real = getattr(os, name)
+        monkeypatch.setattr(
+            os, name, lambda *args, _real=real, **kwargs: renumbered(_real(*args, **kwargs))
+        )
+
+
+def _identity(path: Path) -> dict[str, int]:
+    st = os.stat(path)
+    return {"dev": st.st_dev, "ino": st.st_ino}
+
+
+def _beside_folder(root: Path) -> tuple[Path, Path]:
+    """A photo folder with the job folder the host makes in it for a Beside job."""
+    folder = root / "DCIM"
+    folder.mkdir()
+    scratch = folder / ".localsr-job-0e3c6f0e-2f7d-4c1e-9a55-6d1f3f0f5a10"
+    scratch.mkdir(mode=0o700)
+    return folder, scratch
+
+
+def _save_beside(destination: Path, scratch: Path, bit_depth: int = 8) -> None:
+    ImageManager().save_from_writer(
+        np.zeros((3, 16, 16), dtype=np.uint8),
+        str(destination),
+        "png",
+        98,
+        False,
+        None,
+        {},
+        1,
+        temporary_directory=scratch,
+        output_bit_depth=bit_depth,
+        expected_dir_identity=_identity(destination.parent),
+        expected_scratch_dir_identity=_identity(scratch),
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the POSIX publication path")
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_a_beside_photo_is_saved_where_a_file_gets_its_number_once_it_has_data(
+    tmp_path, monkeypatch, bit_depth
+):
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    original = folder / "IMG_0001.JPG"
+    original.write_bytes(EXISTING)
+    result = folder / "IMG_0001_upscaled_2x.png"
+    _number_files_like_fat(monkeypatch)
+    _save_beside(result, scratch, bit_depth)
+    monkeypatch.undo()
+    with Image.open(result) as written:
+        assert written.size == (16, 16)
+    assert original.read_bytes() == EXISTING
+    assert _names(folder) == sorted([original.name, result.name, scratch.name])
+    assert _names(scratch) == []
+
+
+class _NoLinksNoExclusiveRename:
+    """A file system without hard links or a rename that refuses an existing name."""
+
+    def renameat2(self, *_args):
+        output_publish.ctypes.set_errno(errno.ENOSYS)
+        return -1
+
+    def renameatx_np(self, *_args):
+        output_publish.ctypes.set_errno(errno.ENOTSUP)
+        return -1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the POSIX publication path")
+def test_the_anchored_copy_leaves_only_the_result_where_a_file_gets_its_number_late(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    staged = scratch / ".localsr-image-0123456789abcdef.tmp"
+    staged.write_bytes(b"new-bytes")
+    staged_id = _identity(staged)
+    folder_id, scratch_id = _identity(folder), _identity(scratch)
+    monkeypatch.setattr(
+        os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no links"))
+    )
+    monkeypatch.setattr(
+        output_publish.ctypes, "CDLL", lambda *_a, **_kw: _NoLinksNoExclusiveRename()
+    )
+    _number_files_like_fat(monkeypatch)
+    digest = publish_output(
+        staged,
+        folder / "result.png",
+        expected_dir_identity=folder_id,
+        expected_scratch_dir_identity=scratch_id,
+        expected_staged_file_identity=staged_id,
+    )
+    monkeypatch.undo()
+    assert digest == hashlib.sha256(b"new-bytes").hexdigest()
+    assert (folder / "result.png").read_bytes() == b"new-bytes"
+    assert _names(folder) == sorted(["result.png", scratch.name])
+    assert _names(scratch) == []
+
+
+def _fresh_card(tmp_path: Path, kind: str) -> tuple[Path, Path]:
+    """A blank disk image formatted as `kind` and mounted inside `tmp_path`, never in /Volumes."""
+    import subprocess
+
+    image = tmp_path / f"{kind}.dmg"
+    mount = tmp_path / f"{kind}-card"
+    mount.mkdir()
+    subprocess.run(
+        ["hdiutil", "create", "-size", "64m", "-layout", "NONE", "-type", "UDIF", str(image)],
+        check=True,
+        capture_output=True,
+    )
+    attached = subprocess.run(
+        ["hdiutil", "attach", "-nomount", str(image)], check=True, capture_output=True, text=True
+    ).stdout.split()[0]
+    try:
+        assert attached.startswith("/dev/disk"), attached
+        raw = attached.replace("/dev/disk", "/dev/rdisk", 1)
+        formatter = (
+            ["newfs_msdos", "-F", "32", "-v", "LSRCARD", raw]
+            if kind == "fat32"
+            else ["newfs_exfat", "-v", "LSRCARD", raw]
+        )
+        subprocess.run(formatter, check=True, capture_output=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", attached], check=True, capture_output=True)
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mount), str(image)],
+        check=True,
+        capture_output=True,
+    )
+    return image, mount
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS mounts FAT32 and exFAT disk images")
+@pytest.mark.parametrize("kind", ["fat32", "exfat"])
+def test_beside_photos_are_saved_on_memory_cards_and_never_replace_a_file(tmp_path, kind):
+    import subprocess
+
+    _, mount = _fresh_card(tmp_path.resolve(), kind)
+    try:
+        folder, scratch = _beside_folder(mount)
+        original = folder / "IMG_0001.JPG"
+        original.write_bytes(EXISTING)
+        result = folder / "IMG_0001_upscaled_2x.png"
+        _save_beside(result, scratch)
+        first = result.read_bytes()
+        with Image.open(result) as written:
+            assert written.size == (16, 16)
+        # The result's own name in other letter case, and the original itself.
+        for taken in (result, folder / "img_0001_UPSCALED_2x.PNG", original):
+            with pytest.raises(OutputExistsError, match="Nothing was replaced"):
+                _save_beside(taken, scratch)
+        assert original.read_bytes() == EXISTING
+        assert result.read_bytes() == first
+        assert _names(folder) == sorted([original.name, result.name, scratch.name])
+        assert _names(scratch) == []
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mount)], capture_output=True)

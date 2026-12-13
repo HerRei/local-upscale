@@ -831,6 +831,65 @@ def test_edit_job_lifecycle_with_tiny_files_and_no_model_runtime(monkeypatch, tm
     assert all(child.stdin.closed and child.stdout.closed for child in children)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX publication path")
+def test_a_beside_edit_is_saved_where_a_file_gets_its_number_once_it_has_data(
+    monkeypatch, tmp_path
+):
+    from PIL import Image
+
+    from tests.test_output_publish import _beside_folder, _identity, _number_files_like_fat
+
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    source = folder / "IMG_0001.JPG"
+    Image.new("RGB", (128, 96)).save(source, format="JPEG")
+    original = source.read_bytes()
+    result = folder / "IMG_0001_localsr_edit_0e3c6f0e.png"
+    request = {
+        "job_id": "beside-edit",
+        "model_id": model()["model_id"],
+        "prompt": "Change the background.",
+        "device": "mps",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(source),
+        "output_path": str(result),
+        "scratch_directory": str(scratch),
+        "output_temporary_directory": str(scratch),
+        "expected_output_dir_identity": _identity(folder),
+        "expected_scratch_dir_identity": _identity(scratch),
+    }
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            Image.new("RGB", (128, 96), "red").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    memory = EditMemory(26 * GIB, 25 * GIB, unified=True)
+    _number_files_like_fat(monkeypatch)
+    image_edit.run_edit_job(request, threading.Event(), lambda _: None, sampler=lambda _: memory)
+    monkeypatch.undo()
+    with Image.open(result) as written:
+        assert written.size == (128, 96)
+    assert source.read_bytes() == original
+    assert sorted(path.name for path in folder.iterdir()) == sorted(
+        [source.name, result.name, scratch.name]
+    )
+    assert not list(scratch.iterdir())
+
+
 def test_an_edit_that_does_not_fit_is_refused_before_anything_is_written(monkeypatch, tmp_path):
     import shutil
 
