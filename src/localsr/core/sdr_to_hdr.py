@@ -351,6 +351,11 @@ def hdr_metadata_from_frame(frame) -> HdrMetadata | None:
     )
 
 
+# Pixels processed per row chunk in ``SdrToHdr.__call__``: caps peak intermediate tensor
+# allocations (float32/int64 on host and MPS) to ~25 MB instead of ~1.7 GB at 4K.
+SDR_TO_HDR_CHUNK_PIXELS = 524_288
+
+
 @dataclass
 class SdrToHdr:
     """Converts SDR BT.709 RGB frames to BT.2020 HDR R'G'B' (float32 in [0, 1]).
@@ -387,6 +392,7 @@ class SdrToHdr:
         """HDR10 static metadata for PQ; HLG carries none."""
         return HdrMetadata(self.content_light) if self.transfer == "pq" else None
 
+    @torch.inference_mode()
     def display_light(self, rgb: np.ndarray) -> torch.Tensor:
         """HDR display light in cd/m2 (BT.2020 RGB) of one HxWx3 SDR frame."""
         pixels = torch.from_numpy(np.ascontiguousarray(rgb)).to(self._device)
@@ -409,8 +415,35 @@ class SdrToHdr:
         )
         return ((xyz * ratio[..., None]) @ self._to_rgb).clamp_min(0.0)
 
+    @torch.inference_mode()
     def __call__(self, rgb: np.ndarray) -> np.ndarray:
-        light = self.display_light(rgb)
-        self.content_light.add(light.amax(dim=-1))
-        signal = pq_inverse_eotf(light) if self.transfer == "pq" else hlg_inverse_eotf(light)
-        return signal.clamp(0.0, 1.0).cpu().numpy()
+        height, width = rgb.shape[:2]
+        if height == 0 or width == 0:
+            return np.empty(rgb.shape, dtype=np.float32)
+        chunk_rows = max(1, SDR_TO_HDR_CHUNK_PIXELS // max(1, width))
+        if chunk_rows >= height:
+            light = self.display_light(rgb)
+            self.content_light.add(light.amax(dim=-1))
+            signal = pq_inverse_eotf(light) if self.transfer == "pq" else hlg_inverse_eotf(light)
+            return signal.clamp_(0.0, 1.0).cpu().numpy()
+
+        out = np.empty((height, width, 3), dtype=np.float32)
+        frame_max: torch.Tensor | None = None
+        frame_sum: torch.Tensor | None = None
+        for row in range(0, height, chunk_rows):
+            end = min(height, row + chunk_rows)
+            light = self.display_light(rgb[row:end])
+            brightest = light.amax(dim=-1)
+            chunk_max = brightest.max()
+            chunk_sum = brightest.float().sum()
+            frame_max = chunk_max if frame_max is None else torch.maximum(frame_max, chunk_max)
+            frame_sum = chunk_sum if frame_sum is None else frame_sum + chunk_sum
+            signal = pq_inverse_eotf(light) if self.transfer == "pq" else hlg_inverse_eotf(light)
+            out[row:end] = signal.clamp_(0.0, 1.0).cpu().numpy()
+            del light, brightest, signal
+        assert frame_max is not None and frame_sum is not None
+        self.content_light.max_cll = max(self.content_light.max_cll, float(frame_max))
+        self.content_light.max_fall = max(
+            self.content_light.max_fall, float(frame_sum) / float(height * width)
+        )
+        return out

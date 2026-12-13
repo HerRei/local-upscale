@@ -42,6 +42,7 @@ from localsr.core.preparation import (
     abandoned_work_running,
     bounded_preparation,
 )
+from localsr.core.rocm_env import configure_rocm_miopen_env
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.protocol.messages import (
     MIN_PROTOCOL_VERSION,
@@ -110,6 +111,9 @@ from localsr.worker.request_validation import (
     validate_video_job,
 )
 from localsr.worker.result_preview import ResultPreviewService
+
+# Disable MIOpen's GEMM conv path on gfx906 (Radeon VII) before torch/MIOpen load.
+configure_rocm_miopen_env()
 
 if TYPE_CHECKING:
     import numpy as np

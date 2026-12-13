@@ -88,8 +88,11 @@ def _prefetch(items, depth: int):
     def produce() -> None:
         try:
             for item in items:
-                if not offer((item, None)):
+                entry = (item, None)
+                item = None
+                if not offer(entry):
                     return
+                entry = None
             offer((finished, None))
         except BaseException as error:  # noqa: BLE001 - re-raised by the consumer
             offer((finished, error))
@@ -104,6 +107,7 @@ def _prefetch(items, depth: int):
                     raise error
                 return
             yield item
+            item = None
     finally:
         stopped.set()
         worker.join()

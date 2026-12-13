@@ -220,8 +220,17 @@ class _FlowCache:
             self.used_bytes -= self._entries.pop(key).nbytes
 
 
+# Rows per strip for RGB float32 scratch work inside ``_DenoiseWorkspace`` (~6 MB per strip at
+# 4K instead of two 100 MB full-frame 3-channel float32 scratch arrays).
+_DENOISE_STRIP_ROWS = 128
+
+
 class _DenoiseWorkspace:
-    """Reusable full-resolution scratch arrays for ``_denoise_one`` to avoid per-neighbour allocs."""
+    """Reusable scratch arrays for ``_denoise_one`` to avoid per-neighbour allocs.
+
+    ``map_x``/``map_y`` (used only during ``_align_into``) alias ``msd``/``msd2`` (used only
+    during ``_accumulate_neighbour``), and 3-channel float32 scratch work runs in row strips.
+    """
 
     def __init__(self, height: int, width: int) -> None:
         self.shape = (height, width)
@@ -230,14 +239,13 @@ class _DenoiseWorkspace:
         self.aligned = np.empty((height, width, 3), dtype=np.uint8)
         self.total = np.empty((height, width, 3), dtype=np.float32)
         self.weights = np.empty((height, width), dtype=np.float32)
-        self.msd2 = np.empty((height, width), dtype=np.float32)
-        self.scratch_a = np.empty((height, width, 3), dtype=np.float32)
-        self.scratch_b = np.empty((height, width, 3), dtype=np.float32)
-        pixels = height * width
-        flat_a = self.scratch_a.ravel()
-        self.map_x = flat_a[:pixels].reshape(height, width)
-        self.map_y = flat_a[pixels : 2 * pixels].reshape(height, width)
-        self.msd = self.scratch_b.ravel()[:pixels].reshape(height, width)
+        self.map_x = np.empty((height, width), dtype=np.float32)
+        self.map_y = np.empty((height, width), dtype=np.float32)
+        self.msd = self.map_x
+        self.msd2 = self.map_y
+        strip_rows = min(height, _DENOISE_STRIP_ROWS)
+        self.strip = np.empty((strip_rows, width, 3), dtype=np.float32)
+        self.strip_b = np.empty((strip_rows, width, 3), dtype=np.float32)
 
 
 def _pictures_equal(a: np.ndarray, b: np.ndarray) -> bool:
@@ -297,10 +305,15 @@ def _accumulate_neighbour(
     share: float,
 ) -> None:
     """Compute patch-match weight for ``ws.aligned`` against ``frame`` and add into ``ws.total``."""
-    np.subtract(frame, ws.aligned, out=ws.scratch_a, dtype=np.float32)
-    cv2.multiply(ws.scratch_a, ws.scratch_a, dst=ws.scratch_a)
-    np.add(ws.scratch_a[:, :, 0], ws.scratch_a[:, :, 1], out=ws.msd)
-    np.add(ws.msd, ws.scratch_a[:, :, 2], out=ws.msd)
+    height = ws.shape[0]
+    strip_rows = ws.strip.shape[0]
+    for row in range(0, height, strip_rows):
+        end = min(height, row + strip_rows)
+        buf = ws.strip[: end - row]
+        np.subtract(frame[row:end], ws.aligned[row:end], out=buf, dtype=np.float32)
+        cv2.multiply(buf, buf, dst=buf)
+        np.add(buf[:, :, 0], buf[:, :, 1], out=ws.msd[row:end])
+        np.add(ws.msd[row:end], buf[:, :, 2], out=ws.msd[row:end])
     cv2.boxFilter(
         ws.msd,
         -1,
@@ -315,10 +328,15 @@ def _accumulate_neighbour(
     cv2.exp(ws.msd2, dst=ws.msd2)
     if share != 1.0:
         ws.msd2 *= share
-    cv2.merge((ws.msd2, ws.msd2, ws.msd2), dst=ws.scratch_b)
-    np.copyto(ws.scratch_a, ws.aligned)
-    cv2.multiply(ws.scratch_a, ws.scratch_b, dst=ws.scratch_a)
-    cv2.add(ws.total, ws.scratch_a, dst=ws.total)
+    for row in range(0, height, strip_rows):
+        end = min(height, row + strip_rows)
+        buf = ws.strip[: end - row]
+        w_buf = ws.strip_b[: end - row]
+        w_slice = ws.msd2[row:end]
+        cv2.merge((w_slice, w_slice, w_slice), dst=w_buf)
+        np.copyto(buf, ws.aligned[row:end])
+        cv2.multiply(buf, w_buf, dst=buf)
+        cv2.add(ws.total[row:end], buf, dst=ws.total[row:end])
     cv2.add(ws.weights, ws.msd2, dst=ws.weights)
 
 
@@ -385,11 +403,19 @@ def _denoise_one(
             variance2 = 2.0 * level * level
             inv_3var2 = 1.0 / (3.0 * variance2)
         _accumulate_neighbour(entry.rgb, ws, inv_3var2, inv_neg_tol, share_for(strength, distance))
-    cv2.merge((ws.weights, ws.weights, ws.weights), dst=ws.scratch_b)
-    cv2.divide(ws.total, ws.scratch_b, dst=ws.total)
-    np.clip(ws.total, 0.0, 255.0, out=ws.total)
-    np.rint(ws.total, out=ws.total)
-    return ws.total.astype(np.uint8), level
+    out = np.empty((height, width, 3), dtype=np.uint8)
+    strip_rows = ws.strip.shape[0]
+    for row in range(0, height, strip_rows):
+        end = min(height, row + strip_rows)
+        buf = ws.strip[: end - row]
+        w_buf = ws.strip_b[: end - row]
+        w_slice = ws.weights[row:end]
+        cv2.merge((w_slice, w_slice, w_slice), dst=w_buf)
+        cv2.divide(ws.total[row:end], w_buf, dst=buf)
+        np.clip(buf, 0.0, 255.0, out=buf)
+        np.rint(buf, out=buf)
+        out[row:end] = buf.astype(np.uint8)
+    return out, level
 
 
 def temporal_denoise_frames(
@@ -487,30 +513,39 @@ def temporal_denoise_frames(
                 )
 
     previous: _Entry | None = None
-    for key, rgb in frames:
-        if check_cancelled is not None:
-            check_cancelled()
-        if rgb.dtype != np.uint8:
-            raise ValueError("Temporal denoise works on 8-bit frames.")
-        grey = flow_grey(rgb) if strength > 0 else np.zeros((1, 1), dtype=np.uint8)
-        if previous is not None and (
-            rgb.shape != previous.rgb.shape or (strength > 0 and is_cut(previous.grey, grey))
-        ):
-            shot += 1
-        time = time_of(key) if time_of is not None else None
-        if previous is not None and time is not None and previous.time is not None:
-            if time > previous.time:
-                gaps.append(time - previous.time)
-                del gaps[:-64]
-        if previous is not None and previous.shot == shot and _pictures_equal(rgb, previous.rgb):
-            pic_id = previous.pic_id
-        else:
-            pic_id = next_pic_id
-            next_pic_id += 1
-        previous = _Entry(key, rgb, grey, shot, time, pic_id=pic_id)
-        buffer.append(previous)
-        yield from drain(False)
-    yield from drain(True)
+    try:
+        for key, rgb in frames:
+            if check_cancelled is not None:
+                check_cancelled()
+            if rgb.dtype != np.uint8:
+                raise ValueError("Temporal denoise works on 8-bit frames.")
+            grey = flow_grey(rgb) if strength > 0 else np.zeros((1, 1), dtype=np.uint8)
+            if previous is not None and (
+                rgb.shape != previous.rgb.shape or (strength > 0 and is_cut(previous.grey, grey))
+            ):
+                shot += 1
+            time = time_of(key) if time_of is not None else None
+            if previous is not None and time is not None and previous.time is not None:
+                if time > previous.time:
+                    gaps.append(time - previous.time)
+                    del gaps[:-64]
+            if (
+                previous is not None
+                and previous.shot == shot
+                and _pictures_equal(rgb, previous.rgb)
+            ):
+                pic_id = previous.pic_id
+            else:
+                pic_id = next_pic_id
+                next_pic_id += 1
+            previous = _Entry(key, rgb, grey, shot, time, pic_id=pic_id)
+            buffer.append(previous)
+            yield from drain(False)
+        yield from drain(True)
+    finally:
+        buffer.clear()
+        workspace = None
+        flow_cache = None
 
 
 def build_temporal_denoise_stage(

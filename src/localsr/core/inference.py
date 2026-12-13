@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
 from .output_writer import OutputWriter
+from .rocm_env import configure_rocm_miopen_for_device, rocm_gfx_arch
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
 from .tiling import TileCoordinates, generate_tiles, make_tile
 
@@ -1023,15 +1024,14 @@ def fp16_backend_key(device_type: str, device_index: int | None = None) -> str |
         return APPLE_FP16_BACKEND
     if device_type != "cuda":
         return None
+    if getattr(torch.version, "hip", None):
+        arch = rocm_gfx_arch(device_index, torch_module=torch)
+        return f"rocm-{arch}" if arch is not None else None
     try:
         index = torch.cuda.current_device() if device_index is None else device_index
         properties = torch.cuda.get_device_properties(index)
     except (RuntimeError, AssertionError):
         return None
-    if getattr(torch.version, "hip", None):
-        # gcnArchName looks like "gfx1200" or "gfx90a:sramecc+:xnack-".
-        arch = str(getattr(properties, "gcnArchName", "")).split(":")[0].strip().lower()
-        return f"rocm-{arch}" if arch.startswith("gfx") else None
     return f"cuda-sm{properties.major}{properties.minor}"
 
 
@@ -1293,6 +1293,9 @@ class InferenceEngine:
         # pixels on CPU; the selected execution backend is tracked separately.
         device = (
             torch.device("cpu") if onnx_route is not None else _resolve_torch_device(device_str)
+        )
+        configure_rocm_miopen_for_device(
+            device.type, getattr(device, "index", None), torch_module=torch
         )
         coreml_units: tuple[str, ...] = ()
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:

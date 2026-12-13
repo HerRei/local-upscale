@@ -230,8 +230,8 @@ class _Schedule:
                 else:
                     slots.append((stamp, None))
         # Bound retained model outputs even when a VFR interval spans many seconds.
-        for offset in range(0, len(slots), 16):
-            batch = slots[offset : offset + 16]
+        for offset in range(0, len(slots), 4):
+            batch = slots[offset : offset + 4]
             steps = [
                 float((stamp - anchor.timestamp) / span) for stamp, rgb in batch if rgb is None
             ]
@@ -246,7 +246,7 @@ class _Schedule:
                     )
                 made = iter(frames)
             pixels = [rgb if rgb is not None else next(made) for _stamp, rgb in batch]
-            batch_end = slots[offset + 16][0] if offset + 16 < len(slots) else following.timestamp
+            batch_end = slots[offset + 4][0] if offset + 4 < len(slots) else following.timestamp
             yield from self.emit([stamp for stamp, _rgb in batch], pixels, batch_end, False)
 
 
