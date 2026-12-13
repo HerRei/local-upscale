@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 import time
 import types
@@ -15,6 +16,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from . import cpu_threads
 from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
 from .output_writer import OutputWriter
@@ -1161,6 +1163,8 @@ def _stop(writer, finished, total: int, keep_partial) -> InterruptedError:
 class InferenceEngine:
     def __init__(self, model_adapter):
         self.model_adapter = model_adapter
+        # Fewer CPU threads while other work keeps CPUs busy: see cpu_threads.
+        self._cpu_threads = cpu_threads.for_engine() if sys.platform.startswith("linux") else None
         # Multi-model cache: path -> (model, device, precision).
         # The active model is the one used by process_frame / process_image.
         # Switching between cached models is instant (no torch reload).
@@ -1603,6 +1607,9 @@ class InferenceEngine:
 
         architecture = getattr(model_info, "architecture", "Model")
         self._unpark()
+        governor = getattr(self, "_cpu_threads", None)
+        if governor is not None and device.type == "cpu":
+            governor.refresh()
 
         def run(region, image=img_tensor):
             if cancel_event is not None and cancel_event.is_set():
