@@ -22,7 +22,12 @@ def _device_str(device: Union[torch.device, str]) -> str:
 
 def is_mps_available() -> bool:
     """Check if MPS (Apple Metal) backend is available."""
-    return hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
+    mps = getattr(torch.backends, 'mps', None)
+    return bool(
+        mps is not None
+        and getattr(mps, 'is_built', lambda: False)()
+        and mps.is_available()
+    )
 
 
 def is_cuda_available() -> bool:

@@ -1128,9 +1128,14 @@ def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatc
 
     fractions: list[tuple[str, float]] = []
     monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
-    # The backend is only pretended: the real cache clear crashes where Metal is not usable (CI).
+    # The backend is only pretended: real Metal calls crash where Metal is not usable (CI).
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
+    )
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 0, raising=False)
     monkeypatch.setattr(
         torch.mps, "set_per_process_memory_fraction", lambda f: fractions.append(("mps", f))
     )
@@ -1206,6 +1211,7 @@ def _run_noise_kandinsky_pair(
     events: list[str] = []
     monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(
         torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
@@ -1474,3 +1480,96 @@ def test_heavy_non_fix_preprocess_step_does_not_keep_kandinsky_resident(tmp_path
     stub.vae_dtype = torch.bfloat16
     engine.keep_loaded(str(bundle_dir), stub, torch.device("mps"), torch.bfloat16, "kandinsky-mps")
     assert _resident_kandinsky_key(engine, pipeline, {"device": "mps", "precision": "auto"}) is None
+
+
+@pytest.mark.parametrize(
+    ("is_built", "is_available"),
+    [(True, False), (False, True), (False, False)],
+)
+def test_mps_memory_queries_fall_back_without_touching_metal_when_mps_is_unusable(
+    monkeypatch, is_built, is_available
+):
+    """On a Mac without a usable Metal device (like CI's macOS VMs), torch.mps memory queries
+    segfault instead of raising. Guard every one behind is_built() and is_available()."""
+    import psutil
+
+    from localsr.core import benchmark_v2, hardware, inference, lowlight, video_memory
+    from localsr.video_models.seedvr2.vendor.optimization import memory_manager as seedvr2_mem
+    from localsr.worker import image_job
+
+    calls: list[str] = []
+
+    def segfault_proxy(name: str):
+        def _boom():
+            calls.append(name)
+            raise SystemError(f"torch.mps.{name} called while MPS is unusable")
+
+        return _boom
+
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: is_built)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: is_available)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", segfault_proxy("recommended_max_memory"), raising=False
+    )
+    monkeypatch.setattr(
+        torch.mps,
+        "driver_allocated_memory",
+        segfault_proxy("driver_allocated_memory"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        torch.mps,
+        "current_allocated_memory",
+        segfault_proxy("current_allocated_memory"),
+        raising=False,
+    )
+    monkeypatch.setattr(torch.mps, "empty_cache", segfault_proxy("empty_cache"), raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=6 * GIB)
+    )
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * GIB, 6 * GIB))
+    monkeypatch.setattr(
+        hardware,
+        "_system_pressure_snapshot",
+        lambda _total, _available: {
+            "system_memory_pressure_percent": 50.0,
+            "system_memory_pressure_level": "low",
+            "system_compressed_memory": 0,
+            "system_swap_total": 0,
+            "system_swap_used": 0,
+        },
+    )
+
+    free, reason = kandinsky_sr.memory_reading("mps")
+    assert free == 6 * GIB and "RAM" in reason
+
+    assert kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=torch.device("mps"),
+        preprocess_peak_bytes=GIB,
+        free_memory=16 * GIB,
+        empty_cache=lambda _d: None,
+    )
+
+    assert hardware._mps_memory(16 * GIB, 6 * GIB) == (int(16 * GIB * 0.75), int(6 * GIB * 0.85))
+    snapshot = hardware.get_memory_snapshot("mps")
+    assert snapshot["device_total_memory"] == 16 * GIB
+    assert snapshot["device_free_memory"] == 6 * GIB
+    assert snapshot["mps_recommended_max_memory"] == 0
+    assert snapshot["mps_driver_allocated_memory"] == 0
+    assert snapshot["mps_tensor_allocated_memory"] == 0
+
+    mps = torch.device("mps")
+    assert lowlight.analysis_budget(mps, safe_memory=True) == int(
+        16 * GIB * lowlight.CPU_MEMORY_SHARE
+    )
+    assert inference._device_memory_in_use(mps) is None
+    assert inference._device_memory_cap(mps, 0.52) is None
+    assert benchmark_v2._PeakMemorySampler(mps)._sample_device() is None
+    assert video_memory.read_memory("mps")["gpu_sample_available"] is False
+    assert image_job._cached_device_bytes(mps) == 0
+    assert seedvr2_mem.get_vram_usage() == (0.0, 0.0, 0.0, 0.0)
+    assert calls == []

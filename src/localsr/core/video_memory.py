@@ -35,6 +35,8 @@ def read_memory(device: str) -> dict:
     import psutil
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     ram = psutil.virtual_memory()
     values = {
         "gpu_sample_available": False,
@@ -52,7 +54,7 @@ def read_memory(device: str) -> dict:
                 device_peak_memory=torch.cuda.max_memory_allocated(device),
                 gpu_sample_available=True,
             )
-        elif device.startswith("mps") and torch.backends.mps.is_available():
+        elif device.startswith("mps") and mps_usable():
             values.update(
                 device_allocated_memory=torch.mps.current_allocated_memory(),
                 gpu_sample_available=True,

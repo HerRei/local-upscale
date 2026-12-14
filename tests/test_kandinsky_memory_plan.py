@@ -269,6 +269,7 @@ def test_cuda_reads_the_free_memory_of_the_selected_device_after_emptying_its_ca
 
 
 def test_an_apple_gpu_has_its_working_set_less_what_the_process_holds(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12 * GIB, raising=False)
@@ -278,6 +279,7 @@ def test_an_apple_gpu_has_its_working_set_less_what_the_process_holds(monkeypatc
 
 
 def test_a_cached_bundle_only_offsets_its_share_of_an_overfull_working_set(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 8 * GIB, raising=False)
@@ -299,6 +301,7 @@ def test_a_device_that_cannot_say_keeps_the_resident_plan(monkeypatch):
     def broken():
         raise RuntimeError("MPS backend is not available")
 
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", broken, raising=False)

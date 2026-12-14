@@ -1385,8 +1385,10 @@ def _cached_device_bytes(device) -> int:
     """What the allocator holds for ``device`` beyond its tensors in use (0 when unknown)."""
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     try:
-        if device.type == "mps":
+        if device.type == "mps" and mps_usable():
             return max(
                 0, torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory()
             )
@@ -1422,11 +1424,13 @@ def release_for_native_runtime(engine) -> None:
     steps are loaded again when they run."""
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     engine.release_models_except(set())
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    elif torch.backends.mps.is_available():
+    elif mps_usable():
         torch.mps.empty_cache()
 
 

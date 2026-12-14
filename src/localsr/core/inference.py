@@ -145,9 +145,11 @@ def _introduced_periodic_signal(output: torch.Tensor, source: torch.Tensor) -> t
 
 
 def _clear_device_cache(device: torch.device) -> None:
+    from .hardware import mps_usable
+
     # Only a backend that is really there: emptying the cache of an unusable Metal device
     # crashes the process.
-    if device.type == "mps" and torch.backends.mps.is_available():
+    if device.type == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -244,8 +246,10 @@ _monotonic = time.monotonic
 
 def _device_memory_in_use(device: torch.device) -> int | None:
     """Bytes the device's allocator holds, its cache included, or None when unknown."""
+    from .hardware import mps_usable
+
     try:
-        if device.type == "mps":
+        if device.type == "mps" and mps_usable():
             return int(torch.mps.driver_allocated_memory())
         if device.type == "cuda":
             return int(torch.cuda.memory_reserved(device))
@@ -260,8 +264,10 @@ def _device_memory_cap(device: torch.device, fraction: float | None) -> int | No
     """The allocator's ceiling in bytes (the cap _apply_gpu_memory_limit set), or None."""
     if fraction is None:
         return None
+    from .hardware import mps_usable
+
     try:
-        if device.type == "mps":
+        if device.type == "mps" and mps_usable():
             return int(torch.mps.recommended_max_memory() * fraction)
         if device.type in {"cuda", "xpu"}:
             backend = torch.cuda if device.type == "cuda" else torch.xpu
