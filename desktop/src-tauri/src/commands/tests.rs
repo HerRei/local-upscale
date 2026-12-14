@@ -11604,8 +11604,19 @@ mod kandinsky {
             .iter()
             .map(|m| m.model_id.as_str())
             .collect();
-        assert_eq!(ids, [Q8, "kandinsky_imagesr_2_bf16"]);
-        for model in &catalog.photo_models {
+        assert_eq!(
+            ids,
+            [
+                Q8,
+                "kandinsky_imagesr_2_bf16",
+                crate::catalog::VOSR_MODEL_ID
+            ]
+        );
+        for model in catalog
+            .photo_models
+            .iter()
+            .filter(|model| model.engine_kind == "kandinsky_sr")
+        {
             assert_eq!(model.scales, [1, 2, 4]);
             assert_eq!(model.parameters, [CREATIVITY_PARAM]);
             assert_eq!(model.license_name, "MIT AND Apache-2.0");
@@ -11625,6 +11636,16 @@ mod kandinsky {
                 .count(),
             2
         );
+        let vosr = crate::catalog::photo_model(&catalog, crate::catalog::VOSR_MODEL_ID).unwrap();
+        assert_eq!(vosr.scales, [2, 4]);
+        assert!(vosr.parameters.is_empty());
+        assert_eq!(vosr.license_name, "Apache-2.0");
+        assert_eq!(vosr.licenses.len(), 3);
+        assert!(vosr
+            .licenses
+            .iter()
+            .all(|licence| licence.license_name == "Apache-2.0"));
+        assert!(!crate::catalog::photo_model_runs_at_1x(&vosr.model_id));
     }
 }
 

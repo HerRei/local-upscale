@@ -24,8 +24,17 @@ from localsr.core import png_writer
 from localsr.core import raw_denoise as raw_denoise_module
 from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
+from localsr.core.fits_io import (
+    auto_stretch,
+    fits_display_rgb,
+    fits_probe_metadata,
+    read_fits,
+    read_fits_header,
+    write_fits,
+)
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
+    is_fits_input,
     is_raw_input,
     is_system_decoded,
     require_dng_source,
@@ -429,11 +438,143 @@ def _preview_size(width: int, height: int, maximum: int) -> tuple[int, int]:
     )
 
 
+def _png_header_bits(source: str | Path | bytes) -> int:
+    """Bit depth per sample from a PNG's IHDR chunk (8 or 16)."""
+    try:
+        if isinstance(source, bytes):
+            header = source[:29]
+        else:
+            with open(source, "rb") as file:
+                header = file.read(29)
+        if len(header) >= 29 and header[:8] == b"\x89PNG\r\n\x1a\n" and header[12:16] == b"IHDR":
+            depth = header[24]
+            if depth == 16:
+                return 16
+    except OSError:
+        pass
+    return 8
+
+
+def _detect_source_format_and_bits(
+    path: str | Path,
+    metadata_img: Image.Image | None,
+    *,
+    is_raw: bool,
+    raw_bits: Any,
+    verified_bytes: bytes | None = None,
+) -> tuple[str, int]:
+    """Return ``(source_format, bits)`` (8, 16, or 32) for C4 probe metadata."""
+    if is_raw:
+        return "raw", 16
+    if is_system_decoded(path):
+        fmt = "jxl" if Path(path).suffix.lower() == ".jxl" else "heic"
+        has_wide = (isinstance(raw_bits, int) and raw_bits > 8) or (
+            isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+        )
+        return fmt, 16 if has_wide else 8
+    if metadata_img is None:
+        return Path(path).suffix.lstrip(".").lower() or "image", 8
+    fmt = (metadata_img.format or Path(path).suffix.lstrip(".") or "image").lower()
+    if fmt == "png":
+        return "png", _png_header_bits(verified_bytes if verified_bytes is not None else path)
+    if fmt == "tiff":
+        max_bits = 0
+        if isinstance(raw_bits, tuple) and raw_bits:
+            max_bits = max(int(b) for b in raw_bits if isinstance(b, int))
+        elif isinstance(raw_bits, int):
+            max_bits = raw_bits
+        if metadata_img.mode in ("F", "I") or max_bits >= 32:
+            return "tiff", 32
+        if max_bits > 8 or metadata_img.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+            return "tiff", 16
+        return "tiff", 8
+    if metadata_img.mode in ("F", "I"):
+        return fmt, 32
+    if metadata_img.mode in ("I;16", "I;16L", "I;16B", "I;16N"):
+        return fmt, 16
+    return fmt, 8
+
+
+def probe_source_bits(
+    path: str | Path,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> int:
+    """Header-only sample bit depth (8, 16, or 32) for resolving ``photo_bit_depth='auto'``."""
+    if is_raw_input(path):
+        return 16
+    verified_bytes = (
+        open_verified_source_bytes(path, expected_source_file_identity)
+        if expected_source_file_identity is not None
+        else None
+    )
+    if is_fits_input(path):
+        source: str | Path | bytes = verified_bytes if verified_bytes is not None else path
+        return read_fits_header(source, name=Path(path).name).bits
+    if is_system_decoded(path):
+        return 8
+    source_obj: str | Path | bytes = verified_bytes if verified_bytes is not None else path
+    if Path(path).suffix.lower() == ".png":
+        return _png_header_bits(source_obj)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            if verified_bytes is not None:
+                with Image.open(io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS) as img:
+                    raw_bits = getattr(img, "tag_v2", {}).get(258)
+                    return _detect_source_format_and_bits(
+                        path, img, is_raw=False, raw_bits=raw_bits, verified_bytes=verified_bytes
+                    )[1]
+            with Image.open(path, formats=PILLOW_INPUT_FORMATS) as img:
+                raw_bits = getattr(img, "tag_v2", {}).get(258)
+                return _detect_source_format_and_bits(path, img, is_raw=False, raw_bits=raw_bits)[1]
+    except (OSError, SyntaxError, ValueError):
+        return 8
+
+
+def resolve_output_bit_depth(
+    output_format: str,
+    *,
+    output_bit_depth: int | None = None,
+    photo_bit_depth: str | None = None,
+    source_path: str | Path | None = None,
+    source_bits: int | None = None,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> int:
+    """Resolve effective pipeline/output bit depth (8 or 16) from C6 settings."""
+    fmt = output_format.lower()
+    if fmt == "dng":
+        return 16
+    if fmt == "fits":
+        return 16
+    if fmt not in ("png", "tif", "tiff"):
+        if output_bit_depth is not None:
+            return int(output_bit_depth)
+        if photo_bit_depth == "16":
+            return 16
+        return 8
+    if photo_bit_depth is None:
+        return int(output_bit_depth) if output_bit_depth is not None else 8
+    if photo_bit_depth == "16":
+        return 16
+    if photo_bit_depth == "8":
+        return 8
+    if photo_bit_depth == "auto":
+        bits = source_bits
+        if bits is None and source_path is not None:
+            bits = probe_source_bits(
+                source_path, expected_source_file_identity=expected_source_file_identity
+            )
+        return 16 if (bits or 8) >= 16 else 8
+    raise ValueError("photo_bit_depth must be 'auto', '8' or '16'.")
+
+
 def load_preview(
     path: str,
     max_dimension: int,
     *,
     expected_source_file_identity: dict[str, int] | None = None,
+    fits_stretch: str = "auto",
 ) -> tuple[np.ndarray, int, int]:
     """Decode a bounded RGB preview and return the oriented source dimensions."""
     maximum = max(64, min(2048, int(max_dimension)))
@@ -443,6 +584,7 @@ def load_preview(
             path,
             preview_dimension=maximum,
             expected_source_file_identity=expected_source_file_identity,
+            fits_stretch=fits_stretch,
         )
     except Exception as error:
         if _is_decode_failure(error):
@@ -451,14 +593,14 @@ def load_preview(
     return result["pixels"], result["width"], result["height"]
 
 
-def load_preview_probe(
+def probe_image_preview(
     path: str,
     max_dimension: int,
     *,
     expected_source_file_identity: dict[str, int] | None = None,
-) -> tuple[np.ndarray, np.ndarray | None, int, int, int]:
-    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
-    pixel of the picture is transparent, and the frame or page count (1 for still images)."""
+    fits_stretch: str = "auto",
+) -> dict[str, Any]:
+    """Decode a bounded preview plus C4 photo metadata (``source_format``, ``bits``, ``fits``)."""
     maximum = max(64, min(2048, int(max_dimension)))
     manager = ImageManager()
     try:
@@ -466,6 +608,7 @@ def load_preview_probe(
             path,
             preview_dimension=maximum,
             expected_source_file_identity=expected_source_file_identity,
+            fits_stretch=fits_stretch,
         )
     except Exception as error:
         if _is_decode_failure(error):
@@ -474,12 +617,41 @@ def load_preview_probe(
     alpha = result.get("alpha")
     if alpha is not None and alpha.min() == 255:
         alpha = None
+    probed: dict[str, Any] = {
+        "pixels": result["pixels"],
+        "alpha": alpha,
+        "width": result["width"],
+        "height": result["height"],
+        "frame_count": int(result.get("frame_count", 1)),
+        "source_format": result.get("source_format"),
+        "bits": result.get("bits"),
+    }
+    if result.get("fits") is not None:
+        probed["fits"] = result["fits"]
+    return probed
+
+
+def load_preview_probe(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+    fits_stretch: str = "auto",
+) -> tuple[np.ndarray, np.ndarray | None, int, int, int]:
+    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
+    pixel of the picture is transparent, and the frame or page count (1 for still images)."""
+    probed = probe_image_preview(
+        path,
+        max_dimension,
+        expected_source_file_identity=expected_source_file_identity,
+        fits_stretch=fits_stretch,
+    )
     return (
-        result["pixels"],
-        alpha,
-        result["width"],
-        result["height"],
-        int(result.get("frame_count", 1)),
+        probed["pixels"],
+        probed["alpha"],
+        probed["width"],
+        probed["height"],
+        probed["frame_count"],
     )
 
 
@@ -504,6 +676,9 @@ def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, in
 
 def source_size(path: str) -> tuple[int, int]:
     """The oriented pixel size of a photo, from its header where the format allows."""
+    if is_fits_input(path):
+        header = read_fits_header(path, name=Path(path).name)
+        return header.width, header.height
     if not (is_raw_input(path) or is_system_decoded(path)):
         try:
             with warnings.catch_warnings():
@@ -544,11 +719,14 @@ def _raw_size(path: str) -> tuple[int, int]:
 def require_output_bit_depth(format: str, output_bit_depth: int) -> None:
     if output_bit_depth not in (8, 16):
         raise ValueError("Output bit depth must be 8 or 16.")
-    if format.lower() == "dng":
+    fmt = format.lower()
+    if fmt == "dng":
         if output_bit_depth != 16:
             raise ValueError("DNG output is always 16-bit.")
         return
-    if output_bit_depth == 16 and format.lower() not in ("png", "tif", "tiff"):
+    if fmt == "fits":
+        return
+    if output_bit_depth == 16 and fmt not in ("png", "tif", "tiff"):
         raise ValueError("16-bit output is only supported for PNG and TIFF images.")
 
 
@@ -673,9 +851,22 @@ def open_image(
 
 
 def open_photo(
-    path: str | Path, *, expected_source_file_identity: dict[str, int] | None = None
+    path: str | Path,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+    fits_stretch: str = "auto",
 ) -> Image.Image:
     """Open any supported still image as pixels: camera RAW is developed by LibRaw."""
+    if is_fits_input(path):
+        verified_bytes = (
+            open_verified_source_bytes(path, expected_source_file_identity)
+            if expected_source_file_identity is not None
+            else None
+        )
+        fits_img = read_fits(
+            verified_bytes if verified_bytes is not None else path, name=Path(path).name
+        )
+        return Image.fromarray(fits_display_rgb(fits_img, stretch=fits_stretch))
     if is_raw_input(path):
         verified_bytes = (
             open_verified_source_bytes(path, expected_source_file_identity)
@@ -830,8 +1021,18 @@ def _resize_uint16_plane(plane: np.ndarray, size: tuple[int, int]) -> np.ndarray
     return np.clip(np.rint(np.asarray(resized, dtype=np.float32)), 0, 65535).astype(np.uint16)
 
 
+def _resize_float32_plane(plane: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Resize a float32 plane via Pillow 'F' mode LANCZOS without quantizing."""
+    resized = Image.fromarray(np.ascontiguousarray(plane, dtype=np.float32), mode="F").resize(
+        size, Image.Resampling.LANCZOS
+    )
+    return np.ascontiguousarray(np.asarray(resized, dtype=np.float32))
+
+
 def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     """Resize a CHW writer at its existing bit depth, using the export resampler."""
+    if planes.dtype == np.float32:
+        return np.stack([_resize_float32_plane(plane, size) for plane in planes])
     if planes.dtype == np.uint16:
         return np.stack([_resize_uint16_plane(plane, size) for plane in planes])
     picture = _picture_of_planes(planes).resize(size, Image.Resampling.LANCZOS)
@@ -888,6 +1089,7 @@ class ImageManager:
         keep_pixels: bool = False,
         expected_source_file_identity: dict[str, int] | None = None,
         raw_denoise: raw_denoise_module.RawDenoiseRequest | None = None,
+        fits_stretch: str = "auto",
     ) -> dict:
         """
         Loads an image safely.
@@ -912,6 +1114,7 @@ class ImageManager:
                 bit_depth=bit_depth,
                 keep_pixels=keep_pixels,
                 expected_source_file_identity=expected_source_file_identity,
+                fits_stretch=fits_stretch,
             )
         except Exception as error:
             if _is_decode_failure(error):
@@ -938,6 +1141,7 @@ class ImageManager:
         as_pixels: bool = False,
         keep_pixels: bool = False,
         expected_source_file_identity: dict[str, int] | None = None,
+        fits_stretch: str = "auto",
     ) -> dict:
         require_ordinary_source(path)
         self.notes = []
@@ -951,6 +1155,16 @@ class ImageManager:
         )
         if self._raw_denoise is not None and not is_raw:
             self.notes.append(RAW_DENOISE_NOT_RAW)
+
+        if is_fits_input(path):
+            return self._load_fits(
+                path,
+                verified_bytes=verified_bytes,
+                preview_dimension=preview_dimension,
+                as_pixels=as_pixels,
+                keep_pixels=keep_pixels,
+                fits_stretch=fits_stretch,
+            )
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -1215,11 +1429,20 @@ class ImageManager:
             size = _preview_size(full_width, full_height, preview_dimension)
             if img.size != size:
                 img = img.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+            source_format, source_bits = _detect_source_format_and_bits(
+                path,
+                metadata_img,
+                is_raw=is_raw,
+                raw_bits=raw_bits,
+                verified_bytes=verified_bytes,
+            )
             result = {
                 "pixels": np.asarray(img),
                 "width": full_width,
                 "height": full_height,
                 "frame_count": self.frame_count,
+                "source_format": source_format,
+                "bits": source_bits,
             }
             if self.alpha_channel is not None:
                 plane = self.alpha_channel
@@ -1260,6 +1483,66 @@ class ImageManager:
         }
         if keep_pixels:
             loaded["pixels"] = pixels
+        return loaded
+
+    def _load_fits(
+        self,
+        path: str,
+        *,
+        verified_bytes: bytes | None = None,
+        preview_dimension: int | None = None,
+        as_pixels: bool = False,
+        keep_pixels: bool = False,
+        fits_stretch: str = "auto",
+    ) -> dict:
+        fits_img = read_fits(
+            verified_bytes if verified_bytes is not None else path, name=Path(path).name
+        )
+        self.frame_count = 1
+        self.grayscale = fits_img.mono
+        self.original_mode = "F" if fits_img.bits == 32 else ("I;16" if fits_img.mono else "RGB")
+        full_width, full_height = fits_img.header.width, fits_img.header.height
+
+        if preview_dimension is not None:
+            display = fits_display_rgb(fits_img, stretch=fits_stretch)
+            img = Image.fromarray(display, mode="RGB")
+            size = _preview_size(full_width, full_height, preview_dimension)
+            if img.size != size:
+                img = img.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+            meta = fits_probe_metadata(fits_img)
+            return {
+                "pixels": np.asarray(img),
+                "width": full_width,
+                "height": full_height,
+                "frame_count": 1,
+                **meta,
+            }
+
+        if as_pixels:
+            return {"pixels": fits_display_rgb(fits_img, stretch=fits_stretch)}
+
+        apply_stretch = fits_stretch == "auto" and fits_img.linear
+        arr = auto_stretch(fits_img.data) if apply_stretch else np.clip(fits_img.data, 0.0, 1.0)
+        if arr.ndim == 2:
+            arr = np.repeat(arr[..., None], 3, axis=-1)
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+        tensor = torch.from_numpy(arr).permute(2, 0, 1)
+        loaded: dict[str, Any] = {
+            "tensor": tensor,
+            "icc_profile": None,
+            "safe_exif": {},
+            "has_invalid_icc": False,
+            "original_mode": self.original_mode,
+            "alpha_image": None,
+            "grayscale": self.grayscale,
+            "fits_header": fits_img.header,
+            "fits_mono": fits_img.mono,
+            "fits_value_range": (fits_img.value_offset, fits_img.value_scale),
+            "fits_linear": fits_img.linear,
+            "fits_bits": fits_img.bits,
+        }
+        if keep_pixels:
+            loaded["pixels"] = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
         return loaded
 
     def _try_load_16bit(
@@ -1425,6 +1708,10 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         raw_source: str | os.PathLike | None = None,
+        fits_source: str | os.PathLike | None = None,
+        fits_header: Any = None,
+        fits_mono: bool | None = None,
+        fits_value_range: tuple[float, float] | None = None,
         target_pixels: tuple[int, int] | None = None,
         ppi: int | None = None,
         expected_dir_identity: dict[str, int] | None = None,
@@ -1461,6 +1748,10 @@ class ImageManager:
             **identity_kw,
             **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
             **({"raw_source": raw_source} if raw_source is not None else {}),
+            **({"fits_source": fits_source} if fits_source is not None else {}),
+            **({"fits_header": fits_header} if fits_header is not None else {}),
+            **({"fits_mono": fits_mono} if fits_mono is not None else {}),
+            **({"fits_value_range": fits_value_range} if fits_value_range is not None else {}),
             **({"target_pixels": target_pixels} if target_pixels is not None else {}),
             **({"ppi": ppi} if ppi is not None else {}),
             **({"on_picture": on_picture} if on_picture is not None else {}),
@@ -1519,6 +1810,10 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         raw_source: str | os.PathLike | None = None,
+        fits_source: str | os.PathLike | None = None,
+        fits_header: Any = None,
+        fits_mono: bool | None = None,
+        fits_value_range: tuple[float, float] | None = None,
         target_pixels: tuple[int, int] | None = None,
         ppi: int | None = None,
         expected_dir_identity: dict[str, int] | None = None,
@@ -1541,6 +1836,23 @@ class ImageManager:
             )
         if format.lower() == "dng":
             require_dng_source(raw_source)
+        if format.lower() == "fits":
+            self._save_fits_from_writer(
+                writer_mmap=writer_mmap,
+                destination_path=destination_path,
+                scale=scale,
+                final_scale=final_scale,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+                fits_source=fits_source,
+                fits_header=fits_header,
+                fits_mono=fits_mono,
+                fits_value_range=fits_value_range,
+                target_pixels=target_pixels,
+                expected_dir_identity=expected_dir_identity,
+                expected_scratch_dir_identity=expected_scratch_dir_identity,
+            )
+            return
         if output_bit_depth == 16:
             self._save_16bit_from_writer(
                 writer_mmap=writer_mmap,
@@ -1937,6 +2249,124 @@ class ImageManager:
                     write_tiff_16(
                         tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict, ppi=ppi
                     )
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled during image export.")
+            self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
+        except Exception:
+            unlink_verified_child(
+                stage_dir,
+                tmp_path.name,
+                expected_dir_identity=stage_identity,
+                expected_file_identity=staged_identity,
+            )
+            raise
+
+    def _save_fits_from_writer(
+        self,
+        *,
+        writer_mmap: np.ndarray,
+        destination_path: str,
+        scale: int,
+        final_scale: int,
+        temporary_directory: str | os.PathLike | None,
+        cancel_event: threading.Event | None,
+        fits_source: str | os.PathLike | None = None,
+        fits_header: Any = None,
+        fits_mono: bool | None = None,
+        fits_value_range: tuple[float, float] | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
+    ) -> None:
+        if fits_header is None and fits_source is not None and is_fits_input(fits_source):
+            fits_header = read_fits_header(fits_source, name=Path(fits_source).name)
+
+        _, height, width = writer_mmap.shape
+        target_w, target_h = (
+            tuple(target_pixels)
+            if target_pixels is not None
+            else (round(width * final_scale / scale), round(height * final_scale / scale))
+            if final_scale != scale
+            else (width, height)
+        )
+        rgb = np.empty((target_h, target_w, 3), dtype=np.float32)
+        for ch in range(3):
+            plane = np.asarray(writer_mmap[ch])
+            if plane.dtype == np.float32:
+                fplane = np.ascontiguousarray(plane, dtype=np.float32)
+            elif plane.dtype == np.uint16:
+                fplane = plane.astype(np.float32) / np.float32(65535.0)
+            else:
+                fplane = plane.astype(np.float32) / np.float32(255.0)
+            if (target_w, target_h) != (width, height):
+                fplane = _resize_float32_plane(fplane, (target_w, target_h))
+            rgb[:, :, ch] = fplane
+
+        if (
+            fits_value_range is not None
+            and fits_header is not None
+            and fits_header.bitpix in (-32, -64)
+        ):
+            offset, span = fits_value_range
+            if offset != 0.0 or span != 1.0:
+                rgb = rgb * np.float32(span) + np.float32(offset)
+
+        is_mono = (
+            bool(fits_mono)
+            if fits_mono is not None
+            else (bool(fits_header.mono) if fits_header is not None else self.grayscale)
+        )
+        header_cards = fits_header.cards if fits_header is not None else None
+        row_order = fits_header.row_order if fits_header is not None else ""
+
+        destination = Path(destination_path)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Cancelled before image export.")
+        stage_dir = temporary_directory or destination.parent
+        stage_identity = (
+            expected_scratch_dir_identity
+            if temporary_directory is not None
+            else expected_dir_identity
+        )
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None and temporary_directory is not None:
+            publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        staged_identity: dict[str, int] | None = None
+        if stage_identity is not None:
+            tmp_path, tmp_handle = open_owned_temporary_verified(
+                stage_dir, "image", expected_dir_identity=stage_identity
+            )
+            staged_identity = file_identity_of_open_file(tmp_handle)
+            if staged_identity is not None:
+                publish_kw["expected_staged_file_identity"] = staged_identity
+        else:
+            tmp_path = owned_temporary(stage_dir, "image")
+            tmp_handle = None
+        try:
+            if tmp_handle is not None:
+                with tmp_handle:
+                    write_fits(
+                        tmp_handle,
+                        rgb,
+                        header_cards=header_cards,
+                        mono=is_mono,
+                        row_order=row_order,
+                    )
+                    tmp_handle.flush()
+                    staged_identity = file_identity_of_open_file(tmp_handle)
+                    if staged_identity is not None:
+                        publish_kw["expected_staged_file_identity"] = staged_identity
+            else:
+                write_fits(
+                    tmp_path,
+                    rgb,
+                    header_cards=header_cards,
+                    mono=is_mono,
+                    row_order=row_order,
+                )
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")

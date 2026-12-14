@@ -358,14 +358,19 @@ pub fn benchmark_plan(
     } else {
         0
     };
-    let bundles = catalog.photo_models.iter().filter(|m| m.installed).count();
+    let kandinsky_models: Vec<_> = catalog
+        .photo_models
+        .iter()
+        .filter(|model| model.engine_kind == "kandinsky_sr")
+        .collect();
+    let bundles = kandinsky_models.iter().filter(|m| m.installed).count();
     Ok(BenchmarkPlan {
         score: Estimate::rough("benchmark", 190.0),
         model_speeds: ModelSpeedPlan {
             models,
             estimate: Estimate::rough("model_speeds", (models + extra_routes) as f64 * 7.0),
         },
-        kandinsky: (!catalog.photo_models.is_empty()).then(|| KandinskyPlan {
+        kandinsky: (!kandinsky_models.is_empty()).then(|| KandinskyPlan {
             installed: bundles > 0,
             estimate: Estimate::rough("kandinsky", bundles.max(1) as f64 * 50.0),
         }),

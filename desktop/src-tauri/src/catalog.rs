@@ -81,7 +81,9 @@ pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut C
         .chain(catalog.photo_models.iter_mut())
 }
 
-/// The photo bundle (Kandinsky ImageSR) named `model_id`.
+pub const VOSR_MODEL_ID: &str = "vosr_2";
+
+/// The photo bundle named `model_id`.
 pub fn photo_model<'a>(
     catalog: &'a CatalogManifest,
     model_id: &str,

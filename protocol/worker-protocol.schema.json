@@ -365,7 +365,8 @@
               "width": { "type": "integer", "minimum": 1 },
               "height": { "type": "integer", "minimum": 1 },
               "target_width": { "type": "integer", "minimum": 1, "maximum": 2048 },
-              "target_height": { "type": "integer", "minimum": 1, "maximum": 2048 }
+              "target_height": { "type": "integer", "minimum": 1, "maximum": 2048 },
+              "fits_stretch": { "enum": ["auto", "none"], "default": "auto" }
             },
             "additionalProperties": false
           }
@@ -405,6 +406,7 @@
               },
               "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
               "output_bit_depth": { "enum": [8, 16], "default": 8 },
+              "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
               "device": { "type": "string", "minLength": 1 },
               "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
               "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
@@ -451,7 +453,8 @@
                   "type": ["object", "null"],
                   "additionalProperties": { "type": "integer", "minimum": 0 }
                 },
-                "external_ffmpeg": { "type": "string" }
+                "external_ffmpeg": { "type": "string" },
+                "fits_stretch": { "enum": ["auto", "none"], "default": "auto" }
               },
               "minProperties": 1,
               "additionalProperties": false
@@ -562,8 +565,10 @@
                   "properties": {
                     "image_path": { "type": "string", "minLength": 1 },
                     "output_path": { "type": "string", "minLength": 1 },
-                    "output_format": { "enum": ["png", "jpg", "tif", "webp", "heic", "dng"] },
+                    "output_format": { "enum": ["png", "jpg", "tif", "webp", "heic", "dng", "fits"] },
                     "output_bit_depth": { "enum": [8, 16], "default": 8 },
+                    "photo_bit_depth": { "type": ["string", "null"], "enum": ["auto", "8", "16"], "default": "auto" },
+                    "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "preserve_metadata": { "type": "boolean" },
                     "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },

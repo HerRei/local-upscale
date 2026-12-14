@@ -25,7 +25,13 @@ from .stabilise import build_stabilise_stage
 from .steps import PHASES, STEPS_BY_ID, resolved_step_params
 from .temporal_denoise import build_temporal_denoise_stage
 from .video_colour import colour_frames
-from .video_io import TimedVideoFrame, VideoStageError, rgb8, uint8_chw_to_rgb_hwc
+from .video_io import (
+    ClipStageFallback,
+    TimedVideoFrame,
+    VideoStageError,
+    rgb8,
+    uint8_chw_to_rgb_hwc,
+)
 
 if TYPE_CHECKING:
     from .eta import RemainingTime
@@ -239,6 +245,13 @@ _TILE_CACHE_FIX_MODELS = {
 }
 
 
+def is_nafnet_model(model_info: object | None, model_id: str = "") -> bool:
+    """Whether a video stage runs a NAFNet model guarded by ``_nafnet_unstable``."""
+    if str(getattr(model_info, "architecture", "")).lower() == "nafnet":
+        return True
+    return model_id.lower().startswith("nafnet")
+
+
 def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage:
     """Build a per-frame 1x restoration model stage (used before or after Colour)."""
     if not stage.model_path or stage.model_info is None:
@@ -289,6 +302,13 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
                     **cache_options,
                 )
             except UnstableRestorationError as error:
+                if is_nafnet_model(stage.model_info, stage.model_id):
+                    raise ClipStageFallback(
+                        stage_index=step_ctx.stage_index,
+                        stage=stage,
+                        error=error,
+                        is_primary=False,
+                    ) from error
                 ctx.warn_unstable(step_ctx.stage_index, stage, error)
                 yield item
                 continue
@@ -632,18 +652,32 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
             else:
                 if ctx.has_preprocess_stages or ctx.config.faces is not None:
                     ctx.engine.switch_model(ctx.config.model_path)
-                out_chw = ctx.engine.process_frame(
-                    img_tensor=tensor,
-                    model_info=ctx.model_info,
-                    tile_size=ctx.config.tile_size,
-                    halo=ctx.config.halo,
-                    cancel_event=ctx.cancel_event,
-                    progress_callback=_noop_tile_progress,
-                    safe_memory=ctx.config.safe_memory,
-                    tile_callback=observed_tile,
-                    whole_frame=True,
-                    **float_options,
-                )
+                try:
+                    out_chw = ctx.engine.process_frame(
+                        img_tensor=tensor,
+                        model_info=ctx.model_info,
+                        tile_size=ctx.config.tile_size,
+                        halo=ctx.config.halo,
+                        cancel_event=ctx.cancel_event,
+                        progress_callback=_noop_tile_progress,
+                        safe_memory=ctx.config.safe_memory,
+                        tile_callback=observed_tile,
+                        whole_frame=True,
+                        **float_options,
+                    )
+                except UnstableRestorationError as error:
+                    if (
+                        ctx.native_scale == 1
+                        and ctx.output_scale == 1
+                        and is_nafnet_model(ctx.model_info, ctx.config.primary_model_id)
+                    ):
+                        raise ClipStageFallback(
+                            stage_index=None,
+                            stage=None,
+                            error=error,
+                            is_primary=True,
+                        ) from error
+                    raise
             if ctx.config.primary_strength < 1.0:
                 out_chw = mix_with_input(ctx.config.primary_strength, tensor, out_chw)
             yield replace(item, out_chw=out_chw)
