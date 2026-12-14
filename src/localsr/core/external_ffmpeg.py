@@ -650,6 +650,8 @@ def _probe_video_dimensions(source: Path) -> tuple[int, int]:
     """Return ``(width, height)`` of ``source``'s first video stream, or ``(0, 0)``."""
     if not source.is_file():
         return 0, 0
+    import av
+
     try:
         with av.open(str(source), options={"protocol_whitelist": "file"}) as probed:
             stream = next((s for s in probed.streams if s.type == "video"), None)

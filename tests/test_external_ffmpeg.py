@@ -592,6 +592,30 @@ def test_tiny_32x32_hevc_export_succeeds_with_plain_note(tmp_path, user_ffmpeg):
     assert warnings == notes
 
 
+def test_hevc_export_probes_missing_dimensions_from_the_master(tmp_path, monkeypatch):
+    source = make_vfr(tmp_path / "tiny.mp4", width=32, height=48)
+    output = tmp_path / "hevc.mp4"
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "_run",
+        lambda _ffmpeg, arguments, **_: commands.append(list(arguments)),
+    )
+    transcode_output(
+        ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx265"})),
+        source,
+        output,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        video_bit_depth=10,
+    )
+
+    assert len(commands) == 1
+    command = commands[0]
+    assert command[command.index("-vf") + 1] == "pad=64:64:0:0:color=black"
+
+
 def test_ten_bit_hevc_with_hevc_nvenc_only_succeeds_without_libx265(tmp_path, monkeypatch):
     """External FFmpeg with hevc_nvenc (no libx265) encodes 10-bit HEVC instead of failing."""
     commands: list[list[str]] = []
