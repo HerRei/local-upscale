@@ -1826,6 +1826,7 @@ describe('Prompt examples', () => {
       'flux3-klein',
       QWEN,
       'mage-flow-edit-turbo',
+      'kandinsky-5-i2i-lite',
     ]);
     const titles = PROMPT_EXAMPLES.map((example) => example.title);
     expect(examplesFor('flux2-klein-4b').map((example) => example.title)).toEqual(titles);

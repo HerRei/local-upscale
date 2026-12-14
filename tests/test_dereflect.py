@@ -927,5 +927,6 @@ def test_the_catalog_has_the_generators_reference_limits():
         "flux2-klein-4b": 3,
         "mage-flow-edit-turbo": 0,
         "flux-3-image-klein": 0,
+        "kandinsky-5-i2i-lite": 0,
     }
     assert all("max_references" not in e for e in raw if e.get("kind") == "step_model")

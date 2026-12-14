@@ -454,6 +454,25 @@ describe('Edit helpers', () => {
     expect(editFamilyLabel('flux3-klein')).toBe('FLUX.3 Image Klein');
     expect(editFamilyLabel('flux-3-image-klein')).toBe('FLUX.3 Image Klein');
     expect(editFamilyLabel('mage-flow-edit-turbo')).toBe('Mage-Flow-Edit-Turbo');
+    expect(editFamilyLabel('kandinsky-5-i2i-lite')).toBe('Kandinsky 5.0 I2I Lite');
+  });
+
+  it('Kandinsky 5.0 I2I Lite (Labs) is too heavy on 16 GB Macs, fits 16 GB discrete GPUs, and is not auto-recommended', () => {
+    const caps = (ramGb: number) => ({
+      ...demoSnapshot().capabilities,
+      system_ram_total: ramGb * EDIT_GIB,
+    });
+    const kandinsky = models.find((model) => model.model_id === 'kandinsky_5_i2i_lite_int8')!;
+    expect(kandinsky).toBeDefined();
+    expect(kandinsky.support_tier).toBe('labs');
+    expect(kandinsky.default_steps).toBe(28);
+    expect(kandinsky.fast_steps).toBe(20);
+    expect(kandinsky.use_flash_attention).toBe(false);
+    expect(editFitFor(kandinsky, caps(16), gpu('mps', 16))).toBe('too_heavy');
+    expect(editFitFor(kandinsky, caps(24), gpu('mps', 24))).toBe('runs');
+    expect(editFitFor(kandinsky, caps(16), gpu('cuda:0', 16))).toBe('runs');
+    expect(editFitFor(kandinsky, caps(32), gpu('cuda:0', 12))).toBe('too_heavy');
+    expect(recommendAnyEditModel([kandinsky], caps(32), gpu('cuda:0', 16))).toBeUndefined();
   });
 
   it('never picks terms-gated FLUX.3 Image Klein as a default edit model', () => {

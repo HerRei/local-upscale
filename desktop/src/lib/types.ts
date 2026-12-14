@@ -83,6 +83,13 @@ export interface ModelFile {
 /** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
 export type EditSpeed = 'full' | 'lightning';
 
+export interface EditComponentLicense {
+  part: string;
+  license_name: string;
+  holder: string;
+  url: string;
+}
+
 /** An editing bundle, or with `kind` a speed add-on of its family (`EditSetup.addons`). */
 export interface EditModel {
   model_id: string;
@@ -100,6 +107,16 @@ export interface EditModel {
   role?: string;
   description?: string;
   quantization: string;
+  /** Optional engine runtime id (e.g. `kandinsky5_i2i`); absent means native `sd-cli`. */
+  runtime?: string;
+  /** Validation tier (`supported` or `labs`). */
+  support_tier?: 'supported' | 'labs';
+  /** Optional faster step count preset (e.g. 20 steps for Kandinsky 5.0 I2I Lite). */
+  fast_steps?: number;
+  /** ROCm AOTriton flash attention toggle (default false: deterministic math SDPA). */
+  use_flash_attention?: boolean;
+  /** Per-component licence attribution for multi-component bundles. */
+  licenses?: EditComponentLicense[];
   /** The library's name for this size where the quantization gives none (`Small`). */
   variant_name?: string;
   /**

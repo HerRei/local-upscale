@@ -717,6 +717,45 @@ describes the bundles and what they need.
   > This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
 - **Qwen Image 2.1** is not offered in the built-in download catalog (supported only via **Your own
   file**): its Qwen Research License permits research and evaluation only.
+- **Kandinsky 5.0 I2I Lite** (`kandinsky_5_i2i_lite_int8`, Labs) — a 6B DiT prompt editor run in a
+  disposable two-phase PyTorch/Diffusers child process under `edit_guard`, quantised in-process to
+  INT8 blocks (28 steps default, 20 steps Fast, CFG 3.5, deterministic math SDPA by default). Every
+  component is under a permissive MIT or Apache-2.0 licence:
+  - **DiT (`diffusion`)**:
+    [kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers](https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers)
+    by Kandinsky Lab, **MIT**, revision `e473205cc4b002a7daa5e43720966b0b0297ca05`:
+    `transformer/diffusion_pytorch_model.safetensors` (`kandinsky_5_i2i_lite_transformer_bf16.safetensors`),
+    `12,044,676,976` bytes, SHA-256
+    `1a8ee7120084addd0667a25895e39b4413c36742121c5332d44533729d33ae69`.
+  - **Text encoder (`text_encoder_1`..`4`, `qwen_vocab`, `qwen_merges`)**:
+    [Qwen/Qwen2.5-VL-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) by Qwen,
+    **Apache-2.0** ([LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)), revision
+    `cc594898137f460bfe9f0759e9844b3ce807cfb5` (byte-identical to the Kandinsky repo's
+    `text_encoder/` shards; shard 5 holds only the unused `lm_head.weight` and is not downloaded):
+    - `model-00001-of-00005.safetensors`, `3,900,233,256` bytes, SHA-256 `e97b877e47fde53a6c6e77aafb36e58e91ee9d95c4a3eeac6f1b5c0e6a1c986e`
+    - `model-00002-of-00005.safetensors`, `3,864,726,320` bytes, SHA-256 `a9a300a43b4724eee2abe7c18ceb26768d0ab011eb0cad19d9bfd2476a24d024`
+    - `model-00003-of-00005.safetensors`, `3,864,726,424` bytes, SHA-256 `111223d173e00bbee81cba1216fad28668df3476706b7fd26f4d5b50f8b3a507`
+    - `model-00004-of-00005.safetensors`, `3,864,733,680` bytes, SHA-256 `ef47f634fa57d46ee134edcc09f34085a47da1e16c12a2abe0d67118be6d72ed`
+    - `vocab.json`, `2,776,833` bytes, SHA-256 `ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910`
+    - `merges.txt`, `1,671,839` bytes, SHA-256 `599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3`
+  - **Text encoder 2 (`clip_text_encoder`, `clip_vocab`, `clip_merges`)**:
+    [openai/clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14) by
+    OpenAI, **MIT** ([github.com/openai/CLIP](https://github.com/openai/CLIP/blob/main/LICENSE)),
+    revision `32bd64288804d66eefd0ccbe215aa642df71cc41` (only the `text_model.*` text tower is
+    loaded):
+    - `model.safetensors`, `1,710,540,580` bytes, SHA-256 `a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb`
+    - `vocab.json`, `961,143` bytes, SHA-256 `3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69`
+    - `merges.txt`, `524,619` bytes, SHA-256 `9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a`
+  - **VAE (`vae`)**:
+    [FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) AutoencoderKL by
+    Black Forest Labs, **Apache-2.0**, pinned to the exact same `flux1_schnell_vae.safetensors`
+    used by Kandinsky ImageSR 2.0
+    ([kandinskylab/Kandinsky-ImageSR-2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0),
+    revision `7b97cf49816622f60b1b5282dab0e1d24b553171/vae/diffusion_pytorch_model.safetensors`,
+    `167,666,902` bytes, SHA-256 `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`).
+    LocalSR does not download or ship the I2I repository's `vae/` (whose `config.json` names
+    `black-forest-labs/FLUX.1-dev`).
+  - Attribution is required (Apache-2.0 components), commercial use is allowed, no terms gate.
 
 ### WindowSeat (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`)
 
