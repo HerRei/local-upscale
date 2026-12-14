@@ -11,12 +11,18 @@
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { DownloadRun } from './lib/downloadSummary';
-  import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
+  import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
   import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
-  import { buildRecipe, picksOfRecipe, recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import {
+    buildRecipe,
+    picksOfRecipe,
+    qualitySlot,
+    recipeMatches,
+    recipeSettingsPatch,
+  } from './lib/recipes';
   import { normalizedSettingsPatch } from './lib/settingsMigration';
   import { createLaunchIntentsController } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
@@ -3653,8 +3659,7 @@
     const current = { ...snapshot.settings, ...patch };
     const task = current.task;
     if (!task || task === 'edit') return;
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const quality = qualitySlot(current.quality);
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
@@ -4981,6 +4986,12 @@
   let engineVerifiedBackend = '';
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
 
+  function clearEngineError(): void {
+    engineError = '';
+    engineErrorBackend = '';
+    engineErrorAction = '';
+  }
+
   function handleEngineStatus(status: EngineDownloadStatus): void {
     if (!snapshot.engines) return;
     snapshot = {
@@ -4995,13 +5006,9 @@
       engineErrorBackend = status.backend;
       engineErrorAction = 'download';
     } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
+      clearEngineError();
     } else if (status.stage === 'installed') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
+      clearEngineError();
       void refresh();
     }
   }
@@ -5009,9 +5016,7 @@
   async function refreshEngineCatalogList(): Promise<void> {
     if (engineRefreshingCatalog) return;
     engineRefreshingCatalog = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     try {
       const catalog = await api.refreshEngineCatalog();
       if (snapshot.engines) {
@@ -5033,9 +5038,7 @@
   }
 
   async function openEngineManager(): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     engineDialogOpen = true;
     if (
@@ -5047,10 +5050,14 @@
     }
   }
 
+  function closeEngineManager(): void {
+    engineDialogOpen = false;
+    clearEngineError();
+    engineVerifiedBackend = '';
+  }
+
   async function downloadEngine(backend: string): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     try {
       await api.installEngine(backend);
       await refresh();
@@ -5075,9 +5082,7 @@
   async function activateEngine(backend: string): Promise<void> {
     if (engineActionBusy) return;
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.useEngine(backend);
@@ -5095,9 +5100,7 @@
     if (engineActionBusy) return;
     const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.verifyEngine(id);
@@ -5117,9 +5120,7 @@
     if (engineActionBusy) return;
     const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.removeEngine(id);
@@ -5135,9 +5136,7 @@
 
   async function importEngineFromFile(): Promise<void> {
     if (engineActionBusy) return;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     let path: string | null = null;
     try {
       path = await api.chooseEngineManifest();
@@ -5316,8 +5315,7 @@
 
   function useVideoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = chooseVideoBundleForPreset(
       availableVideoBundlesForDevice(),
       presetKind,
@@ -5335,8 +5333,7 @@
   /** Kandinsky ImageSR for this job: an upscale model of a photo, Same size included. */
   function usePhotoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = choosePhotoBundleForPreset(
       availablePhotoBundlesForDevice(),
       presetKind,
@@ -5357,8 +5354,7 @@
   /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
   function setUpscaleMethod(method: 'faithful' | 'generative', preserveSize = false): void {
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
-    const targetQuality: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const targetQuality = qualitySlot(activeQuality);
     if (method === 'generative') {
       if (settings.task === 'video') {
         const bundle = chooseVideoBundleForPreset(
@@ -5635,23 +5631,8 @@
     }
   }
 
-  function findDownloadModel(
-    modelId: string,
-  ): CatalogModel | CatalogVideoModel | EditModel | undefined {
-    return (
-      snapshot.catalog.models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.photo_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.models.find((item) => item.model_id === modelId) ??
-      snapshot.edit.addons?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.step_models?.find((item) => item.model_id === modelId)
-    );
-  }
-
   async function retryDownload(modelId: string): Promise<void> {
-    const target = findDownloadModel(modelId);
+    const target = findDownloadModel(snapshot, modelId);
     if (!target || !target.automated_download_allowed) return;
     await runDownload(target, downloadAcceptedTerms[modelId] ?? Boolean(termsAccepted[modelId]));
   }
@@ -5897,7 +5878,7 @@
   $: patchMissingStepId =
     patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
   $: patchMissingModel =
-    patchMissingStepId && snapshot ? findDownloadModel(patchMissingStepId) : undefined;
+    patchMissingStepId && snapshot ? findDownloadModel(snapshot, patchMissingStepId) : undefined;
   $: patchMissingTarget =
     (patchMissingModel &&
     !patchMissingModel.installed &&
@@ -6713,7 +6694,7 @@
     if (!target) return;
     patchForceNext = true;
     await runDownload(target);
-    if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
+    if (!findDownloadModel(snapshot, target.model_id)?.installed) patchForceNext = false;
   }
 
   // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
@@ -9649,13 +9630,7 @@
     errorBackend={engineErrorBackend}
     errorAction={engineErrorAction}
     verifiedBackend={engineVerifiedBackend}
-    onClose={() => {
-      engineDialogOpen = false;
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
-      engineVerifiedBackend = '';
-    }}
+    onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
     onCancelDownload={() => void cancelEngineDownload()}

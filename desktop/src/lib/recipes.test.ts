@@ -10,6 +10,7 @@ import {
   buildRecipe,
   isRestoreRecipe,
   picksOfRecipe,
+  qualitySlot,
   recipeFixStages,
   recipeMatches,
   recipeSettingsPatch,
@@ -1038,5 +1039,15 @@ describe('buildEditRecipe', () => {
       editSpeedNow: null,
     });
     expect('edit_speed' in withoutSpeed).toBe(false);
+  });
+});
+
+describe('qualitySlot', () => {
+  it('returns quick or best as-is and maps custom, empty, or undefined to best', () => {
+    expect(qualitySlot('quick')).toBe('quick');
+    expect(qualitySlot('best')).toBe('best');
+    expect(qualitySlot('custom')).toBe('best');
+    expect(qualitySlot('')).toBe('best');
+    expect(qualitySlot(undefined)).toBe('best');
   });
 });
