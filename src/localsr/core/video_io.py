@@ -1727,6 +1727,8 @@ def _encode_video(
         if hdr_format not in {"HLG", "PQ"} or sdr_bt709:
             raise ValueError("HDR output must be HLG or PQ, without SDR conversion.")
         validate_hdr_encoder(video_codec, external_ffmpeg, container_format)
+        # HDR output is always 10-bit HDR; ignore any stale stored 10-bit SDR setting.
+        video_bit_depth = 8
     validate_output(
         video_codec, container_format, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
     )

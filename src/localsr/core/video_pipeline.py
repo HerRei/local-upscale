@@ -131,10 +131,8 @@ def _deflicker_frames(
 ) -> Iterator[TimedVideoFrame | np.ndarray]:
     """Source-driven de-flicker wrapper preserving the streaming/cancel contract.
 
-    ``window`` is kept for compatibility with callers that still pass it and is
-    ignored by the new engine (which uses a fixed +-3 frame shot window).
+    ``window`` sets the Stage A temporal half-window radius (clamped to 1..9 frames).
     """
-    _ = window
 
     def paired():
         for item in restored:
@@ -146,6 +144,7 @@ def _deflicker_frames(
 
     yield from deflicker_stream(
         paired(),
+        window=window,
         device_str=device_str,
         cancel_event=cancel_event,
         on_frame=on_frame,
@@ -213,7 +212,7 @@ class VideoJobConfig:
     face_model_info: object | None = None
     face_detection_interval: int = 5
     deflicker: bool = False
-    # Kept in requests and settings for compatibility; ignored by the new deflicker engine.
+    # Half-window radius (1-9 frames) for Stage A temporal deflicker.
     deflicker_window: int = 3
     output_scale: int | None = None
     face_fidelity: float = 0.7
@@ -347,7 +346,11 @@ def run_video_job(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
-        video_bit_depth=config.video_bit_depth,
+        video_bit_depth=(
+            8
+            if config.hdr_mode == "preserve" and config.container != "mov"
+            else config.video_bit_depth
+        ),
     )
     if config.image_sequence or Path(config.video_path).is_dir():
         config = replace(config, video_path=open_sequence(config.video_path, config.sequence_fps))
@@ -407,23 +410,15 @@ def _run_video_job(
     from .image_sequence import ImageSequence
 
     probe = probe_video(config.video_path)
-    high_depth = (
+    preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
+    # HDR preservation always writes 10-bit HDR and overrides any stale stored 10-bit SDR setting.
+    if preserve_hdr and config.video_bit_depth != 8:
+        config = replace(config, video_bit_depth=8)
+    high_depth = not preserve_hdr and (
         config.video_bit_depth == 10
         or config.video_codec == "prores_hq"
         or config.container == "sequence"
     )
-    if high_depth:
-        if config.deflicker or config.interpolation != "off":
-            raise ValueError(
-                "High-bit-depth video export requires de-flicker and interpolation to be off."
-            )
-        if any(
-            stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
-        ):
-            raise ValueError("High-bit-depth video export requires Colour to be off.")
-        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
-            raise ValueError("High-bit-depth video export requires Temporal denoise to be off.")
-    preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
     transfer = 18 if probe.hdr_format == "HLG" else 16
     precision_str = "fp32" if preserve_hdr or high_depth else config.precision_str
     if preserve_hdr:
@@ -445,6 +440,17 @@ def _run_video_job(
             stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
         ):
             raise ValueError("Colour is not yet supported with HDR preservation.")
+    if high_depth:
+        if config.deflicker or config.interpolation != "off":
+            raise ValueError(
+                "High-bit-depth video export requires de-flicker and interpolation to be off."
+            )
+        if any(
+            stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
+        ):
+            raise ValueError("High-bit-depth video export requires Colour to be off.")
+        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
+            raise ValueError("High-bit-depth video export requires Temporal denoise to be off.")
     for stage in config.preprocess_stages:
         if stage.model_info is None:
             continue
@@ -560,6 +566,7 @@ def _run_video_job(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
+        hdr=preserve_hdr,
         size=(output_width, output_height),
         fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,

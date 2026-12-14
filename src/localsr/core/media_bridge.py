@@ -97,7 +97,7 @@ class MediaBridge:
         # The user's FFmpeg also writes the high-bit-depth MOV delivery formats.
         if self.user is not None and (
             video_codec == "prores_hq"
-            or (container == "mov" and video_codec == "hevc" and video_bit_depth == 10)
+            or (container == "mov" and video_codec == "hevc" and (hdr or video_bit_depth == 10))
             or (container != "mov" and video_codec not in SYSTEM_OUTPUT_CODECS)
         ):
             self.user.encoder_for(
@@ -108,6 +108,7 @@ class MediaBridge:
             self.system is None
             and (container == "mov" or video_codec in SYSTEM_OUTPUT_CODECS)
             and video_codec != "prores_hq"
+            and not hdr
             and video_bit_depth != 10
         ):
             raise ExternalFFmpegError(MACOS_ONLY_MESSAGE)
@@ -256,6 +257,7 @@ def validate_export(
         system_only
         and (bridge is None or bridge.system is None)
         and video_codec != "prores_hq"
+        and not hdr
         and video_bit_depth != 10
     ):
         raise ValueError(MACOS_ONLY_MESSAGE)
