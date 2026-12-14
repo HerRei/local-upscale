@@ -5,82 +5,148 @@
 //! own, `<next_root>/edit-refs/<one folder per Start>/`, so it runs with the images it was
 //! queued with, also after a restart, when the grants of the session are gone.
 //!
-//! The queue file is not trusted when a job is sent (`commands::queued_paths_allowed`): a
+//! The queue file is not trusted when a job is sent (`commands::check_queued_request`): a
 //! reference it names is allowed only as media the person added or as a plain file in such a
 //! folder (`is_copy`), never because the queue file names it. Copies are removed by listing
 //! this folder (`sweep`); the queue file only says which folders are still needed.
 
 use std::{
     collections::HashSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use sha2::{Digest, Sha256};
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    state::lock,
+    verified_dir::{FileIdentity, VerifiedDirHandle},
+};
 
 /// The folder the host keeps the copies in.
 pub fn copies_root(next_root: &Path) -> PathBuf {
     next_root.join("edit-refs")
 }
 
-/// The root, created when missing; an error if it is anything but a real folder (a link to
-/// another folder would let the copies and the sweep reach outside LocalSR's own data).
-fn real_root(next_root: &Path) -> AppResult<PathBuf> {
-    let root = copies_root(next_root);
-    fs::create_dir_all(&root)?;
-    if fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
-        Ok(root)
-    } else {
-        Err(AppError::Validation(
-            "LocalSR's folder for reference copies is not a folder.".into(),
-        ))
+/// Snapshots being copied or awaiting queue admission. Sweep holds this lock for the
+/// directory walk, but the copy itself holds neither this lock nor the scheduler lock.
+#[derive(Default)]
+pub struct ReferenceCopies {
+    pending: Mutex<HashSet<OsString>>,
+}
+
+pub struct Snapshot<'a> {
+    pending: &'a Mutex<HashSet<OsString>>,
+    root: VerifiedDirHandle,
+    name: String,
+    folder_identity: FileIdentity,
+    pub paths: Vec<String>,
+    admitted: bool,
+}
+
+impl Snapshot<'_> {
+    pub fn admit(mut self) {
+        self.admitted = true;
     }
 }
 
-/// Copies `originals` (in order) into a new folder of their own and returns the folder and
-/// the copies' paths. The source is opened as a plain file (a link is refused); each copy is
-/// named `<index>-<start of the content's SHA-256>.<extension>`, so two copies of the same
-/// image at the same place have the same name. Nothing is left behind on an error.
-pub fn snapshot(next_root: &Path, originals: &[String]) -> AppResult<(PathBuf, Vec<String>)> {
-    let folder = real_root(next_root)?.join(uuid::Uuid::new_v4().to_string());
-    private_folder(&folder)?;
-    let copied = originals
-        .iter()
-        .enumerate()
-        .map(|(index, original)| copy_one(&folder, index, Path::new(original)))
-        .collect::<AppResult<Vec<String>>>();
-    if copied.is_err() {
-        let _ = fs::remove_dir_all(&folder);
+impl Drop for Snapshot<'_> {
+    fn drop(&mut self) {
+        if !self.admitted {
+            if let Err(error) = self
+                .root
+                .remove_child_dir_tree(&self.name, Some(self.folder_identity))
+            {
+                eprintln!("LocalSR could not remove unfinished reference copies: {error}");
+            }
+        }
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(OsStr::new(&self.name));
+        }
     }
-    copied.map(|copies| (folder, copies))
 }
 
-/// A new folder only its user can open: the copies are of the person's own images.
-#[cfg(unix)]
-fn private_folder(folder: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(folder)
+impl ReferenceCopies {
+    /// Copy the authorized originals in order into a private folder. The caller keeps this
+    /// reservation until the queue transaction succeeds; on error the folder is removed.
+    pub fn snapshot(
+        &self,
+        next_root: &Path,
+        originals: &[(PathBuf, fs::File)],
+    ) -> AppResult<Snapshot<'_>> {
+        let path = copies_root(next_root);
+        let root = VerifiedDirHandle::open_or_create_private(&path)?;
+        let name = uuid::Uuid::new_v4().to_string();
+        let folder = {
+            let mut pending = lock(&self.pending)?;
+            let folder = root.create_subdir(&name, 0o700)?;
+            pending.insert(OsString::from(&name));
+            folder
+        };
+        let mut snapshot = Snapshot {
+            pending: &self.pending,
+            root,
+            name,
+            folder_identity: folder.identity(),
+            paths: Vec::with_capacity(originals.len()),
+            admitted: false,
+        };
+        let written_folder = path.join(&snapshot.name);
+        for (index, (original, source)) in originals.iter().enumerate() {
+            let name = copy_one(&folder, index, original, source)?;
+            snapshot
+                .paths
+                .push(written_folder.join(name).to_string_lossy().into_owned());
+        }
+        Ok(snapshot)
+    }
+
+    /// Use one no-follow handle for the root and keep any snapshots still being admitted.
+    pub fn sweep(&self, next_root: &Path, keep: &HashSet<OsString>) {
+        let Ok(pending) = self.pending.lock() else {
+            return;
+        };
+        let root = copies_root(next_root);
+        let Ok(directory) = VerifiedDirHandle::open_existing(&root) else {
+            return;
+        };
+        if let Err(error) =
+            directory.sweep_children(&|name| keep.contains(name) || pending.contains(name))
+        {
+            eprintln!("LocalSR could not sweep reference copies in {root:?}: {error}");
+        }
+    }
 }
 
-/// On Windows the folder takes the access rules of the folder it is created in.
-#[cfg(not(unix))]
-fn private_folder(folder: &Path) -> std::io::Result<()> {
-    fs::create_dir(folder)
-}
-
-fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
+/// Open the authorized path through a no-follow parent handle. The snapshot reads from the
+/// same descriptor even if the file or directory moves before the copy finishes.
+pub fn open_original(original: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid reference path");
+    let parent = original.parent().ok_or_else(invalid)?;
     let name = original
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let failed = |error: std::io::Error| {
+        .and_then(OsStr::to_str)
+        .ok_or_else(invalid)?;
+    let directory = VerifiedDirHandle::open_existing(parent)?;
+    let file = directory.open_media_file_ro(name)?;
+    let canonical = directory.canonical_path_of_open_file(name, &file)?;
+    Ok((canonical, file))
+}
+
+fn copy_one(
+    folder: &VerifiedDirHandle,
+    index: usize,
+    original: &Path,
+    mut source: &fs::File,
+) -> AppResult<String> {
+    let name = original.file_name().unwrap_or_default().to_string_lossy();
+    let failed = |error: io::Error| {
         AppError::Validation(format!("Could not copy the reference {name}: {error}"))
     };
-    let mut source = crate::regular_file::open(original).map_err(failed)?;
     let extension: String = original
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
@@ -88,12 +154,8 @@ fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
             (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
         })
         .unwrap_or_else(|| "img".into());
-    let partial = folder.join(format!("{index}.part"));
-    let mut target = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
-        .map_err(failed)?;
+    let partial = format!("{index}.part");
+    let (mut target, _) = folder.create_new_rw_file(&partial).map_err(failed)?;
     let mut digest = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
@@ -109,9 +171,11 @@ fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let copy = folder.join(format!("{index}-{short}.{extension}"));
-    fs::rename(&partial, &copy).map_err(failed)?;
-    Ok(copy.to_string_lossy().into_owned())
+    let name = format!("{index}-{short}.{extension}");
+    folder
+        .rename_child_file(&partial, &target, &name)
+        .map_err(failed)?;
+    Ok(name)
 }
 
 /// Whether `path` is a copy in the host's folder: written as `<root>/<folder>/<file>` (the
@@ -140,12 +204,11 @@ pub fn is_copy(next_root: &Path, path: &Path) -> bool {
             .is_ok()
 }
 
-/// The copy folders `requests` name: the folder of each reference path whose folder sits in
-/// a folder named like the root. Only used to keep folders, never to find what to delete.
+/// Collect only folder names to keep, including requests from a portable drive whose
+/// mount path has changed. Deletion is anchored to the verified snapshot root.
 pub fn named_folders<'a>(
     requests: impl IntoIterator<Item = &'a serde_json::Value>,
 ) -> HashSet<OsString> {
-    let root_name = copies_root(Path::new("")).into_os_string();
     requests
         .into_iter()
         .flat_map(|request| {
@@ -157,43 +220,29 @@ pub fn named_folders<'a>(
         .filter_map(serde_json::Value::as_str)
         .filter_map(|path| {
             let folder = Path::new(path).parent()?;
-            (folder.parent()?.file_name()? == root_name.as_os_str())
+            (folder.parent()?.file_name()? == OsStr::new("edit-refs"))
                 .then(|| folder.file_name().map(ToOwned::to_owned))
                 .flatten()
         })
         .collect()
 }
 
-/// Removes every entry of the root that `keep` does not name. What is removed comes from
-/// listing the real root, so the queue file cannot point this at anything else; a link in
-/// the root is removed itself, never what it points to.
-pub fn sweep(next_root: &Path, keep: &HashSet<OsString>) {
-    let root = copies_root(next_root);
-    if !fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(&root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if keep.contains(&entry.file_name()) {
-            continue;
-        }
-        let path = entry.path();
-        let removed = match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
-            Ok(_) => fs::remove_file(&path),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = removed {
-            eprintln!("LocalSR could not remove the reference copies {path:?}: {error}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot(next: &Path, originals: &[String]) -> AppResult<(PathBuf, Vec<String>)> {
+        let originals = originals
+            .iter()
+            .map(|original| open_original(Path::new(original)))
+            .collect::<io::Result<Vec<_>>>()?;
+        let copies = ReferenceCopies::default();
+        let snapshot = copies.snapshot(next, &originals)?;
+        let folder = copies_root(next).join(&snapshot.name);
+        let paths = snapshot.paths.clone();
+        snapshot.admit();
+        Ok((folder, paths))
+    }
 
     #[test]
     fn copies_keep_the_extension_and_name_the_content() {
@@ -224,20 +273,48 @@ mod tests {
         let next = directory.path().join("next");
         let good = directory.path().join("a.png");
         fs::write(&good, b"a").unwrap();
-        let missing = directory.path().join("gone.png");
-        let error = snapshot(
-            &next,
-            &[
-                good.to_string_lossy().into_owned(),
-                missing.to_string_lossy().into_owned(),
-            ],
-        )
-        .unwrap_err()
-        .to_string();
+        let readable = open_original(&good).unwrap();
+        let write_only = directory.path().join("write-only.png");
+        let unreadable = fs::File::create(&write_only).unwrap();
+        let copies = ReferenceCopies::default();
+        let error = copies
+            .snapshot(&next, &[readable, (write_only, unreadable)])
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
-            error.starts_with("Could not copy the reference gone.png"),
+            error.starts_with("Could not copy the reference write-only.png"),
             "{error}"
         );
+        assert_eq!(fs::read_dir(copies_root(&next)).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_security_snapshot_reads_the_open_original_after_it_moves() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("image.png");
+        fs::write(&original, b"selected photo").unwrap();
+        let opened = open_original(&original).unwrap();
+        fs::rename(&original, directory.path().join("renamed.png")).unwrap();
+
+        let copies = ReferenceCopies::default();
+        let snapshot = copies.snapshot(directory.path(), &[opened]).unwrap();
+        assert_eq!(fs::read(&snapshot.paths[0]).unwrap(), b"selected photo");
+    }
+
+    #[test]
+    fn dropping_an_unadmitted_snapshot_removes_its_copies() {
+        let directory = tempfile::tempdir().unwrap();
+        let next = directory.path().join("next");
+        let original = directory.path().join("a.png");
+        fs::write(&original, b"a").unwrap();
+        let opened = open_original(&original).unwrap();
+        let copies = ReferenceCopies::default();
+        let snapshot = copies.snapshot(&next, &[opened]).unwrap();
+        copies.sweep(&next, &HashSet::new());
+        assert!(Path::new(&snapshot.paths[0]).is_file());
+        drop(snapshot);
         assert_eq!(fs::read_dir(copies_root(&next)).unwrap().count(), 0);
     }
 
@@ -343,6 +420,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn host_security_sweep_leaves_a_linked_root_and_its_target_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.png"), b"keep").unwrap();
+        let root = copies_root(directory.path());
+        std::os::unix::fs::symlink(&target, &root).unwrap();
+        ReferenceCopies::default().sweep(directory.path(), &HashSet::new());
+        assert!(fs::symlink_metadata(root).unwrap().is_symlink());
+        assert_eq!(fs::read(target.join("keep.png")).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_sweep_removes_what_nothing_names_and_never_follows_a_link() {
         let directory = tempfile::tempdir().unwrap();
         let next = directory.path().join("next");
@@ -361,7 +452,7 @@ mod tests {
         // A queue row naming a folder outside keeps nothing there and removes nothing there.
         let hostile = serde_json::json!({"type": "edit_job_request",
             "data": {"reference_paths": [outside.join("keep.png")]}});
-        sweep(&next, &named_folders([&request, &hostile]));
+        ReferenceCopies::default().sweep(&next, &named_folders([&request, &hostile]));
         assert!(kept.is_dir());
         assert!(!gone.exists());
         assert!(!root.join("link").exists());
@@ -371,7 +462,7 @@ mod tests {
         let other_next = directory.path().join("other-next");
         fs::create_dir_all(&other_next).unwrap();
         std::os::unix::fs::symlink(&outside, copies_root(&other_next)).unwrap();
-        sweep(&other_next, &HashSet::new());
+        ReferenceCopies::default().sweep(&other_next, &HashSet::new());
         assert!(outside.join("keep.png").is_file());
         assert!(!is_copy(&other_next, &outside.join("keep.png")));
         assert!(snapshot(&other_next, &[photo.to_string_lossy().into_owned()]).is_err());

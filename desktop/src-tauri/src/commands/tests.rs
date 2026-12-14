@@ -6163,12 +6163,15 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
     let media_id = Uuid::new_v4().to_string();
     let failed_job_id = Uuid::new_v4().to_string();
     let out_file = out_dir.join("photo_upscaled_2x.png");
+    fs::create_dir_all(&state.paths.model_root).unwrap();
+    let model = state.paths.model_root.join("span.safetensors");
+    fs::write(&model, b"model fixture").unwrap();
     let request_json = json!({
         "type": "job_request",
         "data": {
             "job_id": failed_job_id,
             "image_path": photo.to_string_lossy(),
-            "model_path": "/models/span.safetensors",
+            "model_path": model,
             "output_path": out_file.to_string_lossy(),
             "output_format": "png",
             "device": "mps",
@@ -10764,8 +10767,11 @@ pub(crate) mod edit_batches {
         let mut with_reference = edit_input(&["a"]);
         with_reference.reference_ids = vec![reference];
         start_edit_checked(&state, with_reference).unwrap();
-        let (_, queued_edit) = queued(&state).pop().unwrap();
-        let request_json = queued_edit.to_string();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
         drop(state);
 
         // Fresh AppState after restart has empty session edit_references and fresh grants.
@@ -10786,7 +10792,7 @@ pub(crate) mod edit_batches {
             video_engines: Vec::new(),
         });
         assert!(lock(&restarted.edit_references).unwrap().is_empty());
-        assert_eq!(queued_request_refusal(&restarted, &request_json), None);
+        assert!(check_queued_request(&restarted, &job.id, &job.request_json).is_ok());
     }
 
     /// EQ H-8: each job says what kind it is and carries the short label its row shows; for
@@ -12420,7 +12426,10 @@ mod video_section {
 
     #[test]
     fn a_failed_section_can_be_retried_on_cpu_into_the_cache_folder() {
-        let (_directory, state) = section_state();
+        let (directory, state) = section_state();
+        state
+            .grants
+            .grant_model_file(&directory.path().join("model.pth"));
         lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
             id: "cpu".into(),
             device_type: "cpu".into(),
@@ -13801,11 +13810,11 @@ fn queued_and_retried_v064_faces_jobs_are_refused_with_a_plain_explanation() {
     });
 
     assert_eq!(
-        queued_request_refusal(&state, &photo_req.to_string()),
+        check_queued_request(&state, "j-photo-faces", &photo_req.to_string()).err(),
         Some("Faces changed in 0.7.0. Start this photo again.")
     );
     assert_eq!(
-        queued_request_refusal(&state, &video_req.to_string()),
+        check_queued_request(&state, "j-video-faces", &video_req.to_string()).err(),
         Some("Faces changed in 0.7.0. Start this video again.")
     );
 
@@ -14034,15 +14043,15 @@ fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnabl
         .grant_output_folder(Path::new(&canonical_out));
 
     assert_eq!(
-        queued_request_refusal(&state_070, &queued_photo.to_string()),
+        check_queued_request(&state_070, "q-photo", &queued_photo.to_string()).err(),
         None
     );
     assert_eq!(
-        queued_request_refusal(&state_070, &queued_video.to_string()),
+        check_queued_request(&state_070, "q-video", &queued_video.to_string()).err(),
         None
     );
     assert_eq!(
-        queued_request_refusal(&state_070, &tampered.to_string()),
+        check_queued_request(&state_070, "q-evil", &tampered.to_string()).err(),
         Some(QUEUED_PATH_NOT_ALLOWED)
     );
 
@@ -14377,7 +14386,7 @@ fn terms_gated_models_are_refused_in_queued_jobs_and_try_others_without_acceptan
             "accepted_terms": false
         }
     });
-    let refusal = queued_request_refusal(&state, &edit_unaccepted.to_string());
+    let refusal = check_queued_request(&state, "j-flux-no", &edit_unaccepted.to_string()).err();
     assert!(
         refusal.is_some_and(|msg| msg.contains("license")),
         "expected license refusal, got {refusal:?}"
@@ -14386,7 +14395,7 @@ fn terms_gated_models_are_refused_in_queued_jobs_and_try_others_without_acceptan
     let mut edit_accepted = edit_unaccepted.clone();
     edit_accepted["data"]["accepted_terms"] = serde_json::json!(true);
     assert_eq!(
-        queued_request_refusal(&state, &edit_accepted.to_string()),
+        check_queued_request(&state, "j-flux-no", &edit_accepted.to_string()).err(),
         None
     );
 
@@ -14401,7 +14410,7 @@ fn terms_gated_models_are_refused_in_queued_jobs_and_try_others_without_acceptan
             "bundle_dir": flux_dir.to_string_lossy()
         }
     });
-    let legacy_refusal = queued_request_refusal(&state, &legacy_flux_job.to_string());
+    let legacy_refusal = check_queued_request(&state, "j-06x", &legacy_flux_job.to_string()).err();
     assert!(
         legacy_refusal.is_some_and(|msg| msg.contains("license")),
         "expected license refusal on stored 0.6.x job without accepted_terms, got {legacy_refusal:?}"
@@ -14689,6 +14698,16 @@ fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let directory = tempfile::tempdir().unwrap();
     let canonical_root = fs::canonicalize(directory.path()).unwrap();
     let (state, models) = trial_state(&canonical_root.join("app"), 1, upscaler);
+    fs::create_dir_all(&state.paths.model_root).unwrap();
+    let model_path = state.paths.model_root.join("frame-model.safetensors");
+    fs::write(&model_path, b"model fixture").unwrap();
+    lock(&state.catalog)
+        .unwrap()
+        .models
+        .iter_mut()
+        .find(|model| model.model_id == models[0])
+        .unwrap()
+        .installed_path = Some(model_path.to_string_lossy().into_owned());
 
     let seq_dir = canonical_root.join("shot_seq.png");
     fs::create_dir(&seq_dir).unwrap();
