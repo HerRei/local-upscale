@@ -22,10 +22,13 @@ sys.path.insert(0, str(ROOT / "src"))
 from localsr.core.edit_memory import (  # noqa: E402
     GIB,
     GPU_TIERS,
+    KANDINSKY_I2I_INT8_RESIDENT_BYTES,
+    KANDINSKY_I2I_MIN_VRAM_GB,
     MAC_TIERS,
     MEASURED_UNIFIED_PEAKS,
     activation_memory,
     estimate_edit_memory,
+    is_kandinsky_i2i,
     minimum_unified_memory_gb,
     minimum_vram_gb,
     reserve_for,
@@ -54,6 +57,14 @@ def unified_tier(model: dict, addon: dict | None = None) -> int:
     reserve; a bundle with a measured peak gets the worker's own Mac reserve, and
     must fit with its speed add-on as well.
     """
+    if is_kandinsky_i2i(model):
+        needed = estimate_edit_memory(model, True, 512)
+        sampling = KANDINSKY_I2I_INT8_RESIDENT_BYTES + activation_memory(True, 512)
+        for tier in MAC_TIERS:
+            reserve = reserve_for(tier * GIB, unified=False)
+            if needed + reserve <= 0.70 * tier * GIB and sampling <= 0.60 * tier * GIB:
+                return tier
+        raise ValueError(f"no Mac tier holds {model['model_id']}")
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
     measured = model["model_id"] in MEASURED_UNIFIED_PEAKS
@@ -123,6 +134,8 @@ def apply_memory(entries: list[dict]) -> None:
 
 def gpu_tier(model: dict) -> int:
     """Smallest card that holds the transformer with the usual driver overhead."""
+    if is_kandinsky_i2i(model):
+        return KANDINSKY_I2I_MIN_VRAM_GB
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     for tier in GPU_TIERS:
         if diffusion <= 0.87 * tier * GIB:
@@ -142,7 +155,47 @@ REVISIONS = {
     "Qwen/Qwen3-VL-4B-Instruct-GGUF": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
     "Comfy-Org/Mage-Flow": "6ff68fbf3c667325e961d551691b246791d5eec0",
     "lightx2v/Qwen-Image-Edit-2511-Lightning": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
+    "kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers": "e473205cc4b002a7daa5e43720966b0b0297ca05",
+    "Qwen/Qwen2.5-VL-7B-Instruct": "cc594898137f460bfe9f0759e9844b3ce807cfb5",
+    "openai/clip-vit-large-patch14": "32bd64288804d66eefd0ccbe215aa642df71cc41",
+    "kandinskylab/Kandinsky-ImageSR-2.0": "7b97cf49816622f60b1b5282dab0e1d24b553171",
 }
+
+# Non-LFS tokenizer files pinned by exact byte size and SHA-256 (verified from the revisions above).
+KANDINSKY_I2I_TOKENIZER_FILES = (
+    (
+        "qwen_vocab",
+        "Qwen/Qwen2.5-VL-7B-Instruct",
+        "vocab.json",
+        "qwen2_5_vl_vocab.json",
+        2_776_833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    ),
+    (
+        "qwen_merges",
+        "Qwen/Qwen2.5-VL-7B-Instruct",
+        "merges.txt",
+        "qwen2_5_vl_merges.txt",
+        1_671_839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    ),
+    (
+        "clip_vocab",
+        "openai/clip-vit-large-patch14",
+        "vocab.json",
+        "clip_vit_large_patch14_vocab.json",
+        961_143,
+        "3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69",
+    ),
+    (
+        "clip_merges",
+        "openai/clip-vit-large-patch14",
+        "merges.txt",
+        "clip_vit_large_patch14_merges.txt",
+        524_619,
+        "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+    ),
+)
 
 # LocalSR's own files on Hugging Face: WindowSeat (huawei-bayerlab, Apache-2.0) merged into
 # Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised by LocalSR, with the authors' text
@@ -418,6 +471,8 @@ def memory_cases(entries: list[dict]) -> dict:
     # the largest tiers.
     custom = []
     for model in models:
+        if is_kandinsky_i2i(model):
+            continue
         roles: dict[str, int] = {}
         for entry in model["files"]:
             roles[entry["role"]] = roles.get(entry["role"], 0) + entry["size_bytes"]
@@ -664,6 +719,106 @@ def main():
                 "automated_download_allowed": True,
             }
         )
+    # Kandinsky 5.0 Image Lite SFT (Labs, two-phase PyTorch/Diffusers worker): 6B DiT
+    # quantised in-process to INT8 blocks (the only shipped quantisation; int4 drifted 19-21 dB),
+    # Qwen2.5-VL-7B-Instruct shards 1-4 (Apache-2.0; shard 5 is unused lm_head), CLIP ViT-L/14
+    # text tower (MIT), and FLUX.1-schnell VAE (Apache-2.0, identical to ImageSR's VAE; never
+    # the I2I repo's vae/ whose config names FLUX.1-dev).
+    kandinsky_files = [
+        {
+            **file(
+                "diffusion",
+                "kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+                "transformer/diffusion_pytorch_model.safetensors",
+            ),
+            "filename": "kandinsky_5_i2i_lite_transformer_bf16.safetensors",
+        },
+        *[
+            {
+                **file(
+                    f"text_encoder_{idx}",
+                    "Qwen/Qwen2.5-VL-7B-Instruct",
+                    f"model-0000{idx}-of-00005.safetensors",
+                ),
+                "filename": f"qwen2_5_vl_7b_model-0000{idx}-of-00005.safetensors",
+            }
+            for idx in range(1, 5)
+        ],
+        *[
+            {
+                "role": role,
+                "filename": local_name,
+                "size_bytes": size,
+                "sha256": sha256,
+                "download_url": f"https://huggingface.co/{repo}/resolve/{REVISIONS[repo]}/{remote}",
+            }
+            for role, repo, remote, local_name, size, sha256 in KANDINSKY_I2I_TOKENIZER_FILES
+        ],
+        {
+            **file("clip_text_encoder", "openai/clip-vit-large-patch14", "model.safetensors"),
+            "filename": "clip_vit_large_patch14.safetensors",
+        },
+        {
+            **file(
+                "vae",
+                "kandinskylab/Kandinsky-ImageSR-2.0",
+                "vae/diffusion_pytorch_model.safetensors",
+            ),
+            "filename": "flux1_schnell_vae.safetensors",
+        },
+    ]
+    models.append(
+        {
+            "model_id": "kandinsky_5_i2i_lite_int8",
+            "name": "Kandinsky 5.0 I2I Lite · INT8",
+            "family": "kandinsky-5-i2i-lite",
+            "quantization": "INT8",
+            "runtime": "kandinsky5_i2i",
+            "support_tier": "labs",
+            "files": kandinsky_files,
+            "default_steps": 28,
+            "fast_steps": 20,
+            "cfg_scale": 3.5,
+            "use_flash_attention": False,
+            "author": (
+                "Kandinsky Lab; Qwen (Qwen2.5-VL-7B); OpenAI (CLIP ViT-L/14); "
+                "Black Forest Labs (FLUX.1-schnell VAE)"
+            ),
+            "license_name": "MIT AND Apache-2.0",
+            "license_url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+            "source_url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+            "licenses": [
+                {
+                    "part": "transformer",
+                    "license_name": "MIT",
+                    "holder": "Kandinsky Lab",
+                    "url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+                },
+                {
+                    "part": "text_encoder",
+                    "license_name": "Apache-2.0",
+                    "holder": "Qwen (Qwen2.5-VL-7B-Instruct)",
+                    "url": "https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct",
+                },
+                {
+                    "part": "text_encoder_2",
+                    "license_name": "MIT",
+                    "holder": "OpenAI (CLIP ViT-L/14)",
+                    "url": "https://github.com/openai/CLIP/blob/main/LICENSE",
+                },
+                {
+                    "part": "vae",
+                    "license_name": "Apache-2.0",
+                    "holder": "Black Forest Labs (FLUX.1-schnell)",
+                    "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+                },
+            ],
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        }
+    )
     # Qwen Image Edit 2511 Lightning: LightX2V's 4-step distilled LoRA for the 2511 editor,
     # Apache-2.0 (model card front matter `license: apache-2.0`; the companion repository
     # ModelTC/Qwen-Image-Lightning carries the Apache-2.0 text). It is a speed add-on of

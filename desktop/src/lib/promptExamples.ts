@@ -137,6 +137,7 @@ export const PROMPT_EXAMPLE_FAMILIES: string[] = [
   'flux3-klein',
   'qwen-image-edit-2511',
   'mage-flow-edit-turbo',
+  'kandinsky-5-i2i-lite',
 ];
 
 export function examplesFor(family: string | undefined, includeReferences = true): PromptExample[] {

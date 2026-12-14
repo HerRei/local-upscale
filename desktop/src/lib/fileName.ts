@@ -21,10 +21,12 @@ export function pathFileName(path: string): string {
  * never torn apart, and the two parts keep their logical order (right-to-left text included).
  */
 export function splitFileName(name: string): [string, string] {
-  const parts = graphemes(name);
+  // Every printable ASCII character is its own grapheme.
+  const parts = /^[ -~]*$/.test(name) ? name : graphemes(name);
   if (parts.length <= TAIL) return [name, ''];
   const dot = parts.lastIndexOf('.');
   const extension = dot > 0 ? parts.length - dot : 0;
   const tail = extension > TAIL && extension <= LONGEST_TAIL ? extension : TAIL;
+  if (typeof parts === 'string') return [parts.slice(0, -tail), parts.slice(-tail)];
   return [parts.slice(0, -tail).join(''), parts.slice(-tail).join('')];
 }

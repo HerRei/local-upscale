@@ -274,6 +274,16 @@ commercial workflow.
   with Qwen3-VL-4B-Instruct text and vision encoders (Qwen, Apache-2.0,
   `https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF`). The original Microsoft
   Hugging Face repositories are not publicly accessible.
+- **Kandinsky 5.0 I2I Lite** (Labs) — Kandinsky Lab (MIT,
+  https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers), quantised
+  in-process to INT8 blocks, paired with Qwen2.5-VL-7B-Instruct text/vision encoder shards 1–4
+  and tokenizer (Qwen, Apache-2.0, https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct),
+  CLIP ViT-L/14 text tower and tokenizer (OpenAI, MIT,
+  https://huggingface.co/openai/clip-vit-large-patch14 and https://github.com/openai/CLIP),
+  and the FLUX.1-schnell AutoencoderKL (Black Forest Labs, Apache-2.0,
+  https://huggingface.co/black-forest-labs/FLUX.1-schnell; identical to the VAE shipped for
+  Kandinsky ImageSR 2.0). Exact revisions, sizes, and SHA-256 digests are in
+  `src/localsr/core/edit_catalog.json` and `docs/model-licenses.md`.
   Editing weights are separate, optional, checksum-pinned downloads and are never
   included in installers. Exact revisions and component digests are in
   `src/localsr/core/edit_catalog.json`.
