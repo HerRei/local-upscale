@@ -6,10 +6,11 @@ import {
   keepSameRows,
   liveQueueRow,
   plainFailureReason,
+  photoRuns,
   queueRowStates,
   rowRun,
 } from './rowRun';
-import type { JobRecord, JobStep } from './types';
+import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
 
 const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobRecord => ({
   id,
@@ -391,4 +392,30 @@ describe('plainFailureReason', () => {
     expect(plainFailureReason('boom')).toBe('boom');
     expect(plainFailureReason('')).toBe('');
   });
+});
+
+it('runs paint-only work for photos with marks for an enabled step', () => {
+  const photo: MediaItem = {
+    id: 'photo',
+    path: '/photo.png',
+    name: 'photo.png',
+    kind: 'image',
+    width: 5000,
+    height: 1000,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: false,
+  };
+  const settings: Pick<UiSettings, 'task' | 'step_stages'> = {
+    task: 'upscale',
+    step_stages: [{ step: 'remove' }],
+  };
+  expect(photoRuns(photo, false, settings, false)).toBe(true);
+  expect(photoRuns(photo, true, settings, false)).toBe(false);
+  expect(photoRuns({ ...photo, repair_marks: 1 }, true, settings, false)).toBe(false);
+  expect(photoRuns({ ...photo, remove_marks: 1 }, true, settings, false)).toBe(true);
 });

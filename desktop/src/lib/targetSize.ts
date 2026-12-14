@@ -7,7 +7,7 @@
  * pixels; this resolves it for the plan and the viewer.
  */
 import { writable } from 'svelte/store';
-import type { TargetSizeSetting } from './types';
+import type { MediaItem, TargetSizeSetting, UiSettings } from './types';
 
 export const MAX_EDGE = 65_535;
 export const MIN_PPI = 1;
@@ -322,6 +322,47 @@ export function scaleFormatProblem(
     return `A ${formatName} image holds at most ${limit} pixels on a side, and ${subject} would be ${outW} × ${outH} px. Choose a smaller size or another format.`;
   }
   return `A photo of ${photo[0]} × ${photo[1]} px at ${outW} × ${outH} px is larger than LocalSR writes.`;
+}
+
+export const allReady = (items: MediaItem[]): boolean =>
+  items.length > 0 && items.every((media) => media.probe_status === 'ready');
+
+export function targetSizeProblemFor(
+  target: UiSettings['target_size'],
+  draftProblem: string,
+  format: string,
+  items: MediaItem[],
+  task: UiSettings['task'],
+  restoringNow: boolean,
+  scale: number,
+): string {
+  const readyImages = items.filter(
+    (media) => media.kind === 'image' && media.width > 0 && media.height > 0,
+  );
+  if (!target) {
+    if (task !== 'upscale' && task !== 'denoise') return '';
+    const effectiveScale = restoringNow ? 1 : Math.max(1, scale);
+    for (const media of readyImages) {
+      const problem = scaleFormatProblem(
+        effectiveScale,
+        format,
+        [media.width, media.height],
+        readyImages.length === 1 ? undefined : media.name,
+      );
+      if (problem) return problem;
+    }
+    return '';
+  }
+  if (draftProblem) return draftProblem;
+  const one =
+    readyImages.length === 1 ? ([readyImages[0].width, readyImages[0].height] as const) : undefined;
+  const base = targetProblem(target, format, one);
+  if (base) return base;
+  for (const media of readyImages) {
+    const problem = targetProblem(target, format, [media.width, media.height]);
+    if (problem) return problem;
+  }
+  return '';
 }
 
 /**

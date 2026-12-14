@@ -124,6 +124,33 @@ export function resultPreviewForSelectedMedia(snapshot: AppSnapshot): string {
   return owner?.media_id === selected.id ? snapshot.runtime.result_preview_data_url : '';
 }
 
+// The host reserves its worker using an active id for a speed probe. It is not a queued job:
+// keep Start available so the host can stop the probe and accept that job.
+export function withoutProbeJob(state: AppSnapshot): AppSnapshot {
+  const probe = state.runtime.speed_probe;
+  return probe?.state === 'running' && state.runtime.active_job_id === probe.scope_key
+    ? { ...state, runtime: { ...state.runtime, active_job_id: '' } }
+    : state;
+}
+
+/** The finished-tile count of a completed tile; only the main model's tiles can be kept. */
+export function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): AppSnapshot {
+  const completed = message.data.completed_tiles;
+  const mainModel = state.runtime.main_model;
+  if (typeof completed !== 'number' || (mainModel && mainModel !== 'running')) return state;
+  return {
+    ...state,
+    runtime: {
+      ...state.runtime,
+      tiles_completed: Math.max(state.runtime.tiles_completed ?? 0, completed),
+      tiles_total:
+        typeof message.data.total_tiles === 'number'
+          ? message.data.total_tiles
+          : state.runtime.tiles_total,
+    },
+  };
+}
+
 const TERMINAL_JOB_EVENTS = ['job_completed', 'job_failed', 'job_cancelled'];
 
 /**

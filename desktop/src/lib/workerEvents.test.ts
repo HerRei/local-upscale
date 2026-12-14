@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import presetPicks from '../../../tests/fixtures/preset-picks.json';
 import { demoSnapshot } from './demo';
 import type { AppSnapshot } from './types';
-import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './workerEvents';
+import {
+  applyWorkerEnvelope,
+  resultPreviewForSelectedMedia,
+  withFinishedTiles,
+  withoutProbeJob,
+} from './workerEvents';
 import {
   choosePresetModel,
   libraryModelsForTask,
@@ -1579,4 +1584,49 @@ describe('structural sharing', () => {
       expect(after.runtime.status_title, `title after stale ${stale.type}`).toBe('Enhancing');
     }
   });
+});
+
+it('hides only an active job reserved for the running speed probe', () => {
+  const state = demoSnapshot();
+  state.runtime.speed_probe = {
+    state: 'running',
+    scope_key: 'probe',
+    done: 0,
+    total: 1,
+    fraction: 0,
+    current_model_id: '',
+    items: [],
+  };
+  state.runtime.active_job_id = 'job';
+  expect(withoutProbeJob(state)).toBe(state);
+
+  state.runtime.active_job_id = 'probe';
+  expect(withoutProbeJob(state)).toEqual({
+    ...state,
+    runtime: { ...state.runtime, active_job_id: '' },
+  });
+  expect(state.runtime.active_job_id).toBe('probe');
+});
+
+it('keeps the highest completed main-model tile count and ignores later steps', () => {
+  const state = demoSnapshot();
+  state.runtime.main_model = 'running';
+  state.runtime.tiles_completed = 5;
+  state.runtime.tiles_total = 10;
+
+  const tile = (completed_tiles: unknown, total_tiles?: number) => ({
+    type: 'tile_update',
+    data: { completed_tiles, total_tiles },
+  });
+  expect(withFinishedTiles(state, tile(3)).runtime).toMatchObject({
+    tiles_completed: 5,
+    tiles_total: 10,
+  });
+  expect(withFinishedTiles(state, tile(6, 12)).runtime).toMatchObject({
+    tiles_completed: 6,
+    tiles_total: 12,
+  });
+  expect(withFinishedTiles(state, tile('6'))).toBe(state);
+  state.runtime.main_model = 'done';
+  expect(withFinishedTiles(state, tile(7))).toBe(state);
 });

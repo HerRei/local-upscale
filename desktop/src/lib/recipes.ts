@@ -205,6 +205,12 @@ export function isRestoreRecipe(
   );
 }
 
+/** A recipe stage keeps a fix's strength only when it is under Full. */
+export function strengthParams(selection: FixStageSelection): { params?: { strength: number } } {
+  const strength = strengthOf(selection);
+  return strength < 1 ? { params: { strength } } : {};
+}
+
 /** Resolve recipe fix stages in order, including recipes that name fixes only in chips. */
 export function recipeFixStages(
   recipe: Recipe,
