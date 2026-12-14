@@ -131,14 +131,14 @@ test('Quality is the second row for a photo, a video and with no file', async ({
   }
 });
 
-test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page }) => {
+test('pressing Best changes the Noise row to SCUNet Color', async ({ page }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
   await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }).click();
-  await expect(value(page, 'Noise')).toHaveText('NAFNet SIDD Width64');
+  await expect(value(page, 'Noise')).toHaveText('SCUNet Color');
   await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }).click();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
 });

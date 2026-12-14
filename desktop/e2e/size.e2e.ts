@@ -99,14 +99,14 @@ test.describe('Size decides', () => {
     const best = page.getByRole('button', { name: /^Best/ });
     const stages = page.getByRole('list', { name: 'Stages' });
     await expect(quick).toHaveAttribute('title', /30 MB download/);
-    await expect(best).toHaveAttribute('title', /464 MB download/);
+    await expect(best).toHaveAttribute('title', /72 MB download/);
     await page.locator('.foot-plan').click();
     await expect(stages).toContainText('RealPLKSR Denoise');
     await page.keyboard.press('Escape');
 
     await best.click();
     await page.locator('.foot-plan').click();
-    await expect(stages).toContainText('NAFNet SIDD Width64');
+    await expect(stages).toContainText('SCUNet Color');
     await page.keyboard.press('Escape');
 
     await quick.click();
