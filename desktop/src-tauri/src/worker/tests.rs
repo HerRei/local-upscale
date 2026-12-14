@@ -8693,6 +8693,7 @@ fn a_withdrawn_or_failed_save_ends_without_a_result() {
         "job_failed",
         json!({"job_id": "a", "error_message": "A file named \"a.png\" already exists in the output folder. Nothing was replaced, and this result was not saved."}),
     ));
+    assert_eq!(state.worker.save_failures.load(Ordering::SeqCst), 1);
     let runtime = lock(&state.runtime).unwrap().clone();
     assert!(runtime.saving.is_empty());
     assert!(runtime.result_preview_data_url.is_empty());
@@ -9150,4 +9151,194 @@ fn bundled_engine_executable_in_prefers_resource_dir_then_current_exe_parent() {
         bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
         Some(res_worker)
     );
+}
+
+#[test]
+fn lifecycle_sigkill_and_gpu_deaths_have_plain_reasons() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    #[cfg(unix)]
+    let (killed, fault, failed) = (9, 11, 1 << 8);
+    #[cfg(windows)]
+    let (killed, fault, failed) = (-9_i32 as u32, 0xC000_0005, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    for (raw, stderr, expected) in [
+        (
+            killed,
+            "",
+            "ran out of memory, try Safe memory or a smaller tile",
+        ),
+        (fault, "", "GPU failed"),
+        (failed, "HIP error: invalid device", "GPU failed"),
+    ] {
+        record_engine_exit_report(
+            &state,
+            &Ok(std::process::ExitStatus::from_raw(raw)),
+            false,
+            stderr,
+        );
+        let reports = crate::crash_reports::list(&state.paths);
+        assert_eq!(reports[0].report.message, expected);
+        crate::crash_reports::delete_all(&state.paths).unwrap();
+    }
+}
+
+#[test]
+fn lifecycle_stopping_a_save_leaves_its_job_out_of_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let mut request = json!({"type": "benchmark_request", "data": {}});
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .prepare("writing", &mut request)
+        .unwrap();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "writing".into();
+        runtime.saving.push(SavingResult {
+            job_id: "writing".into(),
+            ..Default::default()
+        });
+    }
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let cancellation = lock(&state.worker.cancellation).unwrap();
+    assert!(!cancellation.is_cancelling("writing"));
+    assert!(!cancellation.expired(Instant::now() + Duration::from_secs(60)));
+}
+
+#[test]
+fn lifecycle_timing_diagnostics_have_a_path_free_record_by_job_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = batch_state(dir.path());
+    Arc::get_mut(&mut state).unwrap().photo_timings = None;
+    let off = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    assert!(!off.contains("timing_stamps"));
+    let mut timing = crate::run_report::PhotoTimings::default();
+    let base = Instant::now();
+    let at = |ms| base + Duration::from_millis(ms);
+    let job = uuid::Uuid::new_v4().to_string();
+    let media = uuid::Uuid::new_v4().to_string();
+    timing.select(&media, at(10));
+    timing.admit_photo(&job, &media, at(20));
+    timing.admit_photo("/home/alice/holiday.jpg", &media, at(20));
+    timing.begin_handshake(at(0));
+    timing.finish_handshake(
+        at(4),
+        &json!({
+            "timing_clock_received_ns": 1_001_000_000_u64,
+            "timing_clock_sent_ns": 1_003_000_000_u64,
+        }),
+    );
+    timing.call(std::slice::from_ref(&job), at(30));
+    for (kind, phase, time) in [
+        ("tile_update", "started", 40_u64),
+        ("tile_update", "completed", 50),
+        ("tile_update", "completed", 60),
+        ("result_picture_ready", "", 80),
+        ("job_completed", "", 70),
+    ] {
+        timing.worker_event(&envelope(
+            kind,
+            json!({
+                "job_id": job, "phase": phase, "timing_ns": 1_000_000_000_u64 + time * 1_000_000,
+                "output_path": "/home/alice/holiday.jpg", "name": "holiday.jpg",
+            }),
+        ));
+    }
+    Arc::get_mut(&mut state).unwrap().photo_timings = Some(std::sync::Mutex::new(timing));
+    let shareable = crate::commands::diagnostic_summary_checked(&state, false).unwrap();
+    assert!(!shareable.contains("timing_stamps"));
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["timing_stamps"].is_object(), "{summary}");
+    let record = report["timing_stamps"].as_object().unwrap();
+    assert_eq!(record.len(), 1);
+    let stamps = &record[&job];
+    assert_eq!(stamps.as_object().unwrap().len(), 7);
+    let select = stamps["select"].as_u64().unwrap();
+    for (field, elapsed_ms) in [
+        ("select", 0),
+        ("press", 10),
+        ("job_call", 20),
+        ("first_tile", 30),
+        ("last_tile", 50),
+        ("preview_ready", 70),
+        ("rename", 60),
+    ] {
+        assert_eq!(
+            stamps[field].as_u64().unwrap() - select,
+            elapsed_ms * 1_000_000
+        );
+    }
+    let serialized = serde_json::to_string(record).unwrap();
+    assert!(!serialized.contains('/'));
+    assert!(!serialized.contains("holiday.jpg"));
+    assert!(!serialized.contains(&media));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lifecycle_support_bundle_has_a_bounded_kernel_fault_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["amdgpu_kernel_faults"].is_array(), "{summary}");
+}
+
+#[test]
+fn lifecycle_skipped_jobs_keep_a_sentence_after_the_engine_acknowledges_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let db = lock(&state.database).unwrap();
+    db.mark_batch_cancelling("a", crate::cancellation::SkipReason::User)
+        .unwrap();
+    db.finish_job("a", "cancelled", "", "Cancelled by the user.")
+        .unwrap();
+    db.stop_queued_jobs_except(crate::disk_room::NOT_STARTED, &["c".into()])
+        .unwrap();
+    drop(db);
+    let snapshot = state.snapshot().unwrap();
+    let reason = |id| {
+        snapshot
+            .media
+            .iter()
+            .find(|media| media.id == id)
+            .unwrap()
+            .skip_reason
+            .as_deref()
+    };
+    assert_eq!(
+        reason("a"),
+        Some("This job was cancelled before it started.")
+    );
+    assert_eq!(reason("b"), Some(crate::disk_room::NOT_STARTED));
+    assert_eq!(reason("c"), None);
+}
+
+#[test]
+fn lifecycle_gpu_crash_notice_is_kept_for_one_subsequent_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(dir.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    remember_gpu_crash(&paths).unwrap();
+    drop(state);
+
+    let next = AppState::from_paths(paths.clone()).unwrap();
+    take_previous_gpu_crash(&next);
+    assert_eq!(
+        next.take_startup_notices(),
+        ["GPU failed in the previous session. Try CPU or a smaller tile."]
+    );
+    take_previous_gpu_crash(&next);
+    assert!(next.take_startup_notices().is_empty());
+    assert!(!paths.next_root.join(GPU_CRASH_MARKER).exists());
 }

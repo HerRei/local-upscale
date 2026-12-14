@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
@@ -8,6 +10,13 @@ from typing import Any, Protocol
 # while newer hosts negotiate capabilities with HandshakeRequest.
 PROTOCOL_VERSION = 1
 MIN_PROTOCOL_VERSION = 1
+
+
+_TIMING_STAMPS = os.environ.get("LOCALSR_TIMING_STAMPS") == "1"
+
+
+def timing_now_ns() -> int | None:
+    return time.monotonic_ns() if _TIMING_STAMPS else None
 
 
 class WorkerMessage(Protocol):
@@ -35,9 +44,15 @@ class EngineInfo:
     features: list[str]
     model_formats: list[str]
     video_engines: list[str]
+    timing_clock_received_ns: int | None = None
+    timing_clock_sent_ns: int | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "engine_info", "data": asdict(self)})
+        data = asdict(self)
+        if self.timing_clock_received_ns is None or self.timing_clock_sent_ns is None:
+            del data["timing_clock_received_ns"]
+            del data["timing_clock_sent_ns"]
+        return json.dumps({"type": "engine_info", "data": data})
 
 
 @dataclass
@@ -469,9 +484,13 @@ class ResultPictureReady:
     job_id: str
     width: int
     height: int
+    timing_ns: int | None = field(default_factory=timing_now_ns)
 
     def to_json(self) -> str:
-        return json.dumps({"type": "result_picture_ready", "data": asdict(self)})
+        data = asdict(self)
+        if self.timing_ns is None:
+            del data["timing_ns"]
+        return json.dumps({"type": "result_picture_ready", "data": data})
 
 
 @dataclass
@@ -545,9 +564,12 @@ class TileUpdate:
     # of Low light): they differ in size and may overlap, so the viewer draws no regular grid
     # for them. Left out of the message when false.
     regions: bool = False
+    timing_ns: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
+        if self.timing_ns is None:
+            del data["timing_ns"]
         if not data["regions"]:
             del data["regions"]  # Keep the wire format unchanged for ordinary tiles.
         return json.dumps({"type": "tile_update", "data": data})
@@ -563,6 +585,7 @@ class BenchmarkTile(TileUpdate):
     def to_json(self) -> str:
         data = asdict(self)
         del data["regions"]  # A benchmark runs the plain tiled models only.
+        del data["timing_ns"]
         return json.dumps({"type": "benchmark_tile", "data": data})
 
 
@@ -644,11 +667,14 @@ class JobCompleted:
     finished_tiles: list[list[int]] = field(default_factory=list)
     total_tiles: int = 0
     output_sha256: str = ""
+    timing_ns: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
         if not data["output_sha256"]:
             del data["output_sha256"]
+        if self.timing_ns is None:
+            del data["timing_ns"]
         return json.dumps({"type": "job_completed", "data": data})
 
 

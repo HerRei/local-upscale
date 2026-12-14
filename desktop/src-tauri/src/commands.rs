@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use destinations::{Destinations, OutputSpace};
@@ -1469,6 +1470,16 @@ fn add_media_with_ids(
         granted.push(path);
     }
     let (to_probe, ids) = lock(&state.database)?.insert_media_batch(&batch)?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        let selected_at = Instant::now();
+        for id in &ids {
+            timing.select(id, selected_at);
+        }
+    }
     if replace {
         state.grants.replace_media_files(&granted);
     } else {
@@ -1513,6 +1524,13 @@ fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, 
         }
     };
     database.select_media(&id)?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        timing.select(&id, Instant::now());
+    }
     state.grants.grant_media_file(&authorized);
     Ok((id, to_probe))
 }
@@ -1537,6 +1555,7 @@ pub fn use_result_as_input(
 
 #[tauri::command]
 pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String) -> AppResult<()> {
+    let selected_at = Instant::now();
     native_menu::set_comparison_labels(&app, false);
     crate::updates::ensure_not_installing(&state)?;
     let photo = {
@@ -1544,6 +1563,13 @@ pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String)
         crate::updates::ensure_not_installing(&state)?;
         let database = lock(&state.database)?;
         database.select_media(&id)?;
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            timing.select(&id, selected_at);
+        }
         database
             .get_media(&id)?
             .is_some_and(|media| media.kind == "image")
@@ -2995,7 +3021,13 @@ pub async fn start_jobs(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     input: StartBatchInput,
+    timing_press_age_ms: Option<f64>,
 ) -> AppResult<()> {
+    let now = Instant::now();
+    let press = timing_press_age_ms
+        .and_then(|age| Duration::try_from_secs_f64(age / 1000.0).ok())
+        .and_then(|elapsed| now.checked_sub(elapsed))
+        .unwrap_or(now);
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         if state
@@ -3006,7 +3038,7 @@ pub async fn start_jobs(
             return Err(AppError::Validation("An update is being installed".into()));
         }
         let _scheduler = lock(&state.scheduler)?;
-        start_jobs_checked(&state, input)?;
+        start_jobs_at(&state, input, press)?;
         worker::dispatch_next_locked(&state, &app)?;
         emit_state_changed(&app);
         Ok(())
@@ -3015,7 +3047,12 @@ pub async fn start_jobs(
     .map_err(|error| AppError::Config(format!("Could not start jobs: {error}")))?
 }
 
-pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -> AppResult<()> {
+#[cfg(test)]
+pub(crate) fn start_jobs_checked(state: &AppState, input: StartBatchInput) -> AppResult<()> {
+    start_jobs_at(state, input, Instant::now())
+}
+
+fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -> AppResult<()> {
     if state
         .updates
         .installing
@@ -3307,6 +3344,17 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     destinations.record(&database);
     drop(database);
     hold_queued_models(state, &queued);
+    if input.task != "video" {
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            for job in &queued {
+                timing.admit_photo(&job.id, &job.media_id, press);
+            }
+        }
+    }
     if !queued.is_empty() {
         crate::speed_probe::stop_for_start(state);
     }
@@ -4595,7 +4643,12 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;
     worker::tidy_before_dispatch(state);
-    let active = lock(&state.runtime)?.active_job_id.clone();
+    let (active, saving) = {
+        let runtime = lock(&state.runtime)?;
+        let active = runtime.active_job_id.clone();
+        let saving = runtime.saving.iter().any(|save| save.job_id == active);
+        (active, saving)
+    };
     let has_uncancelled_batch_member = {
         let db = lock(&state.database)?;
         batch_ids
@@ -4607,10 +4660,13 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     // A second whole-queue cancel while every member is already cancelling changes nothing,
     // but if only the active photo was being cancelled, "Cancel queue" must still stop the
     // rest of the batch.
-    if !active.is_empty() && (!cancellation.is_cancelling(&active) || has_uncancelled_batch_member)
+    if !active.is_empty()
+        && ((!saving && !cancellation.is_cancelling(&active)) || has_uncancelled_batch_member)
     {
         let now = std::time::Instant::now();
-        cancellation.request(&active, now);
+        if !saving {
+            cancellation.request(&active, now);
+        }
         {
             // A photo saving its result is left to finish, as it would be without a batch;
             // only those not started yet are held to the stop's deadline with the shown one.
@@ -4626,15 +4682,15 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
         // engine is given the saving time from the start instead of being restarted.
         let keeping = keep_partial && lock(&state.runtime)?.can_keep_partial == Some(true);
         if keeping {
-            cancellation.partial_finalizing(&active, now);
+            cancellation.partial_finalizing(&active);
         }
         {
             let db = lock(&state.database)?;
-            for id in &cancellation.job_ids {
-                db.mark_batch_cancelling(id)?;
+            for id in cancellation.requested_ids() {
+                db.mark_batch_cancelling(&id, crate::cancellation::SkipReason::User)?;
             }
         }
-        {
+        if !saving {
             let mut runtime = lock(&state.runtime)?;
             runtime.status_title = "Cancelling".into();
             runtime.status_detail =
@@ -4738,15 +4794,20 @@ pub(crate) fn cancel_jobs_for_media_checked(
     // A photo of the batch the engine runs that has not started yet is the engine's to end:
     // it is told, as the photo on screen is, and the batch goes on without it.
     let mut waiting = Vec::new();
+    let saving: Vec<_> = lock(&state.runtime)?
+        .saving
+        .iter()
+        .map(|save| save.job_id.clone())
+        .collect();
     let active = {
         let db = lock(&state.database)?;
         for id in &cancellation.job_ids {
             if db.job_is_queued(id)? && db.job_media_id(id)?.as_deref() == Some(media_id) {
-                db.mark_batch_cancelling(id)?;
+                db.mark_batch_cancelling(id, crate::cancellation::SkipReason::User)?;
                 waiting.push(id.clone());
             }
         }
-        db.cancel_jobs_for_media(media_id)?
+        db.cancel_jobs_for_media(media_id, &saving)?
             .filter(|id| !waiting.contains(id))
     };
     worker::tidy_before_dispatch(state);
@@ -4777,7 +4838,7 @@ pub(crate) fn cancel_jobs_for_media_checked(
                     .into();
             // Keeping the finished part means saving it, as for a stop of the queue.
             if keep_partial && runtime.can_keep_partial == Some(true) {
-                cancellation.partial_finalizing(&id, now);
+                cancellation.partial_finalizing(&id);
             }
         }
         // Only this photo stops; the rest of its batch goes on.
@@ -9235,7 +9296,22 @@ fn open_terminal(command: &str) -> std::io::Result<()> {
 }
 
 #[tauri::command]
-pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> {
+pub async fn diagnostic_summary(
+    state: State<'_, Arc<AppState>>,
+    local_timings: Option<bool>,
+) -> AppResult<String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnostic_summary_checked(&state, local_timings.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not collect diagnostics: {error}")))?
+}
+
+pub(crate) fn diagnostic_summary_checked(
+    state: &AppState,
+    local_timings: bool,
+) -> AppResult<String> {
     let snapshot = state.snapshot()?;
     let installed_images = snapshot
         .catalog
@@ -9276,7 +9352,7 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
             })
         })
         .collect();
-    let summary = json!({
+    let mut summary = json!({
         "privacy": "File paths and media names omitted",
         "video_memory": snapshot.runtime.video_memory,
         "app_version": snapshot.app_version,
@@ -9295,6 +9371,19 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
         "devices": devices,
         "preview_crops": state.crop_trace.summary()
     });
+    if local_timings {
+        if let Some(timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            summary["timing_stamps"] = timing.diagnostics();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        summary["amdgpu_kernel_faults"] = json!(crate::diagnostics::amdgpu_kernel_faults());
+    }
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 

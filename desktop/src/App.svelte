@@ -4418,7 +4418,10 @@
     }
   }
 
-  async function prepareAndStart(thenText?: string): Promise<void> {
+  async function prepareAndStart(
+    thenText?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+  ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4444,7 +4447,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4470,6 +4473,7 @@
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
   async function startScope(batch: boolean): Promise<void> {
+    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4480,8 +4484,8 @@
     const settledAfter = await planClient.settled();
     if (settledAfter.status === 'error') return;
     await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb);
-    else await start();
+    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -7502,6 +7506,7 @@
     expectedSettings?: UiSettings,
     adding = false,
     chosenFolder?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
@@ -7549,7 +7554,8 @@
     try {
       measurementAnnouncement.set('');
       await settleSettingsForDestination();
-      await api.startJobs(input);
+      if (pressedAt === undefined) await api.startJobs(input);
+      else await api.startJobs(input, pressedAt);
       keepBenchmarkModelsUsed([
         input.model_id,
         input.video_model_id,
@@ -8503,7 +8509,7 @@
 
   async function copyDiagnostics(): Promise<void> {
     try {
-      diagnostics = await api.diagnosticSummary();
+      diagnostics = await api.diagnosticSummary(true);
       await navigator.clipboard.writeText(diagnostics);
       showModal(
         'Diagnostics copied',

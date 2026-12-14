@@ -1673,25 +1673,34 @@ impl Database {
 
     /// Cancel the queued jobs of one media and mark its active job as
     /// cancelling. Returns that active job, which the caller signals.
-    pub fn cancel_jobs_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
+    pub fn cancel_jobs_for_media(
+        &self,
+        media_id: &str,
+        saving: &[String],
+    ) -> AppResult<Option<String>> {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let now = now_millis();
         transaction.execute(
-            "UPDATE jobs SET status='cancelled', error='Cancelled before starting.', updated_at=?2 WHERE media_id=?1 AND status='queued'",
-            params![media_id, now],
+            "UPDATE jobs SET status='cancelled', error=?3, updated_at=?2 WHERE media_id=?1 AND status='queued'",
+            params![media_id, now, crate::cancellation::SkipReason::User.sentence()],
         )?;
-        let active: Option<String> = transaction
-            .query_row(
-                "SELECT id FROM jobs WHERE media_id=?1 AND status IN ('starting','running','cancelling') ORDER BY rowid LIMIT 1",
-                [media_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        transaction.execute(
-            "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE media_id=?1 AND status IN ('starting','running')",
-            params![media_id, now],
+        let mut statement = transaction.prepare(
+            "SELECT id FROM jobs WHERE media_id=?1 AND status IN ('starting','running','cancelling') ORDER BY rowid"
         )?;
+        let ids = statement.query_map([media_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut active = None;
+        for id in ids {
+            if !saving.contains(&id) {
+                transaction.execute(
+                    "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('starting','running')",
+                    params![id, now],
+                )?;
+                active.get_or_insert(id);
+            }
+        }
         transaction.commit()?;
         Ok(active)
         })
@@ -2281,11 +2290,16 @@ impl Database {
     }
 
     /// A job already dispatched to the engine (including a batch member) is now stopping.
-    pub fn mark_batch_cancelling(&self, id: &str) -> AppResult<()> {
+    pub fn mark_batch_cancelling(
+        &self,
+        id: &str,
+        skipped: crate::cancellation::SkipReason,
+    ) -> AppResult<()> {
         self.durable(|| {
         self.connection.execute(
-            "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('queued','starting','running')",
-            params![id, now_millis()],
+            "UPDATE jobs SET status='cancelling', updated_at=?2, error=CASE WHEN status='queued' THEN ?3 ELSE error END
+             WHERE id=?1 AND status IN ('queued','starting','running')",
+            params![id, now_millis(), skipped.sentence()],
         )?;
         Ok(())
         })
@@ -2404,9 +2418,13 @@ impl Database {
         };
         let transaction = self.connection.unchecked_transaction()?;
         let ended = transaction.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, output_sha256=?6, updated_at=?7 WHERE id=?1
+            "UPDATE jobs SET status=?2, progress=?3, output_path=?4,
+                error=CASE WHEN ?2='cancelled' AND status='cancelling' AND error IN (?8, ?9) THEN error ELSE ?5 END,
+                output_sha256=?6, updated_at=?7 WHERE id=?1
              AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, valid_sha, now_millis()],
+            params![id, status, progress, output, error, valid_sha, now_millis(),
+                crate::cancellation::SkipReason::User.sentence(),
+                crate::cancellation::SkipReason::Disk.sentence()],
         )?;
         if ended != 0 && matches!(status, "failed" | "cancelled" | "interrupted") {
             fail_waiting_children(&transaction, id)?;
@@ -2493,11 +2511,11 @@ impl Database {
 
     #[cfg(test)]
     pub fn cancel_queued_jobs(&self) -> AppResult<()> {
-        self.durable(|| self.stop_queued_jobs("Cancelled before starting."))
+        self.stop_queued_jobs(crate::cancellation::SkipReason::User.sentence())
     }
 
     pub fn cancel_queued_jobs_except(&self, exclude: &[String]) -> AppResult<()> {
-        self.stop_queued_jobs_except("Cancelled before starting.", exclude)
+        self.stop_queued_jobs_except(crate::cancellation::SkipReason::User.sentence(), exclude)
     }
 
     /// End every queued job as cancelled with `reason`; finished ones are not touched.

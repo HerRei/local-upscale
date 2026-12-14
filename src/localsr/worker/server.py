@@ -91,6 +91,7 @@ from localsr.protocol.messages import (
     VideoTileProgress,
     WarningMessage,
     WorkerReady,
+    timing_now_ns,
 )
 from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer, request_key
 from localsr.worker.request_validation import (
@@ -1465,6 +1466,7 @@ class WorkerServer:
                     self._release_lowlight_analyses()
 
                 if req_type == "handshake_request":
+                    timing_clock_received_ns = timing_now_ns()
                     requested_version = int(data.get("protocol_version", 0))
                     if not MIN_PROTOCOL_VERSION <= requested_version <= PROTOCOL_VERSION:
                         send_message(
@@ -1488,6 +1490,8 @@ class WorkerServer:
                             features=features,
                             model_formats=[".safetensors", ".pth", ".pt", ".ckpt"],
                             video_engines=video_engines,
+                            timing_clock_received_ns=timing_clock_received_ns,
+                            timing_clock_sent_ns=timing_now_ns(),
                         )
                     )
                     self._start_warmup()

@@ -369,7 +369,11 @@ export const planJob = (
   options: PlanJobOptions = {},
 ): Promise<HostPlanStage[]> => invoke('plan_job', { settings, options });
 
-export const startJobs = (input: StartBatchInput): Promise<void> => invoke('start_jobs', { input });
+export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<void> =>
+  invoke('start_jobs', {
+    input,
+    ...(pressedAt === undefined ? {} : { timingPressAgeMs: performance.now() - pressedAt }),
+  });
 export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
   invoke('reorder_queue', { jobIds });
 export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
@@ -720,7 +724,8 @@ export const revealSavedCopy = (): Promise<void> => invoke('reveal_saved_copy');
 export const useResultAsInput = (path: string): Promise<string> =>
   invoke('use_result_as_input', { path });
 export const openBugReport = (url: string): Promise<void> => invoke('open_bug_report', { url });
-export const diagnosticSummary = (): Promise<string> => invoke('diagnostic_summary');
+export const diagnosticSummary = (localTimings = false): Promise<string> =>
+  invoke('diagnostic_summary', { localTimings });
 export const openOutputDirectory = (): Promise<void> => invoke('open_output_directory');
 export const previewOutputName = async (
   pattern: string,

@@ -1019,6 +1019,7 @@ export interface OutputFallbackNote {
 }
 
 export interface RuntimeStatus {
+  timing_stamps_enabled?: boolean;
   /** The picker choice from the current Ask run, for appending without another picker. */
   active_ask_output_directory?: string;
   /** Files redirected to the stored folder by the latest successful Start or Add. */

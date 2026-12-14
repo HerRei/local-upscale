@@ -39,6 +39,7 @@ import {
   setRepairStrokes,
   setMediaSettings,
   setStepStrokes,
+  startJobs,
   setImageSequenceFps,
   installEngine,
   installLinuxMenu,
@@ -60,10 +61,25 @@ import {
   useEngine,
 } from './api';
 import { demoSnapshot } from './demo';
+import type { StartBatchInput } from './types';
 
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   listen.mockReset();
+});
+
+it('sends the Start press only as elapsed monotonic time when timings are enabled', async () => {
+  const input = { media_ids: ['selected-photo'], task: 'upscale' } as StartBatchInput;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(150);
+  try {
+    await startJobs(input);
+    expect(invoke).toHaveBeenLastCalledWith('start_jobs', { input });
+
+    await startJobs(input, 100);
+    expect(invoke).toHaveBeenLastCalledWith('start_jobs', { input, timingPressAgeMs: 50 });
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it('passes waiting job IDs and single-job retry options to the host', async () => {

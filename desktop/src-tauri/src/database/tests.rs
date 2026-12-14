@@ -588,7 +588,7 @@ fn cancel_media_preserves_other_media_and_completed_outputs() {
         .unwrap();
     db.set_job_status("active", "running").unwrap();
     assert_eq!(
-        db.cancel_jobs_for_media("m").unwrap().as_deref(),
+        db.cancel_jobs_for_media("m", &[]).unwrap().as_deref(),
         Some("active")
     );
     let jobs = db.list_jobs().unwrap();
@@ -603,10 +603,10 @@ fn cancel_media_preserves_other_media_and_completed_outputs() {
     assert_eq!(db.next_queued_job().unwrap().unwrap().id, "unrelated");
     // A media without an active job has nothing to signal; asking twice
     // still names the job that is cancelling.
-    assert_eq!(db.cancel_jobs_for_media("other").unwrap(), None);
+    assert_eq!(db.cancel_jobs_for_media("other", &[]).unwrap(), None);
     assert!(db.next_queued_job().unwrap().is_none());
     assert_eq!(
-        db.cancel_jobs_for_media("m").unwrap().as_deref(),
+        db.cancel_jobs_for_media("m", &[]).unwrap().as_deref(),
         Some("active")
     );
 }
@@ -2363,7 +2363,7 @@ fn only_the_writes_that_must_survive_a_power_cut_ask_for_a_full_sync() {
         (
             "cancel_jobs_for_media",
             Box::new(|db| {
-                db.cancel_jobs_for_media("m").unwrap();
+                db.cancel_jobs_for_media("m", &[]).unwrap();
             }),
         ),
         (

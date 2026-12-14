@@ -1564,6 +1564,8 @@ pub struct OutputFallbackNote {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timing_stamps_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<crate::benchmark_speeds::BenchmarkProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1943,6 +1945,7 @@ impl RuntimeStatus {
 impl Default for RuntimeStatus {
     fn default() -> Self {
         Self {
+            timing_stamps_enabled: false,
             benchmark: None,
             speed_probe: None,
             speed_revision: 0,
