@@ -73,6 +73,7 @@ def test_registry_covers_all_backends():
         ("windows", "CPU"),
         ("windows", "CUDA"),
         ("windows", "DirectML"),
+        ("windows", "QNN"),
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
@@ -107,7 +108,7 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
         if target["platform"] == "macos" or target.get("engine_target"):
             continue  # The .deb ships its engine target's worker, checked under that id.
         lock = (ROOT / "requirements/locks" / f"{target['id']}.txt").read_text()
-        flavor = "cpu" if target["backend"] == "DirectML" else target["index"]
+        flavor = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
         version = "2.13.0"
         assert f"torch=={version}+{flavor}" in lock
         assert "--hash=sha256:" in lock
@@ -119,7 +120,15 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
             # DirectML's. The OpenVINO plugin registers into the DirectML build.
             assert "\nonnxruntime==" not in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
-        if target["backend"] != "DirectML":
+        elif target["backend"] == "QNN":
+            # Snapdragon NPU standalone plugin requires base onnxruntime and cannot coexist
+            # with onnxruntime-directml or x86-only OpenVINO.
+            assert "onnxruntime==1.31.1" in lock
+            assert "onnxruntime-qnn==2.9.0" in lock
+            assert "onnx==1.23.2" in lock
+            assert "onnxruntime-directml" not in lock
+            assert "onnxruntime-ep-openvino" not in lock
+        else:
             # Every other edition, the GPU ones included, reaches Intel NPUs. ONNX Runtime
             # lists them on Linux only from 1.28 on (/sys/class/accel).
             assert "onnxruntime==1.31.1" in lock

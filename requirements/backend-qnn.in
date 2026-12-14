@@ -1,0 +1,7 @@
+# Snapdragon NPU on Windows ARM64 through ONNX Runtime's standalone QNN plugin
+# (windows-arm64-qnn only): the ONNX exporter, base ONNX Runtime, and the QNN
+# plugin with its Hexagon HTP runtime libraries. Mutually exclusive with
+# onnxruntime-directml (no win_arm64 wheel; collides on top-level onnxruntime).
+onnx==1.23.2
+onnxruntime==1.31.1
+onnxruntime-qnn==2.9.0 ; sys_platform == "win32"

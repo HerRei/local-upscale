@@ -83,6 +83,8 @@ def targets() -> list[dict]:
             entry["portable_zip"] is not True or entry["update"]["kind"] != "native"
         ):
             raise ValueError(f"{entry['id']}: only a native edition has a portable zip (true)")
+        if "labs" in entry and entry["labs"] is not True:
+            raise ValueError(f"{entry['id']}: labs marker must be true when present")
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
@@ -218,12 +220,15 @@ def update_environment(target_id: str, commit: str, root: Path = ROOT) -> dict[s
     key = (root / PUBLIC_KEY.relative_to(ROOT)).read_text(encoding="utf-8").strip()
     if not key or any(character.isspace() for character in key):
         raise ValueError("the updater public key must be one base64 line")
-    return {
+    env = {
         "LOCALSR_UPDATE_PUBLIC_KEY": key,
         "LOCALSR_UPDATE_BACKEND": entry["update"]["backend"],
         "LOCALSR_UPDATE_KIND": entry["update"]["kind"],
         "LOCALSR_ENGINE_ID": engine_id(entry, commit, root=root),
     }
+    if entry.get("labs"):
+        env["LOCALSR_BUILD_LABS"] = "1"
+    return env
 
 
 def update_files(entry: dict, release_version: str) -> dict[str, str]:
@@ -268,9 +273,20 @@ def download_table(release_version: str) -> str:
     def package(target_id: str) -> str:
         return update_files(entries[target_id], release_version)["package"]
 
+    # Releases from 0.7.0 publish each engine's signed file list; earlier ones have none.
+    # Releases from 0.8.0 include the Windows on ARM (Snapdragon QNN) Labs trial build.
+    core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
+    version_tuple = tuple(map(int, core.groups())) if core is not None else (0, 0, 0)
+    listed = version_tuple >= (0, 7, 0)
+    has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
         ("Windows", f"`{package('windows-x86_64-cpu')}`"),
+        *(
+            [("Windows on ARM (Snapdragon, Labs)", f"`{package('windows-arm64-qnn')}`")]
+            if has_win_arm64
+            else []
+        ),
         (
             "Linux",
             f"`{package('linux-x86_64-cpu')}`, or `{package('linux-x86_64-cpu-deb')}` "
@@ -278,7 +294,10 @@ def download_table(release_version: str) -> str:
         ),
     ]
     offline_rows = [
-        ("Windows, AMD or Intel graphics", f"`{package('windows-x86_64-directml')}`"),
+        (
+            "Windows, AMD or Intel graphics, or NVIDIA older than GTX 16 / RTX 20",
+            f"`{package('windows-x86_64-directml')}`",
+        ),
         (
             "Windows, NVIDIA",
             f"`{package('windows-x86_64-cuda')}` and all "
@@ -287,9 +306,6 @@ def download_table(release_version: str) -> str:
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
     ]
-    # Releases from 0.7.0 publish each engine's signed file list; earlier ones have none.
-    core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
-    listed = core is not None and tuple(map(int, core.groups())) >= (0, 7, 0)
     file_list = "its `*.engine-files.json` file list, " if listed else ""
     engine_files = (
         "- `*.engine-payload.json`, `*.engine-update.json`, `*.engine-files.json` and "
@@ -332,15 +348,25 @@ def portable_section(entries: dict[str, dict], release_version: str) -> str:
     """The portable zips of the release text, in the download page's order. Releases
     before 0.7.0 have none."""
     core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
-    if core is None or tuple(map(int, core.groups())) < (0, 7, 0):
+    version_tuple = tuple(map(int, core.groups())) if core is not None else (0, 0, 0)
+    if version_tuple < (0, 7, 0):
         return ""
     rows = [
         ("Windows", "windows-x86_64-cpu", "downloads the engine for your graphics card"),
-        ("Windows, AMD or Intel graphics", "windows-x86_64-directml", "the engine is inside"),
+        (
+            "Windows, AMD or Intel graphics, or NVIDIA older than GTX 16 / RTX 20",
+            "windows-x86_64-directml",
+            "the engine is inside",
+        ),
         (
             "Windows, NVIDIA",
             "windows-x86_64-cuda",
             "downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above",
+        ),
+        *(
+            [("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside")]
+            if version_tuple >= (0, 8, 0)
+            else []
         ),
         ("Linux", "linux-x86_64-cpu", "downloads the CUDA or ROCm engine"),
         ("Mac (M1 or newer)", "macos-arm64-mps", "the engine is inside"),
@@ -387,6 +413,7 @@ def artifact_entries(release_version: str) -> list[dict]:
             "backend": target["backend"],
             "signing": target["signing"],
             "update_target": platform_key(target),
+            **({"labs": True} if target.get("labs") else {}),
             **({"external_engine": True} if target.get("external_engine") else {}),
             **(
                 {"portable_zip": update_files(target, release_version)["portable_zip"]}
