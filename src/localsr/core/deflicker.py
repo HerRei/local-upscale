@@ -1,8 +1,9 @@
 """Source-driven, model-independent video de-flicker and static shimmer stabiliser.
 
 Stage A estimates a smooth spatial gain map from optical-flow-aligned source
-frames in a +-3 frame shot window to remove source exposure/illumination flicker
-while leaving clean clips untouched via a soft dead zone.
+frames in a configurable shot window (default +-3 frames) to remove source
+exposure/illumination flicker while preserving clean clips (via a soft dead
+zone), permanent lighting steps, and short camera flash spikes.
 
 Stage B runs a source-gated recursive blend in output space (computed in torch
 on the job's accelerator when available, else CPU) to suppress per-frame
@@ -33,10 +34,18 @@ STAGE_A_GRID = (16, 12)  # (width_blocks, height_blocks)
 # pixels: optical flow is the dominant cost and scales with the pixel count.
 STAGE_A_MAX_DIMENSION = 320
 STAGE_A_RADIUS = 3
+STAGE_A_MIN_RADIUS = 1
+STAGE_A_MAX_RADIUS = 9
 STAGE_A_DEADZONE = 0.01
-STAGE_A_GAIN_MIN = 0.8
-STAGE_A_GAIN_MAX = 1.25
+STAGE_A_GAIN_MIN = 0.6
+STAGE_A_GAIN_MAX = 1.65
 STAGE_A_MAD_MAX = 0.05
+STAGE_A_FLASH_MIN_EXCESS = 0.14
+STAGE_A_FLASH_LOG_JUMP = 0.28
+STAGE_A_FLASH_SIGMA = 4.0
+STAGE_A_FLASH_MAX_FRAMES = 2
+STAGE_A_STEP_LOG_JUMP = 0.18
+STAGE_A_STEP_SIGMA = 4.0
 
 STAGE_B_A = 0.8
 STAGE_B_K = 2.0
@@ -115,6 +124,83 @@ def is_scene_cut(prev_y64: np.ndarray, curr_y64: np.ndarray) -> bool:
     """Return True when gain-compensated 64x48 luma differs beyond the cut threshold."""
     gain = (float(prev_y64.mean()) + _EPS) / (float(curr_y64.mean()) + _EPS)
     return bool(np.abs(prev_y64 - curr_y64 * gain).mean() > CUT_THRESHOLD)
+
+
+def _log_frame_luma(frame: AnalysisFrame) -> float:
+    return float(np.log(float(frame.y64.mean()) + _EPS))
+
+
+def _is_flash_spike(
+    same_shot: list[tuple[int, AnalysisFrame]],
+    target_index: int,
+    target_log_ratio: float | None = None,
+) -> bool:
+    """Detect an isolated 1-2 frame bright camera flash spike relative to a steady baseline."""
+    if len(same_shot) < 3:
+        return False
+    indices = [idx for idx, _ in same_shot]
+    try:
+        pos = indices.index(target_index)
+    except ValueError:
+        return False
+    ms = np.array([_log_frame_luma(af) for _, af in same_shot], dtype=np.float64)
+    m_target = float(ms[pos])
+    m_med = float(np.median(ms))
+    excess = m_target - m_med
+    if excess < STAGE_A_FLASH_MIN_EXCESS:
+        return False
+    threshold = m_med + 0.5 * excess
+    elevated = [indices[i] for i in range(len(indices)) if ms[i] > threshold]
+    baseline = ms[ms <= threshold]
+    max_flash_len = min(STAGE_A_FLASH_MAX_FRAMES, (len(same_shot) - 1) // 2)
+    if not elevated or len(elevated) > max_flash_len or len(baseline) < 2:
+        return False
+    # A flash is a single contiguous bright burst bracketed by baseline frames on both sides.
+    if elevated[-1] - elevated[0] + 1 != len(elevated):
+        return False
+    if elevated[0] <= indices[0] or elevated[-1] >= indices[-1]:
+        return False
+    b_med = float(np.median(baseline))
+    b_mad = float(np.median(np.abs(baseline - b_med)))
+    b_spread = max(1.4826 * b_mad, float(np.std(baseline)))
+    base_diffs = np.abs(np.diff(baseline))
+    b_jitter = float(np.mean(base_diffs)) if base_diffs.size else 0.0
+    spread = max(b_spread, b_jitter)
+    jump = m_target - b_med
+    if target_log_ratio is not None:
+        # On bright scenes where flash highlights clip to 255, unclipped pixels still show the true jump.
+        jump = max(jump, -target_log_ratio)
+    return bool(jump >= STAGE_A_FLASH_LOG_JUMP and jump >= STAGE_A_FLASH_SIGMA * spread)
+
+
+def _lighting_step_segment(
+    same_shot: list[tuple[int, AnalysisFrame]],
+    target_index: int,
+) -> list[tuple[int, AnalysisFrame]]:
+    """Keep only the side of a clean permanent lighting step change containing ``target_index``."""
+    if len(same_shot) < 4:
+        return same_shot
+    indices = [idx for idx, _ in same_shot]
+    try:
+        pos = indices.index(target_index)
+    except ValueError:
+        return same_shot
+    ms = np.array([_log_frame_luma(af) for _, af in same_shot], dtype=np.float64)
+    best_split: int | None = None
+    best_step = 0.0
+    for split in range(1, len(ms)):
+        left = ms[:split]
+        right = ms[split:]
+        step = abs(float(np.median(right)) - float(np.median(left)))
+        if step < STAGE_A_STEP_LOG_JUMP:
+            continue
+        spread = max(float(np.std(left)), float(np.std(right)))
+        if step >= STAGE_A_STEP_SIGMA * spread and step > best_step:
+            best_step = step
+            best_split = split
+    if best_split is None:
+        return same_shot
+    return same_shot[:best_split] if pos < best_split else same_shot[best_split:]
 
 
 def _optical_flow(preset: int | None):
@@ -230,19 +316,50 @@ class _DeflickerProcessor:
         target_shot: int,
         neighbours: Iterable[tuple[int, AnalysisFrame, int]],
         target_index: int,
-    ) -> np.ndarray:
-        """Estimate the Stage A (12, 16) multiplicative gain map for ``target``."""
+        radius: int = STAGE_A_RADIUS,
+    ) -> tuple[np.ndarray, bool]:
+        """Estimate the Stage A (12, 16) multiplicative gain map and flash flag for ``target``."""
         gw, gh = STAGE_A_GRID
-        values = [np.zeros((gh, gw), dtype=np.float32)]
-        for idx, frame, shot_id in neighbours:
-            if idx == target_index or shot_id != target_shot:
-                continue
-            values.append(self._block_log_ratio(target, frame))
+        same_shot = sorted(
+            ((idx, frame) for idx, frame, shot_id in neighbours if shot_id == target_shot),
+            key=lambda item: item[0],
+        )
+        if _is_flash_spike(same_shot, target_index):
+            return np.ones((gh, gw), dtype=np.float32), True
 
-        centre = np.median(np.stack(values), axis=0).astype(np.float32)
+        segment = _lighting_step_segment(same_shot, target_index)
+        ratios: dict[int, np.ndarray] = {}
+        for idx, frame in segment:
+            if idx == target_index:
+                ratios[idx] = np.zeros((gh, gw), dtype=np.float32)
+            else:
+                ratios[idx] = self._block_log_ratio(target, frame)
+
+        if len(ratios) > 1:
+            med_ratio = float(np.median(np.stack(list(ratios.values())), axis=0).mean())
+            if _is_flash_spike(same_shot, target_index, target_log_ratio=med_ratio):
+                return np.ones((gh, gw), dtype=np.float32), True
+
+        clean_segment = [
+            idx for idx, _ in segment if idx == target_index or not _is_flash_spike(same_shot, idx)
+        ]
+        if len(clean_segment) <= 1:
+            return np.ones((gh, gw), dtype=np.float32), False
+
+        # Trapezoidal temporal weights (0.5 at +-radius endpoints, 1.0 interior) avoid
+        # bimodal median overshoot on sine/step flicker while preserving linear ramps.
+        weights = np.array(
+            [0.5 if abs(idx - target_index) == radius else 1.0 for idx in clean_segment],
+            dtype=np.float32,
+        )
+        stack = np.stack([ratios[idx] for idx in clean_segment], axis=0)
+        centre = ((stack * weights[:, None, None]).sum(axis=0) / float(weights.sum())).astype(
+            np.float32
+        )
         centre = cv2.medianBlur(centre, 3)
         shrunk = np.sign(centre) * np.maximum(0.0, np.abs(centre) - STAGE_A_DEADZONE)
-        return np.clip(np.exp(shrunk), STAGE_A_GAIN_MIN, STAGE_A_GAIN_MAX).astype(np.float32)
+        gain = np.clip(np.exp(shrunk), STAGE_A_GAIN_MIN, STAGE_A_GAIN_MAX).astype(np.float32)
+        return gain, False
 
     def apply_frame(
         self,
@@ -250,8 +367,14 @@ class _DeflickerProcessor:
         analysis: AnalysisFrame,
         gain: np.ndarray,
         is_cut: bool,
+        *,
+        is_flash: bool = False,
     ) -> np.ndarray:
         """Apply Stage A gain and Stage B recursive shimmer stabilisation."""
+        if is_flash:
+            # Leave camera flash frames untouched and avoid polluting Stage B state with
+            # clipped highlights that would echo onto the frame after the flash.
+            return out_rgb
         has_gain = bool(np.any(gain != 1.0))
         all_gain = has_gain and bool(np.all(gain != 1.0))
         ah, aw = analysis.y.shape
@@ -381,6 +504,7 @@ def _with_pixels(
 def deflicker_stream(
     frames: Iterable[tuple[TimedVideoFrame | np.ndarray, AnalysisFrame | np.ndarray]],
     *,
+    window: int = STAGE_A_RADIUS,
     device_str: str = "cpu",
     cancel_event: threading.Event | None = None,
     on_frame: Callable[[int], None] | None = None,
@@ -390,10 +514,11 @@ def deflicker_stream(
 ) -> Iterator[TimedVideoFrame | np.ndarray]:
     """Stream-deflicker ``(output_frame, source_or_analysis)`` pairs with bounded memory.
 
-    Holds at most a 3-frame look-ahead of output frames and a +-3 window of
-    compact <=640 px analysis frames. Preserves frame timing/metadata, progress
-    callbacks, and keep/discard stop semantics.
+    Holds at most a ``window``-frame look-ahead of output frames and a +-``window``
+    window of compact <=640 px analysis frames (clamped to 1..9). Preserves frame
+    timing/metadata, progress callbacks, and keep/discard stop semantics.
     """
+    radius = max(STAGE_A_MIN_RADIUS, min(STAGE_A_MAX_RADIUS, int(window)))
     processor = _DeflickerProcessor(device_str=device_str, flow_preset=flow_preset)
     output_buffer: deque[tuple[int, TimedVideoFrame | np.ndarray]] = deque()
     analysis_window: deque[tuple[int, AnalysisFrame, int, bool]] = deque()
@@ -416,13 +541,17 @@ def deflicker_stream(
         neighbours = [
             (idx, analysis, shot)
             for idx, analysis, shot, _ in analysis_window
-            if index - STAGE_A_RADIUS <= idx <= index + STAGE_A_RADIUS
+            if index - radius <= idx <= index + radius
         ]
-        gain = processor.stage_a_gain(target_analysis, target_shot, neighbours, index)
+        gain, is_flash = processor.stage_a_gain(
+            target_analysis, target_shot, neighbours, index, radius=radius
+        )
         if diagnostics is not None:
             diagnostics.append((gain, is_cut))
-        result_rgb = processor.apply_frame(_pixels(frame), target_analysis, gain, is_cut)
-        min_analysis = max(0, index + 1 - STAGE_A_RADIUS)
+        result_rgb = processor.apply_frame(
+            _pixels(frame), target_analysis, gain, is_cut, is_flash=is_flash
+        )
+        min_analysis = max(0, index + 1 - radius)
         while analysis_window and analysis_window[0][0] < min_analysis:
             analysis_window.popleft()
         return _with_pixels(frame, result_rgb)
@@ -449,7 +578,7 @@ def deflicker_stream(
                 analysis_window.append((stream_index, analysis, shot_id, is_cut))
                 last_index = stream_index
 
-                while next_emit + STAGE_A_RADIUS <= stream_index:
+                while next_emit + radius <= stream_index:
                     if on_frame is not None:
                         on_frame(next_emit)
                     yield emit_one(next_emit)

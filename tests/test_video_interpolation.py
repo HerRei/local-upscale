@@ -649,8 +649,8 @@ def test_models_are_released_once_the_last_frame_is_upscaled_before_the_last_pai
     assert events.count("upscale") == 4
     release = events.index("release")
     assert "upscale" not in events[release:]
-    # Interpolation reads a frame ahead, so the last pair is made after the release.
-    assert events[release + 1 :] == ["interpolate"]
+    # De-flicker holds a 3-frame look-ahead, so all 3 interpolated pairs follow the release.
+    assert events[release + 1 :] == ["interpolate"] * 3
 
 
 def test_interpolation_may_park_the_jobs_models(tmp_path):

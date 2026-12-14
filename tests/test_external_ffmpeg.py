@@ -562,3 +562,225 @@ def test_transcode_output_falls_back_to_fallback_audio_without_subtitles(
     assert attempts[3][attempts[3].index("-c:a") + 1] == "copy"
     assert notes and "subtitle" in notes[0].lower()
     assert warnings == notes
+
+
+def test_tiny_32x32_hevc_export_succeeds_with_plain_note(tmp_path, user_ffmpeg):
+    """Tiny (< 64 px) HEVC exports fall back cleanly with a plain user-facing note."""
+    source = make_vfr(tmp_path / "tiny.mp4", width=32, height=32)
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / "tiny_hevc.mp4"
+    notes: list[str] = []
+    warnings: list[str] = []
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=32,
+        height=32,
+        video_codec="hevc",
+        container_format="mp4",
+        external_ffmpeg=user_ffmpeg,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+    assert output.is_file() and output.stat().st_size > 0
+    video = next(stream for stream in ffprobe_streams(output) if stream["codec_type"] == "video")
+    assert video["codec_name"] in {"h264", "hevc"}
+    assert int(video.get("nb_frames", len(frames))) == len(frames)
+    assert notes, "expected a plain user-facing note for < 64 px HEVC fallback"
+    assert "64" in notes[0]
+    assert warnings == notes
+
+
+def test_ten_bit_hevc_with_hevc_nvenc_only_succeeds_without_libx265(tmp_path, monkeypatch):
+    """External FFmpeg with hevc_nvenc (no libx265) encodes 10-bit HEVC instead of failing."""
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "_run",
+        lambda _ffmpeg, arguments, **_: commands.append(list(arguments)),
+    )
+    nvenc_only = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"hevc_nvenc"}))
+    assert nvenc_only.encoder_for("hevc", video_bit_depth=10) == "hevc_nvenc"
+    assert nvenc_only.encoder_for("hevc", hdr=True) == "hevc_nvenc"
+
+    transcode_output(
+        nvenc_only,
+        tmp_path / "master.mkv",
+        tmp_path / "out.mp4",
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        width=128,
+        height=72,
+        fps=24.0,
+        video_bit_depth=10,
+    )
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[cmd.index("-c:v") + 1] == "hevc_nvenc"
+    assert cmd[cmd.index("-profile:v") + 1] == "main10"
+    assert cmd[cmd.index("-pix_fmt") + 1] == "p010le"
+    assert "-x265-params" not in cmd
+
+
+def test_hdr_preserve_ignores_stale_ten_bit_sdr_setting(tmp_path, monkeypatch):
+    """When HDR preservation is active, a stale stored video_bit_depth=10 is ignored cleanly."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from localsr.core import video_pipeline
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tmp_path / "hdr.mp4"
+    with av.open(str(source), mode="w", format="mp4") as container:
+        stream = container.add_stream("libvpx-vp9", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        rgb = np.zeros((64, 64, 3), dtype=np.uint8)
+        for packet in stream.encode(av.VideoFrame.from_ndarray(rgb, format="rgb24")):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    real_probe = video_pipeline.probe_video
+    monkeypatch.setattr(
+        video_pipeline,
+        "probe_video",
+        lambda path, *args, **kwargs: replace(real_probe(path), hdr_format="PQ"),
+    )
+    monkeypatch.setattr(video_pipeline, "validate_hdr_encoder", lambda *args: None)
+
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path="hat.pth",
+        output_video_path=str(tmp_path / "out.mkv"),
+        model_info=SimpleNamespace(architecture="HAT", scale=2, in_channels=3, out_channels=3),
+        device_str="cpu",
+        precision_str="fp16",
+        tile_size=64,
+        halo=0,
+        safe_memory=False,
+        deflicker=True,
+        hdr_mode="preserve",
+        video_bit_depth=10,
+    )
+    # Must hit the HDR preservation guard rather than the 10-bit SDR high-depth guard.
+    with pytest.raises(ValueError, match="De-flicker is not yet supported with HDR"):
+        run_video_job(config, SimpleNamespace(), threading.Event())  # type: ignore[arg-type]
+
+
+def test_tiny_hevc_pads_when_h264_fallback_unavailable(tmp_path, monkeypatch):
+    """When H.264 fallback cannot apply (10-bit HEVC or no H.264 encoder), pad cleanly to 64x64."""
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "_run",
+        lambda _ffmpeg, arguments, **_: commands.append(list(arguments)),
+    )
+    x265_only = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx265"}))
+    notes: list[str] = []
+    warnings: list[str] = []
+    transcode_output(
+        x265_only,
+        tmp_path / "master.mkv",
+        tmp_path / "out.mp4",
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        width=32,
+        height=48,
+        fps=24.0,
+        video_bit_depth=10,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[cmd.index("-c:v") + 1] == "libx265"
+    assert cmd[cmd.index("-vf") + 1] == "pad=64:64:0:0:color=black"
+    assert notes and "64×64" in notes[0] and "padded" in notes[0]
+    assert warnings == notes
+
+
+def test_ten_bit_hevc_nvenc_runtime_failure_falls_back_for_sdr_only(tmp_path, monkeypatch):
+    """If 10-bit hevc_nvenc fails at runtime, SDR falls back to 8-bit with a note; HDR raises."""
+    attempts: list[list[str]] = []
+
+    def fail_10bit(_ffmpeg, arguments, **_options):
+        attempts.append(list(arguments))
+        if "-profile:v" in arguments and arguments[arguments.index("-profile:v") + 1] == "main10":
+            raise ExternalFFmpegError("simulated 10-bit NVENC unsupported")
+
+    monkeypatch.setattr(external_ffmpeg, "_run", fail_10bit)
+    nvenc_only = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"hevc_nvenc"}))
+    notes: list[str] = []
+    warnings: list[str] = []
+    transcode_output(
+        nvenc_only,
+        tmp_path / "master.mkv",
+        tmp_path / "sdr.mp4",
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        width=128,
+        height=72,
+        fps=24.0,
+        video_bit_depth=10,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+    assert any(
+        "-pix_fmt" in cmd and cmd[cmd.index("-pix_fmt") + 1] == "yuv420p" for cmd in attempts
+    )
+    assert notes and "8-bit HEVC" in notes[0]
+    assert warnings == notes
+
+    # HDR must never silently downgrade to 8-bit.
+    with pytest.raises(ExternalFFmpegError, match="simulated 10-bit NVENC unsupported"):
+        transcode_output(
+            nvenc_only,
+            tmp_path / "master.mkv",
+            tmp_path / "hdr.mp4",
+            video_codec="hevc",
+            container="mp4",
+            crf=18,
+            hdr_format="PQ",
+            width=128,
+            height=72,
+            fps=24.0,
+            video_bit_depth=10,
+        )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for FFmpeg")
+def test_load_external_ffmpeg_checks_hevc_10bit_pixel_format_capability(tmp_path):
+    """load_external_ffmpeg detects 10-bit capability on hevc_nvenc and reports clearly when absent."""
+    capable = tmp_path / "ffmpeg-10bit"
+    capable.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *-version*) echo "ffmpeg version 7.1-test" ;;\n'
+        '  *-encoders*) echo " V....D hevc_nvenc NVIDIA NVENC hevc encoder" ;;\n'
+        '  *encoder=hevc_nvenc*) echo "    Supported pixel formats: yuv420p nv12 p010le" ;;\n'
+        "esac\n"
+    )
+    capable.chmod(0o755)
+    ff_ok = load_external_ffmpeg(str(capable))
+    assert ff_ok is not None
+    assert ff_ok.encoder_for("hevc", video_bit_depth=10) == "hevc_nvenc"
+
+    eight_only = tmp_path / "ffmpeg-8bit"
+    eight_only.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *-version*) echo "ffmpeg version 7.1-test" ;;\n'
+        '  *-encoders*) echo " V....D hevc_nvenc NVIDIA NVENC hevc encoder" ;;\n'
+        '  *encoder=hevc_nvenc*) echo "    Supported pixel formats: yuv420p nv12" ;;\n'
+        "esac\n"
+    )
+    eight_only.chmod(0o755)
+    ff_8 = load_external_ffmpeg(str(eight_only))
+    assert ff_8 is not None
+    assert ff_8.encoder_for("hevc", video_bit_depth=8) == "hevc_nvenc"
+    with pytest.raises(ExternalFFmpegError, match="none support 10-bit HEVC"):
+        ff_8.encoder_for("hevc", video_bit_depth=10)
