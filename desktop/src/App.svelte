@@ -276,8 +276,8 @@
   import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
-  import { hardwareChoices, hardwarePatch, withListedDevice } from './lib/neuralEngine';
-  import { cpuHint, deviceLabel, groupedHardware } from './lib/hardwareRoutes';
+  import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
+  import { cpuHint, groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
     AutopilotChange,
@@ -530,7 +530,6 @@
   // Model terms are accepted per model: several fixes can each need their own.
   let termsAccepted: Record<string, boolean> = {};
   let previewPane: PreviewPane | undefined;
-  let inspectorScroll: HTMLDivElement | undefined;
   let lastLivePreviewSequence = 0;
   $: activeStepPreview =
     snapshot.runtime.job_steps?.reduceRight((found, step) => found || step.preview_url, '') ?? '';
@@ -1582,7 +1581,6 @@
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
-  let liveFrame = -1;
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
@@ -2910,7 +2908,6 @@
             ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
             : ''
       : '';
-  let failureNote: HTMLElement | undefined;
   $: failedJobIdForRetry =
     lastFailureJobId || snapshot.jobs.find((job) => job.status === 'failed')?.id || '';
   // A GPU or NPU that failed (a rejected check, a driver reset) can be retried once on the CPU;
@@ -4218,7 +4215,7 @@
     }
   }
 
-  let autoDiagnosedMediaIds = new Set<string>();
+  const autoDiagnosedMediaIds = new Set<string>();
   $: if (
     !booting &&
     selectedMedia &&
@@ -4238,7 +4235,7 @@
       .catch((error) => console.debug('Auto recipe on open skipped', error));
   }
 
-  let knownCompletedJobIds = new Set<string>();
+  const knownCompletedJobIds = new Set<string>();
   let completedJobsPrimed = false;
   $: if (!booting) {
     const completed = snapshot.jobs.filter(
@@ -9816,7 +9813,6 @@
       {:else}
         <PreviewPane
           bind:this={previewPane}
-          bind:liveFrame
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
@@ -9984,8 +9980,6 @@
       bind:recipeName
       bind:recipeEditorOpen
       bind:termsAccepted
-      bind:inspectorScroll
-      bind:failureNote
     />
   </main>
 
