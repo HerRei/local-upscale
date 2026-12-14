@@ -70,16 +70,14 @@ export function queueMatch(
   task: QueueTask,
   wanted: WantedJob,
 ): 'waiting' | 'running' | null {
-  const own = jobs.filter((job) => job.media_id === mediaId && OPEN.includes(job.status));
-  if (!own.length) return null;
   const keys = recorded.get(mediaId);
-  const mediaKind = own[0].media_kind;
-  for (const job of own) {
+  if (keys && !keys.has(key)) return null;
+  let firstOpen: JobRecord | undefined;
+  for (const job of jobs) {
+    if (job.media_id !== mediaId || !OPEN.includes(job.status)) continue;
+    firstOpen ??= job;
     const state = job.status === 'running' ? 'running' : 'waiting';
-    if (keys) {
-      if (keys.has(key)) return state;
-      continue;
-    }
+    if (keys) return state;
     if (job.kind) {
       if (job.kind !== task) continue;
       if (task === 'edit' && (!wanted.exact || job.label !== wanted.label)) continue;
@@ -90,7 +88,7 @@ export function queueMatch(
       return state;
     }
     // A host that names no kind: a picture's job is the same work, an edit is never guessed.
-    if (task !== 'edit' && (task === 'video') === (mediaKind === 'video')) return state;
+    if (task !== 'edit' && (task === 'video') === (firstOpen.media_kind === 'video')) return state;
   }
   return null;
 }
