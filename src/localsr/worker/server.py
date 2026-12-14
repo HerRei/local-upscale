@@ -42,7 +42,7 @@ from localsr.core.preparation import (
     abandoned_work_running,
     bounded_preparation,
 )
-from localsr.core.rocm_env import configure_rocm_miopen_env
+from localsr.core.rocm_env import configure_rocm_env
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.protocol.messages import (
     MIN_PROTOCOL_VERSION,
@@ -112,8 +112,21 @@ from localsr.worker.request_validation import (
 )
 from localsr.worker.result_preview import ResultPreviewService
 
-# Disable MIOpen's GEMM conv path on gfx906 (Radeon VII) before torch/MIOpen load.
-configure_rocm_miopen_env()
+
+def _flush_cuda_cache_if_loaded() -> None:
+    """Release reserved-but-unused CUDA/ROCm allocator blocks between jobs in one worker."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except RuntimeError:
+        pass
+
+
+# Configure ROCm AOTriton/MIOpen defaults before torch or MIOpen load.
+configure_rocm_env()
 
 if TYPE_CHECKING:
     import numpy as np
@@ -1560,6 +1573,7 @@ class WorkerServer:
                         )
                     finally:
                         self._deactivate_job(job_id)
+                        _flush_cuda_cache_if_loaded()
 
                 elif req_type == "video_job_request":
                     if not _accepts(data, validate_video_job):
@@ -1673,6 +1687,7 @@ class WorkerServer:
                         self._deactivate_job(job_id)
                         _release_adapter(self.model_adapter)
                         _release_engine_under_pressure(self.engine)
+                        _flush_cuda_cache_if_loaded()
 
                 elif req_type == "speed_probe_request":
                     self._handle_speed_probe(data)
@@ -2234,6 +2249,7 @@ class WorkerServer:
             self.model_adapter.release()
             self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
             self.model_adapter.approved_checkpoint = previous_approved_checkpoint
+            _flush_cuda_cache_if_loaded()
 
     def _run_image_batch(self, jobs) -> None:
         """Photos of one recipe: lanes first, then each photo they hand back on its own.
