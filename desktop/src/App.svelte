@@ -80,7 +80,10 @@
     type PatchStepId,
   } from './lib/enhancePanel';
   import FFmpegNotice from './FFmpegNotice.svelte';
+  import CrashNotice from './CrashNotice.svelte';
   import PerformanceDialog from './PerformanceDialog.svelte';
+  import ReportDialog from './ReportDialog.svelte';
+  import StopPrompt from './StopPrompt.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import UpdateNotice from './UpdateNotice.svelte';
   import GpuDownloadNotice from './GpuDownloadNotice.svelte';
@@ -10551,62 +10554,24 @@
 {/if}
 
 {#if crashNotice && settings.crash_reports && !reportOpen && !booting && settings.privacy_choice_made !== false}
-  <div class="modal-backdrop" role="presentation">
-    <div
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="crash-title"
-      tabindex="-1"
-      use:modal={() => (crashNotice = false)}
-    >
-      <h2 id="crash-title">LocalSR quit unexpectedly last time.</h2>
-      <p>
-        A crash report is stored on this computer. Review it before choosing whether to open an
-        issue.
-      </p>
-      <div class="modal-actions">
-        <button class="button" on:click={discardCrash}>Don't send</button>
-        <button class="button primary" on:click={reviewCrash}>Review report…</button>
-      </div>
-    </div>
-  </div>
+  <CrashNotice
+    onClose={() => (crashNotice = false)}
+    onDiscard={discardCrash}
+    onReview={reviewCrash}
+  />
 {/if}
 
 {#if reportOpen}
-  <div class="modal-backdrop" role="presentation">
-    <div
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="report-title"
-      tabindex="-1"
-      use:modal={closeReport}
-    >
-      <h2 id="report-title">Report a problem</h2>
-      <p>
-        This opens a new GitHub issue in your browser. Nothing is sent until you submit it there.
-      </p>
-      <label>What happened?<textarea maxlength="400" bind:value={reportHappened}></textarea></label>
-      <p>
-        <label
-          ><input type="checkbox" bind:checked={reportIncludeDiagnostics} /> Include diagnostics</label
-        >
-      </p>
-      {#if reportIncludeDiagnostics}<details open={!!reviewedCrash}>
-          <summary>Preview diagnostics</summary><textarea readonly value={reportDiagnostics}
-          ></textarea>
-        </details>{/if}
-      {#if reportMessage}<p role="status">{reportMessage}</p>{/if}
-      <div class="modal-actions">
-        <button class="button" on:click={closeReport}>Cancel</button><button
-          class="button"
-          disabled={reportLoading}
-          on:click={openReport}>Open GitHub Issue</button
-        >
-      </div>
-    </div>
-  </div>
+  <ReportDialog
+    {reportDiagnostics}
+    {reportLoading}
+    {reportMessage}
+    {reviewedCrash}
+    bind:reportIncludeDiagnostics
+    bind:reportHappened
+    onClose={closeReport}
+    onOpenReport={openReport}
+  />
 {/if}
 
 {#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
@@ -10656,41 +10621,13 @@
 {/if}
 
 {#if stopPrompt}
-  <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-  <div
-    class="modal-backdrop"
-    role="presentation"
-    on:click={(event) => {
-      if (event.target === event.currentTarget) closeStopModal();
-    }}
-  >
-    <div
-      class="modal stop-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="stop-modal-title"
-      tabindex="-1"
-      use:modal={closeStopModal}
-    >
-      <h2 id="stop-modal-title">Stop {stopPrompt.fileName}?</h2>
-      <p class="modal-message">{stopPromptBody}</p>
-      <label class="stop-dont-ask">
-        <input type="checkbox" bind:checked={stopDontAskAgain} />
-        <span>Don't ask again</span>
-      </label>
-      <div class="modal-actions">
-        <button type="button" class="button" on:click={() => void confirmStopModal(false)}
-          >Discard</button
-        >
-        <button
-          type="button"
-          class="button primary"
-          data-autofocus
-          on:click={() => void confirmStopModal(true)}>Keep finished part</button
-        >
-      </div>
-    </div>
-  </div>
+  <StopPrompt
+    {stopPrompt}
+    {stopPromptBody}
+    bind:stopDontAskAgain
+    onClose={closeStopModal}
+    onConfirm={confirmStopModal}
+  />
 {/if}
 
 {#if modalTitle}
