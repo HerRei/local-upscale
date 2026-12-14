@@ -312,14 +312,18 @@ class TestStandardCatalogRankings:
         )
         assert selected.model_id == "denoise_realplksr_1x"
 
-    def test_denoise_best_selects_nafnet(self):
+    def test_denoise_best_selects_scunet(self):
+        # Best noise picks SCUNet on every device: NAFNet SIDD blows up out of its
+        # smartphone-noise domain (GD-3 b1: -166..+156 on sigma-25; 13 Dec real-photo
+        # check: refused 3/8 photos, -5195..+4095 on night_01) and scores below SCUNet
+        # (+4.1-4.9 dB PSNR-Y on noise, +1.5-3.4 dB on JPEG; SCUNet won 6/7 real pairs).
         selected = select_model_for_preset(
             MODEL_CATALOG,
             PresetMode.BEST_DENOISE,
             purpose=ModelPurpose.DENOISE,
             output_scale=1,
         )
-        assert selected.model_id == "nafnet_sidd_width64"
+        assert selected.model_id == "scunet_color_real_psnr"
 
     def test_slow_specialists_never_become_a_preset(self):
         from dataclasses import replace

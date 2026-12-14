@@ -6761,7 +6761,7 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([image('photo', true), image('other')]);
     snapshot.settings.suggestions = true;
     snapshot.settings.quality = 'best';
-    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }];
     snapshot.settings.fixes = ['noise'];
     snapshot.runtime.autopilot = {
       plan_id: 'p',
@@ -6780,7 +6780,7 @@ describe('LocalSR desktop interface', () => {
       applied: {
         media_id: 'other',
         plan_id: 'p0',
-        fields: { fix: 'noise', tick: true, model_id: 'scunet_color_real_psnr', strength: 1 },
+        fields: { fix: 'noise', tick: true, model_id: 'nafnet_sidd_width64', strength: 1 },
       },
     };
     const user = await mountWith(snapshot);
@@ -6791,7 +6791,7 @@ describe('LocalSR desktop interface', () => {
         expect.objectContaining({
           fix_stages: [
             { fix: 'jpeg', model_id: 'fbcnn_color' },
-            { fix: 'noise', model_id: 'nafnet_sidd_width64' },
+            { fix: 'noise', model_id: 'scunet_color_real_psnr' },
           ],
         }),
       ),
@@ -6803,11 +6803,12 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: /^Best/ }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    // Best noise defaults to SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           fixes: ['noise'],
-          fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
+          fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
         }),
       ),
     );
@@ -6820,7 +6821,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // Only models that fix noise; the JPEG model is not offered for this job.
     expect(within(library).queryByRole('button', { name: /FBCNN/ })).toBeNull();
-    await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
+    await user.click(within(library).getByRole('button', { name: /NAFNet SIDD/ }));
     expect(within(library).queryByRole('button', { name: 'Use for this job' })).toBeNull();
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
@@ -6833,15 +6834,17 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    expect(within(cleanUpGroup()).getByRole('button', { name: /^SCUNet Color/ })).toBeTruthy();
+    expect(
+      within(cleanUpGroup()).getByRole('button', { name: /^NAFNet SIDD Width64/ }),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           quality: 'best',
           selected_model_id: 'realplksr_nomoswebphoto_x4',
           halo: 16,
-          fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
-          preset_pins: { 'fix/noise/best': 'scunet_color_real_psnr' },
+          fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
+          preset_pins: { 'fix/noise/best': 'nafnet_sidd_width64' },
         }),
       ),
     );
@@ -6858,7 +6861,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+          fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
         }),
       ),
     );
@@ -6876,7 +6879,7 @@ describe('LocalSR desktop interface', () => {
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           content: 'illustration',
-          fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+          fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
         }),
       ),
     );
@@ -6888,7 +6891,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
+          fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
           preset_pins: {},
         }),
       ),
@@ -6973,14 +6976,14 @@ describe('LocalSR desktop interface', () => {
     });
     const user = await mountWith(snapshot);
     let library = await openRestoreLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
+    await user.click(within(library).getByRole('button', { name: /NAFNet SIDD/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          selected_model_id: 'scunet_color_real_psnr',
+          selected_model_id: 'nafnet_sidd_width64',
           fixes: ['noise'],
-          fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }],
+          fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }],
           quality: 'custom',
         }),
       ),
@@ -6992,7 +6995,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          selected_model_id: 'nafnet_sidd_width64',
+          selected_model_id: 'scunet_color_real_psnr',
           quality: 'best',
           preset_pins: {},
         }),
@@ -7413,7 +7416,7 @@ describe('Several fixes in one pass', () => {
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'realplksr_nomoswebphoto_x4',
         fixes: ['blur', 'noise', 'jpeg'],
-        fix_stages: [blur, { fix: 'noise', model_id: 'nafnet_sidd_width64' }, jpeg],
+        fix_stages: [blur, { fix: 'noise', model_id: 'scunet_color_real_psnr' }, jpeg],
       }),
     );
 
@@ -7422,14 +7425,14 @@ describe('Several fixes in one pass', () => {
     let library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // The library opens on the model this fix uses now.
-    expect(within(library).getByRole('heading', { name: 'NAFNet SIDD Width64' })).toBeTruthy();
-    await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
+    expect(within(library).getByRole('heading', { name: 'SCUNet Color' })).toBeTruthy();
+    await user.click(within(library).getByRole('button', { name: /NAFNet SIDD/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'realplksr_nomoswebphoto_x4',
-        fix_stages: [blur, { fix: 'noise', model_id: 'scunet_color_real_psnr' }, jpeg],
-        preset_pins: { 'fix/noise/best': 'scunet_color_real_psnr' },
+        fix_stages: [blur, { fix: 'noise', model_id: 'nafnet_sidd_width64' }, jpeg],
+        preset_pins: { 'fix/noise/best': 'nafnet_sidd_width64' },
       }),
     );
     await openAdvancedSettings(user);
@@ -7448,7 +7451,7 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         fixes: ['noise', 'jpeg'],
-        fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }, jpeg],
+        fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }, jpeg],
       }),
     );
     // A fix moved to the top keeps the keyboard on its way back down.
@@ -7681,7 +7684,7 @@ describe('Several fixes in one pass', () => {
     const recipe = api.saveRecipe.mock.calls[0][0];
     expect(recipe.fixes).toEqual(['noise', 'blur']);
     expect(recipe.stages).toEqual([
-      { kind: 'restore', model_id: 'nafnet_sidd_width64', fix: 'noise' },
+      { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
       { kind: 'restore', model_id: 'nafnet_reds_deblur', fix: 'blur' },
       { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
@@ -7700,7 +7703,7 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         fixes: ['noise', 'blur'],
-        fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }, blur],
+        fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }, blur],
       }),
     );
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
@@ -7941,8 +7944,8 @@ describe('Several fixes in one pass', () => {
       quality: 'custom',
       selected_model_id: 'hat_s_x4',
       fixes: ['noise'],
-      fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }],
-      preset_pins: { 'fix/noise/best': 'scunet_color_real_psnr' },
+      fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }],
+      preset_pins: { 'fix/noise/best': 'nafnet_sidd_width64' },
     });
     const user = await mountWith(snapshot);
     await openAdvancedSettings(user);
@@ -7954,7 +7957,7 @@ describe('Several fixes in one pass', () => {
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'hat_s_x4',
         quality: 'custom',
-        fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }],
+        fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }],
         preset_pins: {},
       }),
     );
@@ -13239,7 +13242,7 @@ describe('Size decides', () => {
 
   it('switches fix models between Quick and Best, shows Same size downloads, and honours Use for Noise · Quick', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
-    for (const id of ['denoise_realplksr_1x', 'nafnet_sidd_width64']) {
+    for (const id of ['denoise_realplksr_1x', 'scunet_color_real_psnr']) {
       snapshot.catalog.models.find((m) => m.model_id === id)!.installed = false;
     }
     const user = await mountWith(snapshot);
@@ -13255,13 +13258,13 @@ describe('Size decides', () => {
       screen
         .getByRole('button', { name: /^Best/ })
         .getAttribute('title')
-        ?.includes('464 MB download'),
+        ?.includes('72 MB download'),
     ).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: /^Best/ }));
     await openAdvancedSettings(user);
     expect(
-      within(screen.getByRole('list', { name: 'Stages' })).getByText('NAFNet SIDD Width64'),
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('SCUNet Color'),
     ).toBeTruthy();
     await user.keyboard('{Escape}');
 
@@ -13271,13 +13274,13 @@ describe('Size decides', () => {
       within(screen.getByRole('list', { name: 'Stages' })).getByText('RealPLKSR Denoise'),
     ).toBeTruthy();
 
-    // Pin SCUNet Color for Noise · Quick, switch Best -> Quick, then Back to the default.
+    // Pin NAFNet SIDD for Noise · Quick, switch Best -> Quick, then Back to the default.
     let library = await openRestoreLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /SCUNet Color/ }));
+    await user.click(within(library).getByRole('button', { name: /NAFNet SIDD/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Quick' }));
     await openAdvancedSettings(user);
     expect(
-      within(screen.getByRole('list', { name: 'Stages' })).getByText('SCUNet Color'),
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('NAFNet SIDD Width64'),
     ).toBeTruthy();
     expect(
       within(screen.getByRole('list', { name: 'Stages' })).getByText(/Your pick/),
@@ -13287,14 +13290,14 @@ describe('Size decides', () => {
     await user.click(screen.getByRole('button', { name: /^Best/ }));
     await openAdvancedSettings(user);
     expect(
-      within(screen.getByRole('list', { name: 'Stages' })).getByText('NAFNet SIDD Width64'),
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('SCUNet Color'),
     ).toBeTruthy();
     await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: /^Quick/ }));
     await openAdvancedSettings(user);
     expect(
-      within(screen.getByRole('list', { name: 'Stages' })).getByText('SCUNet Color'),
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('NAFNet SIDD Width64'),
     ).toBeTruthy();
 
     library = await openRestoreLibrary(user);

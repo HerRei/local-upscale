@@ -103,17 +103,22 @@ def _nafnet_unstable(output: torch.Tensor, source: torch.Tensor) -> torch.Tensor
 
     Some unstable crops remain inside the nominal range but introduce large
     coloured checker patterns on neutral scans. Range checks alone miss them.
-    A denoiser should not invent this much colour or replace half the SDR
-    signal in a pixel. Non-finite values fail the range test, as in _span_unstable.
+    A denoiser should not invent this much colour over a coherent patch or
+    replace half the SDR signal in a pixel. Averaging added chroma over a 4×4
+    neighbourhood keeps catching invented colour blocks while tolerating
+    isolated noisy pixels whose true colour returns after denoising. Non-finite
+    values fail the range test, as in _span_unstable.
     """
     low, high = _value_range(output)
     added_chroma = (output.amax(dim=1) - output.amin(dim=1)) - (
         source.amax(dim=1) - source.amin(dim=1)
     )
+    kernel = (min(4, added_chroma.shape[-2]), min(4, added_chroma.shape[-1]))
+    local_added_chroma = F.avg_pool2d(added_chroma.unsqueeze(1), kernel, stride=1)
     return (
         ~((low >= -0.25) & (high <= 1.25))
         | ((output - source).abs().amax() > 0.5)
-        | (added_chroma.amax() > 0.35)
+        | (local_added_chroma.amax() > 0.35)
         | (_introduced_periodic_signal(output, source) > 4 / 255)
     )
 
@@ -1811,9 +1816,15 @@ class InferenceEngine:
                 device,
             )
             return np.ascontiguousarray(np.flip(output, axis=axes))
+        filename = str(getattr(model_info, "filename", "") or "")
+        suggestion = (
+            "Try Noise at Light (SCUNet)."
+            if architecture == "NAFNet" and "sidd" in filename.lower()
+            else "Try another model."
+        )
         raise UnstableRestorationError(
             f"{architecture} produced unstable values in this image region even with more context. "
-            "No damaged output was saved. Try another model."
+            f"No damaged output was saved. {suggestion}"
         )
 
     def _whole_frame_on_gpu(

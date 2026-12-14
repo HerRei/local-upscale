@@ -2,6 +2,7 @@
 
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from localsr.core.inference import (
     InferenceEngine,
     UnstableRestorationError,
     _introduced_periodic_signal,
+    _nafnet_unstable,
     _span_output_is_unstable,
 )
 from localsr.core.model_adapter import NormalizedModelInfo
@@ -286,3 +288,94 @@ def test_mirrored_retry_is_logged(caplog):
         "Recovered NAFNet region (256, 256) mirrored left-right" in record.getMessage()
         for record in caplog.records
     )
+
+
+REPRO_CROPS = Path(__file__).parent / "fixtures" / "nafnet_guard_repro_crops.npz"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fp_gauss_s10_face_256_0",
+        "fp_gauss_s10_face_512_0",
+        "fp_cam_low_face_256_0",
+        "fp_jpeg_q30_anime_512_0",
+        "fp_jpeg_q30_anime_768_0",
+    ],
+)
+def test_real_chroma_only_refused_tiles_pass_nafnet_guard(case):
+    """Real GD-3 repro crops where single noisy pixels regained >0.35 chroma must pass."""
+    with np.load(REPRO_CROPS) as data:
+        source = torch.from_numpy(data[f"{case}_src"].astype(np.float32))
+        output = torch.from_numpy(data[f"{case}_out"].astype(np.float32))
+    assert not bool(_nafnet_unstable(output, source))
+
+
+def test_isolated_noisy_pixel_colour_recovery_passes_but_colour_blotch_is_refused():
+    """Single-pixel noise chroma spikes pass; coherent 4x4 invented colour blotches fail."""
+    source = torch.full((1, 3, 32, 32), 0.4)
+    isolated = source.clone()
+    # One pixel recovers saturated colour (added chroma 0.40, maxdiff 0.40, in range).
+    isolated[0, 0, 16, 16] = 0.80
+    assert not bool(_nafnet_unstable(isolated, source))
+
+    # A coherent 4x4 coloured blotch on a neutral scan (in range, maxdiff 0.45 <= 0.5,
+    # periodic 0) must still be caught by the chroma term.
+    blotch = source.clone()
+    blotch[0, 0, 10:14, 13:17] = 0.85
+    assert bool(_nafnet_unstable(blotch, source))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exp_gauss_s25_face_0_0",
+        "exp_jpeg_q50_glass_0_0",
+        "exp_cam_mid_twilight_retry1024",
+    ],
+)
+def test_real_exploded_tiles_and_retry_windows_are_still_refused(case):
+    """Real normal-tile and retry-window explosions from GD-3 stay refused."""
+    with np.load(REPRO_CROPS) as data:
+        source = torch.from_numpy(data[f"{case}_src"].astype(np.float32))
+        output = torch.from_numpy(data[f"{case}_out"].astype(np.float32))
+    assert bool(_nafnet_unstable(output, source))
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -float("inf"), -0.3, 1.3, 30.0])
+def test_synthetic_out_of_range_and_non_finite_values_are_still_refused(bad_value):
+    source = torch.full((1, 3, 32, 32), 0.5)
+    output = source.clone()
+    output[0, 1, 7, 9] = bad_value
+    assert bool(_nafnet_unstable(output, source))
+
+
+def test_nafnet_sidd_refusal_names_scunet_and_other_models_keep_generic_hint():
+    tile = next(generate_tiles(33, 35, 256, 16, 1))
+    source = torch.zeros(3, 35, 33)
+    with pytest.raises(
+        UnstableRestorationError,
+        match=r"No damaged output was saved\. Try Noise at Light \(SCUNet\)\.",
+    ):
+        InferenceEngine(None).run_tile(
+            tile,
+            source,
+            replace(INFO, architecture="NAFNet", filename="NAFNet-SIDD-width64.pth"),
+            torch.device("cpu"),
+            torch.float32,
+            16,
+            ClippingDescriptor(CropSensitiveNetwork("fail")),
+        )
+    with pytest.raises(
+        UnstableRestorationError,
+        match=r"No damaged output was saved\. Try another model\.",
+    ):
+        InferenceEngine(None).run_tile(
+            tile,
+            source,
+            replace(INFO, architecture="NAFNet", filename="NAFNet-REDS-width64.pth"),
+            torch.device("cpu"),
+            torch.float32,
+            16,
+            ClippingDescriptor(CropSensitiveNetwork("fail")),
+        )
