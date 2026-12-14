@@ -1,0 +1,180 @@
+import { get, writable, type Writable } from 'svelte/store';
+import * as defaultApi from './api';
+import type { StoredCrashReport } from './api';
+import { crashTitle, redactDiagnostics, reportUrl } from './report';
+
+export interface CrashReportsApi {
+  diagnosticSummary: () => Promise<string>;
+  listCrashReports: () => Promise<StoredCrashReport[]>;
+  deleteCrashReport: (id: string) => Promise<void>;
+  deleteAllCrashReports: () => Promise<void>;
+  openBugReport: (url: string) => Promise<void>;
+}
+
+interface CrashReportsOptions {
+  api?: CrashReportsApi;
+  showModal: (title: string, message: string) => void;
+  closeModal: () => void;
+}
+
+export function createCrashReports({
+  api = defaultApi,
+  showModal,
+  closeModal,
+}: CrashReportsOptions): {
+  crashReports: Writable<StoredCrashReport[]>;
+  crashNotice: Writable<boolean>;
+  reportOpen: Writable<boolean>;
+  reportLoading: Writable<boolean>;
+  reportMessage: Writable<string>;
+  reportDiagnostics: Writable<string>;
+  reportIncludeDiagnostics: Writable<boolean>;
+  reportHappened: Writable<string>;
+  reviewedCrash: Writable<StoredCrashReport | null>;
+  showReport: () => Promise<void>;
+  refreshCrashReports: () => Promise<void>;
+  closeReport: () => void;
+  reviewCrash: () => void;
+  discardCrash: () => Promise<void>;
+  removeAllCrashes: () => Promise<void>;
+  openReport: (appVersion: string) => Promise<void>;
+} {
+  const reportOpen = writable(false);
+  const reportDiagnostics = writable('');
+  const reportLoading = writable(false);
+  const reportIncludeDiagnostics = writable(true);
+  const reportHappened = writable('');
+  const reportMessage = writable('');
+  const crashReports = writable<StoredCrashReport[]>([]);
+  const crashNotice = writable(false);
+  const reviewedCrash = writable<StoredCrashReport | null>(null);
+
+  async function showReport(): Promise<void> {
+    closeModal();
+    reviewedCrash.set(null);
+    reportOpen.set(true);
+    reportIncludeDiagnostics.set(true);
+    reportHappened.set('');
+    reportMessage.set('');
+    reportDiagnostics.set('');
+    reportLoading.set(true);
+    try {
+      reportDiagnostics.set(redactDiagnostics(await api.diagnosticSummary()));
+    } catch (error) {
+      reportDiagnostics.set('');
+      reportMessage.set(String(error));
+    } finally {
+      reportLoading.set(false);
+    }
+  }
+
+  async function refreshCrashReports(): Promise<void> {
+    crashReports.set(await api.listCrashReports());
+  }
+
+  function closeReport(): void {
+    reportOpen.set(false);
+    reviewedCrash.set(null);
+  }
+
+  function reviewCrash(): void {
+    const crash = get(crashReports)[0];
+    if (!crash) return;
+    closeModal();
+    crashNotice.set(false);
+    reviewedCrash.set(crash);
+    reportOpen.set(true);
+    reportIncludeDiagnostics.set(true);
+    reportHappened.set(crashTitle(crash));
+    reportDiagnostics.set(redactDiagnostics(JSON.stringify(crash.report, null, 2)));
+    reportMessage.set('');
+    reportLoading.set(false);
+  }
+
+  async function discardCrash(): Promise<void> {
+    const crash = get(crashReports)[0];
+    if (!crash) return;
+    try {
+      await api.deleteCrashReport(crash.id);
+      await refreshCrashReports();
+      crashNotice.set(false);
+    } catch (error) {
+      showModal('Could not delete report', String(error));
+    }
+  }
+
+  async function removeAllCrashes(): Promise<void> {
+    try {
+      await api.deleteAllCrashReports();
+      await refreshCrashReports();
+      crashNotice.set(false);
+    } catch (error) {
+      showModal('Could not delete reports', String(error));
+    }
+  }
+
+  async function openReport(appVersion: string): Promise<void> {
+    try {
+      const diagnostics = get(reportDiagnostics);
+      let platform = '';
+      try {
+        const parsed = JSON.parse(diagnostics);
+        const value = parsed.platform ?? parsed.os;
+        platform =
+          value === 'macos'
+            ? 'macOS'
+            : value === 'windows'
+              ? 'Windows'
+              : value === 'linux'
+                ? 'Linux'
+                : '';
+      } catch {
+        /* No diagnostic platform available. */
+      }
+      const reviewed = get(reviewedCrash);
+      const happened = get(reportHappened);
+      const title = reviewed
+        ? happened.startsWith('Crash:')
+          ? happened
+          : crashTitle(reviewed)
+        : '';
+      let body = get(reportIncludeDiagnostics) ? diagnostics : '';
+      let url = reportUrl(happened, appVersion, platform, body, title);
+      if (url.length > 7000 && body) {
+        await navigator.clipboard.writeText(body);
+        body = 'Diagnostics were copied to your clipboard; paste them here.';
+        reportMessage.set(body);
+        url = reportUrl(happened, appVersion, platform, body, title);
+      }
+      await api.openBugReport(url);
+      const activeReviewed = get(reviewedCrash);
+      if (activeReviewed) {
+        await api.deleteCrashReport(activeReviewed.id);
+        await refreshCrashReports();
+        reviewedCrash.set(null);
+        reportOpen.set(false);
+      }
+    } catch (error) {
+      reportMessage.set(String(error));
+    }
+  }
+
+  return {
+    crashReports,
+    crashNotice,
+    reportOpen,
+    reportLoading,
+    reportMessage,
+    reportDiagnostics,
+    reportIncludeDiagnostics,
+    reportHappened,
+    reviewedCrash,
+    showReport,
+    refreshCrashReports,
+    closeReport,
+    reviewCrash,
+    discardCrash,
+    removeAllCrashes,
+    openReport,
+  };
+}
