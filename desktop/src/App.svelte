@@ -212,14 +212,8 @@
     type PaintTarget,
   } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
-  import {
-    frameRange,
-    sectionEstimate,
-    sectionPhase,
-    splitSections,
-    type FrameRange,
-    type SectionRange,
-  } from './lib/videoSection';
+  import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
+  import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
     changedPicks,
@@ -5919,96 +5913,9 @@
   // and the Compare tab end it.
   let sectionOn = false;
   let sectionRanges: Record<string, SectionRange> = {};
-  $: sectionOffered =
-    settings.task === 'video' &&
-    selectedMedia?.kind === 'video' &&
-    selectedMedia.probe_status === 'ready' &&
-    (selectedMedia.frame_count ?? 0) > 0 &&
-    (selectedMedia.fps ?? 0) > 0;
-  // The run of the preview: one job of this video with a frame range. While it runs or waits the
-  // bar stays; any other job ends the preview.
-  type SectionRun = {
-    mediaId: string;
-    jobId: string;
-    frames: FrameRange;
-    key: string;
-    failure: string;
-    /** The ids of the jobs there were before it started: its own is the first new one of its video. */
-    before: string[];
-    /** Stop was pressed: the job winds down and nothing of it shows. */
-    stopped?: boolean;
-  };
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
-  let sectionClip: { mediaId: string; jobId: string; key: string; offset: number } | null = null;
-  $: sectionJob = sectionRun?.jobId
-    ? snapshot.jobs.find((job) => job.id === sectionRun?.jobId)
-    : undefined;
-  $: sectionClipRow =
-    sectionRun && sectionJob?.status === 'completed'
-      ? (sectionClips[sectionRun.mediaId] ?? []).find(
-          (row) => row.job_id === sectionRun?.jobId && row.available,
-        )
-      : undefined;
-  // The clips are listed once the job is done: until they are, the run is still finishing.
-  $: sectionAwaitsClip = Boolean(
-    sectionRun &&
-    sectionJob?.status === 'completed' &&
-    !sectionClipRow &&
-    bulkLoadedKey !== desiredBulkKey,
-  );
-  $: sectionRunning = Boolean(
-    sectionRun &&
-    !sectionRun.stopped &&
-    !sectionRun.failure &&
-    !sectionClipRow &&
-    (sectionAwaitsClip ||
-      !sectionJob ||
-      ['queued', 'starting', 'running', 'cancelling'].includes(sectionJob.status)),
-  );
-  // Another job than the preview's own: it runs, waits, or is being started.
-  $: otherJobBusy = (() => {
-    const own = (job: { id: string; media_id: string }): boolean =>
-      Boolean(
-        sectionRun &&
-        sectionRun.mediaId === job.media_id &&
-        (!sectionRun.jobId || sectionRun.jobId === job.id),
-      );
-    const active = snapshot.runtime.active_job_id;
-    const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
-    // The host reports the running job before the list of jobs has its row: while the preview is
-    // still being started, that job is its own.
-    const startingOwn = Boolean(sectionRun && !sectionRun.jobId);
-    return Boolean(
-      (active && !(activeJob ? own(activeJob) : startingOwn)) ||
-      snapshot.jobs.some(
-        (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
-      ) ||
-      (startingJob && !sectionRun),
-    );
-  })();
-  // The row of the preview's own job may reach the list after the start has answered.
-  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
-    const run = sectionRun;
-    const own = snapshot.jobs.find(
-      (job) => job.media_id === run.mediaId && !run.before.includes(job.id),
-    );
-    if (own) sectionRun = { ...run, jobId: own.id };
-  }
-  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
-    sectionClip = {
-      mediaId: sectionRun.mediaId,
-      jobId: sectionClipRow.job_id,
-      key: sectionRun.key,
-      offset: sectionRun.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
-    };
-  }
-  $: sectionFailure = sectionRun?.stopped
-    ? ''
-    : sectionRun?.failure ||
-      (sectionJob && ['failed', 'cancelled', 'interrupted'].includes(sectionJob.status)
-        ? sectionJob.error || 'The preview did not finish.'
-        : '');
+  let sectionClip: SectionClip | null = null;
   /** What the plan and the range say now: a clip made from anything else is out of date. */
   function sectionKeyFor(media: MediaItem, range: SectionRange, current: UiSettings): string {
     return JSON.stringify([
@@ -6016,119 +5923,88 @@
       range,
     ]);
   }
-  $: sectionKeyNow =
-    sectionOn &&
-    sectionClip &&
-    selectedMedia?.id === sectionClip.mediaId &&
-    settings.task &&
-    sectionRanges[selectedMedia.id]
-      ? sectionKeyFor(selectedMedia, sectionRanges[selectedMedia.id], settings)
-      : '';
-  $: sectionOpenClip =
-    sectionClip && selectedMedia?.id === sectionClip.mediaId ? sectionClip : null;
-  $: sectionRangeNow = selectedMedia ? sectionRanges[selectedMedia.id] : undefined;
-  $: sectionState = sectionPhase({
-    emptyReason: hasNothingToRun ? nothingToRunReason : '',
-    running: sectionRunning,
-    frame:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? (snapshot.runtime.frames_processed ?? 0)
-        : 0,
-    frames:
-      (snapshot.runtime.active_job_id === sectionRun?.jobId ? snapshot.runtime.total_frames : 0) ||
-      (sectionRun ? sectionRun.frames.end_frame - sectionRun.frames.start_frame : 0),
-    secondsLeft:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? snapshot.runtime.estimated_remaining_seconds
-        : null,
-    failure: sectionFailure,
-    clip: Boolean(sectionOpenClip),
-    stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
-    download: canPrepare && downloads.bytes > 0 ? formatBytes(downloads.bytes) : '',
-    estimate:
-      sectionRangeNow && selectedMedia
-        ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
-        : null,
-  });
-
-  async function startSection(): Promise<void> {
-    const media = selectedMedia;
-    if (
-      !media ||
-      media.kind !== 'video' ||
-      !settings.task ||
-      startingJob ||
-      sectionRunning ||
-      preparing
-    )
-      return;
-    const range = sectionRanges[media.id];
-    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
-    if (!range || !frames) return;
-    const task = settings.task;
-    // Models that are not downloaded yet come first, as they do for Start.
-    if (canPrepare) {
-      const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
-      if (!(await downloadModels(targets, 'preview'))) return;
+  const sectionPreview = createSectionPreview({
+    getSnapshot: () => snapshot,
+    getSettings: () => settings,
+    getSelectedMedia: () => selectedMedia,
+    getStartingJob: () => startingJob,
+    setStartingJob: (value) => (startingJob = value),
+    getPreparing: () => preparing,
+    getCanPrepare: () => canPrepare,
+    getDownloads: () => downloads,
+    getShown: () => sectionOn,
+    getRanges: () => sectionRanges,
+    getRun: () => sectionRun,
+    setRun: (next) => (sectionRun = next),
+    getClip: () => sectionClip,
+    setClip: (next) => (sectionClip = next),
+    getSectionRunning: () => sectionRunning,
+    sectionKeyFor,
+    makeStartInput,
+    downloadModels,
+    waitForPlan: async () => {
       await tick();
       await planClient.settled();
       await tick();
-      // Another file, task or job meanwhile: the click is not for this any more.
-      if (!sectionOn || selectedMedia?.id !== media.id || settings.task !== task) return;
-    }
-    const before = new Set(snapshot.jobs.map((job) => job.id));
-    sectionRun = {
-      mediaId: media.id,
-      jobId: '',
-      frames,
-      key: sectionKeyFor(media, range, settings),
-      failure: '',
-      before: [...before],
-    };
-    startingJob = true;
-    try {
-      measurementAnnouncement.set('');
-      const input = makeStartInput([media.id], task, false, frames);
-      await api.startJobs(input);
-      keepBenchmarkModelsUsed([
-        input.model_id,
-        input.video_model_id,
-        ...input.fix_stages.map((stage) => stage.model_id),
-        ...(input.step_stages ?? []).map((stage) => stage.model_id),
-      ]);
-      await refresh();
-      const job = snapshot.jobs.find(
-        (entry) => entry.media_id === media.id && !before.has(entry.id),
-      );
-      if (sectionRun && job) sectionRun = { ...sectionRun, jobId: job.id };
-    } catch (error) {
-      // The host's own sentence, as it is.
-      if (sectionRun)
-        sectionRun = { ...sectionRun, failure: String(error).replace(/^Error: /, '') };
-    } finally {
-      startingJob = false;
-    }
+    },
+    keepBenchmarkModelsUsed,
+    refresh,
+    showModal,
+  });
+  $: sectionOffered = sectionPreview.isOffered(selectedMedia, settings);
+  $: sectionJob = sectionPreview.jobFor(sectionRun, snapshot);
+  $: sectionClipRow = sectionPreview.clipRowFor(sectionRun, sectionJob, sectionClips);
+  $: sectionAwaitsClip = sectionPreview.awaitsClip(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    bulkLoadedKey,
+    desiredBulkKey,
+  );
+  $: sectionRunning = sectionPreview.isRunning(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    sectionAwaitsClip,
+  );
+  $: otherJobBusy = sectionPreview.isOtherJobBusy(sectionRun, snapshot, startingJob);
+  // The row of the preview's own job may reach the list after the start has answered.
+  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
+    const next = sectionPreview.resolveJobId(sectionRun, snapshot);
+    if (next) sectionRun = next;
   }
+  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
+    sectionClip = sectionPreview.clipFromRow(sectionRun, sectionClipRow, selectedMedia);
+  }
+  $: sectionFailure = sectionPreview.failureFor(sectionRun, sectionJob);
+  $: sectionKeyNow = sectionPreview.keyNow(
+    sectionOn,
+    sectionClip,
+    selectedMedia,
+    sectionRanges,
+    settings,
+  );
+  $: sectionOpenClip = sectionPreview.openClipFor(sectionClip, selectedMedia);
+  $: sectionRangeNow = sectionPreview.rangeFor(sectionRanges, selectedMedia);
+  $: sectionState = sectionPreview.stateFor({
+    hasNothingToRun,
+    nothingToRunReason,
+    sectionRunning,
+    snapshot,
+    sectionRun,
+    sectionFailure,
+    sectionOpenClip,
+    sectionKeyNow,
+    canPrepare,
+    downloads,
+    sectionRangeNow,
+    selectedMedia,
+    startSeconds: $startSeconds,
+  });
 
-  async function stopSection(): Promise<void> {
-    const media = sectionRun?.mediaId;
-    // The job winds down; until it has, it is still the preview's own.
-    if (sectionRun) sectionRun = { ...sectionRun, stopped: true };
-    if (!media) return;
-    try {
-      await api.cancelJobsForMedia(media);
-    } catch (error) {
-      showModal('Could not stop the preview', String(error));
-    }
-  }
-
-  // The preview ends: a run that still goes on stops with it, a clip is forgotten.
-  function endSection(): void {
-    if (!sectionRun && !sectionClip) return;
-    if (sectionRunning) void stopSection();
-    sectionRun = null;
-    sectionClip = null;
-  }
+  const startSection = (): Promise<void> => sectionPreview.start();
+  const stopSection = (): Promise<void> => sectionPreview.stop();
+  const endSection = (): void => sectionPreview.end();
   $: if (!sectionOn) endSection();
   $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
     sectionOn = false;
