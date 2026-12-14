@@ -9,8 +9,10 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +30,12 @@ LINUXDEPLOY_DRIVER_LIBRARIES = (
     "libibverbs.so.1",
 )
 LINUX_APPIMAGE_PAYLOAD_COMPRESSOR = "gzip"
+APPIMAGE_HOMEPAGE = "https://localsr.com"
+APPIMAGE_NAME = "LocalSR"
+APPIMAGE_UPDATE_URL = "https://github.com/HerRei/local-upscale/releases"
+CPU_APPIMAGE_UPDATE_INFO = (
+    "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"
+)
 # WebKitGTK plays media through GStreamer. Only plugins for royalty-free or
 # patent-expired formats and generic plumbing are distributed; libav, x264,
 # openh264, AAC and similar plugins pulled in from the build host are removed.
@@ -655,7 +663,212 @@ def remove_engine_library_copies(appdir: Path) -> list[Path]:
     return removed
 
 
-def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Path]:
+def appimage_build_version(root: Path | None = None) -> str:
+    """Return the build version for AppImage desktop metadata."""
+    base = ROOT if root is None else root
+    tauri_conf = base / "desktop" / "src-tauri" / "tauri.conf.json"
+    if tauri_conf.is_file():
+        version = json.loads(tauri_conf.read_text(encoding="utf-8")).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    pyproject = base / "pyproject.toml"
+    if pyproject.is_file():
+        with pyproject.open("rb") as stream:
+            version = tomllib.load(stream).get("project", {}).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    raise SystemExit("could not determine LocalSR build version for AppImage metadata")
+
+
+def appimage_arch(target: str | None = None) -> str:
+    """Return the AppImage architecture label for the target triple or host."""
+    raw = target.split("-", 1)[0] if target else platform.machine()
+    normalized = raw.strip().lower()
+    if normalized in ("x86_64", "amd64"):
+        return "x86_64"
+    if normalized in ("aarch64", "arm64"):
+        return "aarch64"
+    return normalized
+
+
+def appimage_desktop_metadata(*, version: str, arch: str) -> dict[str, str]:
+    """Return the X-AppImage-* metadata entries for all Linux AppImages."""
+    return {
+        "X-AppImage-Homepage": APPIMAGE_HOMEPAGE,
+        "X-AppImage-Name": APPIMAGE_NAME,
+        "X-AppImage-Version": version,
+        "X-AppImage-Arch": arch,
+        "X-AppImage-UpdateURL": APPIMAGE_UPDATE_URL,
+    }
+
+
+def update_desktop_entry(text: str, metadata: dict[str, str]) -> str:
+    """Set X-AppImage-* keys inside the [Desktop Entry] section of a .desktop file."""
+    lines = text.splitlines()
+    try:
+        header_index = next(i for i, line in enumerate(lines) if line.strip() == "[Desktop Entry]")
+    except StopIteration as error:
+        raise RuntimeError(".desktop entry has no [Desktop Entry] section") from error
+
+    section_end = len(lines)
+    for index in range(header_index + 1, len(lines)):
+        stripped = lines[index].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section_end = index
+            break
+
+    seen: set[str] = set()
+    updated_section: list[str] = []
+    for line in lines[header_index + 1 : section_end]:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in metadata:
+                if key not in seen:
+                    updated_section.append(f"{key}={metadata[key]}")
+                    seen.add(key)
+                continue
+        updated_section.append(line)
+
+    insert_at = len(updated_section)
+    while insert_at > 0 and not updated_section[insert_at - 1].strip():
+        insert_at -= 1
+    missing_lines = [f"{key}={value}" for key, value in metadata.items() if key not in seen]
+    updated_section[insert_at:insert_at] = missing_lines
+
+    result = [*lines[: header_index + 1], *updated_section, *lines[section_end:]]
+    return "\n".join(result) + "\n"
+
+
+def inject_appimage_desktop_metadata(appdir: Path, *, version: str, arch: str) -> list[Path]:
+    """Inject X-AppImage-* keys into all .desktop entries bundled in an AppDir."""
+    appdir_root = appdir.resolve()
+    candidates = [
+        *sorted(appdir.glob("*.desktop")),
+        *sorted((appdir / "usr" / "share" / "applications").glob("*.desktop")),
+    ]
+    targets: list[Path] = []
+    seen_targets: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if not resolved.is_file() or not resolved.is_relative_to(appdir_root):
+            continue
+        if resolved not in seen_targets:
+            seen_targets.add(resolved)
+            targets.append(resolved)
+
+    metadata = appimage_desktop_metadata(version=version, arch=arch)
+    for target in targets:
+        target.write_text(
+            update_desktop_entry(target.read_text(encoding="utf-8"), metadata),
+            encoding="utf-8",
+        )
+    return targets
+
+
+def appimage_update_information(
+    backend: str | None = None,
+    kind: str | None = None,
+) -> str | None:
+    """Return gh-releases-zsync update info for the single-file CPU AppImage only."""
+    resolved_backend = os.environ.get("LOCALSR_UPDATE_BACKEND", "") if backend is None else backend
+    resolved_kind = os.environ.get("LOCALSR_UPDATE_KIND", "native") if kind is None else kind
+    if resolved_backend.strip().lower() == "cpu" and resolved_kind.strip().lower() in (
+        "",
+        "native",
+    ):
+        return CPU_APPIMAGE_UPDATE_INFO
+    return None
+
+
+def _elf_section_table_info(
+    header: bytes | bytearray,
+) -> tuple[str, int, int, int, int, str]:
+    """Parse ELF32/ELF64 section header table geometry from a 64-byte ELF header."""
+    if len(header) < 64 or header[:4] != b"\x7fELF":
+        raise RuntimeError("AppImage runtime is not a valid ELF binary")
+    ei_class = header[4]
+    ei_data = header[5]
+    endian = "<" if ei_data == 1 else ">" if ei_data == 2 else None
+    if endian is None or ei_class not in (1, 2):
+        raise RuntimeError("AppImage runtime has unsupported ELF class or endianness")
+
+    if ei_class == 2:
+        e_shoff, _, _, _, _, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            endian + "QIHHHHHH", header, 40
+        )
+        shdr_fmt = endian + "IIQQQQIIQQ"
+        min_shdr_size = 64
+    else:
+        e_shoff, _, _, _, _, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            endian + "IIHHHHHH", header, 32
+        )
+        shdr_fmt = endian + "IIIIIIIIII"
+        min_shdr_size = 40
+
+    if e_shoff == 0 or e_shentsize < min_shdr_size or e_shnum == 0 or e_shstrndx >= e_shnum:
+        raise RuntimeError("AppImage runtime has an invalid ELF section header table")
+    return shdr_fmt, e_shoff, e_shentsize, e_shnum, e_shstrndx, endian
+
+
+def _elf_section_span(data: bytes | bytearray, section_name: str) -> tuple[int, int] | None:
+    """Locate a non-NOBITS ELF section's (sh_offset, sh_size) inside an ELF image."""
+    shdr_fmt, e_shoff, e_shentsize, e_shnum, e_shstrndx, _ = _elf_section_table_info(data[:64])
+    if e_shoff + e_shentsize * e_shnum > len(data):
+        raise RuntimeError("AppImage runtime has an invalid ELF section header table")
+
+    strtab_hdr = struct.unpack_from(shdr_fmt, data, e_shoff + e_shstrndx * e_shentsize)
+    strtab_off, strtab_size = strtab_hdr[4], strtab_hdr[5]
+    if strtab_off + strtab_size > len(data):
+        raise RuntimeError("AppImage runtime has a truncated ELF section string table")
+    strtab = bytes(data[strtab_off : strtab_off + strtab_size])
+    wanted = section_name.encode("utf-8")
+
+    for index in range(e_shnum):
+        hdr = struct.unpack_from(shdr_fmt, data, e_shoff + index * e_shentsize)
+        sh_name, sh_type, sh_offset, sh_size = hdr[0], hdr[1], hdr[4], hdr[5]
+        if sh_type == 8 or sh_name >= len(strtab):
+            continue
+        end = strtab.find(b"\x00", sh_name)
+        name = strtab[sh_name:] if end == -1 else strtab[sh_name:end]
+        if name == wanted:
+            if sh_offset + sh_size > len(data):
+                raise RuntimeError(f"ELF section {section_name} extends past runtime boundary")
+            return sh_offset, sh_size
+    return None
+
+
+def _write_elf_upd_info(runtime: bytearray, update_info: str) -> None:
+    span = _elf_section_span(runtime, ".upd_info")
+    if span is None:
+        raise RuntimeError("AppImage runtime has no .upd_info ELF section")
+    offset, size = span
+    encoded = update_info.encode("utf-8")
+    if len(encoded) + 1 > size:
+        raise RuntimeError(
+            f"AppImage update information ({len(encoded)} bytes) exceeds .upd_info ({size} bytes)"
+        )
+    runtime[offset : offset + size] = encoded + b"\x00" * (size - len(encoded))
+
+
+def read_appimage_update_information(image: Path) -> str:
+    """Read the NUL-terminated .upd_info ELF section from an AppImage binary."""
+    with image.open("rb") as stream:
+        header = stream.read(64)
+        _, e_shoff, e_shentsize, e_shnum, _, _ = _elf_section_table_info(header)
+        stream.seek(0)
+        runtime = stream.read(e_shoff + e_shentsize * e_shnum)
+    span = _elf_section_span(runtime, ".upd_info")
+    if span is None:
+        return ""
+    offset, size = span
+    raw = runtime[offset : offset + size]
+    return raw.split(b"\x00", 1)[0].decode("utf-8")
+
+
+def _repack_linux_appimages_with_system_mksquashfs(
+    bundle_root: Path, *, target: str | None = None
+) -> list[Path]:
     """Rebuild Linux AppImage payloads with system gzip-capable mksquashfs.
 
     Current appimagetool builds bundle a zstd-only mksquashfs.  Large ROCm
@@ -728,6 +941,18 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
             + verify.stdout
             + verify.stderr
         )
+    updated_desktops = inject_appimage_desktop_metadata(
+        appdir,
+        version=appimage_build_version(),
+        arch=appimage_arch(target),
+    )
+    if updated_desktops:
+        print(
+            "Updated AppImage desktop metadata in: "
+            + ", ".join(str(path.relative_to(appdir)) for path in updated_desktops),
+            flush=True,
+        )
+    update_info = appimage_update_information()
     repacked: list[Path] = []
     for image in images:
         offset = _find_appimage_squashfs_offset(image)
@@ -746,11 +971,21 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
                 "-no-duplicates",
             ]
         )
-        _copy_bytes(image, replacement, limit=offset)
+        if update_info is not None:
+            with image.open("rb") as stream:
+                runtime = bytearray(stream.read(offset))
+            if len(runtime) != offset:
+                raise RuntimeError(f"truncated AppImage runtime in {image.name}")
+            _write_elf_upd_info(runtime, update_info)
+            replacement.write_bytes(runtime)
+        else:
+            _copy_bytes(image, replacement, limit=offset)
         _copy_bytes(squashfs, replacement)
         replacement.chmod(image.stat().st_mode | 0o111)
         replacement.replace(image)
         squashfs.unlink(missing_ok=True)
+        if update_info is not None and read_appimage_update_information(image) != update_info:
+            raise RuntimeError(f"failed to verify .upd_info in {image.name}")
         repacked.append(image)
         print(
             f"Repacked {image.name} AppImage payload with "
@@ -1185,7 +1420,7 @@ def main() -> int:
             linuxdeploy_backup = _wrap_linuxdeploy_for_appimage()
         run(command, cwd=DESKTOP, env=environment)
         if args.bundles == "appimage":
-            _repack_linux_appimages_with_system_mksquashfs(bundles)
+            _repack_linux_appimages_with_system_mksquashfs(bundles, target=args.target)
     finally:
         _restore_linuxdeploy_wrapper(linuxdeploy_backup)
         removed_linuxdeploy_symlinks = False
