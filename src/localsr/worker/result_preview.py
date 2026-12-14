@@ -12,12 +12,19 @@ import warnings
 from collections import OrderedDict
 from dataclasses import replace
 
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_fits_input, is_system_decoded
 from localsr.protocol.messages import PreviewFailed, PreviewReady
 
 
-def open_result_image(path):
+def open_result_image(path, *, fits_stretch="auto"):
     """Open an export: macOS decodes HEIC; the codec-only child avoids loading the engine."""
+    if is_fits_input(path):
+        from PIL import Image
+
+        from localsr.core.fits_io import fits_display_rgb, read_fits
+
+        fits_img = read_fits(path)
+        return Image.fromarray(fits_display_rgb(fits_img, stretch=fits_stretch))
     if is_system_decoded(path):
         from localsr.core.image_io import open_image
 
@@ -134,12 +141,36 @@ def _render_dng_preview(path, maximum):
     )
 
 
+def _render_fits_preview(path, maximum, fits_stretch="auto"):
+    """A display preview of a FITS file, stretched when requested and linear."""
+    from PIL import Image
+
+    from localsr.core.fits_io import fits_display_rgb, read_fits
+
+    fits_img = read_fits(path)
+    width, height = fits_img.header.width, fits_img.header.height
+    image = Image.fromarray(fits_display_rgb(fits_img, stretch=fits_stretch))
+    image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    image.save(encoded, format="JPEG", quality=82, optimize=True)
+    return PreviewReady(
+        image_path=path,
+        width=width,
+        height=height,
+        jpeg_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+        preview_width=image.width,
+        preview_height=image.height,
+    )
+
+
 def render_result_preview(data):
     from PIL import Image, ImageOps
 
     path = str(data.get("image_path", ""))
     try:
         maximum = max(64, min(2048, int(data.get("max_dimension", 1600))))
+        if is_fits_input(path):
+            return _render_fits_preview(path, maximum, str(data.get("fits_stretch") or "auto"))
         if _is_dng(path):
             return _render_dng_preview(path, maximum)
         with open_result_image(path) as opened:
@@ -448,6 +479,11 @@ class ResultPreviewService:
                     stat.st_mtime_ns,
                     stat.st_ctime_ns,
                     stat.st_size,
+                    *(
+                        (str(data.get("fits_stretch") or "auto"),)
+                        if is_fits_input(str(data.get("image_path", "")))
+                        else ()
+                    ),
                 )
             except OSError:
                 cache_key = None

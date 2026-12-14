@@ -267,7 +267,9 @@
             : stage.videoModel
               ? 'Labs · several frames at once'
               : stage.photoModel
-                ? `Creativity ${creativityLabel(creativityOf(settings.primary_params))} · Labs`
+                ? stage.photoModel.parameters?.includes('creativity')
+                  ? `Creativity ${creativityLabel(creativityOf(settings.primary_params))} · Labs`
+                  : 'Labs'
                 : stage.interpolationModel
                   ? [
                       slowMotionName(settings)

@@ -261,8 +261,9 @@ def test_the_job_says_what_scale_it_used(tmp_path):
     path = _photo(tmp_path / "in.png", 30, 20)
     emitted = _run(tmp_path, path, "png", native=4, target_size={"max_width": 90})
     done = [m for m in emitted if isinstance(m, JobCompleted)][0]
-    assert "x4" in done.notes.replace("\N{MULTIPLICATION SIGN}", "x")
-    assert "90 \N{MULTIPLICATION SIGN} 60" in done.notes
+    assert done.notes == (
+        "Upscaled 4\N{MULTIPLICATION SIGN}, then resized to 90 \N{MULTIPLICATION SIGN} 60."
+    )
     emitted = _run(tmp_path, path, "png", native=4, name="small", target_size={"max_width": 15})
     done = [m for m in emitted if isinstance(m, JobCompleted)][0]
     assert "no model ran" in done.notes

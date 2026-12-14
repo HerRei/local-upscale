@@ -1,5 +1,6 @@
 import { available, isComingSoon } from './comingSoon';
 import { strengthOf, withStrength } from './fixRows';
+import { chooseFixModel, fixStageKind } from './fixStages';
 import {
   CREATIVITY_DEFAULT,
   CREATIVITY_MAX,
@@ -7,13 +8,24 @@ import {
   CREATIVITY_PARAM,
   creativityOf,
 } from './photoBundles';
-import { activeStepStages, choosePresetModel, fixesOf, photoModelRunsAt1x } from './plan';
+import { NO_PICKS, withPick, type SessionPicks } from './picks';
+import {
+  activeStepStages,
+  choosePresetModel,
+  fixesOf,
+  isRestoreTask,
+  photoModelRunsAt1x,
+  slowMotionApplies,
+} from './plan';
 import { isFixStageKind, isVideoOrUpscalePrimaryKind } from './steps';
 import type {
   AppSnapshot,
-  Recipe,
+  CatalogVideoModel,
+  DeviceInfo,
   FixKind,
   FixStageSelection,
+  Quality,
+  Recipe,
   StepStageSelection,
   TargetSizeSetting,
   TaskKind,
@@ -209,6 +221,171 @@ export function isRestoreRecipe(
 export function strengthParams(selection: FixStageSelection): { params?: { strength: number } } {
   const strength = strengthOf(selection);
   return strength < 1 ? { params: { strength } } : {};
+}
+
+interface BuildRecipeInput {
+  id: string;
+  name: string;
+  settings: UiSettings;
+  catalog: Pick<AppSnapshot['catalog'], 'models'>;
+  videoTask: 'upscale' | 'denoise';
+  restoring: boolean;
+  usingTemporalVideo: boolean;
+  imageFixes: readonly FixStageSelection[];
+  activeQuality: Quality;
+  noRestoreModel: boolean;
+  chosenPhotoModel?: CatalogVideoModel;
+  buildEditRecipe?: (id: string, name: string) => Recipe;
+}
+
+/** Build a saved recipe snapshot from the active UI state. */
+export function buildRecipe({
+  id,
+  name,
+  settings,
+  catalog,
+  videoTask,
+  restoring,
+  usingTemporalVideo,
+  imageFixes,
+  activeQuality,
+  noRestoreModel,
+  chosenPhotoModel,
+  buildEditRecipe,
+}: BuildRecipeInput): Recipe | undefined {
+  if (!settings.task) return undefined;
+  if (settings.task === 'edit') return buildEditRecipe?.(id, name);
+  // The fixes that run before the model; a fix without a model has nothing to keep.
+  const recipeFixPrefix = (
+    usingTemporalVideo ? [] : restoring ? imageFixes.slice(0, -1) : imageFixes
+  ).filter((selection) => selection.model_id);
+  const recipeStepStages = activeStepStages(settings, usingTemporalVideo).map(({ selection }) => ({
+    step: selection.step,
+    ...(selection.model_id ? { model_id: selection.model_id } : {}),
+    ...(selection.params && Object.keys(selection.params).length > 0
+      ? { params: structuredClone(selection.params) }
+      : {}),
+  }));
+  return {
+    id,
+    name,
+    task: settings.task,
+    ...(settings.task === 'video' ? { video_task: videoTask } : {}),
+    model_id: settings.selected_model_id,
+    output_scale: restoring ? 1 : settings.output_scale,
+    ...(settings.task === 'upscale' && !restoring && settings.target_size
+      ? { target_size: settings.target_size }
+      : {}),
+    tile_size: settings.tile_size,
+    halo: settings.halo,
+    precision: settings.precision,
+    safe_memory: settings.safe_memory,
+    video_model_id: settings.selected_video_model_id,
+    custom_model_path:
+      settings.selected_model_id === '__custom__' &&
+      settings.custom_model_path.toLowerCase().endsWith('.safetensors')
+        ? settings.custom_model_path
+        : '',
+    output_format: settings.output_format,
+    output_bit_depth: settings.output_bit_depth ?? 8,
+    preserve_metadata: settings.preserve_metadata,
+    jpeg_quality: settings.jpeg_quality,
+    deflicker: settings.deflicker,
+    deflicker_window: settings.deflicker_window,
+    video_container: settings.video_container,
+    video_codec: settings.video_codec ?? 'auto',
+    video_hdr_mode: settings.video_hdr_mode ?? 'tone_map',
+    video_target_resolution: settings.video_target_resolution ?? 0,
+    video_low_memory: settings.video_low_memory ?? true,
+    video_crf: settings.video_crf,
+    video_interpolation: settings.video_interpolation ?? 'off',
+    video_interpolation_order: settings.video_interpolation_order ?? 'after_upscale',
+    video_slow_motion: slowMotionApplies(settings, usingTemporalVideo),
+    video_clean_audio: Boolean(settings.video_clean_audio),
+    video_audio_model: settings.video_audio_model ?? '',
+    quality: activeQuality,
+    content: settings.content,
+    fixes: settings.fixes.filter((fix) => fix !== 'faces'),
+    ...(recipeStepStages.length > 0 ? { step_stages: recipeStepStages } : {}),
+    stages: noRestoreModel
+      ? []
+      : [
+          ...recipeFixPrefix.map((selection) => ({
+            kind: fixStageKind(
+              catalog.models.find((model) => model.model_id === selection.model_id),
+              selection.fix,
+            ),
+            model_id: selection.model_id,
+            fix: selection.fix,
+            ...strengthParams(selection),
+          })),
+          {
+            kind: restoring
+              ? ('restore' as const)
+              : settings.task === 'video'
+                ? ('video' as const)
+                : ('upscale' as const),
+            model_id:
+              settings.task === 'video' && usingTemporalVideo
+                ? settings.selected_video_model_id
+                : settings.selected_model_id,
+            // Kandinsky ImageSR's creativity is saved with the model, at every level.
+            ...(chosenPhotoModel
+              ? { params: { [CREATIVITY_PARAM]: creativityOf(settings.primary_params) } }
+              : {}),
+            // Restore's model is its last fix.
+            ...(restoring && imageFixes.length
+              ? {
+                  fix: imageFixes[imageFixes.length - 1].fix,
+                  ...strengthParams(imageFixes[imageFixes.length - 1]),
+                }
+              : {}),
+          },
+        ],
+  };
+}
+
+interface PicksOfRecipeInput {
+  applied: UiSettings;
+  snapshot: AppSnapshot;
+  presetDevice?: DeviceInfo;
+}
+
+/**
+ * The models of a recipe that differ from what its quality chooses here, with the saved
+ * pins, become picks: they hold through later ticks, are counted and Reset removes them.
+ */
+export function picksOfRecipe({
+  applied,
+  snapshot,
+  presetDevice,
+}: PicksOfRecipeInput): SessionPicks {
+  const quality = applied.quality;
+  if ((quality !== 'quick' && quality !== 'best') || !applied.task || applied.task === 'edit') {
+    return NO_PICKS;
+  }
+  let picks = NO_PICKS;
+  for (const stage of applied.fix_stages) {
+    const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins, presetDevice);
+    if (stage.model_id && preset?.model_id !== stage.model_id) {
+      picks = withPick(picks, stage.fix, stage.model_id);
+    }
+  }
+  if (!isRestoreTask(applied) && applied.selected_model_id) {
+    const preset = choosePresetModel(
+      snapshot,
+      applied.task,
+      quality,
+      applied.content,
+      applied.preset_pins,
+      applied.video_task === 'denoise' ? 'denoise' : 'upscale',
+      presetDevice,
+    );
+    if (preset && preset.model_id !== applied.selected_model_id) {
+      picks = withPick(picks, 'upscaler', applied.selected_model_id);
+    }
+  }
+  return picks;
 }
 
 /** Resolve recipe fix stages in order, including recipes that name fixes only in chips. */

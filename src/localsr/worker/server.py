@@ -22,13 +22,14 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
 from localsr.core.eta import RemainingTime
-from localsr.core.image_formats import is_video_input
+from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
     AUDIO_CATALOG_BY_ID,
     CATALOG_BY_ID,
     DEFAULT_AUDIO_MODEL_ID,
     DEFAULT_INTERPOLATION_MODEL_ID,
     INTERPOLATION_CATALOG_BY_ID,
+    PHOTO_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     ModelStore,
     coming_soon_error_message,
@@ -305,6 +306,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "image_16bit",
         # output_format "dng": a Linear DNG in the camera colours of a RAW photo (16-bit).
         "image_dng",
+        # FITS 2D/3D astro photos: read, display auto-stretch, and 32-bit float FITS output.
+        FITS_FEATURE,
         "edit_placement",
         "edit_expert",
         # `speed` and `lightning_lora_path` on an edit_job_request.
@@ -398,6 +401,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
     if kandinsky_issue() is None:
         features.append(KANDINSKY_FEATURE)
+    import localsr.core.vosr_sr as vosr_sr
+
+    if vosr_sr.runtime_issue() is None:
+        features.append(vosr_sr.FEATURE)
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
@@ -836,25 +843,30 @@ class WorkerServer:
                     )
                 )
             else:
-                from localsr.core.image_io import load_preview_probe
+                from localsr.core.image_io import probe_image_preview
 
                 report_probe("decoding_image")
-                pixels, alpha, width, height, frame_count = load_preview_probe(
+                probed = probe_image_preview(
                     media_path,
                     maximum,
                     expected_source_file_identity=data.get("expected_source_file_identity"),
+                    fits_stretch=str(data.get("fits_stretch") or "auto"),
                 )
+                pixels = probed["pixels"]
                 report_probe("preparing_preview")
                 send_message(
                     MediaInfo(
                         media_path=media_path,
                         media_kind="image",
-                        width=int(width),
-                        height=int(height),
-                        frame_count=int(frame_count),
+                        width=int(probed["width"]),
+                        height=int(probed["height"]),
+                        frame_count=int(probed["frame_count"]),
                         jpeg_base64=_encode_chw_jpeg(
-                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
+                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=probed["alpha"]
                         ),
+                        source_format=probed.get("source_format"),
+                        bits=probed.get("bits"),
+                        fits=probed.get("fits"),
                     )
                 )
                 del pixels
@@ -3136,6 +3148,30 @@ class WorkerServer:
             lambda: load_denoiser(model.engine_kind, bundle_dir, filenames=filenames),
         )
 
+    def _resolve_video_noise_fallback(self):
+        """Return SCUNet (scunet_color_real_psnr) if installed locally, for NAFNet clip fallback."""
+        from localsr.core.video_pipeline import VideoFixStage
+
+        scunet = CATALOG_BY_ID.get("scunet_color_real_psnr")
+        if scunet is None or not self.model_store.is_installed(scunet):
+            return None
+        scunet_path = str(self.model_store.path_for(scunet))
+        try:
+            scunet_info = self.model_adapter.inspect(scunet_path)
+        except InterruptedError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable fallback checkpoint -> skip noise stage
+            return None
+        return VideoFixStage(
+            model_path=scunet_path,
+            model_info=scunet_info,
+            model_id=scunet.model_id,
+            halo=scunet.recommended_halo,
+            fix="noise",
+            time_factor=scunet.time_factor,
+            step_id="noise",
+        )
+
     def _run_video_job(self, job_id, data):
         # Temporal engines route before the Spandrel inspect: their bundles
         # are not single-image checkpoints. An engine this build cannot
@@ -3296,10 +3332,10 @@ class WorkerServer:
             output_scale=data.get("output_scale"),
             media="video",
         )
-        from localsr.core.kandinsky_sr import photo_model, shown_name
+        from localsr.core.kandinsky_sr import shown_name
 
         for stage in pipeline.stages:
-            if (bundle := photo_model(stage.model_id)) is not None:
+            if (bundle := PHOTO_CATALOG_BY_ID.get(stage.model_id)) is not None:
                 raise ValueError(f"{shown_name(bundle)} runs on photos only.")
             if stage.mask_path:
                 raise ValueError(f"Video stage {stage.step_id!r} does not support masks.")
@@ -3494,6 +3530,9 @@ class WorkerServer:
             audio_denoise_bundle_dir=data.get("audio_denoise_bundle_dir"),
             audio_denoiser=audio_denoiser,
             sdr_to_hdr=dict(sdr_to_hdr.params) if sdr_to_hdr is not None else None,
+            primary_model_id=pipeline.primary.model_id if pipeline.primary is not None else "",
+            primary_fix=pipeline.primary.fix if pipeline.primary is not None else None,
+            noise_fallback=self._resolve_video_noise_fallback,
         )
 
         preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(
@@ -3718,6 +3757,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",
+    "localsr.core.vosr_sr",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -3744,6 +3784,7 @@ MODEL_IMPORTS = (
     "localsr.core.diagnosis",
     "localsr.core.diagnosis_measures",
     "localsr.image_models.kandinsky_sr",
+    "localsr.image_models.vosr.engine",
     "safetensors",
 )
 

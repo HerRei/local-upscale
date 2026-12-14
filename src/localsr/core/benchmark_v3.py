@@ -1202,6 +1202,8 @@ def plan_model_speed_items(
         from .model_catalog import PHOTO_MODEL_CATALOG
 
         for photo in PHOTO_MODEL_CATALOG:
+            if photo.engine_kind != "kandinsky_sr":
+                continue
             checkpoint = CheckpointIdentity.capture(
                 bundle_digest(photo),
                 CATALOG_REVISION,
