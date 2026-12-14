@@ -414,6 +414,24 @@ class SourceDecodeError(VideoStageError):
     """The system codecs stopped decoding a streamed source part-way through a job."""
 
 
+class ClipStageFallback(Exception):
+    """Signal to abort an in-progress clip encode and restart with a uniform fallback."""
+
+    def __init__(
+        self,
+        *,
+        stage_index: int | None,
+        stage: object | None,
+        error: Exception,
+        is_primary: bool = False,
+    ) -> None:
+        super().__init__(str(error))
+        self.stage_index = stage_index
+        self.stage = stage
+        self.error = error
+        self.is_primary = is_primary
+
+
 def no_video_stream_message(path: str | Path, container: av.container.InputContainer) -> str:
     """Plain sentence when a media container has no video stream, using only its file name."""
     name = Path(path).name or str(path)
@@ -2012,7 +2030,7 @@ def _encode_video(
         else:
             publish(encoded_temporary)
         return str(destination)
-    except (InterruptedError, VideoStageError, OutputExistsError):
+    except (InterruptedError, VideoStageError, OutputExistsError, ClipStageFallback):
         raise
     except BaseException as error:
         raise VideoStageError("encode", str(error)) from error
