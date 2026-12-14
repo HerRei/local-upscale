@@ -125,9 +125,14 @@ class MLXDiT:
             ).transpose(0, 2, 1, 3)
             for values, kind in ((query, "query"), (key, "key"))
         )
+        # Keep activation rounding outside the FP16 attention kernel.
+        attention_dtype = mx.float16 if x.dtype == mx.bfloat16 else x.dtype
         out = mx.fast.scaled_dot_product_attention(
-            query, key, value.transpose(0, 2, 1, 3), scale=self.config.head_dim**-0.5
-        )
+            query.astype(attention_dtype),
+            key.astype(attention_dtype),
+            value.transpose(0, 2, 1, 3).astype(attention_dtype),
+            scale=self.config.head_dim**-0.5,
+        ).astype(x.dtype)
         return linear(out.transpose(0, 2, 1, 3).reshape(x.shape), f"{name}.out_layer", self.weights)
 
     def _block(

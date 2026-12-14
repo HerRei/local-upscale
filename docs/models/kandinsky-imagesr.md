@@ -42,7 +42,7 @@ kandinsky-image-sr 1.1.1 (MIT).
 - **Upscale** offers it like any upscaler. At 1× it runs the ×1 mode (the result ends in
   `_enhanced`); at 2× the ×2 mode; at 3× and 4× the ×4 mode, and a 3× result is resized down
   when it is saved. Faces, Restore and video jobs do not use it; the fixes before an upscale do.
-- The photo is cut into tiles of 1024 output pixels that overlap by a quarter (256, 512 or 1024
+- The photo is cut into tiles of 1024 output pixels that normally overlap by a quarter (256, 512 or 1024
   input pixels at ×4, ×2 and ×1) and are blended with Hanning windows that stay flat at the edges
   of the photo, as the release pipeline does. The tile size is the model's own: the tile size
   setting does not change it, and a tile that does not fit in memory cannot be made smaller.
@@ -76,6 +76,10 @@ working set has at least 8 GiB available. LocalSR converts the installed GGUF in
 The versioned Safetensors cache lives beside the GGUF and takes about 4.49 GB of additional disk
 space. LocalSR checks disk space before converting and rebuilds the cache when the source file
 or conversion format changes.
+
+At ×2 and ×4, MLX uses 12.5% overlap along an axis when the wider stride removes a tile from that
+axis. The DiT uses FP16 for scaled dot-product attention, with BF16 activations before and after
+the attention kernel.
 
 PyTorch MPS handles jobs when the MLX route is unavailable or fails to prepare or run. Set
 `LOCALSR_KANDINSKY_MLX=0` in the worker's environment to select PyTorch MPS. Both backends

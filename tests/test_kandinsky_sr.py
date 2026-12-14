@@ -744,6 +744,35 @@ def test_a_photo_job_upscales_with_kandinsky_into_its_output(tmp_path, monkeypat
     assert runner.engine.loaded_entry(data["model_path"])[0] is pipeline
 
 
+@pytest.mark.parametrize(("uses_mlx", "tile_count"), [(False, 9), (True, 4)])
+def test_photo_job_reports_the_tiles_used_by_its_kandinsky_backend(
+    tmp_path, monkeypatch, uses_mlx, tile_count
+):
+    source = tmp_path / "in.png"
+    write_photo(source, width=60, height=60)
+    pipeline = tiny_pipeline()
+    pipeline.uses_mlx = uses_mlx
+    runner, emitted, _ = make_runner(monkeypatch, tmp_path, pipeline)
+    data = job_data(tmp_path, source, scale=2)
+
+    runner.run("k1", data)
+
+    completed = [message for message in emitted if isinstance(message, JobCompleted)]
+    assert len(completed) == 1 and not completed[0].partial
+    tiles = [
+        message
+        for message in emitted
+        if isinstance(message, TileUpdate) and message.phase == "completed"
+    ]
+    assert [message.completed_tiles for message in tiles] == list(range(1, tile_count + 1))
+    updates = [message for message in emitted if isinstance(message, ProgressUpdate)][-tile_count:]
+    assert [message.total_tiles for message in updates] == [tile_count] * tile_count
+    assert all(message.percentage < 100 for message in updates[:-1])
+    assert updates[-1].percentage == 100
+    with Image.open(data["output_path"]) as result:
+        assert result.size == (120, 120)
+
+
 def test_upscale_at_one_times_runs_the_x1_mode(tmp_path, monkeypatch):
     source = tmp_path / "in.png"
     write_photo(source)

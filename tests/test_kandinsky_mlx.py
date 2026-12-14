@@ -30,10 +30,18 @@ def apple_mlx():
 
 @pytest.mark.skipif(not apple_mlx(), reason="MLX Metal is packaged for Apple Silicon")
 @pytest.mark.parametrize(("precision", "atol"), [("float16", 0.001), ("bfloat16", 0.005)])
-def test_mlx_dit_matches_torch_at_two_baked_timesteps(precision, atol):
+def test_mlx_dit_matches_torch_at_two_baked_timesteps(precision, atol, monkeypatch):
     import mlx.core as mx
 
     mlx_dit = importlib.import_module("localsr.image_models.kandinsky_sr.mlx_dit")
+    scaled_dot_product_attention = mx.fast.scaled_dot_product_attention
+    attention_dtypes = []
+
+    def record_attention_dtypes(query, key, value, **kwargs):
+        attention_dtypes.append((query.dtype, key.dtype, value.dtype))
+        return scaled_dot_product_attention(query, key, value, **kwargs)
+
+    monkeypatch.setattr(mx.fast, "scaled_dot_product_attention", record_attention_dtypes)
     reference = tiny_transformer(23)
     with torch.no_grad():
         for name, param in reference.named_parameters():
@@ -63,6 +71,7 @@ def test_mlx_dit_matches_torch_at_two_baked_timesteps(precision, atol):
         torch.testing.assert_close(
             torch.from_numpy(np.array(actual.astype(mx.float32))), expected, rtol=0, atol=atol
         )
+    assert attention_dtypes == [(mx.float16,) * 3] * (2 * TINY.num_visual_blocks)
 
 
 @pytest.mark.skipif(not apple_mlx(), reason="MLX Metal is packaged for Apple Silicon")

@@ -2711,7 +2711,11 @@ class ImageJobRunner:
             )
             self._check_cancelled()
             progress.tile_work_scale = kandinsky_sr.tile_work_scale(
-                height, width, factor, network.tile_size
+                height,
+                width,
+                factor,
+                network.tile_size,
+                reduce_overlap=getattr(network, "uses_mlx", False),
             )
             _, total = kandinsky_sr.run_into(
                 network,
