@@ -502,3 +502,200 @@ def test_the_film_rate_is_read_from_reordered_timestamps_too(tmp_path):
             output.mux(packet)
     assert frame_rate_from_timestamps(str(path)) == pytest.approx(30000 / 1001, rel=0.001)
     assert "Film found · back to 23.976 fps" in job(path, tmp_path / "out.mkv", {"mode": "detect"})
+
+
+def _comb_excess(rgb_frames):
+    values = []
+    for rgb in rgb_frames:
+        y = luma(rgb)
+        inter = np.abs(y[1:-1] - 0.5 * (y[:-2] + y[2:]))
+        intra = 0.5 * np.abs(y[2:] - y[:-2])
+        values.append(float((inter - intra).mean()))
+    return float(np.mean(values))
+
+
+def _psnr_y(a_frames, b_frames):
+    scores = []
+    for a, b in zip(a_frames, b_frames, strict=True):
+        mse = float(np.mean((luma(a) - luma(b)) ** 2))
+        scores.append(99.0 if mse <= 1e-12 else float(10.0 * np.log10(255.0 * 255.0 / mse)))
+    return float(np.mean(scores))
+
+
+def _write_unflagged_420(path, frames, rate=NTSC):
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("ffv1", rate=rate)
+        stream.width, stream.height, stream.pix_fmt = (
+            frames[0].shape[1],
+            frames[0].shape[0],
+            "yuv420p",
+        )
+        stream.codec_context.field_order = 1  # AV_FIELD_PROGRESSIVE (bad rip)
+        for index, pixels in enumerate(frames):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24").reformat(format="yuv420p")
+            frame.pts, frame.time_base = index, 1 / Fraction(rate)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def _auto_job(source, output):
+    import threading
+
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    engine = InferenceEngine(SimpleNamespace(load=lambda *a: None, release=lambda: None))
+    config = VideoJobConfig(
+        str(source),
+        "",
+        str(output),
+        None,
+        "cpu",
+        "fp32",
+        64,
+        4,
+        False,
+        output_scale=1,
+        video_codec="ffv1",
+        container="mkv",
+        preprocess_stages=(),
+    )
+    run_video_job(config, engine, threading.Event())
+    return " · ".join(engine.take_notes())
+
+
+def test_auto_deinterlaces_unflagged_combed_video(tmp_path):
+    moments = scene(120, step=3)
+    woven = interlace(moments, top_first=True)
+    gt_even = [moments[2 * i] for i in range(len(woven))]
+    source = _write_unflagged_420(tmp_path / "il_noflag.mkv", woven)
+    assert probe_video(str(source)).field_order == "progressive"
+
+    out_auto = tmp_path / "auto.mkv"
+    out_detect = tmp_path / "detect.mkv"
+    _auto_job(source, out_auto)
+    job(source, out_detect, {"mode": "detect"})
+
+    auto_frames = [f.rgb for f in decode_timed_frames(str(out_auto))]
+    detect_frames = [f.rgb for f in decode_timed_frames(str(out_detect))]
+    assert len(auto_frames) == len(woven)
+    assert _comb_excess(auto_frames) < _comb_excess(woven) * 0.25
+    assert _psnr_y(auto_frames, gt_even) >= _psnr_y(detect_frames, gt_even) - 0.5
+
+
+def test_auto_corrects_wrong_field_order_flag(tmp_path):
+    moments = scene(120, step=3)
+    woven_tff = interlace(moments, top_first=True)
+    gt_even = [moments[2 * i] for i in range(len(woven_tff))]
+    # Content is TFF, but bitstream flags claim BFF.
+    source = flagged(tmp_path / "wrong_flag_bff.mkv", woven_tff, order="bff")
+    assert probe_video(str(source)).field_order == "bff"
+
+    out_auto = tmp_path / "auto.mkv"
+    out_wrong = tmp_path / "wrong.mkv"
+    _auto_job(source, out_auto)
+    job(source, out_wrong, {"mode": "frame", "parity": "bff"})
+
+    auto_frames = [f.rgb for f in decode_timed_frames(str(out_auto))]
+    wrong_frames = [f.rgb for f in decode_timed_frames(str(out_wrong))]
+    assert _psnr_y(auto_frames, gt_even) > _psnr_y(wrong_frames, gt_even) + 3.0
+
+
+@pytest.mark.parametrize("top_first", [True, False])
+def test_field_auto_picks_order_from_unflagged_combed_content(tmp_path, top_first):
+    from test_video_deinterlace import BAR_SPEED, bar_positions, moving_bar
+
+    moments = [moving_bar(m, 320, 128) for m in range(48)]
+    woven = interlace(moments, top_first=top_first)
+    source = _write_unflagged_420(
+        tmp_path / f"unflagged_{'tff' if top_first else 'bff'}.mkv", woven, Fraction(25)
+    )
+    assert probe_video(str(source)).field_order == "progressive"
+
+    output = tmp_path / f"field_{'tff' if top_first else 'bff'}.mkv"
+    notes = job(source, output, {"mode": "field", "parity": "auto"})
+    assert "Already progressive" not in notes
+    out_frames = list(decode_timed_frames(str(output)))
+    assert len(out_frames) == len(moments)
+    steps = np.diff(bar_positions(out_frames))
+    assert (steps > BAR_SPEED / 2).all(), steps.round(1).tolist()
+
+
+def _flat_animation(count=84, on_twos=False, width=320, height=180):
+    frames = []
+    for i in range(count):
+        k = i // 2 if on_twos else i
+        img = np.full((height, width, 3), (220, 230, 240), np.uint8)
+        img[height // 2 :, :] = (160, 195, 140)
+        cv2.line(img, (0, height // 2), (width, height // 2), (30, 30, 30), 2)
+        cx = int(40 + k * 3.5) % (width - 40)
+        cy = int(height * 0.45 + 12 * np.sin(k * 0.25))
+        cv2.rectangle(img, (cx - 28, cy - 35), (cx + 28, cy + 35), (210, 90, 70), -1)
+        cv2.rectangle(img, (cx - 28, cy - 35), (cx + 28, cy + 35), (20, 20, 20), 2)
+        cv2.circle(img, (cx, cy - 45), 18, (245, 220, 190), -1)
+        cv2.circle(img, (cx, cy - 45), 18, (20, 20, 20), 2)
+        cv2.line(img, (cx - 10, cy - 48), (cx + 10, cy - 48), (20, 20, 20), 1)
+        cv2.line(img, (cx - 20, cy), (cx + 20, cy), (20, 20, 20), 1)
+        frames.append(img)
+    return frames
+
+
+@pytest.mark.parametrize("on_twos,top_first", [(False, True), (True, True), (False, False)])
+def test_detect_finds_3_2_pulldown_on_flat_animation(tmp_path, on_twos, top_first):
+    film = _flat_animation(84, on_twos=on_twos)
+    tc_frames = pulldown(film, top_first=top_first)
+    order = "tff" if top_first else "bff"
+    source = _write_unflagged_420(
+        tmp_path / f"anim_tc_{'2s' if on_twos else '1s'}_{order}.mkv", tc_frames
+    )
+    found = check_video_scan(str(source))
+    assert (found.kind, found.field_order) == ("film", order)
+    output = tmp_path / f"out_{'2s' if on_twos else '1s'}_{order}.mkv"
+    notes = job(source, output, {"mode": "detect"})
+    assert "Film found · back to 23.976 fps" in notes
+    assert len(list(decode_timed_frames(str(output)))) == len(film)
+
+
+def _scrolling_screen(count=120, width=1280, height=720):
+    rng = np.random.default_rng(7)
+    words = (
+        "the of and restore video frame model noise film audio field scan light colour "
+        "motion order step speed quality detail edge grain"
+    ).split()
+    page = np.full((2600, width, 3), 250, np.uint8)
+    y = 40
+    for _ in range(60):
+        if y > page.shape[0] - 40:
+            break
+        txt = " ".join(words[rng.integers(len(words))] for _ in range(14))
+        cv2.putText(
+            page, txt, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (40, 40, 40), 1, cv2.LINE_AA
+        )
+        y += 26
+    off = np.zeros(count)
+    t1 = np.arange(min(90, count - 30))
+    off[30 : 30 + len(t1)] = (
+        1400
+        * (t1 - np.sin(2 * np.pi * t1 / max(1, len(t1) - 1)) * max(1, len(t1) - 1) / (2 * np.pi))
+        / max(1, len(t1) - 1)
+    )
+    return [
+        np.ascontiguousarray(page[int(round(off[t])) : int(round(off[t])) + height])
+        for t in range(count)
+    ]
+
+
+def test_detect_keeps_progressive_60fps_scrolling_screen_recording(tmp_path):
+    screen = _scrolling_screen(120, 1280, 720)
+    source = _write_unflagged_420(tmp_path / "screen60.mkv", screen, Fraction(60))
+    found = check_video_scan(str(source))
+    assert found.kind == "progressive"
+    output = tmp_path / "screen_detect.mkv"
+    notes = job(source, output, {"mode": "detect"})
+    assert "Not interlaced · kept as it is" in notes
+    in_frames = [f.rgb for f in decode_timed_frames(str(source))]
+    out_frames = [f.rgb for f in decode_timed_frames(str(output))]
+    assert _psnr_y(in_frames, out_frames) > 45.0

@@ -573,3 +573,145 @@ def test_denoise_video_audio_cleans_all_audio_tracks_without_crashing(tmp_path: 
             assert decoded, f"track {idx} had no audio frames"
             total_samples = sum(arr.shape[-1] for arr in decoded)
             assert total_samples > 15_000
+
+
+def _rms_db(samples: np.ndarray) -> float:
+    return float(20.0 * np.log10(np.sqrt(np.mean(samples.astype(np.float64) ** 2) + 1e-12)))
+
+
+def test_dpdfnet_stateful_onset_matches_midfile_after_silence_and_is_sample_exact() -> None:
+    """A streaming DPDFNet session with causal attack lag after silence must warm up before onsets."""
+    from localsr.core.audio_denoise import _vorbis_window
+
+    class _AttackLagSession:
+        """Simulates DPDFNet's causal state lag: cold start (~-9 dB) and post-silence (~-15 dB)."""
+
+        def run(self, _outputs, feed):
+            spec = next(v for k, v in feed.items() if k == "spec")
+            state = next(v for k, v in feed.items() if k == "state").copy()
+            energy = float(np.sqrt(np.mean(spec**2)))
+            # state[0] tracks smoothed activity (like erb_norm / RNN speech gate).
+            # state[1:] hold the 4-frame causal lookahead buffer of spectra.
+            activity = float(state[0])
+            if energy > 1.0:
+                activity = 0.85 * activity + 0.15 * 1.0
+            else:
+                activity = 0.90 * activity - 0.10 * 0.5
+            state[0] = np.float32(np.clip(activity, -0.5, 1.0))
+            gain = float(
+                np.clip(0.25 + 0.75 * max(0.0, activity) if activity >= 0.0 else 0.15, 0.15, 1.0)
+            )
+            # 4-frame lookahead delay stored in state[1:]
+            bins = spec.shape[-2] * 2
+            buf = state[1 : 1 + 4 * bins].reshape(4, spec.shape[-2], 2)
+            delayed = buf[0].copy()
+            buf[:-1] = buf[1:]
+            buf[-1] = spec[0, 0]
+            state[1 : 1 + 4 * bins] = buf.reshape(-1)
+            out_spec = (delayed * gain)[None, None, :, :].astype(np.float32)
+            return out_spec, state
+
+    denoiser = object.__new__(DPDFNetDenoiser)
+    denoiser.sample_rate = 48_000
+    denoiser._session = _AttackLagSession()
+    denoiser._in_spec_name = "spec"
+    denoiser._in_state_name = "state"
+    denoiser._out_spec_name = "out_spec"
+    denoiser._out_state_name = "out_state"
+    denoiser._freq_bins = 481
+    denoiser._win_len = 960
+    denoiser._hop_size = 480
+    denoiser._window = _vorbis_window(960)
+    denoiser._window_sq = denoiser._window * denoiser._window
+    denoiser._init_state = np.zeros(1 + 4 * 481 * 2, dtype=np.float32)
+
+    sr = 48_000
+    t = np.arange(2 * sr, dtype=np.float32) / sr
+    sentence = (0.25 * np.sin(2 * np.pi * 300.0 * t) + 0.15 * np.sin(2 * np.pi * 700.0 * t)).astype(
+        np.float32
+    )
+    mid_in = np.concatenate([sentence, sentence])
+    at0_in = sentence.copy()
+    at2_in = np.concatenate([np.zeros(2 * sr, dtype=np.float32), sentence])
+
+    mid_out = denoiser.denoise_mono(mid_in)[2 * sr :]
+    at0_out = denoiser.denoise_mono(at0_in)
+    at2_full = denoiser.denoise_mono(at2_in)
+    at2_out = at2_full[2 * sr :]
+
+    assert len(at0_out) == len(at0_in)
+    assert len(at2_full) == len(at2_in)
+    onset = int(0.2 * sr)
+    assert abs(_rms_db(at0_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+    assert abs(_rms_db(at2_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+    assert _rms_db(at2_full[int(1.85 * sr) : int(1.98 * sr)]) < -60.0
+
+
+@pytest.mark.skipif(not DPDFNET_MODEL.is_file(), reason="DPDFNet ONNX model not cached locally")
+def test_real_dpdfnet_onnx_preserves_speech_onset_at_0s_and_after_2s_silence(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    say = shutil.which("say")
+    espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+    wav_path = tmp_path / "sentence.wav"
+    if say:
+        subprocess.run(
+            [
+                say,
+                "-o",
+                str(wav_path),
+                "--file-format=WAVE",
+                "--data-format=LEF32@48000",
+                "She heard a faint whisper right after digital silence.",
+            ],
+            check=True,
+            timeout=15,
+        )
+    elif espeak:
+        subprocess.run(
+            [espeak, "-w", str(wav_path), "She heard a faint whisper right after digital silence."],
+            check=True,
+            timeout=15,
+        )
+    else:
+        pytest.skip("no local TTS command available to synthesize clean test sentence")
+
+    with av.open(str(wav_path)) as container:
+        stream = container.streams.audio[0]
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=48_000)
+        parts = [
+            rf.to_ndarray()[0]
+            for frame in container.decode(stream)
+            for rf in resampler.resample(frame)
+        ]
+        parts.extend(rf.to_ndarray()[0] for rf in resampler.resample(None))
+    raw = np.concatenate(parts).astype(np.float32)
+    # Normalize to typical quiet speech RMS (-30 dBFS) and trim right to the onset.
+    raw = raw / (np.sqrt(np.mean(raw**2)) + 1e-12) * 0.032
+    sr = 48_000
+    win = sr // 50
+    start = next(
+        (i for i in range(0, len(raw) - win, win // 2) if _rms_db(raw[i : i + win]) > -45.0),
+        0,
+    )
+    sentence = raw[start : start + 2 * sr]
+    assert len(sentence) == 2 * sr
+
+    mid_in = np.concatenate([sentence, sentence])
+    at0_in = sentence.copy()
+    at2_in = np.concatenate([np.zeros(2 * sr, dtype=np.float32), sentence])
+
+    denoiser = load_denoiser("dpdfnet", DPDFNET_MODEL.parent, filenames=[DPDFNET_MODEL.name])
+    mid_out = denoiser.denoise_mono(mid_in)[2 * sr :]
+    at0_out = denoiser.denoise_mono(at0_in)
+    at2_full = denoiser.denoise_mono(at2_in)
+    at2_out = at2_full[2 * sr :]
+
+    assert len(at0_out) == len(at0_in)
+    assert len(at2_full) == len(at2_in)
+    for seconds in (0.1, 0.2):
+        onset = int(seconds * sr)
+        assert abs(_rms_db(at0_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+        assert abs(_rms_db(at2_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
