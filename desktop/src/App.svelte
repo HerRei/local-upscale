@@ -95,20 +95,16 @@
     type PatchStepId,
   } from './lib/enhancePanel';
   import FFmpegNotice from './FFmpegNotice.svelte';
+  import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
   import PerformanceDialog from './PerformanceDialog.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
+  import TopNotices from './TopNotices.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
-  import UpdateNotice from './UpdateNotice.svelte';
-  import GpuDownloadNotice from './GpuDownloadNotice.svelte';
-  import LinuxMenuNotice from './LinuxMenuNotice.svelte';
-  import EngineRecommendationCard from './EngineRecommendationCard.svelte';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SettingsSheet from './SettingsSheet.svelte';
-  import UpdatePanel from './UpdatePanel.svelte';
   import SetupScreen from './SetupScreen.svelte';
-  import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { crashTitle, redactDiagnostics, reportUrl } from './lib/report';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
@@ -9172,92 +9168,23 @@
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
   {/if}
-  <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
-  <header class="toolbar" data-tauri-drag-region>
-    <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
-      <button class:active={page === 'media'} on:click={() => (page = 'media')}
-        >Media <span>{snapshot.media.length}</span></button
-      >
-      <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
-      <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
-    </nav>
-    {#if compactLayout}
-      <button
-        type="button"
-        class="button icon-only top-settings-btn toolbar-settings-btn"
-        aria-label="Settings"
-        aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
-        title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
-        on:click={() => openSettings('general')}
-      >
-        <svg
-          aria-hidden="true"
-          xmlns="http://www.w3.org/2000/svg"
-          width="15"
-          height="15"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          ><circle cx="12" cy="12" r="3" /><path
-            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
-          /></svg
-        >
-      </button>
-    {/if}
-  </header>
+  <AppToolbar {snapshot} bind:page {compactLayout} {openSettings} />
 
-  <UpdatePanel
-    processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    portableFolder={snapshot.portable?.folder_name ?? ''}
+  <TopNotices
+    {snapshot}
+    {settings}
+    busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    bind:updateNoticeVisible
+    {engineOffer}
+    {engineError}
+    {linuxMenuBusy}
+    {downloadEngine}
+    {cancelEngineDownload}
+    {dismissGpuDownloadNotice}
+    {acceptLinuxMenu}
+    {dismissLinuxMenu}
+    {attempt}
   />
-  <WelcomeNotice
-    anonymousUpdateCount={settings.anonymous_update_count ?? false}
-    checkAtLaunch={settings.check_updates_at_launch ?? true}
-  />
-
-  <div class="top-notices">
-    <UpdateNotice
-      bind:visible={updateNoticeVisible}
-      processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-      portableFolder={snapshot.portable?.folder_name ?? ''}
-    />
-    {#if !updateNoticeVisible}
-      {#if engineOffer}
-        <EngineRecommendationCard
-          offer={engineOffer}
-          download={snapshot.engines?.download ?? {
-            stage: 'idle',
-            backend: '',
-            engine_id: '',
-            downloaded: 0,
-            total: 0,
-          }}
-          processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-          error={engineError}
-          onDownload={() => void downloadEngine(engineOffer.backend)}
-          onCancel={() => void cancelEngineDownload()}
-          onDismiss={() => void dismissGpuDownloadNotice()}
-        />
-      {:else if settings.privacy_choice_made !== false && snapshot.gpu_download_notice && !settings.gpu_download_notice_dismissed}
-        <GpuDownloadNotice
-          message={snapshot.gpu_download_notice}
-          onOpenDownloadPage={() =>
-            attempt('Could not open the download page', () => api.openDownloadPage())}
-          onDismiss={() => void dismissGpuDownloadNotice()}
-        />
-      {/if}
-      {#if settings.privacy_choice_made !== false && snapshot.linux_menu_offer && !settings.linux_menu_prompt_dismissed}
-        <LinuxMenuNotice
-          busy={linuxMenuBusy}
-          onAdd={() => void acceptLinuxMenu()}
-          onDismiss={() => void dismissLinuxMenu()}
-        />
-      {/if}
-    {/if}
-  </div>
   <main class="workspace">
     <MediaQueue
       bind:this={mediaQueue}
