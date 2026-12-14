@@ -7,6 +7,7 @@ import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
 import type {
+  AutopilotApplied,
   AutopilotChange,
   AutopilotFinding,
   AutopilotFixChange,
@@ -14,6 +15,7 @@ import type {
   AutopilotReason,
   AutopilotRegion,
   FixKind,
+  FixStageSelection,
   PatchStep,
 } from './types';
 
@@ -1043,4 +1045,27 @@ export function suggestedEntries(
     }
   }
   return next;
+}
+
+/**
+ * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
+ * 4.3): a later tick or Quality changes the other rows but not this one.
+ */
+export function suggestionHolds(
+  selection: Pick<FixStageSelection, 'fix' | 'model_id'>,
+  applied: AutopilotApplied | undefined,
+  selectedMediaId: string | undefined,
+): boolean {
+  if (!applied || !selectedMediaId || applied.media_id !== selectedMediaId) return false;
+  if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
+    return true;
+  }
+  const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
+  return fixes.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      (entry as Record<string, unknown>).fix === selection.fix &&
+      (entry as Record<string, unknown>).model_id === selection.model_id,
+  );
 }

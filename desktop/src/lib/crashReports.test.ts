@@ -1,0 +1,328 @@
+import { get } from 'svelte/store';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { StoredCrashReport } from './api';
+import { createCrashReports, type CrashReportsApi } from './crashReports';
+
+const sampleCrash = (overrides: Partial<StoredCrashReport['report']> = {}): StoredCrashReport => ({
+  id: 'crash-1',
+  report: {
+    os: 'macos',
+    message: 'Engine crashed at /Users/alice/Pictures/holiday.png',
+    exit: 'signal: 11',
+    ...overrides,
+  },
+});
+
+function makeApi(overrides: Partial<CrashReportsApi> = {}): CrashReportsApi {
+  return {
+    diagnosticSummary: vi.fn(async () => JSON.stringify({ platform: 'linux', info: 'ok' })),
+    listCrashReports: vi.fn(async () => []),
+    deleteCrashReport: vi.fn(async () => undefined),
+    deleteAllCrashReports: vi.fn(async () => undefined),
+    openBugReport: vi.fn(async () => undefined),
+    ...overrides,
+  };
+}
+
+describe('createCrashReports', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('refreshes stored crash reports from the host api', async () => {
+    const first = sampleCrash();
+    const api = makeApi({
+      listCrashReports: vi.fn(async () => [first]),
+    });
+    const controller = createCrashReports({
+      api,
+      showModal: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    expect(get(controller.crashReports)).toEqual([]);
+    await controller.refreshCrashReports();
+    expect(api.listCrashReports).toHaveBeenCalledTimes(1);
+    expect(get(controller.crashReports)).toEqual([first]);
+  });
+
+  it('opens the report dialog, tracks loading, redacts diagnostics, and closes cleanly', async () => {
+    let resolveSummary!: (value: string) => void;
+    const api = makeApi({
+      diagnosticSummary: vi.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSummary = resolve;
+          }),
+      ),
+    });
+    const closeModal = vi.fn();
+    const controller = createCrashReports({
+      api,
+      showModal: vi.fn(),
+      closeModal,
+    });
+    controller.reportHappened.set('stale note');
+    controller.reportMessage.set('stale error');
+    controller.reportIncludeDiagnostics.set(false);
+    controller.reviewedCrash.set(sampleCrash());
+
+    const pending = controller.showReport();
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(get(controller.reviewedCrash)).toBeNull();
+    expect(get(controller.reportOpen)).toBe(true);
+    expect(get(controller.reportIncludeDiagnostics)).toBe(true);
+    expect(get(controller.reportHappened)).toBe('');
+    expect(get(controller.reportMessage)).toBe('');
+    expect(get(controller.reportDiagnostics)).toBe('');
+    expect(get(controller.reportLoading)).toBe(true);
+
+    resolveSummary(JSON.stringify({ platform: 'linux', file: '/home/alice/private.jpg' }));
+    await pending;
+
+    expect(get(controller.reportLoading)).toBe(false);
+    expect(get(controller.reportDiagnostics)).not.toContain('alice');
+    expect(get(controller.reportDiagnostics)).toContain('~/<path>');
+    expect(get(controller.reportMessage)).toBe('');
+
+    controller.closeReport();
+    expect(get(controller.reportOpen)).toBe(false);
+    expect(get(controller.reviewedCrash)).toBeNull();
+  });
+
+  it('records the error and clears loading when diagnosticSummary fails', async () => {
+    const api = makeApi({
+      diagnosticSummary: vi.fn(async () => {
+        throw new Error('host refused diagnostics');
+      }),
+    });
+    const controller = createCrashReports({
+      api,
+      showModal: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    await controller.showReport();
+
+    expect(get(controller.reportOpen)).toBe(true);
+    expect(get(controller.reportLoading)).toBe(false);
+    expect(get(controller.reportDiagnostics)).toBe('');
+    expect(get(controller.reportMessage)).toBe('Error: host refused diagnostics');
+  });
+
+  it('reviews the newest stored crash with redacted summary and JSON body, and no-ops when empty', async () => {
+    const crash = sampleCrash();
+    const api = makeApi({
+      listCrashReports: vi.fn(async () => [crash]),
+    });
+    const closeModal = vi.fn();
+    const controller = createCrashReports({
+      api,
+      showModal: vi.fn(),
+      closeModal,
+    });
+
+    controller.reviewCrash();
+    expect(closeModal).not.toHaveBeenCalled();
+    expect(get(controller.reportOpen)).toBe(false);
+
+    await controller.refreshCrashReports();
+    controller.crashNotice.set(true);
+    controller.reportIncludeDiagnostics.set(false);
+    controller.reportMessage.set('old');
+    controller.reportLoading.set(true);
+
+    controller.reviewCrash();
+
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(get(controller.crashNotice)).toBe(false);
+    expect(get(controller.reviewedCrash)).toEqual(crash);
+    expect(get(controller.reportOpen)).toBe(true);
+    expect(get(controller.reportIncludeDiagnostics)).toBe(true);
+    expect(get(controller.reportHappened)).toBe('Crash: Engine crashed at ~/<path>');
+    expect(get(controller.reportDiagnostics)).not.toContain('alice');
+    expect(get(controller.reportDiagnostics)).toContain('~/<path>');
+    expect(get(controller.reportMessage)).toBe('');
+    expect(get(controller.reportLoading)).toBe(false);
+  });
+
+  it('discards the newest crash and refreshes, or reports errors via showModal', async () => {
+    const crash = sampleCrash();
+    const listCrashReports = vi
+      .fn<() => Promise<StoredCrashReport[]>>()
+      .mockResolvedValueOnce([crash])
+      .mockResolvedValueOnce([]);
+    const deleteCrashReport = vi.fn(async () => undefined);
+    const showModal = vi.fn();
+    const controller = createCrashReports({
+      api: makeApi({ listCrashReports, deleteCrashReport }),
+      showModal,
+      closeModal: vi.fn(),
+    });
+
+    await controller.discardCrash();
+    expect(deleteCrashReport).not.toHaveBeenCalled();
+
+    await controller.refreshCrashReports();
+    controller.crashNotice.set(true);
+
+    await controller.discardCrash();
+    expect(deleteCrashReport).toHaveBeenCalledWith(crash.id);
+    expect(get(controller.crashReports)).toEqual([]);
+    expect(get(controller.crashNotice)).toBe(false);
+    expect(showModal).not.toHaveBeenCalled();
+
+    const failingController = createCrashReports({
+      api: makeApi({
+        listCrashReports: vi.fn(async () => [crash]),
+        deleteCrashReport: vi.fn(async () => {
+          throw new Error('disk locked');
+        }),
+      }),
+      showModal,
+      closeModal: vi.fn(),
+    });
+    await failingController.refreshCrashReports();
+    failingController.crashNotice.set(true);
+
+    await failingController.discardCrash();
+    expect(showModal).toHaveBeenCalledWith('Could not delete report', 'Error: disk locked');
+    expect(get(failingController.crashNotice)).toBe(true);
+  });
+
+  it('removes all crashes and refreshes, or reports errors via showModal', async () => {
+    const deleteAllCrashReports = vi.fn(async () => undefined);
+    const listCrashReports = vi
+      .fn<() => Promise<StoredCrashReport[]>>()
+      .mockResolvedValueOnce([sampleCrash()])
+      .mockResolvedValueOnce([]);
+    const showModal = vi.fn();
+    const controller = createCrashReports({
+      api: makeApi({ listCrashReports, deleteAllCrashReports }),
+      showModal,
+      closeModal: vi.fn(),
+    });
+
+    await controller.refreshCrashReports();
+    controller.crashNotice.set(true);
+
+    await controller.removeAllCrashes();
+    expect(deleteAllCrashReports).toHaveBeenCalledTimes(1);
+    expect(get(controller.crashReports)).toEqual([]);
+    expect(get(controller.crashNotice)).toBe(false);
+
+    const failingController = createCrashReports({
+      api: makeApi({
+        deleteAllCrashReports: vi.fn(async () => {
+          throw new Error('permission denied');
+        }),
+      }),
+      showModal,
+      closeModal: vi.fn(),
+    });
+    await failingController.removeAllCrashes();
+    expect(showModal).toHaveBeenCalledWith('Could not delete reports', 'Error: permission denied');
+  });
+
+  it('opens a bug report URL with optional diagnostics and deletes a reviewed crash afterwards', async () => {
+    const crash = sampleCrash({ os: 'windows', message: 'Worker exited' });
+    const listCrashReports = vi
+      .fn<() => Promise<StoredCrashReport[]>>()
+      .mockResolvedValueOnce([crash])
+      .mockResolvedValueOnce([]);
+    const deleteCrashReport = vi.fn(async () => undefined);
+    const openBugReport = vi.fn<(url: string) => Promise<void>>(async () => undefined);
+    const controller = createCrashReports({
+      api: makeApi({ listCrashReports, deleteCrashReport, openBugReport }),
+      showModal: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    await controller.refreshCrashReports();
+    controller.reviewCrash();
+    controller.reportHappened.set('Custom note without Crash prefix');
+    controller.reportIncludeDiagnostics.set(false);
+
+    await controller.openReport('0.8.0-beta');
+
+    expect(openBugReport).toHaveBeenCalledTimes(1);
+    const url = new URL(openBugReport.mock.calls[0][0]);
+    expect(url.searchParams.get('version')).toBe('0.8.0-beta');
+    expect(url.searchParams.get('operating-system')).toBe('Windows');
+    expect(url.searchParams.get('title')).toBe('Crash: Worker exited');
+    expect(url.searchParams.get('what-happened')).toBe('Custom note without Crash prefix');
+    expect(url.searchParams.has('hardware')).toBe(false);
+
+    expect(deleteCrashReport).toHaveBeenCalledWith(crash.id);
+    expect(get(controller.crashReports)).toEqual([]);
+    expect(get(controller.reviewedCrash)).toBeNull();
+    expect(get(controller.reportOpen)).toBe(false);
+  });
+
+  it('copies oversized diagnostics to clipboard and records errors from openBugReport', async () => {
+    const openBugReport = vi.fn<(url: string) => Promise<void>>(async () => undefined);
+    const api = makeApi({
+      diagnosticSummary: vi.fn(async () =>
+        JSON.stringify({ platform: 'linux', detail: 'detail '.repeat(1600) }),
+      ),
+      openBugReport,
+    });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const controller = createCrashReports({
+      api,
+      showModal: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    await controller.showReport();
+    await controller.openReport('0.8.0-beta');
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(get(controller.reportMessage)).toBe(
+      'Diagnostics were copied to your clipboard; paste them here.',
+    );
+    const url = new URL(openBugReport.mock.calls[0][0]);
+    expect(url.searchParams.get('operating-system')).toBe('Linux');
+    expect(url.searchParams.get('hardware')).toBe(
+      'Diagnostics were copied to your clipboard; paste them here.',
+    );
+
+    openBugReport.mockRejectedValueOnce(new Error('browser launch failed'));
+    await controller.openReport('0.8.0-beta');
+    expect(get(controller.reportMessage)).toBe('Error: browser launch failed');
+  });
+
+  it('keeps an edited Crash: title, maps macOS platform, and handles non-JSON diagnostics', async () => {
+    const crash = sampleCrash({ os: 'macos', message: 'Worker exited' });
+    const openBugReport = vi.fn<(url: string) => Promise<void>>(async () => undefined);
+    const controller = createCrashReports({
+      api: makeApi({
+        listCrashReports: vi.fn(async () => [crash]),
+        openBugReport,
+      }),
+      showModal: vi.fn(),
+      closeModal: vi.fn(),
+    });
+
+    await controller.refreshCrashReports();
+    controller.reviewCrash();
+    controller.reportHappened.set('Crash: Custom summary');
+
+    await controller.openReport('0.8.0-beta');
+    const macUrl = new URL(openBugReport.mock.calls[0][0]);
+    expect(macUrl.searchParams.get('operating-system')).toBe('macOS');
+    expect(macUrl.searchParams.get('title')).toBe('Crash: Custom summary');
+
+    controller.reportDiagnostics.set('plain text diagnostics');
+    controller.reportIncludeDiagnostics.set(true);
+    await controller.openReport('0.8.0-beta');
+    const plainUrl = new URL(openBugReport.mock.calls[1][0]);
+    expect(plainUrl.searchParams.get('operating-system')).toBe('');
+    expect(plainUrl.searchParams.get('hardware')).toBe('plain text diagnostics');
+  });
+});

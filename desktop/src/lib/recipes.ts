@@ -22,6 +22,7 @@ import type {
   AppSnapshot,
   CatalogVideoModel,
   DeviceInfo,
+  EditSpeed,
   FixKind,
   FixStageSelection,
   Quality,
@@ -104,8 +105,7 @@ export function recipeSettingsPatch(
     targetRestoring &&
     recipe.task !== 'denoise' &&
     !(recipe.task === 'video' && recipe.video_task === 'denoise');
-  const recipeQuality: 'quick' | 'best' =
-    recipe.quality === 'quick' || recipe.quality === 'best' ? recipe.quality : 'best';
+  const recipeQuality = qualitySlot(recipe.quality);
   const targetModelId = migratedFromUpscale1x
     ? (fix_stages.at(-1)?.model_id ??
       (targetTask === 'video'
@@ -223,6 +223,50 @@ export function strengthParams(selection: FixStageSelection): { params?: { stren
   return strength < 1 ? { params: { strength } } : {};
 }
 
+/** Preset slot for a quality value (`'quick'` or `'best'`; custom/unset defaults to `'best'`). */
+export function qualitySlot(quality: Quality | '' | undefined): 'quick' | 'best' {
+  return quality === 'quick' || quality === 'best' ? quality : 'best';
+}
+
+interface BuildEditRecipeInput {
+  id: string;
+  name: string;
+  settings: Pick<UiSettings, 'edit_model_id' | 'edit_steps' | 'edit_max_dimension' | 'edit_seed'>;
+  editPrompt: string;
+  editSpeedNow: EditSpeed | null;
+}
+
+/** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
+export function buildEditRecipe({
+  id,
+  name,
+  settings,
+  editPrompt,
+  editSpeedNow,
+}: BuildEditRecipeInput): Recipe {
+  return {
+    id,
+    name,
+    task: 'edit',
+    // Read only by LocalSR 0.6 and earlier, which apply and save them when the recipe is
+    // chosen there: a new install's values, with FP32 as they know no `auto`. The host stores
+    // these whatever is sent.
+    model_id: '',
+    output_scale: 4,
+    tile_size: 256,
+    halo: 32,
+    precision: 'fp32',
+    safe_memory: false,
+    output_format: 'png',
+    edit_prompt: editPrompt.trim(),
+    edit_model_id: settings.edit_model_id,
+    ...(editSpeedNow ? { edit_speed: editSpeedNow } : {}),
+    edit_steps: settings.edit_steps,
+    edit_max_dimension: settings.edit_max_dimension,
+    edit_seed: settings.edit_seed,
+  };
+}
+
 interface BuildRecipeInput {
   id: string;
   name: string;
@@ -235,7 +279,8 @@ interface BuildRecipeInput {
   activeQuality: Quality;
   noRestoreModel: boolean;
   chosenPhotoModel?: CatalogVideoModel;
-  buildEditRecipe?: (id: string, name: string) => Recipe;
+  editPrompt?: string;
+  editSpeedNow?: EditSpeed | null;
 }
 
 /** Build a saved recipe snapshot from the active UI state. */
@@ -251,10 +296,13 @@ export function buildRecipe({
   activeQuality,
   noRestoreModel,
   chosenPhotoModel,
-  buildEditRecipe,
+  editPrompt = '',
+  editSpeedNow = null,
 }: BuildRecipeInput): Recipe | undefined {
   if (!settings.task) return undefined;
-  if (settings.task === 'edit') return buildEditRecipe?.(id, name);
+  if (settings.task === 'edit') {
+    return buildEditRecipe({ id, name, settings, editPrompt, editSpeedNow });
+  }
   // The fixes that run before the model; a fix without a model has nothing to keep.
   const recipeFixPrefix = (
     usingTemporalVideo ? [] : restoring ? imageFixes.slice(0, -1) : imageFixes
