@@ -27,7 +27,9 @@ def main(args: list[str] | None = None) -> int:
             if number is not None:
                 previous_handlers[number] = signal.signal(number, lambda _num, _frame: cancel.set())
     try:
-        run_two_phase_edit(
+        raw_flash = spec.get("use_flash_attention")
+        use_flash = None if raw_flash is None else bool(raw_flash)
+        result = run_two_phase_edit(
             image_path=spec["image_path"],
             output_path=spec["output_path"],
             prompt=spec["prompt"],
@@ -43,10 +45,11 @@ def main(args: list[str] | None = None) -> int:
             stream_text_encoder=bool(spec.get("stream_text_encoder", False)),
             stream_dit_blocks=bool(spec.get("stream_dit_blocks", False)),
             vae_tiling=bool(spec.get("vae_tiling", False)),
-            use_flash_attention=bool(spec.get("use_flash_attention", False)),
+            use_flash_attention=use_flash,
             cancel_event=cancel,
             on_log=lambda line: print(line, flush=True),
         )
+        print(f"kandinsky_i2i_result: {json.dumps(result, sort_keys=True)}", flush=True)
         return 0
     except InterruptedError:
         return 130

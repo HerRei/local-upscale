@@ -164,7 +164,7 @@ pub struct EditModel {
     /// Optional faster step preset (e.g. 20 steps for Kandinsky 5.0 I2I Lite).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_steps: Option<u32>,
-    /// ROCm AOTriton flash attention flag (default false: deterministic math SDPA).
+    /// ROCm AOTriton flash attention default (true on ROCm AOTriton GPUs; math elsewhere).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_flash_attention: Option<bool>,
     /// Per-component licences for multi-component bundles.

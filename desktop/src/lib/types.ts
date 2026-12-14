@@ -115,7 +115,7 @@ export interface EditModel {
   support_tier?: 'supported' | 'labs';
   /** Optional faster step count preset (e.g. 20 steps for Kandinsky 5.0 I2I Lite). */
   fast_steps?: number;
-  /** ROCm AOTriton flash attention toggle (default false: deterministic math SDPA). */
+  /** ROCm AOTriton flash attention default (true on ROCm AOTriton GPUs; math elsewhere). */
   use_flash_attention?: boolean;
   /** Per-component licence attribution for multi-component bundles. */
   licenses?: EditComponentLicense[];
