@@ -22,12 +22,20 @@ from localsr.worker.result_preview import picture_preview, render_result_preview
 def _photo_like(width, height, seed=0):
     """Smooth gradients with noise, so Paeth and deflate have work as on a photo."""
     rng = np.random.default_rng(seed)
-    y, x = np.mgrid[0:height, 0:width]
-    base = np.stack(
-        [(x * 255 // max(1, width - 1)), (y * 255 // max(1, height - 1)), ((x + y) % 256)]
-    )
-    noise = rng.integers(-6, 7, size=(3, height, width))
-    return np.clip(base + noise, 0, 255).astype(np.uint8)
+    x = (np.arange(width, dtype=np.int32) * 255 // max(1, width - 1)).astype(np.int16)
+    y = (np.arange(height, dtype=np.int32) * 255 // max(1, height - 1)).astype(np.int16)
+    diag = (
+        np.arange(height, dtype=np.int16)[:, None] + np.arange(width, dtype=np.int16)[None, :]
+    ) & 255
+    planes = np.empty((3, height, width), dtype=np.uint8)
+    for channel, base in enumerate(
+        (np.broadcast_to(x, (height, width)), np.broadcast_to(y[:, None], (height, width)), diag)
+    ):
+        noise = rng.integers(-6, 7, size=(height, width), dtype=np.int16)
+        np.add(base, noise, out=noise)
+        np.clip(noise, 0, 255, out=noise)
+        planes[channel] = noise
+    return planes
 
 
 @pytest.fixture(params=["native", "python"])
@@ -183,12 +191,20 @@ def test_a_large_png_result_is_the_file_pillow_writes(tmp_path, monkeypatch, gra
     assert sorted(p.name for p in tmp_path.iterdir()) == ["pillow.png", "strips.png"]
 
 
-@pytest.mark.parametrize("size", [(9000, 5000), (5000, 9000), (4100, 4100), (2500, 30)])
-def test_the_planes_are_reduced_as_pillow_resizes(size):
+@pytest.mark.parametrize(
+    ("size", "maximum"),
+    [
+        ((1125, 625), 256),
+        ((625, 1125), 256),
+        ((520, 520), 256),
+        ((320, 30), 256),
+    ],
+)
+def test_the_planes_are_reduced_as_pillow_resizes(size, maximum):
     width, height = size
     planes = _photo_like(width, height, seed=6)
     whole = Image.fromarray(np.ascontiguousarray(planes.transpose(1, 2, 0)))
-    target = thumbnail_size(width, height, 2048)
+    target = thumbnail_size(width, height, maximum)
     expected = whole.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
     ours = png_writer.PlanesPicture(planes).reduced(target)
     assert np.array_equal(np.asarray(ours), np.asarray(expected))

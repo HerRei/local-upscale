@@ -2240,6 +2240,139 @@ def test_upgrade_check_delta_from_rejects_full_archive_or_zero_reuse(
     )
 
 
+def test_upgrade_check_caches_compiled_old_release_probes_by_tag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    key = upgrade_check.SigningKey()
+    feed, files, contract = upgrade_check.candidate_feed(
+        "linux-x86_64-cpu", "9.0.0-beta", tmp_path / "cand", key, engine=engine, payload=None
+    )
+
+    checkouts: list[str] = []
+    cargo_builds: list[list[str]] = []
+    direct_runs: list[list[str]] = []
+
+    def fake_checkout(tag: str, dest: Path) -> None:
+        checkouts.append(tag)
+        (dest / "desktop/src-tauri/src").mkdir(parents=True)
+
+    built_bin = tmp_path / "built-probe-bin"
+    built_bin.write_bytes(b"fake-probe-binary")
+    built_bin.chmod(0o755)
+
+    def fake_run(command: list[str], *, cwd=None, env=None) -> str:
+        if command[:2] == ["cargo", "test"]:
+            cargo_builds.append(list(command))
+            artifact = {
+                "reason": "compiler-artifact",
+                "target": {"kind": ["lib"]},
+                "profile": {"test": True},
+                "executable": str(built_bin),
+            }
+            return json.dumps(artifact) + "\n"
+        direct_runs.append(list(command))
+        if "upgrade_delta_probe" in command:
+            payload = {
+                "engine_delta": {
+                    "bytes_downloaded": 50_000,
+                    "meta_bytes": 10_000,
+                    "pack_range_bytes": 40_000,
+                    "full_archive_size": 500_000,
+                    "chunks_total": 100,
+                    "chunks_fetched": 5,
+                    "chunks_reused": 95,
+                    "packs_fetched": 1,
+                    "range_requests": 2,
+                    "full_archive_requests": 0,
+                    "verified": True,
+                    "handshake": "skipped",
+                }
+            }
+            return "LSR_DELTA_PROBE_RESULT=" + json.dumps(payload) + "\n"
+        return "LSR_PROBE_WORKER=/tmp/worker\n"
+
+    monkeypatch.setattr(upgrade_check, "_checkout", fake_checkout)
+    monkeypatch.setattr(upgrade_check, "_inject_probe", lambda src, probe: None)
+    monkeypatch.setattr(upgrade_check, "_run", fake_run)
+
+    probe_cache = tmp_path / "probe-cache"
+
+    # Cold cache for parts probe: checks out once, builds once, runs cached binary.
+    assert (
+        upgrade_check.check_from(
+            "v0.7.0-beta",
+            feed,
+            files,
+            contract,
+            key,
+            tmp_path / "work1",
+            tmp_path / "cargo",
+            run_new_host=False,
+            probe_cache=probe_cache,
+        )
+        == []
+    )
+    assert checkouts == ["v0.7.0-beta"]
+    assert len(cargo_builds) == 1
+    assert len(direct_runs) == 1
+
+    # Warm cache for parts probe: no checkout and no cargo build.
+    assert (
+        upgrade_check.check_from(
+            "v0.7.0-beta",
+            feed,
+            files,
+            contract,
+            key,
+            tmp_path / "work2",
+            tmp_path / "cargo",
+            run_new_host=False,
+            probe_cache=probe_cache,
+        )
+        == []
+    )
+    assert checkouts == ["v0.7.0-beta"]
+    assert len(cargo_builds) == 1
+    assert len(direct_runs) == 2
+
+    # Delta probe is cached separately from parts probe for the same tag.
+    problems, _ = upgrade_check.check_delta_from(
+        "v0.7.0-beta",
+        "linux-x86_64-cpu",
+        feed,
+        files,
+        contract,
+        key,
+        tmp_path / "work3",
+        tmp_path / "cargo",
+        seed_engine=engine,
+        probe_cache=probe_cache,
+    )
+    assert problems == []
+    assert checkouts == ["v0.7.0-beta", "v0.7.0-beta"]
+    assert len(cargo_builds) == 2
+    assert len(direct_runs) == 3
+
+    # Warm cache for delta probe: no checkout and no cargo build.
+    problems, _ = upgrade_check.check_delta_from(
+        "v0.7.0-beta",
+        "linux-x86_64-cpu",
+        feed,
+        files,
+        contract,
+        key,
+        tmp_path / "work4",
+        tmp_path / "cargo",
+        seed_engine=engine,
+        probe_cache=probe_cache,
+    )
+    assert problems == []
+    assert checkouts == ["v0.7.0-beta", "v0.7.0-beta"]
+    assert len(cargo_builds) == 2
+    assert len(direct_runs) == 4
+
+
 def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None:
     import gzip
 

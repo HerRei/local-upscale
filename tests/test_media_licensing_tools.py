@@ -499,3 +499,78 @@ def test_snapshot_reads_give_up_after_the_retries(monkeypatch):
     with pytest.raises(SystemExit, match="kept failing"):
         build_source_bundle._snapshot_read("https://snapshot.example/x", 60)
     assert len(calls) == len(build_source_bundle.SNAPSHOT_RETRY_SECONDS) + 1
+
+
+def test_apt_sources_uses_verified_cache_and_redownloads_corrupt_entries(
+    tmp_path: Path, monkeypatch
+):
+    import hashlib
+
+    archive_body = b"ubuntu source tarball bytes\n"
+    archive_sha = hashlib.sha256(archive_body).hexdigest()
+    dsc_name = "demo_1.0-1ubuntu1.dsc"
+    tar_name = "demo_1.0.orig.tar.gz"
+    dsc_body = (
+        "Format: 3.0 (quilt)\n"
+        "Source: demo\n"
+        "Version: 1.0-1ubuntu1\n"
+        "Checksums-Sha256:\n"
+        f" {archive_sha} {len(archive_body)} {tar_name}\n"
+    ).encode("utf-8")
+
+    apt_calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        if command[0] == "dpkg" and command[1] == "-S":
+            return argparse.Namespace(
+                stdout="libdemo1:amd64: /usr/lib/x86_64-linux-gnu/libdemo.so.1\n",
+                returncode=0,
+            )
+        if command[0] == "dpkg" and command[1] == "-s":
+            return argparse.Namespace(
+                stdout="Package: libdemo1\nSource: demo\nVersion: 1.0-1ubuntu1\n",
+                returncode=0,
+            )
+        if command[:3] == ["apt-get", "source", "--download-only"]:
+            apt_calls.append(list(command))
+            cwd = Path(kwargs["cwd"])
+            (cwd / dsc_name).write_bytes(dsc_body)
+            (cwd / tar_name).write_bytes(archive_body)
+            return argparse.Namespace(stdout="", returncode=0)
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build_source_bundle.subprocess, "run", fake_run)
+    cache = tmp_path / "apt-cache"
+    tree = tmp_path / "appdir"
+
+    dest1 = tmp_path / "out1"
+    fetched1 = build_source_bundle.apt_sources(
+        ["usr/lib/libdemo.so.1"], tree, dest1, cache_dir=cache
+    )
+    assert fetched1 == ["demo=1.0-1ubuntu1"]
+    assert len(apt_calls) == 1
+    assert (dest1 / dsc_name).read_bytes() == dsc_body
+    assert (dest1 / tar_name).read_bytes() == archive_body
+
+    # Warm cache: no network or apt-get source call.
+    dest2 = tmp_path / "out2"
+    fetched2 = build_source_bundle.apt_sources(
+        ["usr/lib/libdemo.so.1"], tree, dest2, cache_dir=cache
+    )
+    assert fetched2 == ["demo=1.0-1ubuntu1"]
+    assert len(apt_calls) == 1
+    assert (dest2 / dsc_name).read_bytes() == dsc_body
+    assert (dest2 / tar_name).read_bytes() == archive_body
+
+    # Tampered cached tarball fails .dsc checksum verification and triggers a clean redownload.
+    cached_tars = list(cache.rglob(tar_name))
+    assert len(cached_tars) == 1
+    cached_tars[0].write_bytes(b"corrupted")
+    dest3 = tmp_path / "out3"
+    fetched3 = build_source_bundle.apt_sources(
+        ["usr/lib/libdemo.so.1"], tree, dest3, cache_dir=cache
+    )
+    assert fetched3 == ["demo=1.0-1ubuntu1"]
+    assert len(apt_calls) == 2
+    assert (dest3 / tar_name).read_bytes() == archive_body
+    assert cached_tars[0].read_bytes() == archive_body

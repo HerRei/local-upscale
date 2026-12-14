@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -199,10 +200,50 @@ def git_archive(commit: str, destination: Path) -> None:
         )
 
 
-def apt_sources(libraries: list[str], tree: Path, destination: Path) -> list[str]:
+def _safe_cache_component(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9.+~_-]", "_", text)
+
+
+def _cached_apt_package_files(entry_dir: Path, spec: str) -> list[Path] | None:
+    """Return verified files from ``entry_dir`` for ``spec``, or None if missing/corrupt."""
+    if not entry_dir.is_dir():
+        return None
+    source, _, version = spec.partition("=")
+    plain = version.split(":", 1)[-1]
+    if plain:
+        dsc_path = entry_dir / f"{source}_{plain}.dsc"
+        if not dsc_path.is_file():
+            return None
+    else:
+        dsc_candidates = sorted(entry_dir.glob("*.dsc"))
+        if len(dsc_candidates) != 1:
+            return None
+        dsc_path = dsc_candidates[0]
+    expected = dsc_files(dsc_path.read_text(encoding="utf-8", errors="replace"))
+    if not expected:
+        return None
+    files: list[Path] = [dsc_path]
+    for digest, name in expected:
+        if Path(name).name != name:
+            return None
+        candidate = entry_dir / name
+        if not candidate.is_file() or sha256(candidate) != digest:
+            return None
+        files.append(candidate)
+    return files
+
+
+def apt_sources(
+    libraries: list[str],
+    tree: Path,
+    destination: Path,
+    cache_dir: Path | None = None,
+) -> list[str]:
     """Download Ubuntu source packages for bundled host libraries (Linux only).
 
     Returns the ``source=version`` specs fetched; files no Debian package owns are ignored.
+    When ``cache_dir`` is given, each ``source=version`` package is stored and reused after
+    verifying every file against its ``.dsc`` SHA-256 checksums.
     """
     packages: set[str] = set()
     for name in libraries:
@@ -210,24 +251,70 @@ def apt_sources(libraries: list[str], tree: Path, destination: Path) -> list[str
             ["dpkg", "-S", f"*/{Path(name).name}"], capture_output=True, text=True, check=False
         )
         packages.update(owning_packages(query.stdout))
-    fetched: list[str] = []
-    destination.mkdir(parents=True, exist_ok=True)
+    specs: list[str] = []
     for package in sorted(packages):
         status = subprocess.run(
             ["dpkg", "-s", package], capture_output=True, text=True, check=False
         ).stdout
         spec = source_package_spec(package, status)
-        if spec in fetched:
+        if spec not in specs:
+            specs.append(spec)
+    destination.mkdir(parents=True, exist_ok=True)
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    kept_versions: dict[str, set[str]] = {}
+    for spec in specs:
+        source, _, version = spec.partition("=")
+        if cache_dir is None:
+            downloaded = subprocess.run(
+                ["apt-get", "source", "--download-only", spec], cwd=destination, check=False
+            )
+            if downloaded.returncode != 0:
+                # The runner image can carry a security update the mirror has superseded.
+                snapshot_source(source, version, destination)
             continue
-        downloaded = subprocess.run(
-            ["apt-get", "source", "--download-only", spec], cwd=destination, check=False
-        )
-        if downloaded.returncode != 0:
-            # The runner image can carry a security update the mirror has superseded.
-            source, _, version = spec.partition("=")
-            snapshot_source(source, version, destination)
-        fetched.append(spec)
-    return fetched
+
+        source_key = _safe_cache_component(source)
+        version_key = _safe_cache_component(version or "unversioned")
+        kept_versions.setdefault(source_key, set()).add(version_key)
+        entry_dir = cache_dir / source_key / version_key
+        cached_files = _cached_apt_package_files(entry_dir, spec)
+        if cached_files is not None:
+            for cached in cached_files:
+                shutil.copy2(cached, destination / cached.name)
+            continue
+
+        entry_dir.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{version_key}.", dir=entry_dir.parent))
+        try:
+            downloaded = subprocess.run(
+                ["apt-get", "source", "--download-only", spec], cwd=staging, check=False
+            )
+            if downloaded.returncode != 0:
+                # The runner image can carry a security update the mirror has superseded.
+                snapshot_source(source, version, staging)
+            staged_files = sorted(path for path in staging.iterdir() if path.is_file())
+            if not staged_files:
+                raise SystemExit(f"no source files downloaded for {spec}")
+            for staged in staged_files:
+                shutil.copy2(staged, destination / staged.name)
+            if entry_dir.exists():
+                shutil.rmtree(entry_dir)
+            staging.rename(entry_dir)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+
+    if cache_dir is not None:
+        # Drop superseded cached versions of packages touched in this run so CI caches stay small.
+        for source_key, versions in kept_versions.items():
+            source_dir = cache_dir / source_key
+            if not source_dir.is_dir():
+                continue
+            for sibling in source_dir.iterdir():
+                if sibling.name not in versions:
+                    shutil.rmtree(sibling, ignore_errors=True)
+    return specs
 
 
 SNAPSHOT_ARCHIVE = "https://snapshot.ubuntu.com/ubuntu"
@@ -404,8 +491,12 @@ def build(arguments: argparse.Namespace) -> dict:
         report["components"]["host-libraries"] = host
         if arguments.apt_sources:
             report["components"]["distribution-copies"] = verify_distribution_copies(files, tree)
+            apt_cache = getattr(arguments, "apt_source_cache", None)
             report["components"]["ubuntu-source-packages"] = apt_sources(
-                host, tree, output / "ubuntu-sources"
+                host,
+                tree,
+                output / "ubuntu-sources",
+                cache_dir=Path(apt_cache) if apt_cache else None,
             )
         elif not arguments.allow_missing_host_sources:
             raise SystemExit(
@@ -485,6 +576,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--apt-sources", action="store_true", help="fetch Ubuntu sources for host libraries"
+    )
+    parser.add_argument(
+        "--apt-source-cache",
+        help="cache directory for verified Ubuntu source packages",
     )
     parser.add_argument(
         "--environment", help="the package list of the Python environment the worker was built in"
