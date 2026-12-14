@@ -9,6 +9,7 @@ import {
   buildRecipe,
   isRestoreRecipe,
   picksOfRecipe,
+  qualitySlot,
   recipeFixStages,
   recipeMatches,
   recipeSettingsPatch,
@@ -966,5 +967,15 @@ describe('picksOfRecipe', () => {
     expect(picksOfRecipe({ applied: restoreDiffering, snapshot })).toEqual({
       fixes: { noise: otherNoise.model_id },
     });
+  });
+});
+
+describe('qualitySlot', () => {
+  it('returns quick or best as-is and maps custom, empty, or undefined to best', () => {
+    expect(qualitySlot('quick')).toBe('quick');
+    expect(qualitySlot('best')).toBe('best');
+    expect(qualitySlot('custom')).toBe('best');
+    expect(qualitySlot('')).toBe('best');
+    expect(qualitySlot(undefined)).toBe('best');
   });
 });

@@ -104,8 +104,7 @@ export function recipeSettingsPatch(
     targetRestoring &&
     recipe.task !== 'denoise' &&
     !(recipe.task === 'video' && recipe.video_task === 'denoise');
-  const recipeQuality: 'quick' | 'best' =
-    recipe.quality === 'quick' || recipe.quality === 'best' ? recipe.quality : 'best';
+  const recipeQuality = qualitySlot(recipe.quality);
   const targetModelId = migratedFromUpscale1x
     ? (fix_stages.at(-1)?.model_id ??
       (targetTask === 'video'
@@ -221,6 +220,11 @@ export function isRestoreRecipe(
 export function strengthParams(selection: FixStageSelection): { params?: { strength: number } } {
   const strength = strengthOf(selection);
   return strength < 1 ? { params: { strength } } : {};
+}
+
+/** Preset slot for a quality value (`'quick'` or `'best'`; custom/unset defaults to `'best'`). */
+export function qualitySlot(quality: Quality | '' | undefined): 'quick' | 'best' {
+  return quality === 'quick' || quality === 'best' ? quality : 'best';
 }
 
 interface BuildRecipeInput {
