@@ -38,6 +38,7 @@ UPSCALE_FACTORS: tuple[int, ...] = (1, 2, 4)
 # Output tiles of the baked latent size (128) times the VAE's 8.
 TILE_SIZE = 1024
 OVERLAP = 0.25
+MLX_UPSCALE_OVERLAP = 0.125
 CREATIVITY_LEVELS = 9
 DEFAULT_CREATIVITY = 4
 # kandinsky-image-sr 1.1.1 pipeline.py: the calibrated one-step timestep of each creativity
@@ -135,21 +136,39 @@ class TilePlan:
 
 
 def plan_tiles(
-    height: int, width: int, factor: int, *, tile_size: int = TILE_SIZE, overlap: float = OVERLAP
+    height: int,
+    width: int,
+    factor: int,
+    *,
+    tile_size: int = TILE_SIZE,
+    overlap: float = OVERLAP,
+    reduce_overlap: bool = False,
 ) -> TilePlan:
-    """The tiles of the upstream pipeline for an input of ``height`` x ``width``."""
+    """Plan output tiles, with a wider upscale stride where it removes a tile."""
     if factor not in UPSCALE_FACTORS:
         raise ValueError(f"Kandinsky ImageSR runs at x1, x2 or x4, not x{factor}.")
     if height < 1 or width < 1:
         raise ValueError("The image is empty.")
     lq_tile = tile_size // factor
     stride = max(1, int(lq_tile * (1.0 - overlap)))
+    reduced_stride = stride
+    if reduce_overlap and factor > 1:
+        reduced_stride = max(1, int(lq_tile * (1.0 - MLX_UPSCALE_OVERLAP)))
+
+    def starts(length: int) -> tuple[int, ...]:
+        positions = tile_positions(length, lq_tile, stride)
+        if reduced_stride > stride:
+            fewer = tile_positions(length, lq_tile, reduced_stride)
+            if len(fewer) < len(positions):
+                positions = fewer
+        return tuple(positions)
+
     padded_height, padded_width = max(height, lq_tile), max(width, lq_tile)
     return TilePlan(
         factor=factor,
         lq_tile=lq_tile,
-        tops=tuple(tile_positions(padded_height, lq_tile, stride)),
-        lefts=tuple(tile_positions(padded_width, lq_tile, stride)),
+        tops=starts(padded_height),
+        lefts=starts(padded_width),
         padded_height=padded_height,
         padded_width=padded_width,
         height=height,
@@ -644,7 +663,9 @@ class KandinskyImageSR(nn.Module):
             picture = picture.repeat(3, 1, 1)
         picture = picture[:3].clamp(0.0, 1.0)
         height, width = int(picture.shape[1]), int(picture.shape[2])
-        plan = plan_tiles(height, width, factor, tile_size=self.tile_size)
+        plan = plan_tiles(
+            height, width, factor, tile_size=self.tile_size, reduce_overlap=self.uses_mlx
+        )
         padded, _, _ = pad_to_min_tile(picture.unsqueeze(0), plan.lq_tile)
         tile = self.tile_size
         blend = _RowBlend(plan.padded_width * factor, tile)

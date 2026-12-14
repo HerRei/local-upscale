@@ -674,17 +674,17 @@ class _TileBox:
     out_h: int
 
 
-def tile_work_scale(height: int, width: int, factor: int, tile_size: int) -> float:
+def tile_work_scale(
+    height: int, width: int, factor: int, tile_size: int, *, reduce_overlap: bool = False
+) -> float:
     """How much of the picture one pixel of a reported tile box is worth.
 
-    The pipeline's 1024 px boxes overlap their neighbours by a quarter, so the boxes of all
-    tiles add up to more than the output. Counting their areas as they are would bring the
-    progress bar to 100 % at about half the tiles; scaled by this, they add up to the
-    output's area exactly.
+    Overlapping tile boxes add up to more than the output area. Scale their reported work
+    to the output area so the progress bar reaches 100 % on the last tile.
     """
     from localsr.image_models.kandinsky_sr import plan_tiles
 
-    plan = plan_tiles(height, width, factor, tile_size=tile_size)
+    plan = plan_tiles(height, width, factor, tile_size=tile_size, reduce_overlap=reduce_overlap)
     out_width, out_height = plan.output_width, plan.output_height
     boxes = sum(
         (min(left * factor + tile_size, out_width) - min(left * factor, out_width))
@@ -729,7 +729,13 @@ def run_into(
     from localsr.image_models.kandinsky_sr import plan_tiles
 
     height, width = int(image.shape[-2]), int(image.shape[-1])
-    plan = plan_tiles(height, width, factor, tile_size=pipeline.tile_size)
+    plan = plan_tiles(
+        height,
+        width,
+        factor,
+        tile_size=pipeline.tile_size,
+        reduce_overlap=getattr(pipeline, "uses_mlx", False),
+    )
     finished: list[tuple[int, int, int, int]] = []
 
     edges = [min(left * factor, width * factor) for left in plan.lefts] + [width * factor]
