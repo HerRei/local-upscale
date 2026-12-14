@@ -58,9 +58,9 @@ from localsr.core.inference import (
     _quantise_8bit,
     _span_output_is_unstable,
 )
-from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
 from localsr.core.output_publish import open_verified_source_bytes, open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
@@ -123,8 +123,8 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
         data.get("output_scale") == 1 and pipeline.primary.kind == "upscale"
     ):
         return None
-    if photo_model(pipeline.primary.model_id) is not None:
-        return None  # Kandinsky ImageSR runs its own tiles, one photo at a time.
+    if pipeline.primary.model_id in PHOTO_CATALOG_BY_ID:
+        return None  # Photo bundles run their own tiles, one photo at a time.
     return {key: value for key, value in data.items() if key not in _PHOTO_FIELDS}
 
 

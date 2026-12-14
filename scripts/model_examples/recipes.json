@@ -47,6 +47,19 @@
       "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
     },
     {
+      "id": "vosr-upscale",
+      "match": {"model_id": "vosr_2"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "VOSR 2.0 uses the 6.97 GB model bundle on an NVIDIA or AMD GPU.",
+      "source": "clothes-line",
+      "scale": 4,
+      "prepare": [{"op": "resize", "width": 256}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
+    },
+    {
       "id": "photo-upscale",
       "match": {"catalog": "models", "stage": "upscale", "content": "photo"},
       "kind": "upscale",

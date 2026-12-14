@@ -2849,10 +2849,12 @@
                     .join(', ')}
                 </dd>
               </div>
-              <div>
-                <dt>Creativity</dt>
-                <dd>Three stops</dd>
-              </div>
+              {#if selectedVideo.parameters?.includes('creativity')}
+                <div>
+                  <dt>Creativity</dt>
+                  <dd>Three stops</dd>
+                </div>
+              {/if}
             </dl>
             {#if photoUnavailable[selectedVideo.model_id]}
               <div class="fit">

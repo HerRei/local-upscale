@@ -77,6 +77,10 @@ datas = spandrel_datas + [
         "localsr/image_models/kandinsky_sr",
     ),
     (
+        str(SOURCE / "localsr" / "image_models" / "vosr" / "LICENSE"),
+        "localsr/image_models/vosr",
+    ),
+    (
         str(SOURCE / "localsr" / "video_models" / "rife" / "NOTICE.md"),
         "localsr/video_models/rife",
     ),
@@ -230,6 +234,7 @@ hiddenimports = sorted(
             "localsr.image_models.kandinsky_i2i",
             "localsr.image_models.kandinsky_i2i.worker",
             "localsr.image_models.kandinsky_sr",
+            "localsr.image_models.vosr.engine",
             # Kandinsky VSR 2.0 (Labs) builds its models from Diffusers' Kandinsky 6 SR classes
             # (imported inside functions, like the ImageSR ones above).
             "diffusers.models.autoencoders.autoencoder_kandinsky6_sr",

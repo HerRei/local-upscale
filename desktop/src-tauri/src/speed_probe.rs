@@ -196,7 +196,8 @@ pub(crate) fn blocked(state: &AppState) -> AppResult<Option<Block>> {
 pub(crate) fn request_item(catalog: &CatalogManifest, work: &Work) -> Option<Value> {
     let (kind, path_key, path) = match work.unit {
         "tile1024" => {
-            let model = crate::catalog::photo_model(catalog, &work.model_id)?;
+            let model = crate::catalog::photo_model(catalog, &work.model_id)
+                .filter(|model| model.engine_kind == "kandinsky_sr")?;
             let path = model
                 .installed_path
                 .as_deref()

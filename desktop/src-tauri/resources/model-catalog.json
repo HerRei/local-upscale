@@ -2292,6 +2292,87 @@
       "temporal_window": 0,
       "terms_acceptance_required": false,
       "variant": ""
+    },
+    {
+      "architecture": "",
+      "attribution_required": true,
+      "author": "Rongyuan Wu and the VOSR authors",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Generative upscaling that keeps faces and text closer to the original than the other generative models. It can soften smooth skies and invent lettering on maps and dense diagrams. It keeps sensor noise.",
+      "detail": "generative",
+      "engine_id": "localsr.image.vosr",
+      "engine_kind": "vosr",
+      "family": "vosr_2",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3/VOSR2/checkpoints/ema_model.safetensors?download=true",
+          "filename": "ema_model.safetensors",
+          "role": "transformer",
+          "sha256": "bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71",
+          "size_bytes": 5576385424
+        },
+        {
+          "download_url": "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3/Qwen-Image-vae-2d/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "diffusion_pytorch_model.safetensors",
+          "role": "vae",
+          "sha256": "1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa",
+          "size_bytes": 178418892
+        },
+        {
+          "download_url": "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3/torch_cache/checkpoints/dinov2_vitl14_pretrain.pth?download=true",
+          "filename": "dinov2_vitl14_pretrain.pth",
+          "role": "encoder",
+          "sha256": "d5383ea8f4877b2472eb973e0fd72d557c7da5d3611bd527ceeb1d7162cbf428",
+          "size_bytes": 1217586395
+        }
+      ],
+      "gpu_only": true,
+      "license_name": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "licenses": [
+        {
+          "holder": "Rongyuan Wu and the VOSR authors",
+          "license_name": "Apache-2.0",
+          "part": "transformer",
+          "url": "https://github.com/cswry/VOSR/blob/516f292b99cf23c76fdc33351e86dc4f97711fe8/LICENSE"
+        },
+        {
+          "holder": "Qwen-Image Team, Wan Team and The HuggingFace Team",
+          "license_name": "Apache-2.0",
+          "part": "vae",
+          "url": "https://huggingface.co/Qwen/Qwen-Image"
+        },
+        {
+          "holder": "Meta Platforms, Inc. and affiliates",
+          "license_name": "Apache-2.0",
+          "part": "encoder",
+          "url": "https://github.com/facebookresearch/dinov2/blob/main/LICENSE"
+        }
+      ],
+      "min_unified_memory_gb": 16,
+      "min_vram_gb": 4,
+      "model_id": "vosr_2",
+      "name": "VOSR 2.0 \u2014 Labs",
+      "parameters": [],
+      "peak_memory_bytes": 8589934592,
+      "peak_vram_bytes": 5261334937,
+      "quality_tier": 4,
+      "quantized": false,
+      "redistribution_allowed": false,
+      "scales": [
+        2,
+        4
+      ],
+      "source_url": "https://github.com/cswry/VOSR",
+      "speed_tier": 0,
+      "summary": "Generative upscaling for photos",
+      "support_tier": "labs",
+      "temporal_overlap": 0,
+      "temporal_window": 0,
+      "terms_acceptance_required": false,
+      "variant": ""
     }
   ],
   "schema_version": 4,

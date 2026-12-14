@@ -907,7 +907,8 @@ fn has_extended_signals(findings: &[AutopilotFinding]) -> bool {
 fn keeps_catalog_upscaler(inputs: &Inputs) -> bool {
     inputs.settings.quality == "custom"
         && inputs.selected[0].kind == "image"
-        && stock_upscaler(inputs.catalog, &inputs.settings.selected_model_id).is_some()
+        && (stock_upscaler(inputs.catalog, &inputs.settings.selected_model_id).is_some()
+            || inputs.settings.selected_model_id == crate::catalog::VOSR_MODEL_ID)
 }
 
 fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
@@ -964,12 +965,11 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
     if main == "__custom__" {
         return Some(reason("main_model", &[("model_id", json!("custom"))]));
     }
-    if inputs
-        .catalog
-        .photo_models
-        .iter()
-        .any(|model| !model.is_coming_soon() && model.model_id == main)
-    {
+    if inputs.catalog.photo_models.iter().any(|model| {
+        !model.is_coming_soon()
+            && model.model_id == main
+            && model.model_id != crate::catalog::VOSR_MODEL_ID
+    }) {
         return Some(reason("main_model", &[("model_id", json!(main))]));
     }
     if !matches!(settings.quality.as_str(), "quick" | "best") && !keeps_catalog_upscaler(inputs) {
@@ -1655,6 +1655,9 @@ fn decide_full_recipe(
         _ => 4,
     };
     let keeps_upscaler = !strict && keeps_catalog_upscaler(inputs);
+    if keeps_upscaler && settings.selected_model_id == crate::catalog::VOSR_MODEL_ID {
+        target_scale = current_scale;
+    }
     if keeps_upscaler && target_scale == 1 && current_scale > 1 {
         target_scale = current_scale;
     }
@@ -2442,7 +2445,10 @@ fn decide(
         && findings
             .iter()
             .any(|found| found.defect == "noise" && found.level == "strong");
-    if has_extended_signals(findings) || video_noise {
+    if has_extended_signals(findings)
+        || video_noise
+        || inputs.settings.selected_model_id == crate::catalog::VOSR_MODEL_ID
+    {
         return decide_full_recipe(inputs, findings, quality, false, false);
     }
     let settings = inputs.settings;
