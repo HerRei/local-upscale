@@ -865,7 +865,7 @@ test('Look More detail at Best remembers setting, shows Updating…, Labs warnin
   await card(page).getByRole('button', { name: 'Use the plan with more detail' }).click();
   expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('more-detail-1');
   expect(await hostCalls(page, 'download_model')).toHaveLength(0);
-  await expect(card(page).getByText('In use')).toBeVisible();
+  await expect(card(page).getByText('In use', { exact: true })).toBeVisible();
   await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
   await expect(
     page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw' }),

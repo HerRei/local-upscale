@@ -1099,7 +1099,11 @@ def test_catalog_offers_open_defaults_and_gates_flux3_behind_explicit_license_ac
     catalog = image_edit.edit_catalog()
     open_bundles = [m for m in catalog if not m["terms_acceptance_required"]]
     gated_bundles = [m for m in catalog if m["terms_acceptance_required"]]
-    assert {m["license_name"] for m in open_bundles} == {"Apache-2.0", "MIT"}
+    assert {m["license_name"] for m in open_bundles} == {
+        "Apache-2.0",
+        "MIT",
+        "MIT AND Apache-2.0",
+    }
     assert [m["model_id"] for m in gated_bundles] == [
         "flux3_image_klein_q4_k_m",
         "flux3_image_klein_q8_0",

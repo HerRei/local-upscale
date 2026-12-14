@@ -1174,6 +1174,7 @@ describe('Examples', () => {
       'dpdfnet8_48khz_hr', // audio
       'flux3_image_klein_q4_k_m', // new 0.7.0 opt-in FLUX.3 Image Klein: no own picture yet
       'flux3_image_klein_q8_0',
+      'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
@@ -1202,6 +1203,7 @@ describe('Examples', () => {
       'dpdfnet8_48khz_hr',
       'flux3_image_klein_q4_k_m',
       'flux3_image_klein_q8_0',
+      'kandinsky_5_i2i_lite_int8',
       'kandinsky_vsr_2_q8',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',

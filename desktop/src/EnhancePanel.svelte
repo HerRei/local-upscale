@@ -1454,6 +1454,32 @@
                     })}
                 />
               </div>
+            {:else if editModel?.fast_steps}
+              {@const fastOn = settings.edit_steps === editModel.fast_steps}
+              <div class="edit-lightning-row">
+                <div class="edit-lightning-key">
+                  <label class="panel-label" for="edit-fast">Fast</label><HelpTip
+                    label="Fast"
+                    text={`Fast runs ${editModel.fast_steps} steps instead of ${editModel.default_steps}, cutting edit time by about 30% with slight detail softening.`}
+                  />
+                  <span class="edit-lightning-meta"
+                    >{fastOn ? `${editModel.fast_steps} steps` : `${bestSteps} steps`}</span
+                  >
+                </div>
+                <input
+                  id="edit-fast"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={fastOn}
+                  disabled={settingsLocked}
+                  title={fastOn ? `${editModel.fast_steps} steps` : `${bestSteps} steps`}
+                  on:change={(event) =>
+                    updateSettings({
+                      edit_steps: event.currentTarget.checked ? editModel.fast_steps : 0,
+                    })}
+                />
+              </div>
             {/if}
           </section>
         {/if}
