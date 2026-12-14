@@ -21,7 +21,13 @@ from localsr.core.image_formats import (
     is_video_input,
     require_dng_source,
 )
-from localsr.core.model_catalog import CATALOG_BY_ID, ModelStore
+from localsr.core.model_catalog import (
+    CATALOG_BY_ID,
+    ModelStore,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
+)
 from localsr.core.output_writer import default_work_directory
 
 WORKLOAD_MODEL_ID = "span_photo_x4"
@@ -260,6 +266,15 @@ def select_device(requested: str) -> str:
 
 
 def _trusted_model(model_id: str) -> tuple[object, str]:
+    upcoming = coming_soon_model(model_id)
+    if upcoming is not None:
+        try:
+            standin = resolve_standin_checkpoint(model_id)
+        except (ValueError, FileNotFoundError) as error:
+            raise AutomationError(str(error)) from error
+        if standin is None:
+            raise AutomationError(coming_soon_error_message(upcoming))
+        return upcoming, str(standin)
     model = CATALOG_BY_ID.get(model_id)
     if model is None:
         raise AutomationError(f"Unknown catalog model: {model_id}")

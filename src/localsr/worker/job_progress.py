@@ -58,6 +58,9 @@ SAVE_SECONDS_PER_MP: dict[tuple[str, int], float] = {
     ("tif", 16): 0.032,
     ("tiff", 16): 0.032,
     ("dng", 16): 0.029,
+    # An 8-bit PNG of png_writer.MIN_PIXELS or more, written in strips on several cores
+    # (core/png_writer.py): a 192 MP result in 2.8 s on the M1 Pro, eight strips at once.
+    ("png-strips", 8): 0.015,
 }
 DEFAULT_SAVE_SECONDS_PER_MP = 0.05
 
@@ -72,8 +75,23 @@ _machine_factor: float | None = None
 _measured_rates: dict[tuple[str, int], float] = {}
 
 
-def _save_key(output_format: str, bit_depth: int) -> tuple[str, int]:
-    return output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
+def _save_key(output_format: str, bit_depth: int, strips: bool = False) -> tuple[str, int]:
+    fmt, depth = output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
+    if fmt == "png" and depth == 8 and strips:
+        return "png-strips", 8
+    return fmt, depth
+
+
+def writes_in_strips(
+    output_format: str, bit_depth: int, width: int, height: int, *, resized: bool, alpha: bool
+) -> bool:
+    """Whether the result is written by png_writer, as ImageManager.save_from_writer decides:
+    an 8-bit PNG of png_writer.MIN_PIXELS or more, at the model's own size, without alpha."""
+    if output_format.lower().lstrip(".") != "png" or int(bit_depth) == 16 or resized or alpha:
+        return False
+    from localsr.core import png_writer
+
+    return width * height >= png_writer.MIN_PIXELS
 
 
 def _probe_image() -> Any:
@@ -110,11 +128,14 @@ def machine_save_factor() -> float:
     return _machine_factor
 
 
-def record_save(output_format: str, bit_depth: int, megapixels: float, seconds: float) -> None:
-    """Remember how fast this computer saved this format, for the next estimate."""
+def record_save(
+    output_format: str, bit_depth: int, megapixels: float, seconds: float, *, strips: bool = False
+) -> None:
+    """Remember how fast this computer saved this format, for the next estimate; ``strips``
+    says the save was png_writer's."""
     if not output_format or megapixels < 1.0 or seconds <= 0.0:
         return
-    _measured_rates[_save_key(output_format, bit_depth)] = seconds / megapixels
+    _measured_rates[_save_key(output_format, bit_depth, strips)] = seconds / megapixels
 
 
 def estimate_save_seconds(
@@ -122,18 +143,30 @@ def estimate_save_seconds(
     output_height: int,
     output_format: str,
     bit_depth: int = 8,
+    *,
+    strips: bool | None = None,
 ) -> float:
-    """Estimate seconds to encode and write an output image of the given size and format."""
+    """Estimate seconds to encode and write an output image of the given size and format;
+    ``strips`` says whether png_writer writes it (by default: when its size alone says so)."""
     if output_width <= 0 or output_height <= 0 or not output_format:
         return 0.0
-    fmt, depth = _save_key(output_format, bit_depth)
     megapixels = output_width * output_height / 1_000_000.0
+    if strips is None:
+        strips = writes_in_strips(
+            output_format, bit_depth, output_width, output_height, resized=False, alpha=False
+        )
+    fmt, depth = _save_key(output_format, bit_depth, strips)
     measured = _measured_rates.get((fmt, depth))
     if measured is not None:
         return megapixels * measured
     rate = SAVE_SECONDS_PER_MP.get((fmt, depth))
     if rate is None:
         rate = SAVE_SECONDS_PER_MP.get((fmt, 8), DEFAULT_SAVE_SECONDS_PER_MP)
+    if fmt == "png-strips":
+        from localsr.core import png_writer
+
+        # The table's Mac wrote eight strips at once; fewer cores write fewer.
+        rate *= 8 / png_writer.workers()
     return megapixels * rate * machine_save_factor()
 
 
@@ -160,6 +193,13 @@ def region_pixels(values: Any, *, channels_last: bool = False) -> np.ndarray:
 def _fixed_pass(model: Any) -> int | None:
     """The pixels of ``model``'s one fixed-size pass, or None for a model that follows the photo."""
     return FIXED_PASS_PIXELS.get(model.architecture) if model else None
+
+
+def _is_photo_bundle(stage: PipelineStage) -> bool:
+    """Whether the stage runs a generative photo bundle (Kandinsky) in 1024 px tiles."""
+    from localsr.core import kandinsky_sr
+
+    return bool(stage.model_id) and kandinsky_sr.photo_model(stage.model_id) is not None
 
 
 def _subject(stage: PipelineStage) -> str:
@@ -239,8 +279,9 @@ class ImageJobProgress:
         # down once saving starts.
         self.save_seconds = 0.0
         self.save_started_at: float | None = None
-        # Format, bit depth and megapixels of the result, to record how fast it was saved.
-        self.save_target: tuple[str, int, float] | None = None
+        # Format, bit depth and megapixels of the result, and whether png_writer is expected
+        # to write it, to record how fast it was saved.
+        self.save_target: tuple[str, int, float, bool] | None = None
         self.last_completed_tiles = 0
         self.last_total_tiles = 0
         self._reset_measurement()
@@ -254,6 +295,10 @@ class ImageJobProgress:
         self.done_pixels = 0
         self.measurable = True
         self.resolved = ("", "")
+        # The largest core tile, and its halo, the stage ran with (input pixels).
+        self.tile_core = 0
+        self.tile_halo: int | None = None
+        self.loaded_at_start: bool | None = None
 
     def configure_work(
         self,
@@ -265,6 +310,7 @@ class ImageJobProgress:
         output_bit_depth: int = 8,
         output_scale: int | None = None,
         target_pixels: tuple[int, int] | None = None,
+        alpha: bool = False,
     ) -> None:
         stages = self.pipeline.stages
         current = width * height
@@ -283,15 +329,23 @@ class ImageJobProgress:
             # references measure hardware, not relative speeds of individual models.
             fallback.append(work * (model.time_factor if model else 1.0))
         if output_format:
+            scale = int(upscale) if has_upscale else 1
+            planes = (int(width) * scale, int(height) * scale)
             if target_pixels is not None:
                 out_w, out_h = int(target_pixels[0]), int(target_pixels[1])
             elif has_upscale:
                 final_scale = int(output_scale) if output_scale is not None else int(upscale)
                 out_w, out_h = int(width) * final_scale, int(height) * final_scale
             else:
-                out_w, out_h = int(width), int(height)
-            self.save_seconds = estimate_save_seconds(out_w, out_h, output_format, output_bit_depth)
-            self.save_target = (str(output_format), int(output_bit_depth or 8), out_w * out_h / 1e6)
+                out_w, out_h = planes
+            depth = int(output_bit_depth or 8)
+            strips = writes_in_strips(
+                output_format, depth, out_w, out_h, resized=(out_w, out_h) != planes, alpha=alpha
+            )
+            self.save_seconds = estimate_save_seconds(
+                out_w, out_h, output_format, depth, strips=strips
+            )
+            self.save_target = (str(output_format), depth, out_w * out_h / 1e6, strips)
         else:
             self.save_seconds = 0.0
             self.save_target = None
@@ -334,6 +388,7 @@ class ImageJobProgress:
         self.stage_started_at = self.clock()
         self.work_finished_at = None
         self._reset_measurement()
+        self.loaded_at_start = self._is_loaded(stage)
         self.emit_start(index, stage)
 
     def work_finished(self) -> None:
@@ -355,8 +410,7 @@ class ImageJobProgress:
         )
 
     def complete(self, index: int, stage: PipelineStage) -> None:
-        if index == self.active_index:
-            self._learn_speed(index)
+        timing = self._learn_speed(index) if index == self.active_index else None
         self.emit(
             StageCompleted(
                 job_id=self.job_id,
@@ -365,46 +419,82 @@ class ImageJobProgress:
                 stage_kind=stage.kind,
                 step=stage.step_id,
                 fix=stage.fix or "",
+                timing=timing,
             )
         )
 
-    def _learn_speed(self, index: int) -> None:
+    def _is_loaded(self, stage: PipelineStage) -> bool | None:
+        """Whether the stage's model was already loaded when the stage began, or None when the
+        engine cannot say."""
+        if self.backend is None:
+            return None
+        try:
+            return self.backend(stage) is not None
+        except Exception:  # noqa: BLE001 - a missing label must not stop a job
+            return None
+
+    def _timing(self, seconds: float, units: float, unit: str) -> dict[str, Any]:
+        """The sample `stage_completed` carries: only what is known is in it."""
+        timing: dict[str, Any] = {"seconds": seconds, "units": units, "unit": unit}
+        backend, precision = self.resolved
+        if backend:
+            timing["backend"] = backend
+        if precision:
+            timing["precision"] = precision
+        if self.tile_core > 0 and self.tile_halo is not None:
+            timing["tile"] = self.tile_core
+            timing["halo"] = self.tile_halo
+        if backend and self.loaded_at_start is not None:
+            timing["cold"] = not self.loaded_at_start
+        return timing
+
+    def _learn_speed(self, index: int) -> dict[str, Any] | None:
         """Put the finished stage's measured speed in the speed table, and compare it with
         what was expected of it. A stage that was cut short, restarted at a smaller tile
-        size or did no tiled work leaves nothing."""
+        size or did no tiled work leaves nothing. Returns the sample, for `stage_completed`."""
         measurable, self.measurable = self.measurable, False
-        if not measurable or self.rate is not None or self.speed_table is None:
-            return
+        if not measurable or self.rate is not None:
+            return None
         stage = self.pipeline.stages[index]
         model = CATALOG_BY_ID.get(stage.model_id)
         fixed = _fixed_pass(model)
+        unit = "run" if fixed else "out_mp"
+        timing_units: float | None = None
         if self.done_tiles == 0:
             # A step that reports no tiles (Reflections, Remove background, Low light, Dust &
             # scratches) is timed from its start to the end of its work: the photo's pixels
             # in, or one run for a fixed-size pass.
             if self.stage_started_at is None:
-                return
+                return None
             end = self.work_finished_at if self.work_finished_at is not None else self.clock()
             seconds = end - self.stage_started_at
             units = 1.0 if fixed else self.work_units[index]
             if seconds < MIN_LEARNED_SECONDS:
-                return
+                return None
         else:
             if self.first_started_at is None:
-                return
+                return None
             if self.done_tiles >= WARMUP_TILE_MIN_TILES:
                 seconds = self.last_done_at - self.first_done_at
                 pixels = self.done_pixels - self.first_done_pixels
+                tiles = self.done_tiles - 1
             else:
                 seconds = self.last_done_at - self.first_started_at
                 pixels = self.done_pixels
+                tiles = self.done_tiles
             units = 1.0 if fixed else pixels / 1e6
             if self.active_span > 1:
                 # Its tile events mix the primary's and the faces', so the planned work stands,
                 # less the share of it the measured stretch left out.
                 units = self.work_units[index] * pixels / self.done_pixels
+            if _is_photo_bundle(stage):
+                # Kandinsky's tiles are 1024 px output tiles: the host counts them as such.
+                unit, timing_units = "tile1024", float(tiles)
         if seconds <= 0 or units <= 0:
-            return
+            return None
+        timing = self._timing(seconds, units if timing_units is None else timing_units, unit)
+        if self.speed_table is None:
+            return timing
         seconds_per_unit = seconds / units
         backend, precision = self.resolved
         self.speed_table.record(
@@ -418,6 +508,7 @@ class ImageJobProgress:
             end = index + self.active_span
             self.expected_seconds += sum(self.weights[index:end])
             self.measured_seconds += seconds_per_unit * self.work_units[index]
+        return timing
 
     def _calibration(self) -> float:
         """How much slower (above 1) or faster the finished stages (or, before any stage has
@@ -558,8 +649,16 @@ class ImageJobProgress:
         )
 
     @contextmanager
-    def saving(self, *, detail: str = "", interval: float = 1.0) -> Iterator[None]:
-        """Count down the save estimate while the output image is written."""
+    def saving(
+        self,
+        *,
+        detail: str = "",
+        interval: float = 1.0,
+        strips: Callable[[], bool] | None = None,
+    ) -> Iterator[None]:
+        """Count down the save estimate while the output image is written. ``strips`` says,
+        once it is written, whether png_writer wrote it (ImageManager.wrote_in_strips), so the
+        save teaches the estimate of the writer that took it."""
         if self.save_seconds <= 0.0:
             yield
             return
@@ -582,8 +681,11 @@ class ImageJobProgress:
             if thread is not None:
                 thread.join(timeout=1.0)
         if self.save_target is not None:
-            output_format, bit_depth, megapixels = self.save_target
-            record_save(output_format, bit_depth, megapixels, self.clock() - started)
+            output_format, bit_depth, megapixels, expected = self.save_target
+            took_strips = strips() if strips is not None else expected
+            record_save(
+                output_format, bit_depth, megapixels, self.clock() - started, strips=took_strips
+            )
 
     def _remaining(self, now: float, completed: int, total: int) -> float:
         """Estimate future stages using the latest measured weighted work rate."""
@@ -728,6 +830,16 @@ class ImageJobProgress:
             )
         )
 
+    def _note_tile_shape(self, tile: Any) -> None:
+        """Remember the biggest core tile and its halo (input pixels), for the timing sample."""
+        core = max(int(getattr(tile, "core_w", 0) or 0), int(getattr(tile, "core_h", 0) or 0))
+        if core <= 0:
+            return
+        if core >= self.tile_core:
+            self.tile_core = core
+            width = int(getattr(tile, "halo_w", 0) or 0) - int(getattr(tile, "core_w", 0) or 0)
+            self.tile_halo = max(0, width // 2) if width >= 0 else None
+
     def tile(
         self,
         phase: str,
@@ -747,6 +859,7 @@ class ImageJobProgress:
             self.resolved = self._resolve_backend()
         if output_width > 0 and output_height > 0:
             self.stage_pixels_total = int(output_width) * int(output_height)
+        self._note_tile_shape(tile)
         tile_work_total = (
             int(getattr(tile, "stage_compute_pixels", 0) or 0) if tile is not None else 0
         )

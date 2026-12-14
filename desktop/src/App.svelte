@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -31,6 +32,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { available, withStoredModels } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
@@ -55,7 +57,17 @@
   } from './lib/results';
   import { EtaDisplay, etaView, withEta } from './lib/eta-display';
   import MediaQueue from './MediaQueue.svelte';
-  import { mediaInRun, queueRunSince } from './lib/queueRun';
+  import {
+    addLabels,
+    editJobLabel,
+    jobCountText,
+    mediaInRun,
+    photoJobLabel,
+    queueMatch,
+    queueRunSince,
+    type QueueTask,
+    type WantedJob,
+  } from './lib/queueRun';
   import {
     CANNOT_REMOVE,
     beingWorkedOn,
@@ -67,6 +79,7 @@
   import EnhancePanel from './EnhancePanel.svelte';
   import {
     savedPhotoFormat,
+    inputFolder,
     type EnhancePanelActions,
     type EnhancePanelView,
     type PatchStepId,
@@ -85,7 +98,7 @@
   import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { redactDiagnostics, redactDiagnosticText, reportUrl } from './lib/report';
-  import BenchmarkStudio from './BenchmarkStudio.svelte';
+  import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
@@ -108,6 +121,7 @@
     editStepsFor,
     editSystemMemoryState,
     recommendAnyEditModel,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import { referenceBlockReason, referenceLimit } from './lib/editReferences';
   import {
@@ -238,7 +252,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { setErrorContext } from './lib/errorContext';
   import {
     choosePhotoBundleForPreset,
     chooseVideoBundleForPreset,
@@ -254,6 +269,8 @@
   import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
+  import { timeText } from './lib/timeText';
+  import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
   import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
@@ -306,7 +323,36 @@
   let editRuntimeOverride = '';
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
-  let benchmarkSetup: 'idle' | 'starting' = 'idle';
+  let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
+  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
+  let benchmarkAddedIds: string[] = readBenchmarkAdded();
+  let benchmarkDownloadId = '';
+  let benchmarkCancelled = false;
+  let benchmarkRemovalMessage = '';
+  let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function readBenchmarkAdded(): string[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
+      return Array.isArray(value)
+        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  function setBenchmarkAdded(ids: string[]): void {
+    benchmarkAddedIds = ids;
+    try {
+      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
+    } catch {
+      /* Keep in memory. */
+    }
+  }
+  function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
+    if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
+  }
+
   let benchmarkError = '';
   let benchmarkTile: WorkerEnvelope | undefined;
   let downloadErrors: Record<string, string> = {};
@@ -908,12 +954,15 @@
   let modelMoveProgress: ModelMoveProgress | null = null;
   // Between two jobs of a queue the host already runs the next one while the window still
   // shows none: its row is queued or starting until the next refresh brings it up.
-  $: settingsLocked =
-    startingJob ||
-    startingRequest ||
-    movingModels ||
+  // A run no longer locks the panel (EQ-1): a job keeps what it was queued with, and a change
+  // reaches only the jobs queued after it. Only the short locks of a start being sent or a model
+  // move do. `workLocked` is what still waits for the run: the engine, the model folder.
+  $: runBusy =
     Boolean(snapshot.runtime.active_job_id) ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+  // A queue being cancelled locks the panel until the engine has stopped and cleaned up.
+  $: settingsLocked = startingJob || startingRequest || movingModels || cancelling;
+  $: workLocked = settingsLocked || runBusy;
   $: activeJobRow = snapshot.runtime.active_job_id
     ? snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)
     : undefined;
@@ -1009,7 +1058,7 @@
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
   $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
   // Editing bundle, device and capacity checks.
-  $: editModels = snapshot.edit.models;
+  $: editModels = available(snapshot.edit.models);
   $: editingDevice = editDevice(snapshot.capabilities, settings);
   $: editModel =
     settings.edit_model_id === '__custom__'
@@ -1057,7 +1106,7 @@
         editSizeShown,
         editExpertState,
         editSpeedNow === 'lightning' ? editAddon : undefined,
-        snapshot.runtime.live_system_ram_available,
+        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
       )
     : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
@@ -1132,15 +1181,39 @@
       )?.reason ?? '')
     : '';
   // The step names read this: the upscale of a photo bundle at the same size is `Enhance`.
-  $: stepNameSettings = {
+  $: panelNameSettings = {
     ...settings,
     enhance: enhancesAtSameSize(snapshot.catalog, settings),
   };
+  // Whatever names the running job is read from the job, not from the panel (EQ-6): the panel
+  // describes the next job. The job's own words where the host sends them (C33); else the
+  // panel as it was when the job came up, so a change of size or task does not rename a step.
+  let jobNameSettings: typeof panelNameSettings | null = null;
+  let jobNameFor = '';
+  $: if (snapshot.runtime.active_job_id !== jobNameFor) {
+    jobNameFor = snapshot.runtime.active_job_id;
+    jobNameSettings = jobNameFor ? panelNameSettings : null;
+  }
+  $: stepNameSettings = (
+    jobNameSettings && snapshot.runtime.active_job_id
+      ? {
+          ...jobNameSettings,
+          ...(activeJob?.enhance !== undefined ? { enhance: activeJob.enhance } : {}),
+          ...(activeJob?.kind && activeJob.kind !== 'trial' && activeJob.kind !== 'edit'
+            ? {
+                task: (activeJob.kind === 'restore'
+                  ? 'denoise'
+                  : activeJob.kind) as typeof settings.task,
+              }
+            : {}),
+        }
+      : panelNameSettings
+  ) as typeof panelNameSettings;
   $: compatibleModels = modelsForTask(snapshot, settings.task, videoTask);
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
   );
-  $: selectedVideoModel = snapshot.catalog.video_models.find(
+  $: selectedVideoModel = available(snapshot.catalog.video_models).find(
     (model) => model.model_id === settings.selected_video_model_id,
   );
   // The fixes this job runs, in order. In Restore the last one is the model itself.
@@ -1161,7 +1234,9 @@
     ? upscalerBeforeSameSize === '__custom__'
       ? undefined
       : upscalerBeforeSameSize
-        ? snapshot.catalog.models.find((model) => model.model_id === upscalerBeforeSameSize)
+        ? available(snapshot.catalog.models).find(
+            (model) => model.model_id === upscalerBeforeSameSize,
+          )
         : choosePresetModel(
             snapshot,
             settings.task === 'video' ? 'video' : 'upscale',
@@ -1190,7 +1265,7 @@
       : '';
   // Each video model is judged by its own engine: the worker must list it and the device must suit it.
   $: videoAvailable = videoAvailability(
-    snapshot.catalog.video_models,
+    available(snapshot.catalog.video_models),
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
@@ -1288,6 +1363,8 @@
         )
       : ({} as Record<string, string>);
   $: benchmarkRunning = snapshot.runtime.active_job_id.startsWith('benchmark-');
+  // The question about sharing a finished result waits for the Benchmark panel (lib/leaderboardShare.ts).
+  $: trackBenchmarkRun(benchmarkRunning, snapshot.latest_benchmark?.completed_at_unix ?? 0);
   $: benchmarkQuickModel = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {});
   $: benchmarkBestModel = choosePresetModel(snapshot, 'upscale', 'best', 'photo', {});
   $: benchmarkPresetModels = [
@@ -1311,17 +1388,45 @@
       ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
       : snapshot.runtime.worker !== 'ready'
         ? 'Waiting for the inference engine to become ready.'
-        : snapshot.runtime.active_job_id && !benchmarkRunning
+        : (snapshot.runtime.active_job_id && !benchmarkRunning) ||
+            startingJob ||
+            movingModels ||
+            preparing
           ? 'Finish or cancel the current work before benchmarking.'
           : activeDownload
             ? 'Wait for the current model download to finish before benchmarking.'
             : !benchmarkPresetModels.length
               ? 'The benchmark preset models are unavailable in this catalog.'
-              : !benchmarkInstalledPresets.length
-                ? `Missing preset models: ${benchmarkMissingPresets
-                    .map((entry) => `${entry.model.name} (${entry.label})`)
-                    .join(' and ')}. Download at least one preset model before benchmarking.`
-                : '';
+              : '';
+  $: benchmarkAddedModels = benchmarkAddedIds.flatMap((id) => {
+    const model = snapshot.catalog.models.find((item) => item.model_id === id && item.installed);
+    return model ? [model] : [];
+  });
+  $: if (
+    !benchmarkRunning &&
+    snapshot.runtime.models_in_queue?.some((id) => benchmarkAddedIds.includes(id))
+  ) {
+    setBenchmarkAdded([]);
+  }
+  $: benchmarkDownloadView = {
+    missing: benchmarkMissingPresets.map((entry) => entry.model),
+    installed: benchmarkInstalledPresets.map((entry) => entry.model),
+    added: benchmarkAddedModels,
+    downloading: benchmarkDownloadId,
+    progress: downloadMap.get(benchmarkDownloadId)?.progress ?? 0,
+    removalBusy:
+      benchmarkSetup !== 'idle' ||
+      Boolean(snapshot.runtime.active_job_id) ||
+      Boolean(activeDownload) ||
+      startingJob ||
+      movingModels ||
+      preparing,
+    removalMessage: benchmarkRemovalMessage,
+    onShortRun: () => void runBenchmark(true),
+    onCancelDownload: () => void cancelBenchmarkDownload(),
+    onRemove: () => void removeBenchmarkModels(),
+    onKeep: () => setBenchmarkAdded([]),
+  };
   $: customModelNeedsOptIn =
     settings.selected_model_id === '__custom__' &&
     Boolean(settings.custom_model_path) &&
@@ -1333,7 +1438,7 @@
         ? taskMedia.length === 0 || taskMedia.some((media) => media.has_audio !== false)
         : selectedMedia?.has_audio !== false;
   $: audioDisabled = settings.task === 'video' && !audioHasSource;
-  $: audioModels = snapshot.catalog.audio_models ?? [];
+  $: audioModels = available(snapshot.catalog.audio_models ?? []);
   $: selectedAudioModel = resolveAudioModel(audioModels, settings.video_audio_model);
   $: interpolationSupported =
     snapshot.engine?.features.includes(stepFeature('interpolate')) === true;
@@ -1411,13 +1516,7 @@
   $: mediaMatchesTask = selectedMedia
     ? (settings.task === 'video') === (selectedMedia.kind === 'video')
     : false;
-  $: if (
-    !booting &&
-    !handlingLaunchIntents &&
-    !settingsLocked &&
-    selectedMedia &&
-    !mediaMatchesTask
-  ) {
+  $: if (!booting && !handlingLaunchIntents && !workLocked && selectedMedia && !mediaMatchesTask) {
     ensureTaskMatchesSelection();
   }
   $: inflightMediaIds = new Set(
@@ -1436,9 +1535,24 @@
     stepNameSettings,
     activeJobIsVideo,
   );
+  // When the job is not of the task the panel shows, the label starts with the job's kind.
+  $: jobKindWord =
+    activeJob?.kind === 'edit'
+      ? 'Edit'
+      : activeJob?.kind === 'restore'
+        ? 'Restore'
+        : activeJob?.kind === 'upscale'
+          ? 'Upscale'
+          : '';
+  $: jobIsOtherTask = Boolean(activeJob?.kind) && queueTask !== activeJob?.kind;
   $: viewerStepLabel =
-    activeJobMediaId && selectedMedia?.id === activeJobMediaId && activeJobSteps.length >= 2
-      ? skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo)
+    activeJobMediaId && selectedMedia?.id === activeJobMediaId
+      ? activeJobSteps.length >= 2
+        ? (jobIsOtherTask && jobKindWord ? `${jobKindWord} · ` : '') +
+          (skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo))
+        : jobIsOtherTask && activeJob?.kind === 'edit'
+          ? 'Edit'
+          : ''
       : '';
   $: activeStepTitle =
     snapshot.runtime.active_job_id &&
@@ -1468,8 +1582,16 @@
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
   let liveFrame = -1;
-  $: activityModel =
-    settings.task === 'edit'
+  $: jobWhat = activeJob?.kind
+    ? activeJob.kind === 'edit'
+      ? activeJob.label
+        ? `Edit "${activeJob.label}"`
+        : 'Edit'
+      : (activeJob.model_name ?? activeJob.model_label ?? '')
+    : '';
+  $: activityModel = jobWhat
+    ? jobWhat
+    : settings.task === 'edit'
       ? (editModel?.name ?? 'Editing model')
       : noRestoreModel
         ? (plan.find((s) => s.interpolationModel)?.interpolationModel?.name ??
@@ -1670,9 +1792,185 @@
   $: canStartRest = !snapshot.runtime.active_job_id && queueReady && allReady(editBatchLeft);
   // One item is no batch to count.
   $: batchLabel = settings.batch_mode && snapshot.media.length > 1;
-  // The host starts an edit only on an empty queue: nothing joins a running one.
-  $: canAppendToQueue =
-    Boolean(snapshot.runtime.active_job_id) && canQueue && settings.task !== 'edit';
+  // Adding while jobs run (EQ-2). A press queues what the panel says now behind the running
+  // job; the jobs already in the queue keep what they were queued with.
+  $: queueTask = (
+    settings.task === 'edit'
+      ? 'edit'
+      : settings.task === 'video'
+        ? 'video'
+        : settings.task === 'denoise'
+          ? 'restore'
+          : 'upscale'
+  ) as QueueTask;
+  /** The recipe keys of the jobs this window queued, by picture, to tell the same job from
+   *  another one of the same photo. Not reactive: `queueMatches` reads it when the jobs change. */
+  const queuedKeys = new Map<string, Set<string>>();
+  let queuedKeysVersion = 0;
+  function recipeKey(): string {
+    try {
+      if (settings.task === 'edit') {
+        if (!editModel || !editingDevice) return '';
+        const {
+          media_id: _media,
+          output_directory: _folder,
+          ...rest
+        } = makeEditInput('', editModel, editingDevice.id);
+        return JSON.stringify([rest, editMaskStrokes.length]);
+      }
+      if (!settings.task) return '';
+      const {
+        media_ids: _ids,
+        output_directory: _folder,
+        ...rest
+      } = makeStartInput([], settings.task, true);
+      return JSON.stringify(rest);
+    } catch {
+      return '';
+    }
+  }
+  function rememberQueued(ids: string[], key: string): void {
+    const open = new Set(
+      snapshot.jobs
+        .filter((job) => ['queued', 'starting', 'running'].includes(job.status))
+        .map((job) => job.media_id),
+    );
+    for (const id of [...queuedKeys.keys()]) if (!open.has(id)) queuedKeys.delete(id);
+    for (const id of ids) queuedKeys.set(id, new Set([...(queuedKeys.get(id) ?? []), key]));
+    queuedKeysVersion += 1;
+  }
+  $: currentKey =
+    (void [
+      settings,
+      editPrompt,
+      editModel,
+      editingDevice,
+      editReferences,
+      editSpeedNow,
+      editExpertState,
+      editMaskStrokes,
+      plan,
+    ],
+    recipeKey());
+  // What the panel would queue now, in the words a job record carries.
+  $: wantedJob = {
+    label:
+      queueTask === 'edit'
+        ? editJobLabel(editPrompt)
+        : photoJobLabel(queueTask, settings.output_scale),
+    exact: queueTask !== 'edit' || editPrompt.replace(/\s+/g, ' ').trim().length <= 40,
+    model:
+      queueTask === 'edit'
+        ? ''
+        : modelDisplayName(
+            snapshot,
+            queueTask === 'video' ? settings.selected_video_model_id : settings.selected_model_id,
+          ),
+  } satisfies WantedJob;
+  $: queueMatches =
+    (void queuedKeysVersion,
+    new Map(
+      snapshot.media.map((media) => [
+        media.id,
+        queueMatch(media.id, snapshot.jobs, queuedKeys, currentKey, queueTask, wantedJob),
+      ]),
+    ));
+  // Another job of the file is no obstacle; a job that equals the one the panel would queue is.
+  $: addCandidates = cancelling ? [] : runnableMedia.filter((media) => !queueMatches.get(media.id));
+  $: addOpen =
+    selectedMedia &&
+    mediaMatchesTask &&
+    !cancelling &&
+    addCandidates.some((media) => media.id === selectedMedia?.id)
+      ? selectedMedia
+      : null;
+  $: addLabel = addLabels(taskMedia.length, addCandidates.length, Boolean(addOpen));
+  $: addNeeds =
+    queueReady || cancelling
+      ? ''
+      : editBlockReason ||
+        editReferenceReason ||
+        videoFormatBlockReason ||
+        (!modelReady || !fixesReady || !interpolationReady || !stepsReady
+          ? 'Needs a download. Add it when the queue is done.'
+          : '');
+  $: addSizeProblem = targetSizeProblemFor(
+    sizeTarget,
+    $targetSizeDraftProblem,
+    savedFormatForSize,
+    addCandidates,
+    settings.task,
+    restoring,
+    settings.output_scale,
+  );
+  $: addReady = queueReady && !addSizeProblem && allReady(addCandidates);
+  $: addEnabledTitle =
+    'Queues this behind the running job, with the settings as they are now. Jobs already in the queue keep theirs.';
+  /** Why a press would add nothing; `forOpen` for the open file's button. First match wins. */
+  function addReason(forOpen: boolean): string {
+    if (cancelling) return 'The queue is being cancelled.';
+    if (settings.task === 'edit' && !editInstructionReady) return 'Type what to change first.';
+    const open = selectedMedia && mediaMatchesTask ? queueMatches.get(selectedMedia.id) : null;
+    if (forOpen && open)
+      return settings.task === 'edit'
+        ? 'This edit is already in the queue.'
+        : 'This file is already in the queue with these settings.';
+    if (!forOpen && addCandidates.length === 0)
+      return 'Everything here is already in the queue. Change a setting or add files.';
+    if (addNeeds === 'Needs a download. Add it when the queue is done.') return addNeeds;
+    if (!addOpen && !forOpen && addCandidates.length)
+      return startBlockReason || 'The current settings are not ready to start.';
+    return (
+      addSizeProblem ||
+      addNeeds ||
+      startBlockReason ||
+      'The current settings are not ready to start.'
+    );
+  }
+  $: canAddOpen = Boolean(addOpen) && addReady && !startingJob;
+  $: canAddMore = addCandidates.length > 0 && addReady && !startingJob;
+  // The single button adds the open file, or the one new file when the open file is that one.
+  $: addReasonDeps = [
+    queueMatches,
+    addCandidates,
+    addNeeds,
+    addSizeProblem,
+    editInstructionReady,
+    cancelling,
+    startBlockReason,
+    addOpen,
+    mediaMatchesTask,
+  ];
+  $: askAddNote =
+    settings.output_location === 'ask'
+      ? ` Saves to ${snapshot.runtime.active_ask_output_directory || settings.output_directory}.`
+      : '';
+  $: addSingleTitle =
+    (void addReasonDeps, canAddOpen ? addEnabledTitle + askAddNote : addReason(true));
+  $: addMoreTitle =
+    (void addReasonDeps, canAddMore ? addEnabledTitle + askAddNote : addReason(false));
+  $: addSingleDisabled = !canAddOpen;
+  async function addToQueue(all: boolean): Promise<void> {
+    const ids = all ? addCandidates.map((media) => media.id) : addOpen ? [addOpen.id] : [];
+    if (!ids.length || !flushTargetSizeDraft()) return;
+    await start(ids, [], undefined, undefined, true);
+  }
+  let addNote = '';
+  let addNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ctrl+R / ⌘R during a run: add the open file, or name why not for four seconds. */
+  async function addFromKeyboard(): Promise<void> {
+    if (canAddOpen) {
+      await addToQueue(false);
+      return;
+    }
+    noteAdd(addReason(true));
+  }
+  /** A line in the status bar for four seconds: why an add did nothing, or the host's refusal. */
+  function noteAdd(text: string): void {
+    addNote = text;
+    clearTimeout(addNoteTimer);
+    addNoteTimer = setTimeout(() => (addNote = ''), 4000);
+  }
   $: queuedCount = snapshot.jobs.filter((job) => job.status === 'queued').length;
   // The times shown count down by themselves: the view is worked out again every second
   // while a job runs, not only when the engine reports.
@@ -1682,6 +1980,9 @@
   const secondsNow = (_second: number) => performance.now() / 1000;
   $: shownEta = etaView(snapshot, etaDisplay, secondsNow(etaSecond));
   $: queueEta = shownEta.timing;
+  $: nextQueueEstimate = [...snapshot.jobs]
+    .reverse()
+    .find((job) => job.status === 'queued')?.estimate;
   // Past the last tile only the file is left to write: nothing remains to estimate.
   $: saving = Boolean(snapshot.runtime.active_job_id) && isSaving(snapshot.runtime.progress);
   $: runningStatusDetail = withEta(snapshot.runtime.status_detail, saving ? null : shownEta.job);
@@ -2135,24 +2436,28 @@
   }
   $: plan = $planState.stages;
   $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
-  // The run time on the cost line: asked for what Start would process, never while a job
-  // runs (the host reads every measured run from the queue database to answer).
+  // The host estimates the same whole job Start would enqueue.
   const startEstimate = createStartEstimate();
   const startSeconds = startEstimate.seconds;
-  $: startEstimate.want(
+  const startAnswer = startEstimate.estimate;
+  $: estimateSelection = queueSelection.length
+    ? queueSelection
+    : runBusy && selectedMedia && mediaMatchesTask
+      ? [selectedMedia]
+      : [];
+  $: startWanted =
     !booting &&
-      settings.task &&
-      settings.task !== 'edit' &&
-      $planState.status === 'ready' &&
-      !snapshot.runtime.active_job_id &&
-      !startingJob &&
-      !movingModels &&
-      queueSelection.length > 0 &&
-      queueSelection.every((media) => media.probe_status === 'ready')
+    settings.task &&
+    settings.task !== 'edit' &&
+    $planState.status === 'ready' &&
+    !startingJob &&
+    !movingModels &&
+    estimateSelection.length > 0 &&
+    estimateSelection.every((media) => media.probe_status === 'ready')
       ? {
-          mediaIds: queueSelection.map((media) => media.id),
+          mediaIds: estimateSelection.map((media) => media.id),
           input: makeStartInput(
-            queueSelection.map((media) => media.id),
+            estimateSelection.map((media) => media.id),
             settings.task,
             settings.batch_mode,
           ),
@@ -2160,41 +2465,39 @@
             startRepairDownload ? '0' : ''
           }|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
-          }`,
+          }|${snapshot.runtime.speed_revision ?? 0}`,
         }
-      : null,
-  );
+      : null;
+  $: startEstimate.want(startWanted);
   // The same for an edit, which has its own work profile: model, quality, steps, size, hardware.
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
-  $: editEstimate.want(
+  const editAnswer = editEstimate.estimate;
+  $: editWanted =
     (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
     !booting) &&
-      settings.task === 'edit' &&
-      $planState.status === 'ready' &&
-      !snapshot.runtime.active_job_id &&
-      !startingJob &&
-      !movingModels &&
-      !editReferenceReason &&
-      editInstructionReady &&
-      queueSelection.length > 0 &&
-      queueSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
-      editModel &&
-      editingDevice
+    settings.task === 'edit' &&
+    $planState.status === 'ready' &&
+    !startingJob &&
+    !movingModels &&
+    !editReferenceReason &&
+    editInstructionReady &&
+    estimateSelection.length > 0 &&
+    estimateSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
+    editModel &&
+    editingDevice
       ? {
           // One edit per photo: the host sums them once each size was measured twice.
-          mediaIds: queueSelection.map((media) => media.id),
+          mediaIds: estimateSelection.map((media) => media.id),
           // The words and the seed do not change how long an edit takes.
           input: {
-            ...makeEditInput(queueSelection[0].id, editModel, editingDevice.id),
+            ...makeEditInput(estimateSelection[0].id, editModel, editingDevice.id),
             prompt: 'edit',
           },
-          stamp: String(
-            snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length,
-          ),
+          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}`,
         }
-      : null,
-  );
+      : null;
+  $: editEstimate.want(editWanted);
   $: if ($planState.status === 'error' && !planErrorRecorded) {
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
@@ -2247,24 +2550,32 @@
   ) {
     void runStartAfterDownload();
   }
-  function armStartAfterDownload(): void {
+  let startAfterFolder: string | undefined;
+  async function armStartAfterDownload(): Promise<void> {
     if (startAfterDownload) {
       startAfterDownload = '';
       startAfterIds = [];
+      startAfterFolder = undefined;
       return;
     }
     if (!flushTargetSizeDraft()) return;
+    const chosen = await pickStartFolder();
+    if (chosen === null) return;
+    startAfterFolder = chosen;
     startAfterIds = planNeeds.map((target) => target.model_id);
     startAfterDownload = startIntent();
   }
   async function runStartAfterDownload(): Promise<void> {
     const wanted = startAfterDownload;
+    const chosen = startAfterFolder;
+    startAfterFolder = undefined;
     startAfterDownload = '';
     startAfterIds = [];
     await tick();
     await planClient.settled();
     await tick();
-    if (startIntent() === wanted && canStart) await start();
+    if (startIntent() === wanted && canStart)
+      await start(undefined, [], undefined, undefined, false, chosen);
     else downloadedNote = 'Downloaded. Press Start.';
   }
   $: downloadFailureLine = (() => {
@@ -2314,6 +2625,7 @@
     snapshot.runtime.worker === 'ready' &&
     Boolean(settings.task) &&
     hdrModelCompatible &&
+    !videoFormatBlockReason &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
@@ -2375,6 +2687,13 @@
     lastFailureRaw = snapshot.runtime.status_detail;
   }
   $: lastFailure = plainFailureReason(lastFailureRaw);
+  // The app-wide lines of every `Copy details`: version and the engine in use.
+  $: setErrorContext({
+    version: snapshot.app_version,
+    engine: snapshot.engines?.active_backend
+      ? engineDisplayName(snapshot.engines.active_backend)
+      : '',
+  });
   $: failedMediaId =
     lastFailureMediaId ||
     (lastFailureJobId
@@ -2832,7 +3151,7 @@
     }
     void (async () => {
       try {
-        snapshot = await api.bootstrap();
+        snapshot = withoutProbeJob(await api.bootstrap());
         const resumedCount =
           snapshot.runtime.resumed_queued_jobs ||
           (snapshot.jobs.some((job) => job.status === 'interrupted')
@@ -2840,7 +3159,7 @@
                 .length
             : 0);
         if (resumedCount > 0) {
-          resumedQueueNote = `Continuing ${resumedCount} queued from before LocalSR closed.`;
+          resumedQueueNote = `Continuing ${jobCountText(resumedCount)} from before LocalSR closed.`;
         }
         normalizeLoadedSettings();
         if (snapshot.settings.task && snapshot.settings.task !== 'video') {
@@ -2977,54 +3296,88 @@
    *  brings the saved ones. */
   let settingsWrites = 0;
 
+  /** Whether two objects hold the same values (by identity) under the same keys. */
+  function sameFields(left: object, right: object): boolean {
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
+    );
+  }
+
+  // The host reserves its worker using an active id for a speed probe. It is not a queued job:
+  // keep Start available so the host can stop the probe and accept that job.
+  function withoutProbeJob(state: AppSnapshot): AppSnapshot {
+    const probe = state.runtime.speed_probe;
+    return probe?.state === 'running' && state.runtime.active_job_id === probe.scope_key
+      ? { ...state, runtime: { ...state.runtime, active_job_id: '' } }
+      : state;
+  }
+
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
     try {
-      const latest = await api.refreshSnapshot();
+      // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
+      // them, never change them in place.
+      const latest = withoutProbeJob(await api.refreshSnapshot());
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
+      // An answer from before a click must not take its highlight back.
+      if (selecting && order <= selecting.before)
+        latest.media = withSelected(latest.media, selecting.id);
       if (snapshot.media.length > 0 && latest.media.length > 0) {
         const pendingById = new Map<string, MediaItem>();
         for (const item of snapshot.media) {
           if (item.probe_status === 'pending') pendingById.set(item.id, item);
         }
         if (pendingById.size > 0) {
-          for (const media of latest.media) {
-            if (media.probe_status === 'pending') {
-              const previous = pendingById.get(media.id);
-              if (previous) {
-                media.probe_stage = previous.probe_stage;
-                media.probe_started_at = previous.probe_started_at;
-              }
+          let carried = false;
+          const media = latest.media.map((item) => {
+            const previous = item.probe_status === 'pending' ? pendingById.get(item.id) : undefined;
+            if (
+              !previous ||
+              (item.probe_stage === previous.probe_stage &&
+                item.probe_started_at === previous.probe_started_at)
+            ) {
+              return item;
             }
-          }
+            carried = true;
+            return {
+              ...item,
+              probe_stage: previous.probe_stage,
+              probe_started_at: previous.probe_started_at,
+            };
+          });
+          if (carried) latest.media = media;
         }
       }
+      const sameJob =
+        latest.runtime.active_job_id &&
+        latest.runtime.active_job_id === snapshot.runtime.active_job_id;
       // Preserve a progressive worker preview only while the same active job
       // is being refreshed. Carrying it across media changes would compare a
       // newly selected source with an unrelated previous result.
-      if (
-        !latest.runtime.result_preview_data_url &&
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
-      }
+      const carryPreview = sameJob && !latest.runtime.result_preview_data_url;
       // The window counts a photo's finished tiles from its progress; the host's snapshot
       // has no such count to replace it with.
-      if (
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
-        latest.runtime.tiles_total ??= snapshot.runtime.tiles_total;
-        latest.runtime.main_model ??= snapshot.runtime.main_model;
-        latest.runtime.job_steps ??= snapshot.runtime.job_steps;
+      if (sameJob) {
+        const runtime = { ...latest.runtime };
+        if (carryPreview)
+          runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
+        runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
+        runtime.tiles_total ??= snapshot.runtime.tiles_total;
+        runtime.main_model ??= snapshot.runtime.main_model;
+        runtime.job_steps ??= snapshot.runtime.job_steps;
+        if (!sameFields(runtime, latest.runtime)) latest.runtime = runtime;
       }
-      snapshot = latest;
+      // An answer with nothing new leaves the window's state, and everything that follows
+      // from it, as it is.
+      if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
         crashNotice = false;
       }
@@ -3153,27 +3506,14 @@
       return;
     }
     // Tile pixels go to the live canvas; completed counts also keep the stop question current.
+    // A fast model finishes many tiles a second: the count goes out with the next pulse.
     if (message.type === 'tile_update') {
       if (
         message.data.job_id === snapshot.runtime.active_job_id &&
         message.data.phase === 'completed' &&
-        typeof message.data.completed_tiles === 'number' &&
-        (!snapshot.runtime.main_model || snapshot.runtime.main_model === 'running')
+        typeof message.data.completed_tiles === 'number'
       ) {
-        snapshot = {
-          ...snapshot,
-          runtime: {
-            ...snapshot.runtime,
-            tiles_completed: Math.max(
-              snapshot.runtime.tiles_completed ?? 0,
-              message.data.completed_tiles,
-            ),
-            tiles_total:
-              typeof message.data.total_tiles === 'number'
-                ? message.data.total_tiles
-                : snapshot.runtime.tiles_total,
-          },
-        };
+        queueRuntimePulse(message);
       }
       if (activeJobMediaId && selectedMedia?.id !== activeJobMediaId) return;
       if (selectedMedia?.kind === 'video' && videoChoice.pinned) return;
@@ -3402,10 +3742,32 @@
     for (const pulse of batch) {
       const jobId = String(pulse.data.job_id ?? '');
       if (jobId && jobId !== next.runtime.active_job_id) continue;
-      next = applyWorkerEnvelope(next, pulse);
-      changed = true;
+      const applied =
+        pulse.type === 'tile_update'
+          ? withFinishedTiles(next, pulse)
+          : applyWorkerEnvelope(next, pulse);
+      changed ||= applied !== next;
+      next = applied;
     }
     if (changed) snapshot = next;
+  }
+
+  /** The finished-tile count of a completed tile; only the main model's tiles can be kept. */
+  function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): AppSnapshot {
+    const completed = message.data.completed_tiles;
+    const mainModel = state.runtime.main_model;
+    if (typeof completed !== 'number' || (mainModel && mainModel !== 'running')) return state;
+    return {
+      ...state,
+      runtime: {
+        ...state.runtime,
+        tiles_completed: Math.max(state.runtime.tiles_completed ?? 0, completed),
+        tiles_total:
+          typeof message.data.total_tiles === 'number'
+            ? message.data.total_tiles
+            : state.runtime.tiles_total,
+      },
+    };
   }
 
   function discardRuntimePulse(): void {
@@ -3418,10 +3780,11 @@
   function ensureEditModel(): void {
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
-    const current = snapshot.edit.models.find(
+    const availableEdits = available(snapshot.edit.models);
+    const current = availableEdits.find(
       (model) => model.model_id === snapshot.settings.edit_model_id,
     );
-    const anyFits = snapshot.edit.models.some((model) =>
+    const anyFits = availableEdits.some((model) =>
       editModelFits(model, snapshot.capabilities, device),
     );
     const currentExpert = editExpert(
@@ -3460,11 +3823,11 @@
       Boolean(snapshot.runtime.active_job_id) ||
       snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
     if (busy) return;
-    const addon = snapshot.edit.addons?.find(
+    const addon = available(snapshot.edit.addons ?? []).find(
       (item) => item.kind === 'speed_addon' && item.speed === 'lightning',
     );
     if (!addon) return;
-    const bundleInstalled = snapshot.edit.models.some(
+    const bundleInstalled = available(snapshot.edit.models).some(
       (model) => model.family === addon.family && model.installed,
     );
     updateSettings({ edit_speed: bundleInstalled && !addon.installed ? 'full' : 'lightning' });
@@ -3472,13 +3835,27 @@
 
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
   function normalizeLoadedSettings(): void {
-    const current = snapshot.settings;
-    const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const scrubbed = withStoredModels(snapshot.settings, snapshot.catalog, snapshot.edit);
     const patch: Partial<UiSettings> = {};
     let changed = false;
+    if (scrubbed !== snapshot.settings) {
+      snapshot = { ...snapshot, settings: scrubbed };
+      Object.assign(patch, {
+        selected_model_id: scrubbed.selected_model_id,
+        selected_video_model_id: scrubbed.selected_video_model_id,
+        video_audio_model: scrubbed.video_audio_model,
+        edit_model_id: scrubbed.edit_model_id,
+        fix_stages: scrubbed.fix_stages,
+        step_stages: scrubbed.step_stages,
+        preset_pins: scrubbed.preset_pins,
+      });
+      changed = true;
+    }
+    const current = snapshot.settings;
+    const byId = (id: string): CatalogModel | undefined =>
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
+    const quality: 'quick' | 'best' =
+      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
 
     const cleanFixes = current.fixes.filter((fix) => fix !== 'faces');
     if (cleanFixes.length !== current.fixes.length) {
@@ -3642,7 +4019,7 @@
    */
   function resolveRecipe(
     patch: Partial<Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task'>>,
-    options: { keepVideoEngine?: boolean; keepScale?: boolean } = {},
+    options: { keepVideoEngine?: boolean; keepScale?: boolean; preserveSize?: boolean } = {},
   ): void {
     const current = { ...snapshot.settings, ...patch };
     const task = current.task;
@@ -3652,7 +4029,7 @@
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
     const currentVideoTask = effectiveVideoTask(current);
     const isRestoring = isRestoreTask(current);
@@ -3737,9 +4114,10 @@
         if (!options.keepVideoEngine) patchSettings.selected_video_model_id = 'frame_by_frame';
         const minScale = 2;
         if (
-          !options.keepScale ||
-          current.output_scale < minScale ||
-          current.output_scale > primary.native_scale
+          !options.preserveSize &&
+          (!options.keepScale ||
+            current.output_scale < minScale ||
+            current.output_scale > primary.native_scale)
         ) {
           patchSettings.output_scale = primary.native_scale;
         }
@@ -3759,7 +4137,7 @@
   function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
     if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
-    if (settingsLocked || !settings.task || settings.task === 'edit') return;
+    if (workLocked || !settings.task || settings.task === 'edit') return;
     const nextMap = new Map(contentAutoByMediaId);
     nextMap.set(mediaId, { content: guessed, reason });
     contentAutoByMediaId = nextMap;
@@ -3788,7 +4166,7 @@
     !booting &&
     (settings.auto_detect_content ?? true) &&
     selectedMedia &&
-    !settingsLocked &&
+    !workLocked &&
     settings.task &&
     settings.task !== 'edit' &&
     !manualContentByMediaId.has(selectedMedia.id)
@@ -3834,7 +4212,7 @@
     !booting &&
     selectedMedia &&
     selectedMedia.probe_status === 'ready' &&
-    !settingsLocked &&
+    !workLocked &&
     settings.suggestions &&
     settings.auto_recipe_on_open &&
     settings.task &&
@@ -3872,7 +4250,7 @@
     }
   }
 
-  function setContent(content: UiSettings['content']): void {
+  function setContent(content: UiSettings['content'], preserveSize = false): void {
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
@@ -3882,7 +4260,7 @@
     if (settings.content === content) return;
     // The upscaler pick was for the other content's slot.
     sessionPicks = clearedOn(sessionPicks, { type: 'content' });
-    resolveRecipe({ content, quality: activeQuality }, { keepScale: true });
+    resolveRecipe({ content, quality: activeQuality }, { keepScale: true, preserveSize });
   }
 
   function toggleFix(fix: FixKind): void {
@@ -3905,7 +4283,9 @@
     // stay. In Restore the last fix is the model, so a new last fix brings its model
     // and the overlap that model needs.
     const final = fix_stages[fix_stages.length - 1];
-    const model = snapshot.catalog.models.find((entry) => entry.model_id === final.model_id);
+    const model = available(snapshot.catalog.models).find(
+      (entry) => entry.model_id === final.model_id,
+    );
     updateSettings({
       fix_stages,
       fixes: fix_stages.map((selection) => selection.fix),
@@ -4091,7 +4471,9 @@
     clearSavedCopyNote();
     startingJob = true;
     try {
+      measurementAnnouncement.set('');
       await api.startModelTrials(media.id, modelIds, trialBase);
+      keepBenchmarkModelsUsed(modelIds);
       unpinResults([media.id]);
       closeLibrary();
       await refresh();
@@ -4148,6 +4530,8 @@
   async function removeModel(model: CatalogModel | CatalogVideoModel | EditModel): Promise<void> {
     try {
       await api.removeModel(model.model_id);
+      if (benchmarkAddedIds.includes(model.model_id))
+        setBenchmarkAdded(benchmarkAddedIds.filter((id) => id !== model.model_id));
       await refresh();
     } catch (error) {
       showModal('Could not remove the model', String(error));
@@ -4320,6 +4704,8 @@
     if (settled.status === 'error') return;
     await tick();
     if (!canPrepare) return;
+    const chosen = await pickStartFolder();
+    if (chosen === null) return;
     const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
     // What the click was for. The panel stays open during the download (another model may be
@@ -4337,7 +4723,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start();
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4356,7 +4742,8 @@
     await tick();
     const ids = editBatchLeft.map((media) => media.id);
     if (!canStartRest || !ids.length) return;
-    await startEdit(ids, true);
+    const chosen = await pickStartFolder();
+    if (chosen !== null) await startEdit(ids, true, [], undefined, false, chosen);
   }
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
@@ -4393,6 +4780,15 @@
     return catalogSupportsHdrPreservation(candidate, snapshot.catalog);
   }
 
+  const pendingSettingsSaves = new Set<Promise<void>>();
+  // C27 is read from saved settings by the host at admission. If a window save is still in
+  // flight, settle every older save and send the current settings once more before admission.
+  async function settleSettingsForDestination(): Promise<void> {
+    if (!api.isTauri() || !pendingSettingsSaves.size) return;
+    await Promise.all([...pendingSettingsSaves]);
+    await api.saveSettings(snapshot.settings);
+  }
+
   function updateSettings(patch: Partial<UiSettings>): void {
     if (settingsLocked) return;
     const next = { ...snapshot.settings, ...patch };
@@ -4414,13 +4810,15 @@
     snapshot = { ...snapshot, settings: next };
     settingsWrites += 1;
     if (api.isTauri()) {
-      void api
+      const saved = api
         .saveSettings(snapshot.settings)
         // The host computes the suggestion from the saved settings: ask again for it.
         .then(() => {
           if (snapshot.settings.suggestions) scheduleRefresh();
         })
         .catch((error) => showModal('Could not save settings', String(error)));
+      pendingSettingsSaves.add(saved);
+      void saved.then(() => pendingSettingsSaves.delete(saved));
     }
   }
 
@@ -4674,17 +5072,51 @@
     }
   }
 
+  /** The item clicked, and the last refresh started before the host took the click (all of
+   *  them while it has not answered): their answers may still show the old selection. */
+  let selecting: { id: string; before: number } | undefined;
+
+  /** `media` with `id` (none when undefined) as the selected item; the same array if it is. */
+  function withSelected(media: MediaItem[], id: string | undefined): MediaItem[] {
+    let changed = false;
+    const next = media.map((item) => {
+      if (item.selected === (item.id === id)) return item;
+      changed = true;
+      return { ...item, selected: item.id === id };
+    });
+    return changed ? next : media;
+  }
+
+  function showSelected(id: string | undefined): void {
+    const media = withSelected(snapshot.media, id);
+    if (media !== snapshot.media) snapshot = { ...snapshot, media };
+  }
+
   async function selectQueueMedia(id: string, restoreLive = true): Promise<void> {
     if (restoreLive && id === activeJobMediaId && pairChoices[id]?.pinned)
       pairChoices = without(pairChoices, id);
     if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
+    // The row and its preview answer the click in the next frame; the host's state follows.
+    const before = snapshot.media.find((media) => media.selected)?.id;
+    if (snapshot.media.some((media) => media.id === id)) {
+      selecting = { id, before: Infinity };
+      showSelected(id);
+    }
     try {
       await api.selectMedia(id);
     } catch (error) {
+      if (selecting?.id === id) selecting = undefined;
+      if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
       showModal('Could not select the item', String(error));
+      // `before` is what the window showed, which an earlier click may have guessed: the
+      // host says what is selected.
+      void refresh();
       return;
     }
+    // The host has the click: what it answers from now on is the selection.
+    if (selecting?.id === id) selecting = { id, before: refreshesStarted };
     await refresh();
+    if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
     if (restoreLive) mainTab = 'preview';
     page = 'preview';
@@ -4871,15 +5303,25 @@
     ensureTaskMatchesSelection();
   }
 
+  let folderScanNote = '';
   async function addFolder(): Promise<void> {
     try {
+      await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
-      if (!folder?.paths.length) return;
+      if (!folder) return;
+      folderScanNote = folder.resultsLeftOut
+        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+        : '';
+      if (!folder.paths.length) return;
       await api.addMedia(folder.paths, false);
       await api.saveSettings({
         ...snapshot.settings,
         batch_mode: true,
-        output_directory: folder.outputDirectory,
+        ...(!runBusy &&
+        (settings.output_location ?? 'folder') === 'folder' &&
+        folder.outputDirectory
+          ? { output_directory: folder.outputDirectory }
+          : {}),
       });
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
@@ -4932,7 +5374,7 @@
   }
 
   async function chooseModelFolder(): Promise<void> {
-    if (movingModels || settingsLocked || Boolean(activeDownload)) return;
+    if (movingModels || workLocked || Boolean(activeDownload)) return;
     try {
       const path = await api.chooseModelDirectory(settings.model_directory ?? '');
       if (!path) return;
@@ -4950,7 +5392,7 @@
   }
 
   async function resetModelFolder(): Promise<void> {
-    if (movingModels || settingsLocked || Boolean(activeDownload)) return;
+    if (movingModels || workLocked || Boolean(activeDownload)) return;
     try {
       movingModels = true;
       modelMoveProgress = null;
@@ -5218,7 +5660,7 @@
 
   let consentPath = '';
   let consentRequest = 0;
-  $: if (!settingsLocked && settings.custom_model_path !== consentPath) {
+  $: if (!workLocked && settings.custom_model_path !== consentPath) {
     consentPath = settings.custom_model_path;
     void refreshCheckpointConsent(consentPath);
   }
@@ -5230,12 +5672,12 @@
     try {
       const allowed = await api.checkpointConsent(path);
       if (request === consentRequest && settings.custom_model_path === path) {
-        if (settingsLocked) consentPath = '';
+        if (workLocked) consentPath = '';
         else updateSettings({ allow_unsafe_pickle_model: allowed });
       }
     } catch {
       if (request === consentRequest && settings.custom_model_path === path) {
-        if (settingsLocked) consentPath = '';
+        if (workLocked) consentPath = '';
         else updateSettings({ allow_unsafe_pickle_model: false });
       }
     }
@@ -5349,7 +5791,7 @@
   }
 
   /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
-  function setUpscaleMethod(method: 'faithful' | 'generative'): void {
+  function setUpscaleMethod(method: 'faithful' | 'generative', preserveSize = false): void {
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
     const targetQuality: 'quick' | 'best' =
       activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
@@ -5392,7 +5834,7 @@
       setTask('denoise');
     }
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
-    resolveRecipe({ quality: targetQuality }, { keepScale: true });
+    resolveRecipe({ quality: targetQuality }, { keepScale: true, preserveSize });
   }
 
   function selectPrimaryModel(modelId: string): void {
@@ -5443,7 +5885,7 @@
     return settingsLocked;
   }
 
-  function applyPreset(kind: 'quick' | 'best'): void {
+  function applyPreset(kind: 'quick' | 'best', preserveSize = false): void {
     if (refusedWhileLocked()) return;
     if (settings.task === 'edit') {
       showModal(
@@ -5500,7 +5942,7 @@
       return;
     }
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
-    resolveRecipe({ quality: kind }, { keepScale: true });
+    resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
   function dismissDownloadError(modelId: string): void {
@@ -5735,7 +6177,6 @@
   let patchBPick: PatchReplace | null = null;
   type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
-  let suggestionUseRefused = 0;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
   // The preview is a tool that is opened and left: it is window state, never saved. Offered for
@@ -5949,7 +6390,15 @@
     };
     startingJob = true;
     try {
-      await api.startJobs(makeStartInput([media.id], task, false, frames));
+      measurementAnnouncement.set('');
+      const input = makeStartInput([media.id], task, false, frames);
+      await api.startJobs(input);
+      keepBenchmarkModelsUsed([
+        input.model_id,
+        input.video_model_id,
+        ...input.fix_stages.map((stage) => stage.model_id),
+        ...(input.step_stages ?? []).map((stage) => stage.model_id),
+      ]);
       await refresh();
       const job = snapshot.jobs.find(
         (entry) => entry.media_id === media.id && !before.has(entry.id),
@@ -6032,6 +6481,7 @@
     patchAvailable &&
     patchOn &&
     !patchJobBusy &&
+    snapshot.runtime.speed_probe?.state !== 'running' &&
     patchMedia?.probe_status === 'ready' &&
     (patchPlan.length > 0 || Boolean(suggestionPick)) &&
     patchRegion !== null &&
@@ -6241,6 +6691,9 @@
     suggestionPick &&
     snapshot.runtime.autopilot &&
     snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
+    !snapshot.runtime.autopilot.alternatives?.some(
+      (alternative) => alternative.plan_id === suggestionPick?.planId,
+    ) &&
     snapshot.runtime.autopilot.change
   ) {
     suggestionPick = {
@@ -6339,6 +6792,12 @@
   }
 
   function openPatch(): void {
+    if (snapshot.runtime.speed_probe?.state === 'running') {
+      measurementAnnouncement.set('');
+      void api.cancelImproveEstimate().catch(() => {
+        measurementAnnouncement.set('Could not stop measuring.');
+      });
+    }
     if (patchOn) return;
     if (sectionOn) sectionOn = false;
     patchOn = true;
@@ -6955,10 +7414,16 @@
     await tick();
     previewPane?.showPatchStep(REMOVE_STEP, centre);
   }
+  // The viewer shows the running job's result as it arrives: its photo takes no paint until the
+  // job is done. Every other photo does (EQ-1).
+  $: paintClosedHere = Boolean(
+    snapshot.runtime.active_job_id && selectedImage && selectedImage.id === activeJobMediaId,
+  );
   $: if (
     paintTarget &&
     (!paintTicked ||
       settingsLocked ||
+      paintClosedHere ||
       (targetStep(paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
   ) {
     void endPainting(false);
@@ -6972,7 +7437,7 @@
   async function paint(target: PaintTarget): Promise<void> {
     const photo = selectedImage;
     const allowed = targetStep(target) === EDIT_MASK_STEP ? editMaskOpen : repairFacts.open;
-    if (!photo || settingsLocked || !allowed) return;
+    if (!photo || settingsLocked || paintClosedHere || !allowed) return;
     if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
     const step = targetStep(target);
     if (!paintBrushes[step]) {
@@ -7277,35 +7742,80 @@
     if (patchOn) patchOpener = fix;
   }
 
+  let pickingStartFolder = false;
+  /** Undefined means no picker is needed; null means the action was cancelled. */
+  async function pickStartFolder(): Promise<string | undefined | null> {
+    if (settings.output_location !== 'ask' || runBusy) return undefined;
+    if (pickingStartFolder) return null;
+    pickingStartFolder = true;
+    try {
+      const sourceFolder = inputFolder(selectedMedia?.path ?? '') || settings.output_directory;
+      const intent = startIntent();
+      let lastAskFolder = '';
+      try {
+        lastAskFolder = localStorage.getItem('localsr.lastAskFolder') ?? '';
+      } catch {
+        /* Storage may be unavailable. */
+      }
+      const picked = await api.chooseOutputDirectory(lastAskFolder || sourceFolder, true);
+      if (settings.output_location !== 'ask' || runBusy || startIntent() !== intent) return null;
+      if (picked) {
+        // Keep the pick even if a later download is cancelled or fails.
+        await settleSettingsForDestination();
+        const chosenSettings = { ...snapshot.settings, output_directory: picked };
+        if (api.isTauri()) await api.saveSettings(chosenSettings);
+        snapshot = { ...snapshot, settings: { ...snapshot.settings, output_directory: picked } };
+        settingsWrites += 1;
+        try {
+          localStorage.setItem('localsr.lastAskFolder', picked);
+        } catch {
+          /* The host still stores the accepted destination. */
+        }
+      }
+      return picked;
+    } catch (error) {
+      showModal('Could not choose the folder', String(error));
+      return null;
+    } finally {
+      pickingStartFolder = false;
+    }
+  }
+
   async function start(
     mediaIds?: string[],
     launchIds: string[] = [],
     editPromptOverride?: string,
     expectedSettings?: UiSettings,
-  ): Promise<void> {
-    if (!mediaIds && !flushTargetSizeDraft()) return;
+    adding = false,
+    chosenFolder?: string,
+  ): Promise<boolean> {
+    if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
-    if (settled.status === 'error') return;
+    if (settled.status === 'error') return false;
     await tick();
     if (
       expectedSettings &&
       JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
     ) {
-      return;
+      return false;
     }
-    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return;
+    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return false;
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
-    if (!ids.length) return;
+    if (!ids.length) return false;
+    if (!mediaIds && !adding && chosenFolder === undefined) {
+      const chosen = await pickStartFolder();
+      if (chosen === null) return false;
+      chosenFolder = chosen;
+    }
     downloadedNote = '';
     resumedQueueNote = '';
     clearSavedCopyNote();
     if (settings.task === 'edit') {
-      await startEdit(ids, false, launchIds, editPromptOverride);
-      return;
+      return startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
       ffmpegNotice = { context: 'export', paths: [] };
-      return;
+      return false;
     }
     const input = makeStartInput(
       ids,
@@ -7313,21 +7823,38 @@
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
     if (launchIds.length) input.launch_ids = launchIds;
+    if (chosenFolder) input.ask_output_directory = chosenFolder;
     rememberedFailureIds = [];
     // Start runs the whole video: the section preview ends.
     sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
     await savePaints();
     startingJob = true;
+    const key = currentKey;
     try {
+      measurementAnnouncement.set('');
+      await settleSettingsForDestination();
       await api.startJobs(input);
+      keepBenchmarkModelsUsed([
+        input.model_id,
+        input.video_model_id,
+        ...input.fix_stages.map((stage) => stage.model_id),
+        ...(input.step_stages ?? []).map((stage) => stage.model_id),
+      ]);
       editBatch = null;
       unpinResults(ids);
-      mainTab = 'preview';
-      page = 'preview';
+      // An add during a run never moves the view or the selected file (EQ-2).
+      if (!adding) {
+        mainTab = 'preview';
+        page = 'preview';
+      }
+      rememberQueued(ids, key);
       await refresh();
+      return true;
     } catch (error) {
-      showModal('Could not start', String(error));
+      if (adding) noteAdd(String(error));
+      else showModal('Could not start', String(error));
+      return false;
     } finally {
       startingJob = false;
     }
@@ -7371,18 +7898,24 @@
     rest = false,
     launchIds: string[] = [],
     promptOverride?: string,
-  ): Promise<void> {
-    if (!editModel || !editingDevice || !ids.length) return;
+    adding = false,
+    chosenFolder?: string,
+  ): Promise<boolean> {
+    if (!editModel || !editingDevice || !ids.length) return false;
     rememberedFailureIds = [];
     resumedQueueNote = '';
     clearSavedCopyNote();
     startingJob = true;
+    const key = currentKey;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
       await savePaints();
+      measurementAnnouncement.set('');
+      await settleSettingsForDestination();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
+        ...(chosenFolder ? { ask_output_directory: chosenFolder } : {}),
         ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
       if (!(rest && editBatch)) {
@@ -7398,11 +7931,17 @@
             : null;
       }
       unpinResults(ids);
-      mainTab = 'preview';
-      page = 'preview';
+      if (!adding) {
+        mainTab = 'preview';
+        page = 'preview';
+      }
+      rememberQueued(ids, key);
       await refresh();
+      return true;
     } catch (error) {
-      showModal('Could not start the edit', String(error));
+      if (adding) noteAdd(String(error));
+      else showModal('Could not start the edit', String(error));
+      return false;
     } finally {
       startingJob = false;
     }
@@ -7546,6 +8085,8 @@
 
   async function cancelSelectedImage(): Promise<void> {
     if (!selectedMedia || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const stopsActive = Boolean(activeId && activeJobMediaId === selectedMedia.id);
     const choice = settings.stopped_job_result ?? 'ask';
@@ -7587,6 +8128,8 @@
 
   async function cancelWork(): Promise<void> {
     if (cancelling || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const choice = settings.stopped_job_result ?? 'ask';
     if (activeId && activeJobCanKeepPartial() && choice === 'ask') {
@@ -7976,7 +8519,7 @@
               } catch {
                 // The photos were added; the list shows them.
               }
-              if (!settingsLocked) ensureTaskMatchesSelection();
+              if (!workLocked) ensureTaskMatchesSelection();
             } else {
               showModal(
                 'No photos were added',
@@ -8017,7 +8560,7 @@
     // Native/file-manager launches must reconcile persisted task state even
     // when the caller did not provide a preset. Otherwise a newly opened
     // photo could leave the disabled Video card selected (and vice versa).
-    if (!settingsLocked || intent.preset || intent.recipe) {
+    if (!workLocked || intent.preset || intent.recipe) {
       ensureTaskMatchesSelection();
       await tick();
       if (intent.preset) applyPreset(intent.preset);
@@ -8056,7 +8599,7 @@
       );
       return;
     }
-    if (candidates.length > 1 && !settingsLocked) {
+    if (candidates.length > 1 && !workLocked) {
       updateSettings({ batch_mode: true });
       await tick();
       await api.saveSettings(snapshot.settings);
@@ -8262,6 +8805,10 @@
           askClearMedia();
           break;
         case 'file.start': {
+          if (snapshot.runtime.active_job_id || queueStuck) {
+            await addFromKeyboard();
+            break;
+          }
           const writesBefore = settingsWrites;
           if (!flushTargetSizeDraft()) {
             showModal('Cannot start yet', startBlockReason);
@@ -8369,15 +8916,146 @@
     }
   }
 
-  async function runBenchmark(): Promise<void> {
+  async function runBenchmark(installedOnly = false): Promise<void> {
     if (benchmarkSetup !== 'idle' || benchmarkRunning || benchmarkStartBlockReason) return;
+    if (installedOnly && !benchmarkInstalledPresets.length) return;
+    const targets = installedOnly ? [] : benchmarkMissingPresets.map((entry) => entry.model);
+    const restricted = targets.find(
+      (model) => model.terms_acceptance_required || !model.automated_download_allowed,
+    );
+    if (restricted) {
+      settingsOpen = false;
+      if (modalTitle) closeModal();
+      openLibrary('browse', undefined, restricted.model_id);
+      return;
+    }
     benchmarkError = '';
+    benchmarkCancelled = false;
+    benchmarkSetup = targets.length ? 'downloading' : 'starting';
     try {
+      for (const model of targets) {
+        if (benchmarkCancelled) return;
+        // Never join, cancel, or claim a download started elsewhere.
+        if (
+          snapshot.runtime.active_job_id ||
+          activeDownload ||
+          inflightDownloads.has(model.model_id)
+        )
+          return;
+        benchmarkDownloadId = model.model_id;
+        let request: Promise<void> | undefined;
+        try {
+          request = api.downloadModel(model.model_id, false);
+          inflightDownloads.set(model.model_id, request);
+          await request;
+          setBenchmarkAdded([...new Set([...benchmarkAddedIds, model.model_id])]);
+          await refresh();
+          await tick();
+        } catch (error) {
+          if (!benchmarkCancelled && !String(error).includes('download cancelled')) {
+            benchmarkError =
+              downloadFailures[model.model_id]?.reason === 'offline'
+                ? 'Could not reach the model server. Check your connection, or a firewall or antivirus that blocks it.'
+                : `Could not download ${model.name}. Check your connection.`;
+          }
+          return;
+        } finally {
+          if (request && inflightDownloads.get(model.model_id) === request)
+            inflightDownloads.delete(model.model_id);
+          benchmarkDownloadId = '';
+        }
+      }
+      await refresh();
+      await tick();
+      if (
+        benchmarkCancelled ||
+        benchmarkRunning ||
+        benchmarkStartBlockReason ||
+        (!installedOnly && benchmarkMissingPresets.length)
+      )
+        return;
       benchmarkSetup = 'starting';
-      await api.startBenchmark();
+      let modelSpeeds = true;
+      let kandinsky = false;
+      try {
+        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
+        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
+      } catch {
+        /* Use the defaults when storage is unavailable. */
+      }
+      await api.startBenchmark(undefined, {
+        model_speeds: modelSpeeds,
+        kandinsky: modelSpeeds && kandinsky,
+      });
       await refresh();
     } catch (error) {
       benchmarkError = `Benchmark could not start: ${String(error)}`;
+    } finally {
+      benchmarkSetup = 'idle';
+    }
+  }
+
+  async function cancelBenchmarkDownload(): Promise<void> {
+    if (benchmarkSetup !== 'downloading') return;
+    benchmarkCancelled = true;
+    const id = benchmarkDownloadId;
+    if (!id) return;
+    // The host may register the request just after the click.
+    for (let attempt = 0; attempt < 30 && benchmarkDownloadId === id; attempt += 1) {
+      try {
+        await api.cancelDownload(id);
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+
+  async function removeBenchmarkModels(): Promise<void> {
+    if (
+      benchmarkSetup !== 'idle' ||
+      snapshot.runtime.active_job_id ||
+      activeDownload ||
+      startingJob ||
+      movingModels ||
+      preparing
+    )
+      return;
+    benchmarkSetup = 'removing';
+    benchmarkRemovalMessage = '';
+    let freed = 0;
+    try {
+      for (const id of [...benchmarkAddedIds]) {
+        const model = snapshot.catalog.models.find(
+          (item) => item.model_id === id && item.installed,
+        );
+        if (!model) continue;
+        if (
+          snapshot.runtime.active_job_id ||
+          activeDownload ||
+          startingJob ||
+          movingModels ||
+          preparing
+        )
+          break;
+        try {
+          await api.removeModel(id);
+          freed += model.size_bytes || 0;
+          setBenchmarkAdded(benchmarkAddedIds.filter((item) => item !== id));
+          await refresh();
+          await tick();
+        } catch {
+          benchmarkRemovalMessage = `Could not remove ${model.name}. Try again.`;
+          return;
+        }
+      }
+      if (freed) {
+        benchmarkRemovalMessage = `Removed. ${formatBytes(freed)} freed.`;
+        clearTimeout(benchmarkRemovalTimer);
+        benchmarkRemovalTimer = setTimeout(() => {
+          benchmarkRemovalMessage = '';
+        }, 3000);
+      }
     } finally {
       benchmarkSetup = 'idle';
     }
@@ -8387,7 +9065,8 @@
     if (!snapshot.latest_benchmark) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(snapshot.latest_benchmark, null, 2));
-      modalMessage = 'Benchmark JSON copied. The result remains local unless you share it.';
+      modalMessage =
+        'Benchmark JSON copied. The result stays on this computer unless you share it.';
     } catch (error) {
       modalMessage = `Could not copy benchmark JSON: ${String(error)}`;
     }
@@ -8397,7 +9076,7 @@
     try {
       if (await api.exportBenchmark()) {
         modalMessage =
-          'Benchmark JSON exported. Results stay local unless you choose to upload anonymously.';
+          'Benchmark JSON exported. Results stay on this computer unless you share them.';
       }
     } catch (error) {
       modalMessage = `Could not export benchmark JSON: ${String(error)}`;
@@ -8421,7 +9100,7 @@
   async function useExternalFFmpeg(path: string): Promise<void> {
     const notice = ffmpegNotice;
     ffmpegNotice = null;
-    if (settingsLocked) {
+    if (workLocked) {
       showModal(
         'Settings are locked',
         'Wait for the running job to finish, then select FFmpeg under Settings → Storage.',
@@ -8710,17 +9389,24 @@
     toggleFix,
     checkPhoto: api.requestDiagnosis,
     cancelCheckDownload: cancelDownloadById,
-    useSuggestion: api.useSuggestion,
+    useSuggestion: async (planId) => {
+      try {
+        await api.useSuggestion(planId);
+      } catch (error) {
+        if (
+          (error instanceof Error ? error.message : String(error)) ===
+          'The photo or the settings changed.'
+        )
+          await refresh();
+        throw error;
+      }
+    },
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
     dismissSuggestion: () => {
       suggestionPick = null;
     },
     loadSpeeds: api.modelSpeeds,
-    enableSuggestions: async () => {
-      await setPreference('suggestions', true);
-      await refresh();
-    },
     pickFixModel,
     pickUpscaler,
     pickPhotoModel: (model) => usePhotoModelForJob(model),
@@ -8785,6 +9471,8 @@
     defaultSettings,
     selectedMedia,
     settingsLocked,
+    runBusy,
+    paintClosedHere,
     movingModels,
     lockReason,
     activeQuality,
@@ -8846,9 +9534,15 @@
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
-    suggestionUseRefused,
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
-    costCount: settings.task === 'edit' ? queueSelection.length : 0,
+    startAnswer: settings.task === 'edit' ? $editAnswer : $startAnswer,
+    estimateScope:
+      settings.task === 'edit' && editWanted
+        ? { kind: 'edit', input: { ...editWanted.input, media_ids: editWanted.mediaIds } }
+        : startWanted
+          ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
+          : null,
+    costCount: estimateSelection.length,
     repairFacts,
     removeFacts,
     textFacts,
@@ -8886,6 +9580,9 @@
   class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
+  <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
+    >{$measurementAnnouncement}</span
+  >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
   {/if}
@@ -8927,7 +9624,7 @@
   </header>
 
   <UpdatePanel
-    processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
     portableFolder={snapshot.portable?.folder_name ?? ''}
   />
   <WelcomeNotice
@@ -8938,7 +9635,7 @@
   <div class="top-notices">
     <UpdateNotice
       bind:visible={updateNoticeVisible}
-      processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+      processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
       portableFolder={snapshot.portable?.folder_name ?? ''}
     />
     {#if !updateNoticeVisible}
@@ -8952,7 +9649,7 @@
             downloaded: 0,
             total: 0,
           }}
-          processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+          processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
           error={engineError}
           onDownload={() => void downloadEngine(engineOffer.backend)}
           onCancel={() => void cancelEngineDownload()}
@@ -9015,7 +9712,7 @@
       {selectQueueMedia}
       {addFiles}
       {addFolder}
-      locked={settingsLocked}
+      locked={workLocked}
       removeMedia={async (id) => {
         if (
           beingWorkedOn(
@@ -9344,7 +10041,13 @@
               downloadStatus.percent,
             )}%</span
           >{/if}
+        {#each snapshot.runtime.output_fallbacks ?? [] as fallback}<span
+            class="status-note"
+            role="status">{fallback.message}</span
+          >{/each}
+        {#if folderScanNote}<span class="status-note" role="status">{folderScanNote}</span>{/if}
         {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
+        {#if addNote}<span class="status-note" role="status">{addNote}</span>{/if}
         {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
         {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
             >{allBlockedNote}</span
@@ -9375,7 +10078,9 @@
           >{/if}
         {#if queueEta && !saving && !cancelling}<span
             class="queue-eta"
-            title="Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate."
+            title={nextQueueEstimate
+              ? timeText(nextQueueEstimate, { form: 'line' }).title
+              : 'Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate.'}
           >
             Current item: {shownEta.current === null ? 'measuring…' : `≈ ${shownEta.current}`} · Whole
             queue: {shownEta.queue === null
@@ -9391,31 +10096,24 @@
     {#if livePreviewWarning}<span class="inline-warning preview-warning" role="status"
         >Preview warning: {livePreviewWarning} Processing continues normally.</span
       >{/if}
-    {#if snapshot.runtime.active_job_id}<div
+    {#if snapshot.runtime.active_job_id}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Job progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(snapshot.runtime.progress)}
-      >
-        <i style={`width:${snapshot.runtime.progress}%`}></i>
-      </div>{:else if downloadStatus}<div
+        edge="top"
+        sheen
+        label="Job progress"
+        value={snapshot.runtime.progress / 100}
+      />{:else if downloadStatus}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Download progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(downloadStatus.percent)}
-        aria-valuetext={[
+        edge="top"
+        label="Download progress"
+        value={downloadStatus.percent / 100}
+        valueText={[
           `${Math.round(downloadStatus.percent)}%`,
           downloadStatus.detail.replace(/ · /g, ', '),
         ]
           .filter(Boolean)
           .join(', ')}
-      >
-        <i style={`width:${downloadStatus.percent}%`}></i>
-      </div>{/if}
+      />{/if}
     <div class="status-actions">
       {#if snapshot.runtime.engine_retry}<button
           class="button"
@@ -9447,15 +10145,25 @@
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}
       {#if snapshot.runtime.active_job_id || queueStuck}
-        <!-- A count of 0 means there is nothing to add or start: no button, and no room kept. -->
-        {#if queueSelection.length}<button
+        <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
+        {#if addLabel.pair}<button
             type="button"
             class="button queue-more"
-            disabled={!canAppendToQueue}
-            on:click={() => start()}
-            >{batchLabel
-              ? `Add ${queueSelection.length} to queue`
-              : 'Add selected to queue'}</button
+            disabled={addSingleDisabled}
+            title={addSingleTitle}
+            on:click={() => void addToQueue(false)}>Add this one</button
+          ><button
+            type="button"
+            class="button primary queue-more"
+            disabled={!canAddMore}
+            title={addMoreTitle}
+            on:click={() => void addToQueue(true)}>{addLabel.rest}</button
+          >{:else}<button
+            type="button"
+            class="button primary queue-more"
+            disabled={addSingleDisabled}
+            title={addSingleTitle}
+            on:click={() => void addToQueue(false)}>Add to queue</button
           >{/if}
         {#if canCancelSelectedImage}
           <button
@@ -9568,7 +10276,8 @@
             title={oneTitle ||
               (!canStartOne && !canPrepareOne ? startBlockReason : '') ||
               undefined}
-            on:click={() => void startScope(false)}>Only this one</button
+            on:click={() => void startScope(false)}
+            >Only this one{settings.output_location === 'ask' ? '…' : ''}</button
           >
           <button
             type="button"
@@ -9579,7 +10288,10 @@
             on:click={() => void startScope(true)}
             >{canPrepareAll
               ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`
-              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}</button
+              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}{settings.output_location ===
+            'ask'
+              ? '…'
+              : ''}</button
           >
           {#if offerEditRest}
             <button
@@ -9589,7 +10301,10 @@
               title={canStartRest
                 ? `Edits the ${editBatchLeft.length === 1 ? 'photo' : `${editBatchLeft.length} photos`} of the last batch that ${editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${settings.edit_seed}.`
                 : startBlockReason}
-              on:click={() => void startEditRest()}>Edit the other {editBatchLeft.length}</button
+              on:click={() => void startEditRest()}
+              >Edit the other {editBatchLeft.length}{settings.output_location === 'ask'
+                ? '…'
+                : ''}</button
             >
           {/if}
         {:else if canPrepare}
@@ -9598,7 +10313,10 @@
             class="button primary start"
             title={singleHint || undefined}
             on:click={() => void prepareAndStart()}
-            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}</button
+            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}{settings.output_location ===
+            'ask'
+              ? '…'
+              : ''}</button
           >
         {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
           <button
@@ -9611,7 +10329,7 @@
             on:click={armStartAfterDownload}
             >{startAfterDownload
               ? 'Starts when downloaded'
-              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded`}</button
+              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded${settings.output_location === 'ask' ? '…' : ''}`}</button
           >
         {:else if !batchLabel || queueSelection.length}
           <button
@@ -9626,7 +10344,7 @@
                 ? 'Restore selected'
                 : settings.task === 'edit'
                   ? 'Edit selected'
-                  : 'Upscale selected'}</button
+                  : 'Upscale selected'}{settings.output_location === 'ask' ? '…' : ''}</button
           >
         {/if}
       {/if}
@@ -9655,8 +10373,8 @@
     cancelDownload={cancelDownloadById}
     {retryDownload}
     {dismissDownloadError}
-    busy={settingsLocked}
-    folderBusy={settingsLocked || preparing}
+    busy={workLocked}
+    folderBusy={workLocked || preparing}
     modelDirectoryMissing={Boolean(snapshot.model_directory_missing)}
     {chooseModelFolder}
     {resetModelFolder}
@@ -9728,12 +10446,15 @@
     engines={snapshot.engines}
     section={settingsSection}
     focusTarget={settingsFocusTarget}
-    {settingsLocked}
+    settingsLocked={workLocked}
     {benchmarkRunning}
+    {benchmarkTile}
+    {benchmarkRenders}
     benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
     benchmarkBlockReason={benchmarkStartBlockReason}
     {benchmarkError}
-    onRunBenchmark={runBenchmark}
+    onRunBenchmark={() => runBenchmark()}
+    {benchmarkDownloadView}
     onCancelBenchmark={() => void api.cancelJobs(false)}
     onExportBenchmark={exportBenchmark}
     onFetchBenchmarkLeaderboard={api.fetchBenchmarkLeaderboard}
@@ -9745,7 +10466,7 @@
     {modelMoveProgress}
     {cacheSize}
     cacheBusy={clearingCache ||
-      settingsLocked ||
+      workLocked ||
       Boolean(snapshot.runtime.active_job_id) ||
       Boolean(snapshot.runtime.active_batch_job_ids?.length)}
     linuxMenuAvailable={Boolean(snapshot.linux_menu_available)}
@@ -9789,7 +10510,7 @@
     capabilities={snapshot.capabilities}
     device={editingDevice}
     expert={editExpertState}
-    liveAvailableRam={snapshot.runtime.live_system_ram_available}
+    liveAvailableRam={runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available}
     {editRuntime}
     chooseRuntime={chooseEditRuntime}
     saved={async () => {
@@ -9875,7 +10596,7 @@
 {#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
-    processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
     actionBusy={engineActionBusy}
     refreshingCatalog={engineRefreshingCatalog}
     errorMessage={engineError}
@@ -10010,7 +10731,7 @@
               <span class="eyebrow">Benchmark v3</span>
               <h3 id="benchmark-title">CPU & GPU Benchmarks</h3>
             </div>
-            <span class="benchmark-private">Local until uploaded</span>
+            <span class="benchmark-private">On this computer until shared</span>
           </div>
           <p class="benchmark-intro">
             Measures every available processor side by side on your downloaded Quick and Best
@@ -10026,28 +10747,35 @@
             >.
           </p>
 
-          {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length}
-            <p class="benchmark-intro">
-              Missing preset model{benchmarkMissingPresets.length > 1 ? 's' : ''}: {benchmarkMissingPresets
-                .map((entry) => `${entry.model.name} (${entry.label})`)
-                .join(', ')}. Only downloaded models take part.
-            </p>
-          {/if}
           <div class="benchmark-actions">
             <button
               class="button primary"
-              disabled={cancelling ||
-                (!benchmarkRunning &&
-                  (benchmarkSetup !== 'idle' || Boolean(benchmarkStartBlockReason)))}
-              on:click={benchmarkRunning ? cancelWork : runBenchmark}
+              disabled={benchmarkRunning
+                ? cancelling
+                : benchmarkSetup !== 'idle' || Boolean(benchmarkStartBlockReason)}
+              title={benchmarkStartBlockReason ||
+                (benchmarkMissingPresets.length
+                  ? `Downloads ${benchmarkMissingPresets.map((entry) => entry.model.name).join(', ')} for the test.`
+                  : undefined)}
+              on:click={() => (benchmarkRunning ? cancelWork() : runBenchmark())}
               >{cancelling && benchmarkRunning
                 ? 'Cancelling…'
                 : benchmarkRunning
                   ? 'Cancel Benchmark'
-                  : benchmarkSetup === 'starting'
-                    ? 'Starting benchmark…'
-                    : 'Run Benchmark'}</button
+                  : benchmarkError && benchmarkMissingPresets.length
+                    ? 'Try again'
+                    : benchmarkMissingPresets.length
+                      ? `Download ${formatBytes(benchmarkMissingPresets.reduce((sum, entry) => sum + entry.model.size_bytes, 0))}, then run`
+                      : 'Run Benchmark'}</button
             >
+            {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length && !benchmarkRunning && benchmarkSetup === 'idle'}
+              <button
+                class="link-button"
+                disabled={Boolean(benchmarkStartBlockReason)}
+                title={`Runs the short test with ${benchmarkInstalledPresets.map((entry) => entry.model.name).join(', ')}.`}
+                on:click={() => runBenchmark(true)}>Run with what is installed</button
+              >
+            {/if}
             {#if snapshot.latest_benchmark}<button
                 class="button"
                 disabled={benchmarkRunning}
@@ -10056,13 +10784,40 @@
                 >Export JSON…</button
               >{/if}
           </div>
-          {#if benchmarkError}<p class="error-message" role="alert">{benchmarkError}</p>{/if}
-          {#if benchmarkSetup !== 'idle'}
-            <p role="status">Starting the benchmark across all available devices…</p>
-          {:else if !benchmarkRunning && benchmarkStartBlockReason}
-            <p role="status">{benchmarkStartBlockReason}</p>
+          {#if benchmarkDownloadId}
+            <p role="status">
+              Downloading {benchmarkPresetModels.find(
+                (entry) => entry.model.model_id === benchmarkDownloadId,
+              )?.model.name ?? benchmarkDownloadId}… {Math.round(
+                downloadMap.get(benchmarkDownloadId)?.progress ?? 0,
+              )}%
+            </p>
+            <button class="button compact" on:click={cancelBenchmarkDownload}
+              >Cancel download</button
+            >
           {/if}
-
+          {#if benchmarkError}<p class="error-message" role="alert">{benchmarkError}</p>{/if}
+          {#if !benchmarkRunning && benchmarkStartBlockReason}<p role="status">
+              {benchmarkStartBlockReason}
+            </p>{/if}
+          {#if snapshot.latest_benchmark && !benchmarkRunning && benchmarkAddedModels.length}
+            <p>
+              Downloaded for this test: {benchmarkAddedModels.map((model) => model.name).join(', ')} ({formatBytes(
+                benchmarkAddedModels.reduce((sum, model) => sum + model.size_bytes, 0),
+              )}).
+              <button
+                class="link-button"
+                disabled={benchmarkDownloadView.removalBusy}
+                title={benchmarkDownloadView.removalBusy
+                  ? 'Finish or cancel the current work first.'
+                  : 'Quick and Best use these models. If you remove them, LocalSR downloads them again when you upscale.'}
+                on:click={removeBenchmarkModels}>Remove them</button
+              >
+              ·
+              <button class="link-button" on:click={() => setBenchmarkAdded([])}>Keep</button>
+            </p>
+          {/if}
+          {#if benchmarkRemovalMessage}<p role="status">{benchmarkRemovalMessage}</p>{/if}
           {#if benchmarkRunning}
             <div class="benchmark-running-card" role="status" aria-live="polite">
               <div>
@@ -10071,26 +10826,22 @@
                 >
               </div>
               <span>{snapshot.runtime.status_detail}</span>
-              <div
-                class="download-track benchmark-progress"
-                aria-label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
-              >
-                <i style={`width:${snapshot.runtime.progress}%`}></i>
-              </div>
+              <Progress
+                class="benchmark-progress"
+                gap="9px"
+                label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
+                value={snapshot.runtime.progress / 100}
+              />
             </div>
           {/if}
 
-          <BenchmarkStudio
-            tileMessage={benchmarkTile}
-            renders={benchmarkRenders.length
-              ? benchmarkRenders
-              : benchmarkRunning
-                ? []
-                : (snapshot.latest_benchmark?.device_results ?? []).flatMap((device) =>
-                    device.scenes.flatMap((scene) => (scene.preview ? [scene.preview] : [])),
-                  )}
-            running={benchmarkRunning}
-          />
+          <p class="setting-desc">
+            Live benchmark tiles are in <button
+              type="button"
+              class="link-button"
+              on:click={() => openSettings('benchmark')}>Settings › Benchmark</button
+            >.
+          </p>
 
           {#if snapshot.latest_benchmark && !benchmarkRunning}
             {#if snapshot.latest_benchmark.workload_version.startsWith('localsr-benchmark-v3')}

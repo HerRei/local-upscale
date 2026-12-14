@@ -45,6 +45,12 @@ def roomy_disk(monkeypatch):
 def private_speed_table(monkeypatch, tmp_path):
     """Jobs learn model speeds into a file; a test must never touch the real cache."""
     monkeypatch.setenv("LOCALSR_SPEED_TABLE", str(tmp_path / "speeds.json"))
+    # The media runtime's checks are kept between engine starts in the same way.
+    monkeypatch.setenv("LOCALSR_PROBE_CACHE", str(tmp_path / "media-runtime.json"))
+    # So are the Core ML programs, the GPU check records and the scratch folder of a job.
+    monkeypatch.setenv("LOCALSR_COREML_CACHE", str(tmp_path / "coreml-cache"))
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path / "gpu-checks"))
+    monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
 
 
 @pytest.fixture(autouse=True)

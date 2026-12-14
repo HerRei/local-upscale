@@ -33,7 +33,7 @@
   } from './lib/finishRows';
   import type { MediaFacts } from './lib/fixRows';
   import { formatBytes } from './lib/format';
-  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
+  import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
   import { displayName } from './lib/plan';
   import { stepFeature } from './lib/steps';
   import { withStepStage } from './lib/stepRows';
@@ -64,6 +64,8 @@
   export let radioGroupKeydown: EnhancePanelActions['radioGroupKeydown'];
   /** The area line of a ticked row's popover (needs the host feature `step_areas`; photos only). */
   export let areas: AreaFacts = NO_AREAS;
+  /** The open photo is the one a running job is processing: it takes no paint now. */
+  export let paintClosed = false;
   export let paintArea: EnhancePanelActions['paintArea'] = () => {};
   export let clearArea: EnhancePanelActions['clearArea'] = () => {};
   export let textFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
@@ -228,8 +230,17 @@
   }
 
   let expandedRow: string | null = null;
+  // An opened tray is scrolled clear of the panel's sticky foot, as in FixList.
+  async function revealExpanded(id: string): Promise<void> {
+    await tick();
+    if (expandedRow !== id) return;
+    const row = listEl?.querySelector<HTMLElement>(`.fix-row[data-step="${id}"]`);
+    const tray = row?.parentElement?.querySelector<HTMLElement>('.inline-tray');
+    if (row && tray) revealInScroller(row, tray);
+  }
   function toggleExpanded(id: string): void {
     expandedRow = expandedRow === id ? null : id;
+    if (expandedRow) void revealExpanded(id);
   }
   $: if (inlineExpand) {
     if (settingsLocked) {
@@ -248,6 +259,7 @@
     if (inlineExpand) {
       if (checked && row.id !== TEXT_STEP) {
         expandedRow = row.id;
+        void revealExpanded(row.id);
       } else if (!checked && expandedRow === row.id) {
         expandedRow = null;
       }
@@ -450,6 +462,7 @@
                     <StepArea
                       painted={areaPainted(row.id)}
                       photoOpen={areas.open}
+                      {paintClosed}
                       paint={() => {
                         close(true);
                         paintArea(row.id, row.label);
@@ -658,6 +671,7 @@
                     <StepArea
                       painted={areaPainted(row.id)}
                       photoOpen={areas.open}
+                      {paintClosed}
                       paint={() => {
                         close(true);
                         paintArea(row.id, row.label);
@@ -714,10 +728,12 @@
                         <button
                           type="button"
                           class="button tray-btn"
-                          disabled={!areas.open}
-                          title={areas.open
-                            ? 'Paint where this step should work'
-                            : 'Open a photo first.'}
+                          disabled={!areas.open || paintClosed}
+                          title={paintClosed
+                            ? PAINT_CLOSED
+                            : areas.open
+                              ? 'Paint where this step should work'
+                              : 'Open a photo first.'}
                           on:click={() => paintArea(row.id, row.label)}
                           >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
                         >
@@ -847,10 +863,12 @@
                         <button
                           type="button"
                           class="button tray-btn"
-                          disabled={!areas.open}
-                          title={areas.open
-                            ? 'Paint where this step should work'
-                            : 'Open a photo first.'}
+                          disabled={!areas.open || paintClosed}
+                          title={paintClosed
+                            ? PAINT_CLOSED
+                            : areas.open
+                              ? 'Paint where this step should work'
+                              : 'Open a photo first.'}
                           on:click={() => paintArea(row.id, row.label)}
                           >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
                         >

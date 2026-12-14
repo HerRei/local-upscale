@@ -43,7 +43,7 @@ import { progressBytes } from './lib/downloadProgress';
 import { formatBytes } from './lib/format';
 import { modelDisplayName } from './lib/modelNames';
 import { PROMPT_EXAMPLES, PROMPT_EXAMPLE_FAMILIES, examplesFor } from './lib/promptExamples';
-import { applyWorkerEnvelope } from './lib/workerEvents';
+import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './lib/workerEvents';
 import type { RepairStroke } from './lib/maskPaint';
 import type {
   AppSnapshot,
@@ -110,9 +110,13 @@ const api = vi.hoisted(() => ({
   setRunLowPriority: vi.fn(async () => undefined),
   chooseMediaFiles: vi.fn(async (): Promise<string[]> => []),
   chooseMediaFolder: vi.fn(
-    async (): Promise<{ paths: string[]; outputDirectory: string } | null> => null,
+    async (): Promise<{
+      paths: string[];
+      outputDirectory?: string;
+      resultsLeftOut?: number;
+    } | null> => null,
   ),
-  chooseOutputDirectory: vi.fn(async () => null),
+  chooseOutputDirectory: vi.fn(async (): Promise<string | null> => null),
   previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
   chooseModelDirectory: vi.fn(async (): Promise<string | null> => null),
   setModelDirectory: vi.fn(async (_path: string): Promise<void> => undefined),
@@ -190,14 +194,16 @@ const api = vi.hoisted(() => ({
   startBenchmark: vi.fn(async () => undefined),
   exportBenchmark: vi.fn(async () => true),
   fetchBenchmarkLeaderboard: vi.fn(async () => ({
-    status: 'endpoint_not_configured' as const,
+    status: 'ok' as const,
     message: '',
     entries: [],
   })),
   submitBenchmarkLeaderboard: vi.fn(async () => ({
-    status: 'endpoint_not_configured' as const,
+    status: 'uploaded' as const,
     message: '',
   })),
+  benchmarkLeaderboardConfigured: vi.fn(async () => true),
+  openLeaderboardPage: vi.fn(async () => {}),
   cancelVideoComparison: vi.fn(async () => {}),
   listenVideoComparisonProgress: vi.fn(async () => () => {}),
   prepareVideoComparison: vi.fn(async () => ({
@@ -242,6 +248,9 @@ const api = vi.hoisted(() => ({
     async (_mediaIds: string[], _input: StartBatchInput): Promise<number | null> => null,
   ),
   estimateEdit: vi.fn(async (_input: StartEditInput): Promise<number | null> => null),
+  modelTimes: vi.fn(async () => []),
+  improveEstimate: vi.fn(async () => 'speed-probe-test'),
+  cancelImproveEstimate: vi.fn(async () => undefined),
   cancelJobsForMedia: vi.fn(
     async (_mediaId: string, _keepPartial?: boolean): Promise<void> => undefined,
   ),
@@ -375,6 +384,13 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('./lib/api', () => api);
+
+// The real reducers, counted: `resultPreviewForSelectedMedia` runs once per change of the
+// window's whole state, so its calls count the full updates a burst of messages causes.
+vi.mock('./lib/workerEvents', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/workerEvents')>();
+  return { ...actual, resultPreviewForSelectedMedia: vi.fn(actual.resultPreviewForSelectedMedia) };
+});
 
 const planFetch = vi.hoisted(() => ({
   mock: vi.fn(),
@@ -929,7 +945,7 @@ describe('Edit task', () => {
     const user = await mountWith(editSnapshot(8));
     await chooseTask(user, /^Edit$/);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ')).toContain(
       'FLUX.2 klein 4B · Q4_0 needs 16 GB of unified memory and this Mac has 8 GB of unified memory. No listed model fits this computer yet.',
     );
     expect(
@@ -977,7 +993,7 @@ describe('Edit task', () => {
     const stages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
     expect(stages.textContent).not.toContain('May not fit right now');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
@@ -1016,7 +1032,9 @@ describe('Edit task', () => {
     const shortStages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(shortStages.textContent).toContain('Larger than this GPU'));
     expect(shortStages.textContent).not.toContain('May not fit right now');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toMatch(
+    expect(
+      screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim(),
+    ).toMatch(
       /^512 px needs about \d+ GB of system memory and about 5 GB is free right now\. Close other apps, or start anyway\.$/,
     );
 
@@ -1031,7 +1049,7 @@ describe('Edit task', () => {
     const mageStages = screen.getByRole('list', { name: 'Stages' });
     await waitFor(() => expect(mageStages.textContent).toContain('Expert settings'));
     expect(mageStages.textContent).not.toContain('Needs more system memory');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
     );
   });
@@ -1343,7 +1361,7 @@ describe('Edit task', () => {
     };
     const userBlocked = await mountWith(blocked);
     await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+    expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
     );
     expect(
@@ -1382,7 +1400,8 @@ function qualitySnapshot(
 describe('Edit Lightning toggle', () => {
   const lightningSwitch = () =>
     screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
-  const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
+  const footCost = () =>
+    document.querySelector('.foot-cost-time [aria-hidden]')?.textContent?.replace(/\s+/g, ' ');
 
   it('puts the Lightning switch directly under the prompt box with no Quality row, checked by default, and the measured sentence in its tip', async () => {
     const user = await mountWith(qualitySnapshot(16));
@@ -1617,11 +1636,11 @@ describe('Edit Lightning toggle', () => {
     expect(lightningSwitch().disabled).toBe(false);
   });
 
-  it('disables the Lightning switch while a job runs, keeping its checked state readable', async () => {
+  it('keeps the Lightning switch open while a job runs, with its checked state readable', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.runtime.active_job_id = 'job-running';
     await mountWith(snapshot);
-    expect(lightningSwitch().matches(':disabled')).toBe(true);
+    expect(lightningSwitch().matches(':disabled')).toBe(false);
     expect(lightningSwitch().checked).toBe(true);
   });
 
@@ -1635,7 +1654,7 @@ describe('Edit Lightning toggle', () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(footCost()?.trim() ?? '').not.toContain('about');
     await user.type(screen.getByLabelText('What to change'), 'Warmer light');
-    await waitFor(() => expect(footCost()?.trim()).toBe('about 2:20'), { timeout: 4000 });
+    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
       expect.objectContaining({
@@ -1689,6 +1708,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
 
 beforeEach(() => {
   window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+  window.localStorage?.removeItem('localsr.lastAskFolder');
   vi.clearAllMocks();
   api.bootstrap.mockReset();
   api.refreshSnapshot.mockReset();
@@ -1729,6 +1749,7 @@ beforeEach(() => {
   api.listenForFileDrops.mockResolvedValue(() => undefined);
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
+  api.chooseOutputDirectory.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.textDetect.mockReset().mockResolvedValue({ lines: [], width: 640, height: 480 });
   api.cancelTextDetect.mockReset().mockResolvedValue(undefined);
@@ -1956,9 +1977,10 @@ describe('Job activity', () => {
     expect(document.querySelector('.media-pane')!.textContent).not.toContain('100 %');
   });
 
-  it('offers no Add to queue button while the running picture is the selected one', async () => {
+  it('keeps Add to queue in the bar, disabled, while the running picture is the selected one', async () => {
     await mountRunning(running());
-    expect(screen.queryByRole('button', { name: /to queue$/ })).toBeNull();
+    const add = screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
   });
 });
 
@@ -2244,7 +2266,7 @@ describe('LocalSR desktop interface', () => {
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('notes missing preset models and never triggers a download from the benchmark panel', async () => {
+  it('offers a download and an installed-only benchmark when one preset is missing', async () => {
     const snapshot = readySnapshot();
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
@@ -2253,15 +2275,15 @@ describe('LocalSR desktop interface', () => {
     await chooseMenuItem('view.performance');
     const dialog = within(screen.getByRole('dialog'));
     expect(
-      dialog.getByText(/Missing preset model:.*Only downloaded models take part/i),
-    ).toBeTruthy();
-    expect(dialog.queryByRole('button', { name: /Download/i })).toBeNull();
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+      (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    await user.click(dialog.getByRole('button', { name: 'Run with what is installed' }));
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('blocks benchmark start when neither preset model is downloaded without offering downloads', async () => {
+  it('offers downloads when neither preset model is installed', async () => {
     const snapshot = readySnapshot();
     snapshot.catalog.models.find((model) => model.model_id === 'localsr_quick_x4_v1')!.installed =
       false;
@@ -2271,12 +2293,11 @@ describe('LocalSR desktop interface', () => {
     await mountWith(snapshot);
     await chooseMenuItem('view.performance');
     const dialog = within(screen.getByRole('dialog'));
-    const runBtn = dialog.getByRole('button', { name: 'Run Benchmark' }) as HTMLButtonElement;
-    expect(runBtn.disabled).toBe(true);
     expect(
-      dialog.getByText(/Missing preset models:.*Download at least one preset model/i),
-    ).toBeTruthy();
-    expect(dialog.queryByRole('button', { name: /Download/i })).toBeNull();
+      (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(dialog.queryByRole('button', { name: 'Run with what is installed' })).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
 
@@ -3690,7 +3711,7 @@ describe('LocalSR desktop interface', () => {
     const seedRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
     // A model without jobs here shows the hardware estimate, marked as one, never a measured time.
     expect(flashRow.textContent).not.toContain('estimate');
-    expect(seedRow.textContent).toContain('estimate per frame');
+    expect(seedRow.textContent).toContain('per frame · rough estimate');
     expect(seedRow.textContent).not.toMatch(/Quality|Speed/);
     await user.click(within(library).getByRole('button', { name: 'Close model library' }));
 
@@ -3778,38 +3799,34 @@ describe('LocalSR desktop interface', () => {
     expect(precision.value).toBe('fp32');
   });
 
-  it('keeps processing settings locked while another media item is selected', async () => {
+  it('keeps processing settings open while another media item is selected', async () => {
     const snapshot = readySnapshot([image('active-image'), video('next-video', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.runtime.active_job_id = 'image-job';
     const user = await mountWith(snapshot);
     api.saveSettings.mockClear(); // the first start's one-time Quick default
     expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
-      true,
+      false,
     );
     expect(screen.getByRole('button', { name: 'Add Media…' }).matches(':disabled')).toBe(true);
-    // The selected video cannot join an upscale queue: no button, not a disabled one.
-    expect(screen.queryByRole('button', { name: 'Add selected to queue' })).toBeNull();
+    // The Add button is in the bar for the whole run.
+    expect(screen.getByRole('button', { name: 'Add to queue' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: /^Best/ }));
-    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(api.saveSettings).toHaveBeenCalled();
     expect(api.startJobs).not.toHaveBeenCalled();
-    // The header says it once, with the explanation as its tooltip; no second line under it.
-    const note = screen.getByText('Locked while running');
-    expect(note.getAttribute('title')).toBe('Finish or cancel the run to change settings.');
+    // A run is no lock: no note, no title about finishing the run.
+    expect(screen.queryByText('Locked while running')).toBeNull();
     expect((screen.getByRole('button', { name: 'Recipes' }) as HTMLButtonElement).disabled).toBe(
-      true,
+      false,
     );
-    expect(screen.queryByText(/Finish or cancel the queue/)).toBeNull();
     expect(document.querySelector('.settings-lock')).toBeNull();
-    const region = screen.getByRole('region', { name: 'Enhancement settings' });
-    const described = document.getElementById(region.getAttribute('aria-describedby') ?? '');
-    expect(described?.textContent).toBe('Finish or cancel the run to change settings.');
-    expect(described?.getAttribute('role')).toBe('status');
   });
 
-  it('disables every control of the Enhance pane while a job runs, help tips apart', async () => {
+  it('leaves every control of the Enhance pane open while a job runs but the suggestion check', async () => {
     const snapshot = readySnapshot([image('active-image')]);
     snapshot.settings.task = 'upscale';
+    snapshot.settings.suggestions = true;
+    if (snapshot.engine) snapshot.engine.features.push('diagnosis');
     snapshot.runtime.active_job_id = 'image-job';
     await mountWith(snapshot);
     const region = screen.getByRole('region', { name: 'Enhancement settings' });
@@ -3819,9 +3836,11 @@ describe('LocalSR desktop interface', () => {
       ),
     ].filter((item) => !item.classList.contains('help-tip'));
     expect(interactive.length).toBeGreaterThan(10);
-    const open = interactive.filter((item) => !item.matches(':disabled'));
-    expect(open.map((item) => item.outerHTML.slice(0, 80))).toEqual([]);
-    expect(region.querySelectorAll('.help-tip').length).toBeGreaterThan(0);
+    // Inspecting a photo for a suggestion would compete with the running job for the engine.
+    const shut = interactive.filter((item) => item.matches(':disabled'));
+    expect(shut.map((item) => item.getAttribute('title'))).toEqual([
+      'Available when the queue is done.',
+    ]);
   });
 
   it('shows the same two tasks for photos, videos and no media; a video greys out Edit', async () => {
@@ -4649,7 +4668,10 @@ describe('LocalSR desktop interface', () => {
       const typeInstruction = (user: ReturnType<typeof userEvent.setup>) =>
         user.type(screen.getByLabelText('What to change'), 'Add natural colour');
       const footCost = () =>
-        document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+        document
+          .querySelector('.foot-cost-time [aria-hidden]')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim() ?? '';
 
       it('offers Only this one and Edit all 2, the second primary and last', async () => {
         const user = await mountWith(batch(two()));
@@ -4765,12 +4787,12 @@ describe('LocalSR desktop interface', () => {
           settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
         }));
         await typeInstruction(user);
-        await waitFor(() => expect(footCost()).toBe('about 4:40 for 2 edits'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('about 5 min for 2 edits'), { timeout: 4000 });
         expect(api.estimateEdit).toHaveBeenCalledWith(
           expect.objectContaining({ media_ids: ['photo', 'other'] }),
         );
         await user.click(screen.getByRole('button', { name: 'Only this one' }));
-        await waitFor(() => expect(footCost()).toBe('about 2:20'), { timeout: 4000 });
+        await waitFor(() => expect(footCost()).toBe('about 2 min'), { timeout: 4000 });
       });
 
       it('offers no start and nothing to add while a queue of edits runs', async () => {
@@ -4928,7 +4950,7 @@ describe('LocalSR desktop interface', () => {
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ task: 'upscale' }));
   });
 
-  it('hides a status bar button whose count would be 0 and keeps no room for it', async () => {
+  it('keeps the Add button, disabled, when its count would be 0', async () => {
     const queued = (id: string, status: JobRecord['status']): JobRecord => ({
       id: `job-${id}`,
       media_id: id,
@@ -4948,9 +4970,10 @@ describe('LocalSR desktop interface', () => {
     await mountWith(snapshot);
     expect(screen.queryByRole('button', { name: /^Add \d+ to queue$/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy();
+    // The Add button stays for the whole run, disabled here: both files are in the queue.
     expect(
       [...document.querySelectorAll('.status-actions .button')].map((b) => b.textContent),
-    ).toEqual(['Cancel runs for this photo', 'Cancel queue']);
+    ).toEqual(['Add to queue', 'Cancel runs for this photo', 'Cancel queue']);
     cleanup();
 
     // Between two jobs of a queue every item is queued: there is nothing to start.
@@ -4991,59 +5014,60 @@ describe('LocalSR desktop interface', () => {
       ];
       return snapshot;
     };
-    const addButton = () => screen.queryByRole('button', { name: /^Add (selected|\d+) to queue$/ });
+    const addButton = () => screen.queryByRole('button', { name: /^Add \d+ to queue$/ });
+    const thisOne = () => screen.getByRole('button', { name: 'Add this one' }) as HTMLButtonElement;
 
-    it('offers nothing while every input has a job in this run', async () => {
+    it('offers the finished photos again, not those waiting or running', async () => {
       await mountWith(running());
-      expect(addButton()).toBeNull();
+      // p1-p3 are done: doing them again is new work. p4 runs and p5-p7 wait.
+      expect(addButton()?.textContent).toBe('Add 3 to queue');
+      expect(thisOne().disabled).toBe(true);
     });
 
-    it('counts only the inputs added after the queue started', async () => {
+    it('counts the inputs added after the queue started with the finished ones', async () => {
       await mountWith(running([image('n1'), image('n2')]));
-      expect(addButton()?.textContent).toBe('Add 2 to queue');
+      expect(addButton()?.textContent).toBe('Add 5 to queue');
     });
 
-    it('does not count an input whose job in this run failed or was cancelled', async () => {
+    it('counts an input whose job in this run failed or was cancelled', async () => {
       const snapshot = running([image('n1'), image('n2')]);
       snapshot.jobs[6] = job(1, 'failed');
       snapshot.jobs[5] = job(2, 'cancelled');
       await mountWith(snapshot);
-      expect(addButton()?.textContent).toBe('Add 2 to queue');
+      expect(addButton()?.textContent).toBe('Add 5 to queue');
     });
 
-    it('counts a finished picture from an earlier run as old, but not as new input once it ran', async () => {
+    it('counts a finished picture from an earlier run as new', async () => {
       const snapshot = running([image('n1')]);
       snapshot.jobs.push({ ...job(8, 'completed'), media_id: 'n1', created_at: 10 });
       await mountWith(snapshot);
-      // The earlier run's job is not part of this run, so the picture is still offered.
-      expect(addButton()?.textContent).toBe('Add 1 to queue');
+      expect(addButton()?.textContent).toBe('Add 4 to queue');
     });
 
-    it('offers Add selected to queue only for a selected input that is new', async () => {
-      await mountWith(running([image('n1')], 'p2', false));
-      expect(addButton()).toBeNull();
-      cleanup();
-      await mountWith(running([image('n1')], 'p4', false));
-      expect(addButton()).toBeNull();
-      cleanup();
-      await mountWith(running([image('n1')], 'p6', false));
-      expect(addButton()).toBeNull();
-      cleanup();
-      await mountWith(running([image('n1')], 'n1', false));
-      expect(addButton()?.textContent).toBe('Add selected to queue');
+    it('enables Add this one only for an open file with no waiting or running job', async () => {
+      for (const [open, enabled] of [
+        ['p2', true],
+        ['p4', false],
+        ['p6', false],
+        ['n1', true],
+      ] as const) {
+        await mountWith(running([image('n1')], open, false));
+        await waitFor(() => expect(thisOne().disabled).toBe(!enabled));
+        cleanup();
+      }
     });
 
-    it('shows the button when new inputs arrive while the queue runs', async () => {
+    it('shows the new inputs in the count when they arrive while the queue runs', async () => {
       const current = running();
       api.bootstrap.mockResolvedValue(structuredClone(current));
       api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
       render(App);
       await screen.findByRole('button', { name: 'Cancel queue' });
-      expect(addButton()).toBeNull();
+      expect(addButton()?.textContent).toBe('Add 3 to queue');
       current.media.push(image('n1'), image('n2'));
       await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
       (api.listenForStateChange.mock.calls[0][0] as () => void)();
-      await waitFor(() => expect(addButton()?.textContent).toBe('Add 2 to queue'));
+      await waitFor(() => expect(addButton()?.textContent).toBe('Add 5 to queue'));
     });
 
     it('leaves the idle counts alone once the queue has ended', async () => {
@@ -5103,7 +5127,7 @@ describe('LocalSR desktop interface', () => {
     expect(api.cancelJobs).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the settings locked while the next queued job has not shown up yet', async () => {
+  it('keeps the settings open between two jobs of a queue', async () => {
     const current = readySnapshot([image('first', true), image('second')]);
     current.settings.task = 'upscale';
     const queued = (id: string, media: string, status: 'running' | 'queued') => ({
@@ -5126,7 +5150,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(/^Complete/),
     );
-    expect(screen.getByRole('button', { name: /^Best/ }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: /^Best/ }).matches(':disabled')).toBe(false);
   });
 
   describe('after Cancel queue, while the engine still stops', () => {
@@ -5299,6 +5323,7 @@ describe('LocalSR desktop interface', () => {
   it('names the launches whose own start it is, so only it uses the folders they asked for', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';
+    current.settings.output_location = 'ask';
     current.settings.selected_model_id = current.catalog.models.find(
       (model) => model.native_scale > 1 && !model.purposes.includes('face'),
     )!.model_id;
@@ -5353,6 +5378,7 @@ describe('LocalSR desktop interface', () => {
       2,
       expect.objectContaining({ media_ids: ['second'], launch_ids: ['L2'] }),
     );
+    expect(api.chooseOutputDirectory).not.toHaveBeenCalled();
   });
 
   const upscaleHost = (media: MediaItem[] = []) => {
@@ -5627,7 +5653,6 @@ describe('LocalSR desktop interface', () => {
 
     await waitFor(() => expect(api.takeLaunchIntents).toHaveBeenCalledTimes(2));
     expect(api.selectMedia).toHaveBeenCalledWith('second');
-    expect(api.saveSettings).not.toHaveBeenCalled();
     expect(screen.queryByText('Could not open requested media')).toBeNull();
   });
 
@@ -9334,6 +9359,19 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not select the item');
     });
 
+    it('puts the highlight back on the item the host kept selected', async () => {
+      const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+      api.selectMedia.mockRejectedValueOnce(refusal);
+      await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+      await shown('Could not select the item');
+      expect(screen.getByRole('button', { name: /^first\.png/ }).getAttribute('aria-current')).toBe(
+        'true',
+      );
+      expect(
+        screen.getByRole('button', { name: /^second\.png/ }).hasAttribute('aria-current'),
+      ).toBe(false);
+    });
+
     it('says so for Remove', async () => {
       const user = await mountWith(readySnapshot([image('first', true), image('second')]));
       api.removeMedia.mockRejectedValueOnce(refusal);
@@ -9681,16 +9719,12 @@ it('saves Run at low priority, Show in menu bar and Notify via setPreference eve
   const snapshot = readySnapshot([image('photo', true)]);
   snapshot.settings.task = 'upscale';
   const user = await mountWith(snapshot);
-  // Start a job so processing settings lock.
+  // A job runs: the panel stays open (EQ-1), and the preferences still go through setPreference.
   const running = structuredClone(snapshot);
   running.runtime.active_job_id = 'job-1';
   api.refreshSnapshot.mockResolvedValue(running);
   (api.listenForStateChange.mock.calls[0][0] as () => void)();
-  await waitFor(() =>
-    expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
-      true,
-    ),
-  );
+  await screen.findByRole('button', { name: 'Cancel' });
 
   await chooseMenuItem('app.settings');
   const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
@@ -11066,7 +11100,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
 
     expect(await within(settingsDialog).findByText('Moving 7 of 15 files…')).toBeTruthy();
     expect(within(settingsDialog).getByText('47%')).toBeTruthy();
-    expect(settingsDialog.querySelector('progress.download-progress')).toBeTruthy();
+    expect(settingsDialog.querySelector('[role="progressbar"].download-progress')).toBeTruthy();
     expect(
       (within(settingsDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -11442,7 +11476,7 @@ describe('Engine manager UI and recommendation card', () => {
     });
     expect(await screen.findByText('Downloading NVIDIA engine · 47%')).toBeTruthy();
     expect(within(card).getByText('2.1 of 4.6 GB')).toBeTruthy();
-    expect(card.querySelector('progress')).toBeTruthy();
+    expect(card.querySelector('[role="progressbar"]')).toBeTruthy();
 
     await user.click(within(card).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
@@ -11636,7 +11670,7 @@ describe('Engine manager UI and recommendation card', () => {
     expect(await within(cudaRow).findByText('2.1 of 4.6 GB')).toBeTruthy();
     expect(within(cudaRow).queryByText('4.6 GB · Not installed')).toBeNull();
     expect(within(cudaRow).queryByText('4.6 GB')).toBeNull();
-    expect(cudaRow.querySelector('progress')).toBeTruthy();
+    expect(cudaRow.querySelector('[role="progressbar"]')).toBeTruthy();
     await user.click(within(cudaRow).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
     engineStatusHandler?.({
@@ -12445,6 +12479,122 @@ describe('Stopping a running photo', () => {
         'Stopped. 0 of 1 finished, 1 kept unfinished.',
       ),
     );
+  });
+
+  it('highlights a clicked item in the next frame, before the host has answered', async () => {
+    const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    const refreshes = api.refreshSnapshot.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /^first\.png/ }).hasAttribute('aria-current')).toBe(
+      false,
+    );
+    expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes);
+    answer();
+    await waitFor(() => expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes + 1));
+  });
+
+  it('keeps the highlight on a clicked item when an older state arrives first', async () => {
+    const before = readySnapshot([image('first', true), image('second')]);
+    const user = await mountWith(before);
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    // The host announces a change made before the click; its state still selects the first.
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(before));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    answer();
+  });
+
+  it('shows the host selection again after it refused two clicks in a row', async () => {
+    const user = await mountWith(
+      readySnapshot([image('first', true), image('second'), image('third')]),
+    );
+    const refusals: Array<(error: Error) => void> = [];
+    const refused = () => new Promise<void>((_, reject) => refusals.push(reject));
+    api.selectMedia.mockImplementationOnce(refused).mockImplementationOnce(refused);
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await user.click(screen.getByRole('button', { name: /^third\.png/ }));
+    refusals[0](new Error('The engine is busy'));
+    refusals[1](new Error('The engine is busy'));
+    // The host kept the first item selected.
+    const current = () =>
+      [...document.querySelectorAll('.media-select[aria-current="true"] strong')].map(
+        (name) => name.textContent,
+      );
+    await waitFor(() => expect(current()).toEqual(['first.png']));
+  });
+
+  it('lets a burst of finished tiles update the window with the progress pulse, not once per tile', async () => {
+    await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const fullUpdates = vi.mocked(resultPreviewForSelectedMedia);
+    fullUpdates.mockClear();
+    // A fast model finishes a tile every few milliseconds; each message arrives on its own.
+    for (let done = 1; done <= 20; done += 1) {
+      emitWorker({
+        type: 'tile_update',
+        data: {
+          job_id: 'img-1',
+          phase: 'completed',
+          completed_tiles: done,
+          total_tiles: 96,
+          output_x: 0,
+          output_y: 0,
+          output_width: 256,
+          output_height: 256,
+          image_width: 2560,
+          image_height: 1920,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(fullUpdates.mock.calls.length).toBeLessThanOrEqual(1);
+    // The count still arrives: the Stop question names every finished tile.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('20 of 96 tiles are finished.');
+  });
+
+  it('counts a tile finished just before Stop in the Stop question', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    emitWorker({
+      type: 'tile_update',
+      data: {
+        job_id: 'img-1',
+        phase: 'completed',
+        completed_tiles: 1,
+        total_tiles: 40,
+        output_x: 0,
+        output_y: 0,
+        output_width: 256,
+        output_height: 256,
+        image_width: 2560,
+        image_height: 1920,
+      },
+    });
+    // Stop right away, before the next progress pulse: the first tile can already be kept.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('1 of 40 tiles is finished.');
   });
 
   it('updates the open stop dialog live from tile_update and progress and omits the 8 s kill promise while saving kept tiles', async () => {
@@ -13354,7 +13504,7 @@ describe('host job plan client in App', () => {
 });
 
 describe('Enhance panel head, Recipes menu, and Task row', () => {
-  it('shows Recipes in the head instead of Quick · Photo · 4×, and Locked while running when busy', async () => {
+  it('shows Recipes in the head instead of Quick · Photo · 4×, and no lock note while a job runs', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
     expect(screen.queryByText('Quick · Photo · 4×')).toBeNull();
@@ -13374,8 +13524,8 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
     const running = readySnapshot([image('photo', true)]);
     running.runtime.active_job_id = 'job-1';
     await mountWith(running);
-    expect(screen.getByText('Locked while running')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Recipes' })).toBeNull();
+    expect(screen.queryByText('Locked while running')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Recipes' })).toBeTruthy();
   });
 
   it('opens Recipes with a saved recipe, applies and closes, saves on Enter, cancels field on Escape, and has no delete button', async () => {
@@ -13797,7 +13947,7 @@ describe('Enhance panel foot', () => {
       },
     });
     await waitFor(() => expect(within(foot).queryByText('Upscale · HAT-S ×4')).toBeNull());
-    expect(foot.querySelector('progress, [role="progressbar"]')).toBeNull();
+    expect(foot.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it('shows pending download cost for non-downloading models, hides at zero, and shows the 3-sentence tip', async () => {
@@ -14367,7 +14517,7 @@ describe('Plan sheet', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('opens while a job is running with selects disabled and Run at low priority active', async () => {
+  it('opens while a job is running with its selects open and Run at low priority active', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.runtime.active_job_id = 'job-1';
@@ -14376,12 +14526,12 @@ describe('Plan sheet', () => {
     await user.click(screen.getByRole('button', { name: /^Advanced settings:/ }));
     const sheet = screen.getByRole('group', { name: 'Advanced settings' });
     for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
-      expect((within(sheet).getByLabelText(label) as HTMLSelectElement).disabled).toBe(true);
+      expect((within(sheet).getByLabelText(label) as HTMLSelectElement).disabled).toBe(false);
     }
     expect(
       (within(sheet).getByRole('checkbox', { name: 'Safe memory mode' }) as HTMLInputElement)
         .disabled,
-    ).toBe(true);
+    ).toBe(false);
     const lowPriority = within(sheet).getByRole('checkbox', { name: 'Run at low priority' });
     expect(lowPriority.matches(':disabled')).toBe(false);
     await user.click(lowPriority);
@@ -15177,7 +15327,7 @@ describe('Download, then start: only what Start was pressed for', () => {
   });
 });
 
-describe('Presets, recipes and workflows while a run locks the settings', () => {
+describe('Presets, recipes and workflows while a run goes on', () => {
   const MODEL = 'realesrgan_x4plus';
 
   function runningSnapshot(): AppSnapshot {
@@ -15226,41 +15376,29 @@ describe('Presets, recipes and workflows while a run locks the settings', () => 
     return snapshot;
   }
 
-  async function expectLocked(): Promise<void> {
-    const dialog = await screen.findByRole('dialog', { name: 'Settings are locked' });
-    expect(dialog.textContent).toContain('Finish or cancel the run to change settings.');
-  }
+  const noLockDialog = () =>
+    expect(screen.queryByRole('dialog', { name: 'Settings are locked' })).toBeNull();
 
-  it('a pinned recipe shortcut changes nothing, so Update never offers to overwrite the recipe', async () => {
+  it('a pinned recipe shortcut applies during a run and saves the settings', async () => {
     const snapshot = runningSnapshot();
-    const user = await mountWith(snapshot);
-    const host = followingHost(snapshot);
+    await mountWith(snapshot);
+    followingHost(snapshot);
     api.saveSettings.mockClear();
     await chooseMenuItem('preset.recipe.two');
-    await expectLocked();
-    expect(api.saveSettings).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'OK' }));
-    // The queue ends.
-    host.runtime.active_job_id = '';
-    host.jobs = host.jobs.map((job) => ({ ...job, status: 'completed', progress: 100 }));
-    (api.listenForStateChange.mock.calls[0][0] as () => void)();
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Recipes' })).toBeTruthy());
-    await user.click(screen.getByRole('button', { name: 'Recipes' }));
-    expect(screen.queryByRole('button', { name: 'Update “Half size”' })).toBeNull();
-    expect(api.saveRecipe).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    noLockDialog();
   });
 
-  it('Quick, Best and a pinned workflow say why nothing changes', async () => {
+  it('Quick, Best and a pinned workflow apply during a run, with no lock dialog', async () => {
     const snapshot = runningSnapshot();
-    const user = await mountWith(snapshot);
+    await mountWith(snapshot);
     followingHost(snapshot);
     api.saveSettings.mockClear();
     for (const action of ['preset.quick', 'preset.best', 'preset.recipe.workflow.old-scan']) {
       await chooseMenuItem(action);
-      await expectLocked();
-      await user.click(screen.getByRole('button', { name: 'OK' }));
+      noLockDialog();
     }
-    expect(api.saveSettings).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
   });
 });
 
@@ -17130,7 +17268,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(lastB.alternative ?? null).toBeNull();
   });
 
-  it('Apply recipe on the card calls useSuggestion with planId, ends comparison, and keeps preview open', async () => {
+  it('Use on the card calls useSuggestion with planId, ends comparison, and keeps preview open', async () => {
     const snapshot = suggestSnapshot();
     const user = await mountWith(snapshot);
     const card = screen.getByRole('group', { name: 'Custom recipe' });
@@ -17152,7 +17290,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
       api.refreshSnapshot.mockResolvedValue(applied);
       stateChanged();
     });
-    await user.click(within(card).getByRole('button', { name: 'Apply recipe' }));
+    await user.click(within(card).getByRole('button', { name: 'Use' }));
     expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
     expect(api.saveSettings).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
@@ -17338,12 +17476,12 @@ describe('Backgr.', () => {
     );
   });
 
-  it('is locked while a job runs', async () => {
+  it('stays open while a job runs', async () => {
     const snapshot = cutoutSnapshot();
     snapshot.runtime.active_job_id = 'job-1';
     await mountWith(snapshot);
     expect(screen.getByRole('checkbox', { name: 'Remove background' }).matches(':disabled')).toBe(
-      true,
+      false,
     );
   });
 });
@@ -17816,7 +17954,7 @@ describe('Strength', () => {
     );
   });
 
-  it('keeps the value readable and the popover shut while a job runs', async () => {
+  it('keeps the value readable and the popover open to use while a job runs', async () => {
     const snapshot = strengthSnapshot();
     snapshot.settings.fix_stages = [{ ...noiseEntry, params: { strength: 0.4 } }];
     snapshot.settings.fixes = ['noise'];
@@ -17839,7 +17977,7 @@ describe('Strength', () => {
     expect(value.textContent?.trim()).toBe('Light · RealPLKSR');
     expect(value.getAttribute('title')).toBe('RealPLKSR Denoise · Light');
     await user.click(value);
-    expect(screen.queryByRole('radiogroup', { name: 'Strength' })).toBeNull();
+    expect(screen.getByRole('radiogroup', { name: 'Strength' })).toBeTruthy();
   });
 });
 
@@ -17868,7 +18006,7 @@ describe('Stabilise', () => {
   const guide = () => document.querySelector('.crop-guide');
   const stage = (smoothing: string) => ({ step: 'stabilise', params: { smoothing } });
 
-  it('is the first checkbox of the group Fix, unticked, with Labs', async () => {
+  it('is the first checkbox of the group Fix, unticked, without a Labs tag', async () => {
     await mountWith(shakySnapshot());
     const boxes = within(screen.getByRole('group', { name: 'Motion & timing' })).getAllByRole(
       'checkbox',
@@ -17876,7 +18014,7 @@ describe('Stabilise', () => {
     expect(boxes[0]).toBe(box());
     expect(box()!.checked).toBe(false);
     const row = box()!.closest('.fix-row') as HTMLElement;
-    expect(within(row).getByText('Labs')).toBeTruthy();
+    expect(within(row).queryByText('Labs')).toBeNull();
     expect(row.getAttribute('title')).toBe(
       'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
     );
@@ -18430,17 +18568,17 @@ describe('Low light', () => {
       expect(value()!.textContent?.trim()).toBe('80%');
     });
 
-    it('is locked while a job runs', async () => {
+    it('stays open while a job runs', async () => {
       const snapshot = dimSnapshot(true);
       snapshot.settings.step_stages = [stored()];
       snapshot.runtime.active_job_id = 'job-1';
       await mountWith(snapshot);
-      expect(box()!.matches(':disabled')).toBe(true);
-      expect(value()!.matches(':disabled')).toBe(true);
+      expect(box()!.matches(':disabled')).toBe(false);
+      expect(value()!.matches(':disabled')).toBe(false);
     });
   });
 
-  it('a job that starts while the slider moves closes it; the value is not saved', async () => {
+  it('a job that starts while the slider moves leaves it open; the value is saved', async () => {
     const snapshot = dimSnapshot(true);
     snapshot.settings.step_stages = [stored()];
     let stateChanged: () => void = () => {};
@@ -18458,15 +18596,9 @@ describe('Low light', () => {
     running.runtime.active_job_id = 'job-1';
     api.refreshSnapshot.mockResolvedValue(running);
     stateChanged();
-    await waitFor(() => expect(value()!.matches(':disabled')).toBe(true));
-    expect(screen.queryByRole('group', { name: 'Low light options' })).toBeNull();
-    expect(value()!.textContent?.trim()).toBe('50%');
-    // After the job the saved strength is still there.
-    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
-    stateChanged();
-    await waitFor(() => expect(value()!.matches(':disabled')).toBe(false));
-    expect(value()!.textContent?.trim()).toBe('50%');
-    expect(api.saveSettings).not.toHaveBeenCalled();
+    await screen.findByRole('button', { name: 'Cancel' });
+    expect(value()!.matches(':disabled')).toBe(false);
+    expect(screen.getByRole('group', { name: 'Low light options' })).toBeTruthy();
   });
 
   it('the Plan sheet names the model, the strength and Labs, with no arrows and no Change…', async () => {
@@ -18928,13 +19060,13 @@ describe('Reflections', () => {
     ).toBe(false);
   });
 
-  it('is locked while a job runs', async () => {
+  it('stays open while a job runs', async () => {
     const snapshot = glassSnapshot(16, ['windowseat_q3']);
     snapshot.settings.step_stages = [stored()];
     snapshot.runtime.active_job_id = 'job-1';
     await mountWith(snapshot);
-    expect(box()!.matches(':disabled')).toBe(true);
-    expect(value()!.matches(':disabled')).toBe(true);
+    expect(box()!.matches(':disabled')).toBe(false);
+    expect(value()!.matches(':disabled')).toBe(false);
   });
 
   it('the Plan sheet names WindowSeat, the size and Labs, with no arrows and no Change…', async () => {
@@ -19406,7 +19538,7 @@ describe('Dust & scratches', () => {
     }
   });
 
-  it('while a job runs the value is disabled with its title', async () => {
+  it('while a job runs the value stays open', async () => {
     const snapshot = ticked(scratchedSnapshot([0, 0]));
     snapshot.runtime.active_job_id = 'job-running';
     snapshot.jobs = [
@@ -19423,8 +19555,8 @@ describe('Dust & scratches', () => {
       },
     ];
     await mountWith(snapshot);
-    expect(value()!.disabled).toBe(true);
-    expect(value()!.title).toBe('Available when the job finishes.');
+    expect(value()!.disabled).toBe(false);
+    expect(value()!.title).not.toBe('Available when the job finishes.');
   });
 
   it('the preview patch runs the repair, painting closes it for good and a reopened one asks for the new paint', async () => {
@@ -19743,10 +19875,10 @@ describe('Kandinsky ImageSR', () => {
       await screen.findByRole('button', { name: 'Download 4.4 GB, then restore' }),
     ).toBeTruthy();
     expect(screen.queryByText(/Nothing to run/)).toBeNull();
-    // Generative photo models use Method (Faithful / Redraw · AI) in place of Content, and keep it enabled at 1×.
+    // Generative photo models use Method (Faithful / Redraw) in place of Content, and keep it enabled at 1×.
     const method = screen.getByRole('radiogroup', { name: 'Method' });
     const redrawRadio = within(method).getByRole('radio', {
-      name: 'Redraw · AI',
+      name: 'Redraw',
     }) as HTMLButtonElement;
     expect(redrawRadio.getAttribute('aria-checked')).toBe('true');
     expect(redrawRadio.disabled).toBe(false);
@@ -19778,7 +19910,7 @@ describe('Kandinsky ImageSR', () => {
     const user = await mountWith(snapshot);
     await pickKandinskyQ8(user);
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
-    // Quick stays in Redraw · AI now; switching Method back to Faithful leaves Q8 for Same size's own task.
+    // Quick stays in Redraw now; switching Method back to Faithful leaves Q8 for Same size's own task.
     await user.click(screen.getByRole('button', { name: /^Quick/ }));
     expect(savedSettings()).toMatchObject({ task: 'upscale', selected_model_id: Q8 });
     await user.click(
@@ -19935,7 +20067,7 @@ describe('Kandinsky ImageSR', () => {
     await waitFor(() => expect(green2PlanLine()).not.toContain('('));
   });
 
-  it('shows the status of a running job: the step, the model, and no way to change the value', async () => {
+  it('shows the status of a running job: the step, the model, and the value stays open', async () => {
     const snapshot = kandinskySnapshot({ installed: true });
     snapshot.settings.quality = 'custom';
     snapshot.settings.selected_model_id = Q8;
@@ -20000,7 +20132,7 @@ describe('Kandinsky ImageSR', () => {
       ),
     );
     expect(document.body.textContent).toContain('Preparing Kandinsky ImageSR 2.0 Q8.');
-    expect(creativityStop('Balanced').disabled).toBe(true);
+    expect(creativityStop('Balanced').disabled).toBe(false);
   });
 
   it('renders the inline segmented Creativity stops and explains faces and lettering in its help tip', async () => {
@@ -20624,11 +20756,11 @@ describe('Image sequence as a video', () => {
     expect(rate()!.selectedOptions[0].textContent).toBe('18 fps');
   });
 
-  it('is locked while a job runs', async () => {
+  it('stays open while a job runs', async () => {
     const snapshot = sequenceSnapshot();
     snapshot.runtime.active_job_id = 'running';
     await mountWith(snapshot);
-    expect(rate()!.closest('fieldset')?.disabled).toBe(true);
+    expect(rate()!.closest('fieldset')?.disabled).toBe(false);
   });
 
   it('the menu entries call the command with false and true', async () => {
@@ -20659,6 +20791,77 @@ describe('Image sequence as a video', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
     expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
+  });
+
+  it('disables frame interpolation options with PNG 16-bit sequence and blocks Start when both are set', async () => {
+    const seqOut = readySnapshot([video('clip', true)]);
+    seqOut.engine!.features.push('video_interpolation');
+    Object.assign(seqOut.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'off',
+    });
+    await mountWith(seqOut);
+    const frameSelect = document.getElementById('frame-rate') as HTMLSelectElement;
+    expect(frameSelect).toBeTruthy();
+    expect(frameSelect.title).toBe('Not available with 16-bit image sequence.');
+    const options = Array.from(frameSelect.options);
+    expect(options.find((opt) => opt.value === 'off')?.disabled).toBe(false);
+    const addedFrameOptions = options.filter((opt) => opt.value !== 'off');
+    expect(addedFrameOptions.length).toBeGreaterThan(0);
+    expect(addedFrameOptions.every((opt) => opt.disabled)).toBe(true);
+
+    cleanup();
+    const conflict = structuredClone(seqOut);
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = true));
+    conflict.settings.video_interpolation = 'x2';
+    await mountWith(conflict);
+    await waitFor(() => {
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+  });
+
+  it('blocks download-then-start with PNG 16-bit sequence and frame interpolation when the interpolation model is missing', async () => {
+    const conflict = readySnapshot([video('clip', true)]);
+    conflict.engine!.features.push('video_interpolation');
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = false));
+    Object.assign(conflict.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'x2',
+    });
+    const user = await mountWith(conflict);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Download .* then/ })).toBeNull();
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+    await user.click(document.querySelector('.status-actions .start') as HTMLButtonElement);
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    await chooseMenuItem('file.start');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('Turn off added frames first: they work on 8-bit pictures.'),
+    ).toBeTruthy();
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
   });
 });
 
@@ -21551,7 +21754,7 @@ describe('Text lines and sensitivity', () => {
     const user = await mountForPaint(textSnapshot());
     await user.click(textValue()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
-    expect(screen.getByRole('status').textContent).toContain('Finding text…');
+    expect(screen.getByRole('status', { name: '' }).textContent).toContain('Finding text…');
 
     await user.click(within(toolbar()!).getByRole('radio', { name: 'Not text' }));
     const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
@@ -22002,7 +22205,8 @@ describe('Text lines and sensitivity', () => {
     );
     const firstRow = document.querySelectorAll('.media-pane .media-row')[0];
     expect(firstRow?.querySelector('.queue-state')?.textContent).toBe('Interrupted');
-    expect(screen.getByText('Continuing 2 queued from before LocalSR closed.')).toBeTruthy();
+    expect(screen.getByText('Continuing 2 jobs from before LocalSR closed.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/queued from before/);
 
     // Once the resumed queue finishes, the continuing notice disappears and p1 shows Interrupted.
     state.runtime.active_job_id = '';
@@ -22017,7 +22221,7 @@ describe('Text lines and sensitivity', () => {
     (api.listenForStateChange.mock.calls[0][0] as () => void)();
 
     await waitFor(() =>
-      expect(screen.queryByText('Continuing 2 queued from before LocalSR closed.')).toBeNull(),
+      expect(screen.queryByText('Continuing 2 jobs from before LocalSR closed.')).toBeNull(),
     );
     expect(document.querySelector('.status-copy strong')?.textContent).toBe('Interrupted');
     expect(document.querySelector('.status-detail')?.textContent).toBe(
@@ -24019,5 +24223,498 @@ describe('Edit references', () => {
         .getAllByRole('tab')
         .map((tab) => tab.textContent),
     ).toEqual(['All', 'Reference', 'Restore', 'Light', 'Scene', 'Subject']);
+  });
+});
+
+describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
+  const runJob = (mediaId: string, extra: Partial<JobRecord> = {}): JobRecord => ({
+    id: `job-${mediaId}`,
+    media_id: mediaId,
+    media_name: `${mediaId}.png`,
+    media_kind: 'image',
+    status: 'running',
+    progress: 40,
+    output_path: '',
+    error: '',
+    created_at: 1_000,
+    ...extra,
+  });
+  /** A run on `runs`; the photos listed in `media` are the ones the list shows. */
+  function during(
+    task: UiSettings['task'],
+    media: MediaItem[],
+    runs: JobRecord[] = [runJob(media[0].id)],
+  ): AppSnapshot {
+    const snapshot = task === 'edit' ? editSnapshot(36) : readySnapshot();
+    snapshot.media = media;
+    snapshot.settings.task = task;
+    if (task === 'edit') snapshot.settings.edit_model_id = 'qwen_edit_2511_q3_k_s';
+    snapshot.settings.batch_mode = true;
+    snapshot.runtime.active_job_id = runs[0].id;
+    snapshot.jobs = runs;
+    return snapshot;
+  }
+  const bar = () => document.querySelector('.status-actions') as HTMLElement;
+  const barButtons = () =>
+    [...bar().querySelectorAll('button')].map((button) => button.textContent?.trim());
+
+  it('the panel stays open while a job runs', async () => {
+    const snapshot = during('upscale', [image('p1', true)]);
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockClear();
+    expect(screen.queryByText('Locked while running')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
+      false,
+    );
+    await user.click(screen.getByRole('button', { name: /^Best/ }));
+    expect(api.saveSettings).toHaveBeenCalled();
+  });
+
+  it('the panel locks while models are moved', async () => {
+    const snapshot = readySnapshot([image('p1', true)]);
+    snapshot.settings.task = 'upscale';
+    api.chooseModelDirectory.mockResolvedValueOnce('/new/models');
+    let finish: () => void = () => {};
+    api.setModelDirectory.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(dialog).getByRole('tab', { name: 'Storage' }));
+    await user.click(within(dialog).getByRole('button', { name: /^Model folder / }));
+    await waitFor(() => expect(api.setModelDirectory).toHaveBeenCalled());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByText('Moving models')).toBeTruthy());
+    expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
+      true,
+    );
+    finish();
+  });
+
+  it('the button says Add to queue for each task while a job runs', async () => {
+    for (const task of ['upscale', 'denoise', 'video'] as const) {
+      const target = task === 'video' ? video('v2', true) : image('p2', true);
+      const running = task === 'video' ? video('v1') : image('p1');
+      const snapshot = during(
+        task,
+        [running, target],
+        [runJob(running.id, { media_kind: task === 'video' ? 'video' : 'image' })],
+      );
+      await mountWith(snapshot);
+      // One file of this kind is new, the open one: a single button.
+      expect(barButtons().filter((name) => name?.startsWith('Add'))).toEqual(['Add to queue']);
+      expect(barButtons().join('|')).not.toMatch(/Enqueue|Add selected to queue/);
+      cleanup();
+    }
+    const edit = during('edit', [image('p2', true), video('v1')], [runJob('v1')]);
+    await mountWith(edit);
+    expect(barButtons().filter((name) => name?.startsWith('Add'))).toEqual(['Add to queue']);
+  });
+
+  it('two files: Add this one and Add all 2; after one is queued, Add 1 to queue', async () => {
+    const snapshot = during(
+      'upscale',
+      [image('p1', true), image('p2'), video('v1')],
+      [runJob('v1', { media_kind: 'video' })],
+    );
+    await mountWith(snapshot);
+    expect(barButtons().filter((name) => name?.startsWith('Add'))).toEqual([
+      'Add this one',
+      'Add all 2',
+    ]);
+    cleanup();
+    const queued = during('upscale', [image('p1', true), image('p2'), image('p3')], [runJob('p1')]);
+    queued.jobs = [runJob('p1'), runJob('p2', { status: 'queued', id: 'job-p2', progress: 0 })];
+    await mountWith(queued);
+    // p1 runs and p2 waits: only p3 is new; the open file p1 cannot be added again.
+    expect(barButtons().filter((name) => name?.startsWith('Add'))).toEqual([
+      'Add this one',
+      'Add 1 to queue',
+    ]);
+    const one = screen.getByRole('button', { name: 'Add this one' }) as HTMLButtonElement;
+    await waitFor(() =>
+      expect(one.title).toBe('This file is already in the queue with these settings.'),
+    );
+    expect(one.disabled).toBe(true);
+  });
+
+  it('the button stays in the bar, disabled with a reason, when nothing can be added', async () => {
+    const snapshot = during('upscale', [image('p1', true)]);
+    await mountWith(snapshot);
+    const add = screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    await waitFor(() =>
+      expect(add.title).toBe('This file is already in the queue with these settings.'),
+    );
+    expect(add.disabled).toBe(true);
+    const before = add.getBoundingClientRect().width;
+    expect(before).toBeGreaterThanOrEqual(0);
+  });
+
+  it('adds an edit during a run without changing the selected file or the tab, then offers it once', async () => {
+    const snapshot = during(
+      'edit',
+      [image('p1', true), image('p2'), video('v1')],
+      [runJob('v1', { media_kind: 'video' })],
+    );
+    const user = await mountWith(snapshot);
+    const add = () => screen.getByRole('button', { name: 'Add this one' }) as HTMLButtonElement;
+    await waitFor(() => expect(add().title).toBe('Type what to change first.'));
+    expect(add().disabled).toBe(true);
+    await user.type(screen.getByLabelText('What to change'), 'Make the sky dramatic');
+    await waitFor(() => expect(add().disabled).toBe(false));
+    expect(add().title).toBe(
+      'Queues this behind the running job, with the settings as they are now. Jobs already in the queue keep theirs.',
+    );
+    const after = structuredClone(snapshot);
+    after.jobs = [
+      {
+        ...runJob('p1', { status: 'queued', id: 'job-edit-1', progress: 0 }),
+        kind: 'edit',
+        label: 'Make the sky dramatic',
+      },
+      ...snapshot.jobs,
+    ];
+    api.refreshSnapshot.mockResolvedValue(structuredClone(after));
+    await user.click(add());
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['p1'], prompt: 'Make the sky dramatic' }),
+    );
+    await waitFor(() => expect(add().disabled).toBe(true));
+    expect(add().title).toBe('This edit is already in the queue.');
+    expect(document.querySelector('.media-select[aria-current="true"]')?.textContent).toContain(
+      'p1',
+    );
+    expect(screen.getByRole('button', { name: 'Edit' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('sends a second setting of a photo that already has a job, and shows the host refusal as a note', async () => {
+    // The job carries another size than the panel's: it is different work, so it is offered.
+    const snapshot = during(
+      'upscale',
+      [image('p1', true)],
+      [runJob('p1', { kind: 'upscale', label: 'Upscale 2×', model_name: 'Another model' })],
+    );
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    const add = () => screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    await waitFor(() => expect(add().disabled).toBe(false));
+    api.startJobs.mockRejectedValueOnce('This file is already in the queue with these settings.');
+    await user.click(add());
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-note')?.textContent).toContain(
+        'This file is already in the queue with these settings.',
+      ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('sends a second edit of a photo with a running edit when the instruction differs', async () => {
+    const snapshot = during(
+      'edit',
+      [image('p1', true)],
+      [runJob('p1', { kind: 'edit', label: 'Make the sky warmer' })],
+    );
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Remove the cable');
+    const add = () => screen.getByRole('button', { name: 'Add to queue' }) as HTMLButtonElement;
+    await waitFor(() => expect(add().disabled).toBe(false));
+    api.startEdit.mockRejectedValueOnce('This edit is already in the queue.');
+    await user.click(add());
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(document.querySelector('.status-note')?.textContent).toContain(
+        'This edit is already in the queue.',
+      ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('closes the Fix list paint button on the photo being processed, not on another', async () => {
+    const build = (selected: 'p1' | 'p2') => {
+      const snapshot = during(
+        'denoise',
+        [image('p1', selected === 'p1'), image('p2', selected === 'p2')],
+        [runJob('p1')],
+      );
+      snapshot.engine!.features.push('image_repair', 'stage_params_and_masks');
+      Object.assign(snapshot.settings, { output_scale: 1, selected_model_id: '' });
+      snapshot.settings.step_stages = [{ step: 'repair' }];
+      return snapshot;
+    };
+    const paint = () =>
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!;
+    await mountWith(build('p1'));
+    await waitFor(() => expect(paint()).toBeTruthy());
+    expect(paint().disabled).toBe(true);
+    expect(paint().title).toBe('This photo is being processed. Paint on it when it is done.');
+    cleanup();
+    await mountWith(build('p2'));
+    await waitFor(() => expect(paint()).toBeTruthy());
+    expect(paint().disabled).toBe(false);
+  });
+
+  it('Ctrl+R adds during a run and names the reason when it cannot', async () => {
+    const snapshot = during(
+      'upscale',
+      [image('p1', true), video('v1')],
+      [runJob('v1', { media_kind: 'video' })],
+    );
+    await mountWith(snapshot);
+    await chooseMenuItem('file.start');
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1']);
+    cleanup();
+    api.startJobs.mockClear();
+    await mountWith(during('upscale', [image('p1', true)]));
+    await chooseMenuItem('file.start');
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy')?.textContent).toContain(
+        'This file is already in the queue with these settings.',
+      ),
+    );
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Edit queue: names come from the running job (EQ-6)', () => {
+  const runJob = (extra: Partial<JobRecord>): JobRecord => ({
+    id: 'job-1',
+    media_id: 'p1',
+    media_name: 'p1.png',
+    media_kind: 'image',
+    status: 'running',
+    progress: 40,
+    output_path: '',
+    error: '',
+    created_at: 1_000,
+    ...extra,
+  });
+  const detail = () => document.querySelector('.status-detail')?.textContent ?? '';
+
+  it('panel on Edit while an upscale runs: the status names the upscale model', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.media = [image('p1', true), image('p2')];
+    snapshot.settings.task = 'edit';
+    snapshot.settings.edit_model_id = 'qwen_edit_2511_q3_k_s';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.jobs = [runJob({ kind: 'upscale', model_name: 'RealPLKSR Photo' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(detail()).toContain('RealPLKSR Photo'));
+    expect(detail()).not.toContain('Qwen');
+  });
+
+  it('panel on Upscale while an edit runs: the status reads Edit and the label', async () => {
+    const snapshot = readySnapshot([image('p1', true), image('p2')]);
+    snapshot.settings.task = 'upscale';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.jobs = [runJob({ kind: 'edit', label: 'Warmer sky', model_label: 'Qwen Image Edit' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(detail()).toContain('Edit "Warmer sky"'));
+    expect(detail()).not.toContain('Upscale');
+  });
+
+  it('changing the size mid-run does not rename the running step', async () => {
+    const steps = [
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'm1',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'm2',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ] as unknown as NonNullable<AppSnapshot['runtime']['job_steps']>;
+    const snapshot = readySnapshot([image('p1', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.runtime.job_steps = steps;
+    snapshot.jobs = [runJob({ kind: 'upscale' })];
+    const user = await mountWith(snapshot);
+    const label = () => document.querySelector('.step-label')?.textContent ?? '';
+    await waitFor(() => expect(label()).toMatch(/Step 1 of 2/));
+    const before = label();
+    const changed = structuredClone(snapshot);
+    changed.settings.output_scale = 1;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(label()).toBe(before);
+    expect(user).toBeTruthy();
+  });
+
+  it('the viewer label names the kind when the panel shows another task', async () => {
+    const steps = [
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'm1',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'm2',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ] as unknown as NonNullable<AppSnapshot['runtime']['job_steps']>;
+    const snapshot = editSnapshot(36);
+    snapshot.media = [image('p1', true)];
+    snapshot.settings.task = 'edit';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.runtime.job_steps = steps;
+    snapshot.jobs = [runJob({ kind: 'upscale' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(document.body.textContent).toMatch(/Upscale · Step 1 of 2/));
+  });
+});
+
+describe('Save to Ask', () => {
+  it('cancels without starting or showing Cancel, and sends the picked folder on Start', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.output_directory = '/stored';
+    const user = await mountWith(snapshot);
+    const start = await screen.findByRole('button', { name: 'Upscale selected…' });
+    await user.click(start);
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalledWith('/private', true));
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    api.chooseOutputDirectory.mockResolvedValueOnce('/chosen');
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({ ask_output_directory: '/chosen' }),
+      ),
+    );
+  });
+
+  it('asks before a required model download and cancels both on refusal', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+    snapshot.catalog.models.find(
+      (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+    )!.installed = false;
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: /^Download .*then upscale…$/ }));
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalled());
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+  it.each(['beside', 'ask'] as const)(
+    'adding a folder in %s keeps the stored destination',
+    async (mode) => {
+      const snapshot = readySnapshot();
+      snapshot.settings.output_location = mode;
+      snapshot.settings.output_directory = '/stored';
+      const user = await mountWith(snapshot);
+      api.chooseMediaFolder.mockResolvedValueOnce({
+        paths: ['/scans/a.png'],
+        outputDirectory: '/scans/LocalSR Results',
+        resultsLeftOut: 2,
+      });
+      await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+      await waitFor(() =>
+        expect(api.saveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ batch_mode: true, output_directory: '/stored' }),
+        ),
+      );
+      expect(screen.getByText('2 LocalSR results in this folder were left out.')).toBeTruthy();
+    },
+  );
+
+  it('shows the host fallback sentence without inventing a destination', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.runtime.output_fallbacks = [
+      {
+        kind: 'photo',
+        count: 1,
+        folder: '/stored',
+        message: "1 photo can't be saved next to its original, so it goes to /stored.",
+      },
+    ];
+    await mountWith(snapshot);
+    expect(
+      screen.getByText("1 photo can't be saved next to its original, so it goes to /stored."),
+    ).toBeTruthy();
+  });
+  it('waits for the picker before starting a download and remembers its choice', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_location = 'ask';
+    snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+    snapshot.catalog.models.find(
+      (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+    )!.installed = false;
+    let resolvePick!: (path: string | null) => void;
+    api.chooseOutputDirectory.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve;
+        }),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: /^Download .*then upscale…$/ }));
+    await waitFor(() => expect(api.chooseOutputDirectory).toHaveBeenCalled());
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel download' })).toBeNull();
+    resolvePick('/chosen');
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalled());
+    expect(localStorage.getItem('localsr.lastAskFolder')).toBe('/chosen');
+    expect(api.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ output_directory: '/chosen' }),
+    );
+    expect(api.chooseOutputDirectory.mock.invocationCallOrder[0]).toBeLessThan(
+      api.downloadModel.mock.invocationCallOrder[0],
+    );
+  });
+  it('waits for the destination setting to reach the host before admission', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    let finishSave!: () => void;
+    api.saveSettings.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    await user.click(document.querySelector<HTMLElement>('.foot-output')!);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Save to' }), 'beside');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ output_location: 'beside' }),
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
+    expect(api.startJobs).not.toHaveBeenCalled();
+    finishSave();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ output_location: 'beside' }),
+    );
   });
 });

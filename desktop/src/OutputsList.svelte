@@ -244,13 +244,13 @@
     top: 0;
     background: var(--panel);
     z-index: 1;
-    padding: 8px 0 2px;
+    padding: var(--space-4) 0 var(--space-1);
   }
   /* The whole stripe is the control: it takes the Inputs rows' hover and the shared focus ring. */
   .group-toggle {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     width: 100%;
     min-width: 0;
     text-align: left;
@@ -258,7 +258,7 @@
     border: 0;
     border-radius: var(--radius);
     background: transparent;
-    padding: 6px 10px;
+    padding: var(--space-3) 10px;
   }
   .group-toggle:hover {
     background: var(--row-hover);
@@ -271,7 +271,7 @@
     border-style: solid;
     border-color: var(--secondary) transparent transparent;
     border-width: 0.5em 0.3em 0 0.3em;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .chevron.closed {
     border-color: transparent transparent transparent var(--secondary);
@@ -281,7 +281,7 @@
   .group-toggle strong {
     flex: 1;
     min-width: 0;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -289,15 +289,15 @@
   }
   .group-toggle span {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .outputs-empty {
     margin: 0;
-    padding: 16px 12px;
+    padding: var(--space-6) var(--space-5);
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .media-select {
     cursor: pointer;
@@ -339,6 +339,6 @@
   .compare-bar span {
     grid-column: 1 / -1;
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
 </style>

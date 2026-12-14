@@ -161,13 +161,6 @@
 </script>
 
 <section class="render-studio" aria-label="Benchmark render tiles">
-  <header>
-    <strong>Live render tiles</strong><span
-      >{modelName || current?.model_name || 'Preset model'} · {modelScale}×{device && running
-        ? ` · ${device}`
-        : ''}</span
-    >
-  </header>
   <div
     class="render-stage"
     style={`--render-ratio:${visible ? width / height : current ? current.output_width / current.output_height : 1.5}`}
@@ -175,11 +168,13 @@
     <canvas
       bind:this={canvas}
       class:hidden={!running || !visible}
-      aria-label="Actual completed benchmark tiles"
+      aria-label="Benchmark tiles as they are made"
+      title="Warm-up tiles as the model makes them. They are not part of the score."
     ></canvas>
     {#if running && visible && active}
       <div
         class="active-tile"
+        role="img"
         style={`left:${active.x}%;top:${active.y}%;width:${active.width}%;height:${active.height}%`}
         aria-label="Tile currently being rendered"
       ></div>
@@ -196,50 +191,41 @@
           : 'Run the benchmark to see the model render.'}
       </div>{/if}
   </div>
-  <footer>
+  <div class="render-details">
     <span
-      >{running && visible
-        ? `${sceneName} · ${completed} / ${total} tiles`
-        : current
-          ? `${names[current.scene_id] ?? current.scene_id} · ${current.device.toUpperCase()}`
-          : 'Fixed benchmark scenes'}</span
+      >{modelName || current?.model_name || 'Preset model'}{device && running
+        ? ` · ${device}`
+        : ''}</span
     >
-    <span>{running && visible && completed < total ? 'Rendering warm-up' : 'Warm-up preview'}</span>
-  </footer>
-  <p>
-    Squares follow real model tile boundaries. Warm-up previews are excluded from the score; timed
-    runs measure the same workload without preview overhead.
-  </p>
+    <span>{running && visible ? `${sceneName} · ${completed} / ${total} tiles` : ''}</span>
+  </div>
 </section>
 
 <style>
   .render-studio {
-    margin: 16px 0;
-    border: 1px solid var(--benchmark-stage-border);
-    border-radius: var(--radius-surface);
-    overflow: hidden;
-    background: var(--benchmark-stage-bg);
-  }
-  header,
-  footer {
     display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px;
-    font-size: 12px;
-  }
-  header span,
-  footer,
-  p {
-    color: var(--benchmark-muted-text);
+    align-items: center;
+    gap: var(--space-6);
+    margin: var(--space-6) 0;
   }
   .render-stage {
     position: relative;
-    margin: 0 auto;
-    width: min(calc(100% - 32px), calc(280px * var(--render-ratio)));
-    aspect-ratio: var(--render-ratio);
+    flex: 0 0 280px;
+    height: 180px;
     background: var(--benchmark-placeholder-bg);
     overflow: hidden;
+  }
+  .render-details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    color: var(--benchmark-muted-text);
+  }
+  @container (max-width: 560px) {
+    .render-studio {
+      flex-direction: column;
+      align-items: flex-start;
+    }
   }
   canvas,
   img {
@@ -263,10 +249,10 @@
     position: absolute;
     inset: 0;
     display: flex;
-    gap: 12px;
+    gap: var(--space-5);
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: var(--text-lg);
     color: var(--benchmark-muted-text);
   }
   .working {
@@ -276,12 +262,6 @@
     border-top-color: var(--benchmark-spinner-head);
     border-radius: 50%;
     animation: spin 1s linear infinite;
-  }
-  p {
-    margin: 0;
-    padding: 0 16px 14px;
-    font-size: 11px;
-    line-height: 1.6;
   }
   @keyframes pulse {
     50% {

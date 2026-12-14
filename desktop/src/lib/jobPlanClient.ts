@@ -1,5 +1,6 @@
 import { writable, type Readable } from 'svelte/store';
 import { isTauri, planJob, type HostPlanStage, type PlanJobOptions } from './api';
+import { available } from './comingSoon';
 import { EDIT_LIGHTNING_FEATURE, editSpeedAddon } from './editing';
 import { isRestoreTask, resolvePlan, type PlanStage } from './plan';
 import type { AppSnapshot, UiSettings } from './types';
@@ -117,14 +118,14 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
 
 function resolveOptions(snapshot: AppSnapshot, settings: UiSettings, options: PlanJobOptions) {
   const videoId = options.selected_video_model_id ?? settings.selected_video_model_id;
-  const selectedVideoModel = snapshot.catalog.video_models.find(
+  const selectedVideoModel = available(snapshot.catalog.video_models).find(
     (model) => model.model_id === videoId,
   );
   const editId = options.edit_model_id ?? settings.edit_model_id;
   const editModel =
     editId === '__custom__'
       ? (snapshot.edit.custom_model ?? undefined)
-      : snapshot.edit.models.find((model) => model.model_id === editId);
+      : available(snapshot.edit.models).find((model) => model.model_id === editId);
   const editAddon = editSpeedAddon(
     editModel,
     snapshot.edit.addons,

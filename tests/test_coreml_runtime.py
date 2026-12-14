@@ -65,6 +65,29 @@ def test_fixed_window_fills_edge_tiles_with_real_pixels():
         assert 32 - top - tile.core_h >= 4 and 32 - left - tile.core_w >= 4
 
 
+@pytest.mark.parametrize("size", [(41, 37), (42, 38)])
+def test_fixed_window_keeps_shuffle_phase_on_partial_edges(size):
+    width, height = size
+    img = image(height, width)
+    for tile in generate_tiles(width, height, 16, 4, 2):
+        window, top, left = _fixed_window(img, tile, (24, 24), phase=2)
+        assert (top - 4) % 2 == 0 and (left - 4) % 2 == 0
+        assert top >= 4 and left >= 4
+        assert 24 - top - tile.core_h >= 4 and 24 - left - tile.core_w >= 4
+        torch.testing.assert_close(
+            window[:, top : top + tile.core_h, left : left + tile.core_w],
+            img[
+                :, tile.core_y : tile.core_y + tile.core_h, tile.core_x : tile.core_x + tile.core_w
+            ],
+            rtol=0,
+            atol=0,
+        )
+        if tile.core_w == tile.core_h == 16:
+            old, old_top, old_left = _fixed_window(img, tile, (24, 24))
+            assert (top, left) == (old_top, old_left)
+            torch.testing.assert_close(window, old, rtol=0, atol=0)
+
+
 def test_fixed_window_pads_an_image_smaller_than_the_window():
     img = image(10, 12)
     tile = next(generate_tiles(12, 10, 16, 4, 1))
@@ -386,6 +409,38 @@ def test_matching_core_ml_is_accepted_stored_and_reused(fake_coreml):
     again = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="abc")
     run(again)
     assert fake_coreml.runners[-1].calls == 1
+
+
+def test_a_prepared_program_is_loaded_and_warmed_before_the_first_tile(fake_coreml):
+    # An earlier job accepted the Neural Engine for this model and shape.
+    run(CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="pre"))
+    loads = len(fake_coreml.loads)
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="pre")
+    prepared.prepare_tiles(16, 4)
+    prepared.load_program()
+    assert len(fake_coreml.loads) == loads + 1
+    runner = fake_coreml.runners[-1]
+    assert runner.calls == 1, "a blank tile took the first prediction"
+    assert prepared.model.deadline is None, "the job's budget is the job's own"
+    # The job's first tile uses that program: no second load, one more prediction.
+    output = run(prepared)
+    torch.testing.assert_close(
+        output, padded_reference(fake_coreml.original, image(20, 20)[None], 32)
+    )
+    assert len(fake_coreml.loads) == loads + 1
+    assert runner.calls == 2
+
+
+def test_a_prepared_program_not_yet_checked_keeps_the_check_for_a_real_tile(fake_coreml):
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="new")
+    prepared.prepare_tiles(16, 4)
+    prepared.load_program()
+    runner = fake_coreml.runners[-1]
+    assert runner.calls == 0
+    assert NEURAL_ENGINE not in FakeProgram.stores[("new", (32, 32))]
+    run(prepared)
+    assert FakeProgram.stores[("new", (32, 32))][NEURAL_ENGINE]["accepted"]
+    assert len(fake_coreml.loads) == 1
 
 
 def test_mismatch_falls_through_to_the_next_unit_then_pytorch(fake_coreml):
@@ -717,6 +772,38 @@ def test_gate_times_fallback_on_fallback_device(fake_coreml, monkeypatch):
     assert devices == [None, torch.device("mps")]
 
 
+def test_parking_the_fallback_leaves_an_unusable_gpu_backend_alone(fake_coreml, monkeypatch):
+    """A Mac without a usable Metal device (CI's macOS VMs) crashed in torch.mps.empty_cache.
+
+    The runtime turns an exception in a tile into a quiet fallback, so the test records the
+    call instead of raising."""
+    emptied = []
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="park")
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(
+        converted.model, "_run_fallback", lambda tensor: fake_coreml.original(tensor)
+    )
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: emptied.append("mps"))
+    run(converted)
+    assert converted.model._fallback_parked
+    assert emptied == []
+
+
+def test_clearing_a_device_cache_leaves_an_unusable_gpu_backend_alone(monkeypatch):
+    from localsr.core import inference
+
+    def refuse():
+        raise AssertionError("emptied the cache of a backend that is not available")
+
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch.mps, "empty_cache", refuse)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "empty_cache", refuse)
+    inference._clear_device_cache(torch.device("mps"))
+    inference._clear_device_cache(torch.device("cuda"))
+
+
 def test_batch_lanes_gate_both_units_at_one_shape_and_own_their_buffers(fake_coreml, monkeypatch):
     monkeypatch.setattr(coreml_runtime, "_NativeRunner", FakeRunner)
     descriptor = CoreMLImageDescriptor(
@@ -1030,6 +1117,29 @@ def test_cancelling_while_core_ml_prepares_returns_at_once_and_the_engine_stays_
     assert again.model.active_unit == NEURAL_ENGINE
 
 
+def test_a_prepare_stopped_mid_compile_leaves_the_job_the_neural_engine(fake_coreml):
+    """A prepare (worker/prepare.py) stopped while the program loads ends at once, and the job
+    that follows on the same loaded model still tries the Neural Engine."""
+    fake_coreml.behaviours[NEURAL_ENGINE] = "hang"
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="ps")
+    stop = threading.Event()
+    prepared.set_cancel_event(stop)
+    prepared.prepare_tiles(16, 4)
+    threading.Timer(0.2, stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(InterruptedError):
+        prepared.load_program()
+    assert time.monotonic() - started < 2.0
+    fake_coreml.hang.set()
+    deadline = time.monotonic() + 2
+    while preparation.busy_slot("coreml") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fake_coreml.behaviours[NEURAL_ENGINE] = "match"
+    prepared.set_cancel_event(None)
+    run(prepared)
+    assert prepared.model.active_unit == NEURAL_ENGINE
+
+
 def test_an_out_of_memory_load_stores_nothing(fake_coreml):
     fake_coreml.behaviours[NEURAL_ENGINE] = "memory"
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="mem")
@@ -1224,3 +1334,228 @@ def test_elapsed_time_counts_from_the_start_of_the_whole_preparation(fake_coreml
     assert "Preparing the faster path (once per model and tile size)" in seen[0]
     assert "0 s so far" in seen[0] and "40 s so far" in seen[1]
     assert "starts on the standard path in 80 s" in seen[1]
+
+
+def test_esrgan_traces_small_while_converting_the_target_shape(tmp_path, monkeypatch):
+    calls = {}
+
+    class Converted:
+        def save(self, path):
+            Path(path).mkdir()
+
+    def convert(traced, **options):
+        calls.update(options)
+        return Converted()
+
+    def compile_model(package):
+        target = Path(package).with_suffix(".mlmodelc")
+        target.mkdir()
+        (target / "coremldata.bin").write_bytes(b"")
+        return str(target)
+
+    fake = SimpleNamespace(
+        __version__="test",
+        convert=convert,
+        TensorType=lambda **options: options,
+        precision=SimpleNamespace(FLOAT16="fp16"),
+        target=SimpleNamespace(macOS14="macOS14"),
+        models=SimpleNamespace(utils=SimpleNamespace(compile_model=compile_model)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake)
+
+    class RecordingNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 3, 3, padding=1)
+            self.seen_shapes = []
+
+        def forward(self, x):
+            self.seen_shapes.append(tuple(int(d) for d in x.shape))
+            return self.conv(x)
+
+    esrgan_net = RecordingNet().eval()
+    esrgan_program = coreml_runtime._Program(tmp_path, "ESRGAN", "abc", (576, 576))
+    esrgan_program.ensure_compiled(esrgan_net, 3)
+    assert len(esrgan_net.seen_shapes) == 1
+    assert esrgan_net.seen_shapes[0][2] == esrgan_net.seen_shapes[0][3] <= 32
+    assert calls["inputs"][0]["shape"] == (1, 3, 576, 576)
+    assert coreml_runtime.RECIPE_VERSION == 1
+
+    # Non-ESRGAN architectures (e.g. FBCNN with AdaptiveAvgPool2d) keep full-shape tracing.
+    fbcnn_net = RecordingNet().eval()
+    fbcnn_program = coreml_runtime._Program(tmp_path, "FBCNN", "def", (128, 128))
+    fbcnn_program.ensure_compiled(fbcnn_net, 3)
+    assert fbcnn_net.seen_shapes == [(1, 3, 128, 128)]
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+@pytest.mark.parametrize("shuffle_factor", [None, 2])
+def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_factor):
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(0)
+    in_nc = 3 * (shuffle_factor**2) if shuffle_factor else 3
+    network = RRDBNet(
+        in_nc=in_nc,
+        out_nc=3,
+        num_filters=8,
+        num_blocks=1,
+        scale=4,
+        shuffle_factor=shuffle_factor,
+    ).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.2)
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    assert original.architecture.name == "ESRGAN"
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity=f"esrgan-{shuffle_factor}"
+    )
+    sample = image(48, 48)[None]
+    converted.prepare_tiles(56, 4)  # 64 px target shape, traced at 16 px
+    assert converted.fixed_input_shape == (64, 64)
+    output = converted(sample)
+    expected = padded_reference(original, sample, 64)
+    assert output.shape == expected.shape == (1, 3, 48 * original.scale, 48 * original.scale)
+    error = float(torch.mean((output.clamp(0, 1) - expected.clamp(0, 1)) ** 2))
+    assert error < 1e-4
+    assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+
+
+def test_shuffle_esrgan_trace_has_no_size_arithmetic(tmp_path, monkeypatch):
+    """The trace must not hold integer operations on the tensor size.
+
+    spandrel's shuffle-factor forward pass (pad, crop to size * scale) adds them when
+    traced, and coremltools casts them with int(array), which NumPy 2.4 rejects:
+    RealESRGAN x2 then fell back to PyTorch.
+    """
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    seen = {}
+
+    class Converted:
+        def save(self, path):
+            Path(path).mkdir()
+
+    def convert(traced, **options):
+        seen["graph"] = str(traced.graph)
+        return Converted()
+
+    def compile_model(package):
+        target = Path(package).with_suffix(".mlmodelc")
+        target.mkdir()
+        (target / "coremldata.bin").write_bytes(b"")
+        return str(target)
+
+    fake = SimpleNamespace(
+        __version__="test",
+        convert=convert,
+        TensorType=lambda **options: options,
+        precision=SimpleNamespace(FLOAT16="fp16"),
+        target=SimpleNamespace(macOS14="macOS14"),
+        models=SimpleNamespace(utils=SimpleNamespace(compile_model=compile_model)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake)
+    network = RRDBNet(
+        in_nc=12, out_nc=3, num_filters=8, num_blocks=1, scale=4, shuffle_factor=2
+    ).eval()
+    program = coreml_runtime._Program(tmp_path, "ESRGAN", "shuffle", (64, 64))
+    program.trace_shape = (16, 16)
+    program.ensure_compiled(network, 3)
+    assert "aten::Int" not in seen["graph"]
+    assert "aten::remainder" not in seen["graph"]
+    assert "forward" not in vars(network)  # the shortcut is gone after the trace
+    # The shortcut computes the same output as the real forward pass on an aligned shape.
+    sample = torch.rand(1, 3, 16, 16)
+    with torch.no_grad():
+        plain = network(sample)
+        with program._static_shuffle(network, (16, 16)):
+            shortcut = network(sample)
+    torch.testing.assert_close(shortcut, plain)
+
+    # A shape that is not a multiple of the shuffle factor keeps the real padding.
+    seen.clear()
+    odd = coreml_runtime._Program(tmp_path, "ESRGAN", "shuffle-odd", (65, 65))
+    odd.trace_shape = (65, 65)
+    odd.ensure_compiled(network, 3)
+    assert "aten::remainder" in seen["graph"]
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+@pytest.mark.parametrize("shuffle_factor", [None, 2])
+@pytest.mark.parametrize("size", [(101, 91), (41, 39)])
+def test_shuffle_esrgan_photo_partial_edges_match_pytorch(
+    tmp_path, monkeypatch, shuffle_factor, size
+):
+    """Partial photo tiles use the same context and shuffle phase on both backends."""
+    from PIL import Image
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(1)
+    network = RRDBNet(
+        in_nc=12 if shuffle_factor else 3,
+        out_nc=3,
+        num_filters=8,
+        num_blocks=1,
+        scale=4,
+        shuffle_factor=shuffle_factor,
+    ).eval()
+    # Route the top-left pixel of each shuffle cell through an otherwise zeroed RRDB.
+    # This makes a one-pixel phase shift visible on an ordinary photo.
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.zero_()
+        for channel in range(3):
+            network.model[0].weight[channel, channel * (4 if shuffle_factor else 1), 1, 1] = 1
+            for layer in (3, 6, 8, 10):
+                network.model[layer].weight[channel, channel, 1, 1] = 1
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="edge-photo"
+    )
+    path = Path(__file__).parent / "fixtures/faces/two_faces_colour.jpg"
+    photo = Image.open(path).convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    img = torch.from_numpy(np.array(photo)).permute(2, 0, 1).float().div_(255)
+    info = SimpleNamespace(
+        architecture="ESRGAN",
+        scale=original.scale,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+
+    def run(model):
+        engine = InferenceEngine(model_adapter=None)
+        engine._loaded_models["photo"] = (model, torch.device("cpu"), torch.float32)
+        engine._active_path = "photo"
+        engine._sync_legacy_fields()
+        return engine.process_frame(
+            img,
+            info,
+            64,
+            16,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=False,
+            float_output=True,
+        )
+
+    expected = run(original)
+    actual = run(converted)
+    assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+    edge = (64 if min(size) > 64 else 0) * original.scale
+    for band in (np.s_[:, :, edge:], np.s_[:, edge:, :]):
+        error = np.mean((actual[band] - expected[band]) ** 2)
+        assert error < 1e-6, f"edge MSE {error}"

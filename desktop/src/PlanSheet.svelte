@@ -433,8 +433,8 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 6px;
+    gap: var(--space-4);
+    margin-bottom: var(--space-3);
   }
   .sheet-model-head .eyebrow {
     margin: 0;
@@ -442,7 +442,7 @@
   .sheet-model-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .sheet-model-select {
     flex: 1 1 0;

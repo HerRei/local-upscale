@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { formatBytes } from './format';
 import { STRENGTH_STOPS, strengthLabel, type MediaFacts, type RowChoice } from './fixRows';
 import { fitFor, servesStep, type Fit } from './plan';
@@ -79,7 +80,7 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
         label: 'Text',
         title: 'Keeps lettering readable when the photo is enlarged.',
         tip: 'Finds lines of lettering and rebuilds them from the original photo instead of letting the upscaler redraw them, which needs an enlargement. Downloads 4.7 MB once.',
-        tag: 'Labs',
+        tag: '',
       };
     case 'dehalo':
       return {
@@ -321,7 +322,7 @@ export function faceModel(
   steps: readonly StepDefinition[] = STEPS,
 ): CatalogModel | undefined {
   const step = steps.find((candidate) => candidate.id === FACES_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /**

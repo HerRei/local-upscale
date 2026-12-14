@@ -9,6 +9,7 @@ slower than the PyTorch MPS path. The verdict is stored per Mac, macOS version
 and toolchain, so later jobs skip the gate. Anything that fails keeps PyTorch.
 """
 
+import contextlib
 import copy
 import errno
 import functools
@@ -80,6 +81,12 @@ WHOLE_FRAME_ARCHITECTURES = {"SPAN"}
 COMPILE_BYTES_PER_PIXEL = 1600
 COMPILE_FREE_HEADROOM = 3 * 1024**3
 SIDE_ALIGNMENT = 16
+# RRDBNet uses convolutions, activations, elementwise ops, scale-factor nearest
+# upsampling and aligned pixel-unshuffle, so tracing at a small aligned side
+# produces the identical MIL program without running the 23-block CPU forward
+# pass at full tile resolution.
+SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN"})
+SMALL_TRACE_SIDE = 16
 # One budget for everything a job waits for before Core ML runs its first tile:
 # converting, compiling and loading, across all compute units together. When it is
 # spent the job continues on PyTorch.
@@ -340,6 +347,15 @@ class _Program:
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"
+        self.trace_shape: tuple[int, int] | None = None
+
+    def _trace_shape(self) -> tuple[int, int]:
+        if self.architecture not in SMALL_TRACE_ARCHITECTURES:
+            return self.shape
+        candidate = self.trace_shape or (SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
+        if candidate[0] <= self.shape[0] and candidate[1] <= self.shape[1]:
+            return candidate
+        return self.shape
 
     def _verdict_key(self, unit: str) -> str:
         return f"{unit}|{self.chip}|{self.macos}"
@@ -418,6 +434,40 @@ class _Program:
             if entry.is_dir() and (stale_program or abandoned):
                 shutil.rmtree(entry, ignore_errors=True)
 
+    @contextlib.contextmanager
+    def _static_shuffle(self, source: torch.nn.Module, trace_shape: tuple[int, int]):
+        """Trace a shuffle-factor ESRGAN without the size arithmetic of its forward pass.
+
+        spandrel pads the input to a multiple of the shuffle factor and crops the output
+        to ``size * scale``. Traced, that becomes integer operations on the tensor size,
+        which coremltools casts with ``int(array)``; NumPy 2.4 rejects that for a
+        one-element array, so RealESRGAN x2 failed to convert there and ran on PyTorch.
+        The traced shape and the program shape are both aligned to the factor, so the
+        pad and the crop do nothing and the forward pass is just unshuffle plus the body.
+        Any other shape keeps the original forward pass.
+        """
+        patched = []
+        if self.architecture in SMALL_TRACE_ARCHITECTURES and self.shape is not None:
+            for part in source.modules():
+                factor = getattr(part, "shuffle_factor", None)
+                body = getattr(part, "model", None)
+                aligned = isinstance(factor, int) and factor > 0
+                aligned = aligned and all(
+                    side % factor == 0 for shape in (trace_shape, self.shape) for side in shape
+                )
+                if aligned and isinstance(body, torch.nn.Module):
+
+                    def forward(image, _factor=factor, _body=body):
+                        return _body(torch.pixel_unshuffle(image, downscale_factor=_factor))
+
+                    part.forward = forward
+                    patched.append(part)
+        try:
+            yield
+        finally:
+            for part in patched:
+                del part.forward
+
     def ensure_compiled(self, source: torch.nn.Module, input_channels: int) -> None:
         if (self.compiled / "coremldata.bin").exists():
             return
@@ -437,11 +487,13 @@ class _Program:
             started = time.perf_counter()
             _move_tensor_attributes(source, torch.device("cpu"))
             with torch.inference_mode(False), torch.no_grad():
-                example = torch.rand(1, input_channels, *self.shape)
-                traced = torch.jit.trace(source, example, check_trace=False)
+                trace_shape = self._trace_shape()
+                example = torch.rand(1, input_channels, *trace_shape)
+                with self._static_shuffle(source, trace_shape):
+                    traced = torch.jit.trace(source, example, check_trace=False)
             program = ct.convert(
                 traced,
-                inputs=[ct.TensorType(name="image", shape=example.shape)],
+                inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
                 outputs=[ct.TensorType(name="restored")],
                 convert_to="mlprogram",
                 compute_precision=ct.precision.FLOAT16,
@@ -481,7 +533,12 @@ class _CoreMLImage(torch.nn.Module):
         self.fallback_call = descriptor._call_fn
         reference = next(descriptor.model.parameters())
         self.fallback_device, self.fallback_dtype = reference.device, reference.dtype
+        # The fallback is the gate's reference and the path for anything Core ML cannot run.
+        # Once Core ML is accepted it waits on the CPU and returns to fallback_device on demand.
+        self._fallback_parked = False
         self.architecture = descriptor.architecture.name
+        factor = getattr(descriptor.model, "shuffle_factor", None)
+        self.window_phase = factor if isinstance(factor, int) and factor > 0 else 1
         self.scale = descriptor.scale
         self.input_channels = descriptor.input_channels
         requirements = descriptor.size_requirements
@@ -553,6 +610,31 @@ class _CoreMLImage(torch.nn.Module):
             or current[0] * current[1] > 1.5 * shape[0] * shape[1]
         ):
             self.shape = shape
+
+    def load_program(self) -> None:
+        """Convert or read and load the program for the prepared shape, as the first tile
+        would, without running one (a prepare_request: worker/prepare.py). A program not yet
+        checked against PyTorch keeps that check for the first real tile."""
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return
+        state = self._state(shape)
+        if state["runner"] is None and state["remaining"]:
+            try:
+                self._next_runner(state)
+            except InterruptedError:
+                # The prepare was stopped: the job tries the units again (prepare()).
+                state["retry"] = True
+                raise
+        if state["runner"] is not None and not state["pending"]:
+            self._check_cancelled()
+            # A program's first prediction can still hold lazy set-up; a blank tile takes it.
+            try:
+                self._predict(state["runner"], torch.zeros(1, self.input_channels, *shape))
+            except Exception:  # noqa: BLE001 - the first real tile meets and handles it
+                logger.debug("Core ML warm-up prediction failed", exc_info=True)
+        # The job's own budget starts with the job.
+        self.deadline = None
 
     def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
         """The program shape for one whole frame, if this model can run it."""
@@ -633,8 +715,32 @@ class _CoreMLImage(torch.nn.Module):
 
     # Execution ------------------------------------------------------------
     def _run_fallback(self, image: torch.Tensor) -> torch.Tensor:
+        self._unpark_fallback()
         image = image.to(self.fallback_device, self.fallback_dtype)
         return self.fallback_call(self.fallback, image)
+
+    def _park_fallback(self) -> None:
+        """Move the PyTorch fallback to the CPU while Core ML runs the tiles.
+
+        The weights sit twice otherwise (compiled program plus PyTorch on the GPU), and the
+        gate's reference run leaves its peak in the driver's cache. ``_run_fallback`` brings
+        the module back when a tile needs it.
+        """
+        if self._fallback_parked or self.fallback_device.type == "cpu":
+            return
+        self.fallback.to("cpu")
+        self._fallback_parked = True
+        # Only a backend that is really there: emptying the cache of an unusable Metal
+        # device crashes the process (CI's macOS VMs have none).
+        if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def _unpark_fallback(self) -> None:
+        if self._fallback_parked:
+            self.fallback.to(self.fallback_device)
+            self._fallback_parked = False
 
     def _predict(self, runner, image: torch.Tensor) -> torch.Tensor:
         array = image.detach().to("cpu", torch.float32).contiguous().numpy()
@@ -657,6 +763,8 @@ class _CoreMLImage(torch.nn.Module):
             return state
         try:
             program = _Program(cache_directory(), self.architecture, self.identity, shape)
+            if self.architecture in SMALL_TRACE_ARCHITECTURES:
+                program.trace_shape = self._shape_for(SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
         except Exception:  # noqa: BLE001
             # A broken coremltools installation must not fail the job.
             logger.warning("Core ML is unavailable; using PyTorch", exc_info=True)
@@ -960,6 +1068,7 @@ class _CoreMLImage(torch.nn.Module):
         if accepted:
             state["pending"] = False
             self._announce(unit)
+            self._park_fallback()
             return candidate
         self._next_runner(state)
         return None
@@ -1000,6 +1109,7 @@ class _CoreMLImage(torch.nn.Module):
                         continue
                 else:
                     output = self._predict(state["runner"], padded)
+                    self._park_fallback()
             except InterruptedError:
                 raise
             except Exception as error:  # noqa: BLE001
@@ -1058,12 +1168,19 @@ class CoreMLImageDescriptor:
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         self.model.prepare(tile_size, halo, frame)
 
+    def load_program(self) -> None:
+        self.model.load_program()
+
     def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
         return self.model.whole_frame_shape(height, width, halo)
 
     @property
     def fixed_input_shape(self) -> tuple[int, int] | None:
         return self.model.fixed_shape()
+
+    @property
+    def window_phase(self) -> int:
+        return self.model.window_phase
 
     @property
     def input_device(self) -> torch.device | None:

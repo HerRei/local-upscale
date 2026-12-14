@@ -235,9 +235,11 @@ def test_the_modes_are_in_the_registry_and_the_feature_follows_the_runtime(monke
     with pytest.raises(ValueError):
         validate_step_params(step, {"mode": "pulldown"})
     assert "video_inverse_telecine" in server_module._engine_features([])
-    from localsr.core import video_normalization
+    from localsr.core import media_features, video_normalization
 
     monkeypatch.setattr(video_normalization.av.filter, "filters_available", {"bwdif"})
+    # The answer is kept for a build of the media runtime; another build is asked again.
+    monkeypatch.setattr(media_features, "_media_runtime_key", lambda: "another build")
     assert "video_inverse_telecine" not in server_module._engine_features([])
 
 

@@ -16,7 +16,7 @@ const CORE_ML_GPU_ARCHITECTURES = new Set(['RealPLKSR']);
 // Catalog architectures an Intel NPU runs, mirroring NPU_ARCHITECTURES in
 // src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py and engineParity.test.ts
 // check it).
-const NPU_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
+const NPU_ARCHITECTURES = new Set(['SPAN', 'PULSE', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
 
 /** Whether a model runs on an Intel NPU; a custom model (no architecture) may. */
 function npuRuns(architecture?: string): boolean {

@@ -31,6 +31,9 @@ from localsr.core.model_catalog import (
     INTERPOLATION_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     ModelStore,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
 )
 from localsr.core.output_writer import cleanup_stale_work_files
 from localsr.core.pipeline import resolve_image_pipeline
@@ -46,6 +49,7 @@ from localsr.protocol.messages import (
     BenchmarkCancelled,
     BenchmarkCompleted,
     BenchmarkFailed,
+    BenchmarkModelSpeed,
     BenchmarkPreview,
     BenchmarkProgress,
     BenchmarkStageCompleted,
@@ -74,6 +78,8 @@ from localsr.protocol.messages import (
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
+    SpeedProbeDone,
+    SpeedProbeItem,
     TextDetectFailed,
     TileUpdate,
     VideoFrameCompleted,
@@ -84,6 +90,7 @@ from localsr.protocol.messages import (
     WarningMessage,
     WorkerReady,
 )
+from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer, request_key
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
@@ -94,9 +101,11 @@ from localsr.worker.request_validation import (
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
+    validate_prepare_request,
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
+    validate_speed_probe_request,
     validate_text_detect_request,
     validate_video_job,
 )
@@ -172,6 +181,12 @@ def _run_video_job_fn():
 
         run_video_job = runner
     return run_video_job
+
+
+def _memory_snapshot(device: str) -> dict:
+    from localsr.core.hardware import get_memory_snapshot
+
+    return get_memory_snapshot(device)
 
 
 def _with_current_memory_fn():
@@ -312,6 +327,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if generative_fill_available():
         features.append(GENERATIVE_FEATURE)
     features.append("compare_regions")
+    # prepare_request: load the next photo job's model while the engine is idle.
+    features.append("model_prepare")
+    # A photo job sends result_picture_ready before its job_completed, and a preview_request
+    # with its job_id answers with the finished picture (worker/image_job.py).
+    features.append("result_picture_ready")
     # Suggestions' photo check, when the engine carries the module that reads a photo.
     from localsr.worker.diagnosis import FEATURE as DIAGNOSIS_FEATURE
     from localsr.worker.diagnosis import feature_available as diagnosis_available
@@ -322,11 +342,17 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("patch_preview")
     features.append("patch_remove")
     features.append("model_speeds")
+    # `speed_probe_request`: times installed models, downloads nothing.
+    features.append("speed_probe_v1")
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.
-    from localsr.core.image_sequence import SEQUENCE_INPUT_FEATURE, SEQUENCE_OUTPUT_FEATURE
-    from localsr.core.media_codecs import AV1_FILM_GRAIN_FEATURE, HIGH_DEPTH_SDR_FEATURE
+    from localsr.core.media_features import (
+        AV1_FILM_GRAIN_FEATURE,
+        HIGH_DEPTH_SDR_FEATURE,
+        SEQUENCE_INPUT_FEATURE,
+        SEQUENCE_OUTPUT_FEATURE,
+    )
 
     features.extend(
         [
@@ -338,7 +364,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     )
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
     # decimate and idet, in media runtimes built since 0.7.0.
-    from localsr.core.video_normalization import inverse_telecine_available
+    from localsr.core.media_features import inverse_telecine_available
 
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
@@ -352,16 +378,46 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_seedvr2")
     if "flashvsr" in engines:
         features.append("video_flashvsr")
-    if importlib.util.find_spec("cv2") is not None:
-        try:
-            cv2 = importlib.import_module("cv2")
-        except (ImportError, OSError):
-            pass
-        else:
-            # The face detector's networks are TFLite files that OpenCV 4.9 and later reads.
-            if hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite"):
-                features.extend(["face_detection", "face_aware"])
+    if _reads_tflite():
+        features.extend(["face_detection", "face_aware"])
     return features
+
+
+# The OpenCV distributions whose version says whether OpenCV reads TFLite networks.
+OPENCV_DISTRIBUTIONS = (
+    "opencv-python-headless",
+    "opencv-python",
+    "opencv-contrib-python-headless",
+    "opencv-contrib-python",
+)
+
+
+def _reads_tflite() -> bool:
+    """Whether OpenCV reads the face detector's networks, TFLite files (4.9 and later):
+    from the installed distribution's version, without loading OpenCV (0.2 s), which the
+    frozen engine carries the metadata of (packaging/tauri_worker.spec). An OpenCV installed
+    another way is loaded and asked."""
+    if importlib.util.find_spec("cv2") is None:
+        return False
+    from importlib.metadata import PackageNotFoundError, version
+
+    for name in OPENCV_DISTRIBUTIONS:
+        try:
+            numbers = [int(part) for part in version(name).split(".")[:2]]
+        except (PackageNotFoundError, ValueError):
+            continue
+        return tuple(numbers) >= (4, 9)
+    try:
+        cv2 = importlib.import_module("cv2")
+    except (ImportError, OSError):
+        return False
+    return hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite")
+
+
+def _handshake_lists() -> tuple[list[str], list[str]]:
+    """The features and video engines the engine_info lists."""
+    engines = _video_engines()
+    return _engine_features(engines), engines
 
 
 def _converts_to_hdr(raw_stages) -> bool:
@@ -424,6 +480,9 @@ def _release_engine_under_pressure(engine) -> None:
 # Models stay loaded between jobs so the next one starts at once; after this long
 # without any request they go back to the system.
 IDLE_RELEASE_SECONDS = 600.0
+# How long an exiting engine waits for a prepare to stop: it stops within a step (reading a
+# model's weights is the longest, about a second for a large one).
+PREPARE_EXIT_SECONDS = 3.0
 # Requests that start a job: the preview patch's Low light analyses give their memory back first.
 JOB_REQUESTS = frozenset(
     {
@@ -432,8 +491,28 @@ JOB_REQUESTS = frozenset(
         "edit_job_request",
         "video_job_request",
         "benchmark_request",
+        "speed_probe_request",
     }
 )
+
+
+def _trim_glibc_heap() -> None:
+    """Give freed heap back to the OS once a job has ended (Linux with glibc only).
+
+    The host tells glibc not to return memory while a job runs (see the allocator settings
+    in the desktop worker launch); this is where it is returned instead. Any other libc,
+    or a missing symbol, does nothing."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        trim = ctypes.CDLL("libc.so.6").malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+        trim(0)
+    except (OSError, AttributeError):
+        return
 
 
 def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
@@ -535,6 +614,7 @@ class WorkerServer:
         self._idle_released = False
         self.approved_model_cache: dict[str, str] = {}
         self.result_previews = ResultPreviewService(send_message)
+        self.preparer = ModelPreparer(self._prepare_model, send_message, _memory_snapshot)
         from localsr.worker.compare_regions import RegionService
 
         self.compare_regions = RegionService(send_message)
@@ -555,6 +635,9 @@ class WorkerServer:
         self.last_capabilities: dict | None = None
         self._batch_save_pipeline = None
         self._batch_has_more = False
+        self._early_batch_announced: set[str] = set()
+        # Probes that come while a job runs, and the thread that answers them (EQ E-2).
+        self._probe_queue: queue.Queue | None = None
 
     @property
     def model_adapter(self):
@@ -606,6 +689,44 @@ class WorkerServer:
 
         threading.Thread(target=warm, name="model-warmup", daemon=True).start()
 
+    def _prepare_model(self, data: dict, stop: threading.Event) -> None:
+        """Load the model a photo job with these settings loads, then its Neural Engine
+        program for the job's tile size (a prepare_request; see worker/prepare.py)."""
+        if stop.is_set():
+            return
+        adapter = self.model_adapter
+        approved = adapter.approved_checkpoint
+        digest = data.get("approved_checkpoint_sha256")
+        adapter.approved_checkpoint = (data["model_path"], digest) if digest else None
+        engine = self.engine
+        path = data["model_path"]
+        try:
+            self._check_approved_checkpoint(data)
+            engine.neural_engine_enabled = bool(data["neural_engine"])
+            engine.status_callback = self.preparer.report_status
+            adapter.status_callback = self.preparer.report_status
+            info = adapter.inspect(path)
+            engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
+            if stop.is_set():
+                return
+            engine.prepare_tiles(int(data["tile_size"]), int(data["halo"]), path)
+            entry = engine.loaded_entry(path)
+            model = entry[0] if entry is not None else None
+            load_program = getattr(model, "load_program", None)
+            if callable(load_program):
+                # The prepare's stop ends the compile's wait, as a job's Stop ends its own.
+                model.set_cancel_event(stop)
+                try:
+                    load_program()
+                finally:
+                    model.set_cancel_event(None)
+        finally:
+            engine.status_callback = None
+            adapter.status_callback = None
+            adapter.release()
+            adapter.approved_checkpoint = approved
+            engine.take_notes()
+
     def _check_approved_checkpoint(self, data: dict) -> None:
         digest = data.get("approved_checkpoint_sha256")
         if not digest:
@@ -636,6 +757,114 @@ class WorkerServer:
             daemon=True,
         ).start()
         return True
+
+    def _answer_media_probe(self, data: object) -> None:
+        """Probe a photo, video or frame folder and send its preview, or why it failed."""
+        if not isinstance(data, dict):
+            data = {}
+        media_path = data.get("media_path")
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_probe(data)
+        except InvalidRequest as error:
+            send_message(MediaProbeFailed(media_path=media_path, error_message=str(error)))
+            return
+        maximum = int(data.get("max_dimension", 1600))
+
+        def report_probe(stage, path=media_path):
+            send_message(MediaProbeProgress(media_path=path, stage=stage))
+
+        try:
+            if (
+                data.get("image_sequence")
+                or Path(media_path).is_dir()
+                or is_video_input(media_path)
+            ):
+                from localsr.core.media_bridge import load_media_bridge
+                from localsr.core.video_io import probe_video_preview
+
+                probe, preview = probe_video_preview(
+                    media_path,
+                    maximum,
+                    report_probe,
+                    load_media_bridge(data.get("external_ffmpeg")),
+                    image_sequence=bool(data.get("image_sequence")),
+                    sequence_fps=data.get("sequence_fps"),
+                )
+                preview_base64 = base64.b64encode(preview).decode("ascii")
+                send_message(
+                    MediaInfo(
+                        media_path=media_path,
+                        media_kind="video",
+                        width=int(probe.width),
+                        height=int(probe.height),
+                        frame_count=int(probe.frame_count),
+                        fps=float(probe.fps),
+                        duration_seconds=float(probe.duration_seconds),
+                        jpeg_base64=preview_base64,
+                        hdr_format=probe.hdr_format,
+                        audio_warning=probe.audio_warning,
+                        has_audio=bool(probe.has_audio),
+                        field_order=probe.field_order,
+                    )
+                )
+            else:
+                from localsr.core.image_io import load_preview_probe
+
+                report_probe("decoding_image")
+                pixels, alpha, width, height, frame_count = load_preview_probe(
+                    media_path,
+                    maximum,
+                    expected_source_file_identity=data.get("expected_source_file_identity"),
+                )
+                report_probe("preparing_preview")
+                send_message(
+                    MediaInfo(
+                        media_path=media_path,
+                        media_kind="image",
+                        width=int(width),
+                        height=int(height),
+                        frame_count=int(frame_count),
+                        jpeg_base64=_encode_chw_jpeg(
+                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
+                        ),
+                    )
+                )
+                del pixels
+                gc.collect()
+        except Exception as error:  # noqa: BLE001
+            send_message(
+                MediaProbeFailed(
+                    media_path=media_path,
+                    error_message=_probe_error_message(error, media_path),
+                    reason=str(getattr(error, "reason", "") or ""),
+                )
+            )
+
+    def _probe_during_job(self, data: object) -> bool:
+        """Answer a media probe while a job runs, on a thread of its own: the main loop is busy
+        until the job ends, and a photo or reference added meanwhile shows at once (EQ E-2).
+        Probes during a job are answered one after another, in the order they came; an idle
+        worker probes on its main loop as before."""
+        with self.state_lock:
+            if self.active_job_id is None and not self.active_batch_job_ids:
+                return False
+            if self._probe_queue is None:
+                self._probe_queue = queue.Queue()
+                threading.Thread(
+                    target=self._probe_service, name="media-probe", daemon=True
+                ).start()
+            self._probe_queue.put(data)
+        return True
+
+    def _probe_service(self) -> None:
+        probes = self._probe_queue
+        while probes is not None:
+            data = probes.get()
+            try:
+                self._answer_media_probe(data)
+            except Exception as error:  # noqa: BLE001 - the thread must outlive one bad probe
+                send_message(LogMessage(level="error", message=f"Media probe failed: {error}"))
 
     def _request_cancel(
         self, requested_job_id: str, keep_partial: bool = False, whole_batch: bool = False
@@ -712,6 +941,7 @@ class WorkerServer:
             self.pending_cancel_whole_batch.discard(job_id)
             self.active_cancel_keep_partial = False
             self._clear_cancel_unless_shutting_down()
+        _trim_glibc_heap()
 
     def _activate_batch_member(self, job_id: str) -> bool:
         """Focus a photo the lanes handed back. False when it was cancelled while it waited.
@@ -766,6 +996,7 @@ class WorkerServer:
                 self.pending_cancel_keep_partial.pop(job_id, None)
             self.active_cancel_keep_partial = False
             self._clear_cancel_unless_shutting_down()
+        _trim_glibc_heap()
 
     def reader_thread_func(self):
         requests = self._requests if self._requests is not None else sys.stdin
@@ -789,6 +1020,7 @@ class WorkerServer:
                     )
         finally:
             # On sys.stdin EOF (pipe closed), push shutdown_request so main loop exits cleanly
+            self.preparer.stop(close=True)
             self.shutdown_event.set()
             self.cancel_event.set()
             self.message_queue.put({"type": "shutdown_request"})
@@ -871,19 +1103,26 @@ class WorkerServer:
             self._drop_queued_patches(data)
         if request_type == "capabilities_request" and self._answer_capabilities_during_job():
             return
+        if request_type == "media_probe_request" and self._probe_during_job(data):
+            return
         if request_type == "set_low_priority":
             if isinstance(data, dict) and isinstance(data.get("low_priority"), bool):
                 from localsr.core.child_processes import set_low_priority
 
                 set_low_priority(data["low_priority"])
             return
-        self.message_queue.put(msg)
         if request_type == "shutdown_request":
             with self.state_lock:
                 self.active_cancel_keep_partial = False
+            # The main loop may be waiting for a prepare (a job for its model): end it now
+            # and close the preparer before queueing shutdown_request.
+            self.preparer.stop(close=True)
             self.shutdown_event.set()
             self.cancel_event.set()
         elif request_type == "cancel_request":
+            # A Stop may be for the job that waits for a prepare; the job would load the
+            # model itself, so a prepare is never worth keeping over a Stop.
+            self.preparer.stop()
             requested_job_id = data.get("job_id") if isinstance(data, dict) else None
             keep_partial = data.get("keep_partial") if isinstance(data, dict) else None
             whole_batch = data.get("whole_batch") if isinstance(data, dict) else None
@@ -892,6 +1131,7 @@ class WorkerServer:
                 keep_partial=keep_partial if isinstance(keep_partial, bool) else False,
                 whole_batch=whole_batch is True,
             )
+        self.message_queue.put(msg)
 
     def _submit_diagnosis(self, data: object) -> None:
         """Hand a photo check to its service; a request the schema refuses is answered with
@@ -1129,6 +1369,7 @@ class WorkerServer:
         if self._idle_released or now - self._idle_since < IDLE_RELEASE_SECONDS:
             return
         self._idle_released = True
+        self.preparer.finish()
         self._release_lowlight_analyses()
         _release_adapter(self._model_adapter)
         _release_engine_under_pressure(self._engine)
@@ -1143,6 +1384,11 @@ class WorkerServer:
     def run(self):
         reader_thread = threading.Thread(target=self.reader_thread_func, daemon=True)
         reader_thread.start()
+        # The MLX check runs a child process (0.1 s, longer for a frozen engine); it starts
+        # now, so it runs while the host answers worker_ready, not after its handshake.
+        from localsr.core.video_engines import start_mlx_check
+
+        start_mlx_check()
 
         send_message(WorkerReady())
         send_message(LogMessage(level="info", message="Worker started and ready."))
@@ -1158,6 +1404,14 @@ class WorkerServer:
                     self.shutdown_event.set()
                     self.running = False
                     break
+                announced_job = False
+                if req_type == "job_request" and isinstance(data, dict):
+                    announced_job = self._finish_prepare_for_job(data)
+                elif req_type == "image_batch_request" and isinstance(data, dict):
+                    self._finish_prepare_for_batch(data)
+                elif req_type not in LIGHT_REQUESTS:
+                    # The engine's models are this request's alone from here on.
+                    self.preparer.finish(self._prepared_for(data))
 
                 if not isinstance(data, dict):
                     send_message(
@@ -1185,14 +1439,14 @@ class WorkerServer:
                             )
                         )
                         continue
-                    video_engines = _video_engines()
+                    features, video_engines = _handshake_lists()
                     send_message(
                         EngineInfo(
                             protocol_version=PROTOCOL_VERSION,
                             minimum_protocol_version=MIN_PROTOCOL_VERSION,
                             engine_id="localsr.pytorch-spandrel",
                             engine_version=__version__,
-                            features=_engine_features(video_engines),
+                            features=features,
                             model_formats=[".safetensors", ".pth", ".pt", ".ckpt"],
                             video_engines=video_engines,
                         )
@@ -1223,88 +1477,7 @@ class WorkerServer:
                     self._release_patch_colour()
 
                 elif req_type == "media_probe_request":
-                    media_path = data.get("media_path")
-                    media_path = media_path if isinstance(media_path, str) else ""
-                    try:
-                        validate_probe(data)
-                    except InvalidRequest as error:
-                        send_message(
-                            MediaProbeFailed(media_path=media_path, error_message=str(error))
-                        )
-                        continue
-                    maximum = int(data.get("max_dimension", 1600))
-
-                    def report_probe(stage, path=media_path):
-                        send_message(MediaProbeProgress(media_path=path, stage=stage))
-
-                    try:
-                        if (
-                            data.get("image_sequence")
-                            or Path(media_path).is_dir()
-                            or is_video_input(media_path)
-                        ):
-                            from localsr.core.media_bridge import load_media_bridge
-                            from localsr.core.video_io import probe_video_preview
-
-                            probe, preview = probe_video_preview(
-                                media_path,
-                                maximum,
-                                report_probe,
-                                load_media_bridge(data.get("external_ffmpeg")),
-                                image_sequence=bool(data.get("image_sequence")),
-                                sequence_fps=data.get("sequence_fps"),
-                            )
-                            preview_base64 = base64.b64encode(preview).decode("ascii")
-                            send_message(
-                                MediaInfo(
-                                    media_path=media_path,
-                                    media_kind="video",
-                                    width=int(probe.width),
-                                    height=int(probe.height),
-                                    frame_count=int(probe.frame_count),
-                                    fps=float(probe.fps),
-                                    duration_seconds=float(probe.duration_seconds),
-                                    jpeg_base64=preview_base64,
-                                    hdr_format=probe.hdr_format,
-                                    audio_warning=probe.audio_warning,
-                                    has_audio=bool(probe.has_audio),
-                                    field_order=probe.field_order,
-                                )
-                            )
-                        else:
-                            from localsr.core.image_io import load_preview_probe
-
-                            report_probe("decoding_image")
-                            pixels, alpha, width, height, frame_count = load_preview_probe(
-                                media_path,
-                                maximum,
-                                expected_source_file_identity=data.get(
-                                    "expected_source_file_identity"
-                                ),
-                            )
-                            report_probe("preparing_preview")
-                            send_message(
-                                MediaInfo(
-                                    media_path=media_path,
-                                    media_kind="image",
-                                    width=int(width),
-                                    height=int(height),
-                                    frame_count=int(frame_count),
-                                    jpeg_base64=_encode_chw_jpeg(
-                                        pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
-                                    ),
-                                )
-                            )
-                            del pixels
-                            gc.collect()
-                    except Exception as error:  # noqa: BLE001
-                        send_message(
-                            MediaProbeFailed(
-                                media_path=media_path,
-                                error_message=_probe_error_message(error, media_path),
-                                reason=str(getattr(error, "reason", "") or ""),
-                            )
-                        )
+                    self._answer_media_probe(data)
 
                 elif req_type == "cancel_request":
                     # The reader has already signalled an active or queued job.
@@ -1320,17 +1493,26 @@ class WorkerServer:
                 elif req_type == "image_batch_request":
                     self._run_image_batch(data.get("jobs"))
 
+                elif req_type == "prepare_request":
+                    if not _accepts(data, validate_prepare_request):
+                        continue
+                    with self.state_lock:
+                        busy = self.active_job_id is not None or self.shutdown_event.is_set()
+                    if not busy:
+                        self.preparer.start(data)
+
                 elif req_type == "job_request":
-                    if not _accepts(data, validate_image_job):
-                        continue
-                    if self.active_job_id is not None:
-                        send_message(
-                            JobFailed(
-                                job_id=data["job_id"], error_message="A job is already running."
+                    if not announced_job:
+                        if not _accepts(data, validate_image_job):
+                            continue
+                        if self.active_job_id is not None:
+                            send_message(
+                                JobFailed(
+                                    job_id=data["job_id"], error_message="A job is already running."
+                                )
                             )
-                        )
-                        continue
-                    self._run_image_job(data)
+                            continue
+                    self._run_image_job(data, announced=announced_job)
 
                 elif req_type == "edit_job_request":
                     if not _accepts(data, validate_edit_job):
@@ -1478,6 +1660,9 @@ class WorkerServer:
                         _release_adapter(self.model_adapter)
                         _release_engine_under_pressure(self.engine)
 
+                elif req_type == "speed_probe_request":
+                    self._handle_speed_probe(data)
+
             except queue.Empty:
                 self._release_when_idle(time.monotonic())
                 continue
@@ -1487,9 +1672,182 @@ class WorkerServer:
             except Exception as e:  # noqa: BLE001
                 send_message(LogMessage(level="error", message=f"Worker loop error: {e}"))
 
+        # A prepare stops within a step; one still running then is in native code (main()).
+        self.preparer.finish(timeout=PREPARE_EXIT_SECONDS)
         self.result_previews.close()
         self.compare_regions.close()
         self.diagnosis.close()
+
+    def _finish_prepare_for_job(self, data: dict) -> bool:
+        key = self._prepared_for(data)
+        wait_for = getattr(self.preparer, "wait_for", None)
+        if self.active_job_id is not None or not callable(wait_for):
+            self.preparer.finish(key)
+            return False
+        try:
+            validate_image_job(data)
+        except InvalidRequest:
+            self.preparer.finish(key)
+            return False
+        job_id = str(data["job_id"])
+        announced = False
+
+        def on_wait() -> None:
+            nonlocal announced
+            self._activate_job(job_id)
+            send_message(JobStarted(job_id=job_id))
+            announced = True
+
+        with wait_for(
+            key,
+            on_wait,
+            lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
+        ):
+            self.preparer.finish(key)
+        return announced
+
+    def _finish_prepare_for_batch(self, data: dict) -> None:
+        self._early_batch_announced.clear()
+        key = self._prepared_for(data)
+        jobs = data.get("jobs")
+        wait_for = getattr(self.preparer, "wait_for", None)
+        if (
+            not isinstance(jobs, list)
+            or not 2 <= len(jobs) <= MAX_BATCH_PHOTOS
+            or not callable(wait_for)
+        ):
+            self.preparer.finish(key)
+            return
+        ids: list[str] = []
+        for job in jobs:
+            job_id = usable_job_id(job) if isinstance(job, dict) else ""
+            if not job_id:
+                self.preparer.finish(key)
+                return
+            try:
+                validate_image_job(job)
+            except InvalidRequest:
+                self.preparer.finish(key)
+                return
+            ids.append(job_id)
+        if len(set(ids)) != len(ids):
+            self.preparer.finish(key)
+            return
+        first_id = ids[0]
+
+        def on_wait() -> None:
+            self._activate_batch(ids)
+            send_message(JobStarted(job_id=first_id))
+            self._early_batch_announced.add(first_id)
+
+        with wait_for(
+            key,
+            on_wait,
+            lambda message: send_message(EngineStatus(job_id=first_id, message=message)),
+        ):
+            self.preparer.finish(key)
+
+    def _prepared_for(self, data: Any) -> tuple | None:
+        """The prepare a request may wait for (``request_key``): none for a job asked to stop
+        before it started, or while the engine shuts down."""
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        job = jobs[0] if isinstance(jobs, list) and jobs else data
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        with self.state_lock:
+            if self.shutdown_event.is_set() or (
+                isinstance(job_id, str) and job_id in self.pending_cancel_job_ids
+            ):
+                return None
+        return request_key(data)
+
+    def _handle_speed_probe(self, data: Any) -> None:
+        """One speed probe, in the job slot: refused while the worker is busy, never a download."""
+        job_id = usable_job_id(data) or ""
+        try:
+            validate_speed_probe_request(data)
+        except InvalidRequest as error:
+            if job_id:
+                send_message(SpeedProbeDone(job_id=job_id, items=0, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        if self.active_job_id is not None:
+            send_message(
+                SpeedProbeDone(
+                    job_id=job_id, items=0, error_message="The inference worker is already busy."
+                )
+            )
+            return
+        self._activate_job(job_id)
+        try:
+            WorkerServer._run_speed_probe(self, job_id, data)
+        except Exception as error:  # noqa: BLE001
+            traceback.print_exc(file=sys.stderr)
+            self.restart_after_job = _device_lost(error)
+            send_message(
+                SpeedProbeDone(
+                    job_id=job_id,
+                    items=getattr(error, "items_sent", 0),
+                    error_message=str(error),
+                    restart_required=self.restart_after_job,
+                )
+            )
+            self._restart_if_required()
+        finally:
+            self._deactivate_job(job_id)
+            _release_adapter(self.model_adapter)
+            _release_engine_under_pressure(self.engine)
+
+    def _resolve_probe_item(self, item) -> str:
+        """The place of a catalog model's file (or bundle) for a probe item, after checking it
+        is the library's own copy. A model that is not there is a FileNotFoundError."""
+        import localsr.core.kandinsky_sr as kandinsky_sr
+        from localsr.core.speed_probe import NotTimed
+
+        if item.kind == "kandinsky":
+            photo = kandinsky_sr.photo_model(item.model_id)
+            if photo is None:
+                raise NotTimed("This is not a Kandinsky model of the library.")
+            try:
+                return str(
+                    kandinsky_sr.verify_bundle(
+                        photo, item.bundle, cancel_event=self.cancel_event, store=self.model_store
+                    )
+                )
+            except ValueError as error:
+                raise NotTimed(str(error)) from error
+        model = CATALOG_BY_ID.get(item.model_id)
+        if model is None:
+            raise NotTimed("Only models of the library are timed.")
+        try:
+            supplied = Path(item.path).resolve(strict=True)
+            expected = self.model_store.path_for(model).resolve(strict=True)
+        except OSError as error:
+            raise FileNotFoundError(item.path) from error
+        if supplied != expected:
+            raise NotTimed("The file is not the library's copy of this model.")
+        if not self.model_store.is_installed(model):
+            raise NotTimed("The file failed its check against the library. Download it again.")
+        return str(expected)
+
+    def _run_speed_probe(self, job_id: str, data: dict) -> None:
+        import localsr.core.speed_probe as speed_probe
+
+        items = [speed_probe.ProbeItem.from_request(entry) for entry in data["items"]]
+        sent, cancelled = speed_probe.run_speed_probe(
+            items,
+            job_id,
+            engine=self.engine,
+            model_adapter=self.model_adapter,
+            resolve=lambda item: WorkerServer._resolve_probe_item(self, item),
+            kandinsky=speed_probe.EngineKandinsky(
+                self.engine, self.cancel_event, self.engine.status_callback
+            ),
+            cancel_event=self.cancel_event,
+            send_item=lambda row: send_message(SpeedProbeItem(**row)),
+            fatal=_device_lost,
+        )
+        send_message(SpeedProbeDone(job_id=job_id, items=sent, cancelled=cancelled))
 
     def _run_benchmark(self, job_id: str, data: dict) -> None:
         """Authenticate and execute the fixed, production-path benchmark."""
@@ -1682,7 +2040,7 @@ class WorkerServer:
         send_message(BenchmarkCompleted(job_id=job_id, result=result.to_dict()))
 
     def _run_benchmark_v3(self, job_id: str, data: dict) -> None:
-        """Run localsr-benchmark-v3 across all devices on downloaded preset models."""
+        """Run localsr-benchmark-v3.1 across all devices on downloaded preset models."""
         from localsr.core.benchmark_v3 import (
             V3_SCENES,
             enumerate_benchmark_devices,
@@ -1798,7 +2156,14 @@ class WorkerServer:
             cancel_event=self.cancel_event,
             store=self.model_store,
             capabilities=capabilities,
+            include_model_speeds=not data.get("skip_model_speeds", False),
+            include_kandinsky=bool(data.get("include_kandinsky", False)),
+            speed_precision=str(data.get("precision") or "auto"),
+            speed_tile=int(data.get("tile") or 256),
             progress_callback=stage_progress,
+            model_speed_callback=lambda measurement: send_message(
+                BenchmarkModelSpeed(job_id=job_id, measurement=measurement)
+            ),
             preview_callback=lambda render: send_message(
                 BenchmarkPreview(job_id=job_id, render=render)
             ),
@@ -1884,7 +2249,8 @@ class WorkerServer:
                     send_message(JobFailed(job_id=job_id, error_message=str(error)))
                 return
         terminal: set[str] = set()
-        started: set[str] = set()
+        started: set[str] = set(self._early_batch_announced)
+        self._early_batch_announced.clear()
 
         def emit(message) -> None:
             if isinstance(message, (JobCompleted, JobFailed, JobCancelled)):
@@ -1919,6 +2285,7 @@ class WorkerServer:
                     preview_factory=_latest_preview_encoder(),
                     keep_partial=self._keep_partial_for_job,
                     stopped=self._batch_member_stopped,
+                    announced=started,
                 ).run(remaining)
                 if remaining
                 else []
@@ -1975,9 +2342,34 @@ class WorkerServer:
         finally:
             self._deactivate_batch(ids)
 
+    def _warn_standin_stages(self, stages: object) -> None:
+        if not isinstance(stages, list):
+            return
+        for stage in stages:
+            if not isinstance(stage, dict):
+                continue
+            model_id = str(stage.get("model_id") or "")
+            if not model_id:
+                continue
+            upcoming = coming_soon_model(model_id)
+            if upcoming is None:
+                continue
+            standin = resolve_standin_checkpoint(model_id)
+            if standin is not None:
+                send_message(
+                    LogMessage(
+                        level="warning",
+                        message=(
+                            f"Developer stand-in active: using unpinned local checkpoint {standin} "
+                            f"for coming-soon model {upcoming.name}."
+                        ),
+                    )
+                )
+
     def _run_job(self, job_id, data):
         from localsr.worker.image_job import ImageJobRunner
 
+        self._warn_standin_stages(data.get("stages"))
         ImageJobRunner(
             engine=self.engine,
             model_adapter=self.model_adapter,
@@ -1988,6 +2380,7 @@ class WorkerServer:
             keep_partial=lambda: self._keep_partial_for_job(job_id),
             save_pipeline=self._batch_save_pipeline,
             overlap_save=self._batch_has_more,
+            result_previews=self.result_previews,
         ).run(job_id, data)
 
     @staticmethod
@@ -2541,6 +2934,9 @@ class WorkerServer:
     def _verify_temporal_bundle(self, data, job_id="") -> None:
         """Authenticate a catalog video bundle off the desktop UI thread."""
         model_id = str(data.get("video_model_id") or "")
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = VIDEO_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The temporal video model is not in the trusted catalog.")
@@ -2572,6 +2968,9 @@ class WorkerServer:
     def _interpolation_synthesizer(self, job_id, data):
         """Verify the catalog RIFE bundle, then load it for this job's device."""
         model_id = str(data.get("interpolation_model_id") or DEFAULT_INTERPOLATION_MODEL_ID)
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = INTERPOLATION_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The frame interpolation model is not in the trusted catalog.")
@@ -2619,6 +3018,9 @@ class WorkerServer:
     def _audio_denoiser(self, job_id, data):
         """Verify the catalog audio cleanup bundle, then load its ONNX session."""
         model_id = str(data.get("audio_denoise_model_id") or DEFAULT_AUDIO_MODEL_ID)
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = AUDIO_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The audio cleanup model is not in the trusted catalog.")
@@ -2688,6 +3090,24 @@ class WorkerServer:
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
         model_kind = str(data.get("model_kind", "spandrel_image"))
+        video_model_id = str(data.get("video_model_id") or "")
+        if upcoming_video := coming_soon_model(video_model_id):
+            standin = resolve_standin_checkpoint(video_model_id)
+            if standin is None:
+                raise ValueError(coming_soon_error_message(upcoming_video))
+            send_message(
+                LogMessage(
+                    level="warning",
+                    message=(
+                        f"Developer stand-in active: using unpinned local checkpoint {standin} "
+                        f"for coming-soon model {upcoming_video.name}."
+                    ),
+                )
+            )
+            if resolve_video_engine(model_kind) is None:
+                raise ValueError(
+                    f"{upcoming_video.name} does not have a temporal video engine in this build yet."
+                )
         interpolating = str(data.get("interpolation") or "off") != "off"
         if data.get("slow_motion") and str(data.get("interpolation") or "off") not in {"x2", "x4"}:
             raise ValueError("Slow motion needs 2× or 4× added frames.")
@@ -2700,6 +3120,7 @@ class WorkerServer:
             "directml",
             "xpu",
             "openvino",
+            "qnn",
         }:
             raise ValueError(
                 "SeedVR2 does not support this GPU backend. Choose frame-by-frame video "
@@ -2773,6 +3194,7 @@ class WorkerServer:
         self.model_adapter.status_callback = self.engine.status_callback
         self.model_adapter.cancel_event = self.cancel_event
         self.engine.take_notes()
+        self._warn_standin_stages(data.get("stages"))
         pipeline = resolve_image_pipeline(
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
@@ -3188,12 +3610,14 @@ DEFERRED_IMPORTS = (
     "localsr.core.live_preview",
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
+    "localsr.core.media_features",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
     "localsr.core.remove_generative",
     "localsr.core.remove_objects",
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
+    "localsr.core.speed_probe",
     "localsr.core.steps",
     "localsr.core.video_chain",
     "localsr.core.video_engines",
@@ -3227,16 +3651,21 @@ MODEL_IMPORTS = (
     "safetensors",
 )
 
+# Modules a release build leaves out on purpose. The server imports them only behind their switch
+# and tolerates their absence, so import_check must not ask for them.
+OPTIONAL_IMPORTS = ("localsr.devdiag",)
+
 
 def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS + MODEL_IMPORTS) -> int:
     """Import every deferred module; print what failed as JSON and return 1 if any did."""
+    required = tuple(name for name in modules if name not in OPTIONAL_IMPORTS)
     failed: dict[str, str] = {}
-    for name in modules:
+    for name in required:
         try:
             importlib.import_module(name)
         except Exception as error:  # noqa: BLE001 - every missing module is reported, not the first
             failed[name] = f"{type(error).__name__}: {error}"
-    print(json.dumps({"checked": len(modules), "failed": failed}, sort_keys=True))
+    print(json.dumps({"checked": len(required), "failed": failed}, sort_keys=True))
     return 1 if failed else 0
 
 
@@ -3257,11 +3686,28 @@ def main():
             json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         return
+    if os.environ.get("LOCALSR_DEVDIAG") == "1":
+        try:
+            import localsr.devdiag as devdiag
+
+            devdiag.init_sink()
+            devdiag.record("startup", "engine", {"version": __version__})
+        except ImportError:
+            pass
     server = WorkerServer(requests=detach_request_stream())
     server.run()
-    if abandoned_work_running():
-        # A thread stuck in native code (an ONNX export, a driver compile) cannot be stopped,
-        # and Python aborts when it finalizes around one. Everything has been closed by now.
+    if os.environ.get("LOCALSR_DEVDIAG") == "1":
+        try:
+            import localsr.devdiag as devdiag
+
+            devdiag.record("shutdown", "engine", {"recorded": devdiag.snapshot()["recorded"]})
+            devdiag.close_sink()
+        except ImportError:
+            pass
+    if abandoned_work_running() or server.preparer.alive():
+        # A thread stuck in native code (an ONNX export, a driver compile, a model being
+        # prepared) cannot be stopped, and Python aborts when it finalizes around one.
+        # Everything has been closed by now.
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

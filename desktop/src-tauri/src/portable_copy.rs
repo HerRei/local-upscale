@@ -392,7 +392,9 @@ impl OutputFallback {
         default_output: &Path,
     ) -> Option<Self> {
         copy?;
-        if !output_folder_missing(&settings.output_directory) {
+        if settings.output_location.unwrap_or_default() != crate::types::OutputLocation::Folder
+            || !output_folder_missing(&settings.output_directory)
+        {
             return None;
         }
         let session = default_output.to_string_lossy().into_owned();

@@ -52,6 +52,39 @@ worker contains no codec outside the [media policy](licensing-media.md). An
 empty-cache run downloads the Quick and Best models and processes an image
 with each.
 
+Release builds also exclude all development diagnostics (`devdiag`) and are
+checked by `scripts/check_release_has_no_devdiag.py` across the window bundle,
+the Rust host binary and the frozen Python worker.
+
+## Dev-diagnostics builds (`devdiag`)
+
+Development diagnostics can be enabled per layer without changing release
+binaries:
+
+- **Rust host:** pass `--features devdiag` (for example
+  `cargo test --manifest-path desktop/src-tauri/Cargo.toml --lib --features devdiag`
+  or `npm --prefix desktop run tauri -- build -- --features devdiag`). Without
+  this feature, `devdiag.rs` and the `devdiag_report` command are not compiled
+  and `devdiag::record!` expands to a no-op.
+- **Window (Svelte/TypeScript):** build or serve with `--mode devdiag` (which
+  loads `desktop/.env.devdiag`, setting `VITE_LOCALSR_DEVDIAG=1`). Playwright
+  runs (`npm --prefix desktop run e2e`) start Vite in `devdiag` mode. Without
+  this mode, `src/lib/devdiag/` is eliminated from the release bundle.
+- **Python engine:** set `LOCALSR_DEVDIAG=1` (also forwarded by a `devdiag`
+  host build). Release workers built from `packaging/tauri_worker.spec` exclude
+  `localsr.devdiag`.
+
+When enabled, each layer keeps a bounded in-memory ring buffer of
+`{t_ms, layer, kind, id, fields}` events, and the host and engine also append
+JSON Lines (`host-<pid>.jsonl`, `engine-<pid>.jsonl`) to `<app data>/devdiag/`
+(under `LocalSR/next/devdiag`, or `LOCALSR_DEVDIAG_DIR` for the engine).
+Nothing is ever sent over a network, and events contain only scalar counts,
+ids, sizes and timings — never user file paths, file names or media contents.
+
+Use `scripts/check_release_has_no_devdiag.py {window|host|engine} <artifact>`
+to verify a release artifact is clean, or pass `--expect-present` as a positive
+control against a `devdiag` build.
+
 ## Manual acceptance
 
 Before a package is published it goes through these cases on the target

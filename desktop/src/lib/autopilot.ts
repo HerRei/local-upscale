@@ -523,6 +523,17 @@ function recipeCheckedTip(plan: AutopilotPlan, context: SuggestionContext): stri
 
 /** The sentences behind the `?` beside `Found` of a checked photo, in the copy's order. */
 function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
+  if (plan.explain?.length) {
+    const sentences = evidenceSentences(plan.findings, plan.regions.length);
+    if (plan.change && plan.state === 'suggest') {
+      sentences.push(
+        'Use applies this plan in one step, and Undo reverts any setting you have not changed since.',
+      );
+      if (context.previewOffered)
+        sentences.push('Preview compares your current settings with the suggested plan.');
+    }
+    return sentences.join(' ');
+  }
   if (isRecipePlan(plan)) return recipeCheckedTip(plan, context);
   const sentences = evidenceSentences(plan.findings, plan.regions.length);
   const change = plan.change;
@@ -550,8 +561,6 @@ function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
     if (context.previewOffered) {
       sentences.push('Preview shows a square of the photo with and without it.');
     }
-    if (context.addedSeconds === undefined)
-      sentences.push('No time is shown because this model has not been timed on this computer.');
   }
   if (plan.state === 'nothing_at_quality') {
     const why = String(plan.reason.args.why ?? '');
@@ -677,6 +686,14 @@ export function suggestionView(
       });
     default:
       break;
+  }
+
+  // An alternative remains undoable even when the refreshed main recommendation differs.
+  if (applied?.kind === 'quicker' && applied.media_id === plan.media_id) {
+    return view(
+      { text: 'Quicker plan in use', tip: '' },
+      { text: 'Quicker plan in use', undo: true },
+    );
   }
 
   // Checked.
@@ -809,6 +826,7 @@ export function carriesOn(
   previewed:
     | {
         mediaId: string;
+        planId?: string;
         change: Partial<AutopilotChange> & Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'>;
       }
     | null
@@ -818,8 +836,14 @@ export function carriesOn(
   if (!previewed || !plan) return false;
   return (
     plan.media_id === previewed.mediaId &&
-    plan.state === 'suggest' &&
-    sameChange(previewed.change, plan.change)
+    ((plan.state === 'suggest' && sameChange(previewed.change, plan.change)) ||
+      Boolean(
+        plan.alternatives?.some(
+          (alternative) =>
+            alternative.plan_id === previewed.planId &&
+            sameChange(previewed.change, alternative.change),
+        ),
+      ))
   );
 }
 

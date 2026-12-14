@@ -1,4 +1,5 @@
 import ctypes
+import json
 import logging
 import os
 import platform
@@ -6,6 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -62,6 +64,7 @@ def cpu_memory_format() -> torch.memory_format:
 # OpenVINO's name for a GPU ends in "(iGPU)" or "(dGPU)"; the DirectML adapter name of the
 # same GPU does not.
 _OPENVINO_KIND = re.compile(r"\s*\((?:iGPU|dGPU)\)\s*$")
+_ROUTE_SUFFIX = re.compile(r"\s*\((?:DirectML|OpenVINO|QNN|NPU)\)\s*$")
 _TRADEMARKS = re.compile(r"\((?:R|TM|C)\)|[®™©]")
 
 
@@ -71,6 +74,120 @@ def display_name(name: str) -> str:
     The engine's messages use it, so they name a GPU as the Hardware menu does
     (cleanDeviceName in desktop/src/lib/hardwareRoutes.ts)."""
     return " ".join(_TRADEMARKS.sub("", _OPENVINO_KIND.sub("", name)).split())
+
+
+def clean_device_name(name: str) -> str:
+    """Adapter or NPU name without route suffixes, OpenVINO kind tags, or trademark marks."""
+    return " ".join(
+        _TRADEMARKS.sub("", _OPENVINO_KIND.sub("", _ROUTE_SUFFIX.sub("", name))).split()
+    )
+
+
+class _VmStatistics64(ctypes.Structure):
+    """``vm_statistics64`` from <mach/vm_statistics.h>, what vm_stat prints."""
+
+    _fields_ = [
+        ("free_count", ctypes.c_uint32),
+        ("active_count", ctypes.c_uint32),
+        ("inactive_count", ctypes.c_uint32),
+        ("wire_count", ctypes.c_uint32),
+        ("zero_fill_count", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("pageins", ctypes.c_uint64),
+        ("pageouts", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("cow_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable_count", ctypes.c_uint32),
+        ("speculative_count", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swapins", ctypes.c_uint64),
+        ("swapouts", ctypes.c_uint64),
+        ("compressor_page_count", ctypes.c_uint32),
+        ("throttled_count", ctypes.c_uint32),
+        ("external_page_count", ctypes.c_uint32),
+        ("internal_page_count", ctypes.c_uint32),
+        ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+    ]
+
+
+class _SwapUsage(ctypes.Structure):
+    """``struct xsw_usage`` from <sys/sysctl.h>, what ``sysctl vm.swapusage`` prints."""
+
+    _fields_ = [
+        ("total", ctypes.c_uint64),
+        ("available", ctypes.c_uint64),
+        ("used", ctypes.c_uint64),
+        ("page_size", ctypes.c_uint32),
+        ("encrypted", ctypes.c_int),
+    ]
+
+
+_HOST_VM_INFO64 = 4
+_MACOS_KERNEL: dict[str, Any] = {}
+
+
+def _macos_kernel() -> Any:
+    """libSystem with the host port, looked up once: each mach_host_self() call adds a
+    reference to the port, so it is not asked for every reading."""
+    if "library" not in _MACOS_KERNEL:
+        library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        library.mach_host_self.restype = ctypes.c_uint32
+        library.host_statistics64.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.host_page_size.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_size_t)]
+        library.sysctlbyname.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        _MACOS_KERNEL["host"] = library.mach_host_self()
+        _MACOS_KERNEL["library"] = library
+    return _MACOS_KERNEL["library"]
+
+
+def _macos_vm_counters() -> tuple[_VmStatistics64, int] | None:
+    """The kernel's page counters and page size, as vm_stat reads them; None if unreadable."""
+    try:
+        library = _macos_kernel()
+        host = _MACOS_KERNEL["host"]
+        counters = _VmStatistics64()
+        count = ctypes.c_uint32(ctypes.sizeof(counters) // 4)
+        if library.host_statistics64(host, _HOST_VM_INFO64, ctypes.byref(counters), count):
+            return None
+        page_size = ctypes.c_size_t()
+        if library.host_page_size(host, ctypes.byref(page_size)) or not page_size.value:
+            return None
+        return counters, int(page_size.value)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _macos_sysctl(name: str, value: ctypes.Structure | ctypes.c_int) -> bool:
+    try:
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        failed = _macos_kernel().sysctlbyname(
+            name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0
+        )
+        return not failed and size.value == ctypes.sizeof(value)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
+    """vm_stat's free + inactive + speculative + purgeable pages: its "free" leaves the
+    speculative pages out, so free + speculative is the kernel's free count."""
+    pages = counters.free_count + counters.inactive_count + counters.purgeable_count
+    return int(pages) * page_size
 
 
 def _system_memory() -> tuple[int, int]:
@@ -98,6 +215,9 @@ def _system_memory() -> tuple[int, int]:
     total = page_size * os.sysconf("SC_PHYS_PAGES")
 
     if sys.platform == "darwin":
+        read = _macos_vm_counters()
+        if read is not None:
+            return total, _macos_reclaimable(*read)
         try:
             output = subprocess.check_output(
                 ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
@@ -195,33 +315,47 @@ def _system_pressure_snapshot(total_ram: int, available_ram: int) -> dict:
     swap_used = 0
 
     if sys.platform == "darwin":
-        try:
-            pressure_output = subprocess.check_output(
-                ["memory_pressure", "-Q"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            measured = _parse_macos_pressure(pressure_output)
-            if measured is not None:
-                pressure_percent = measured
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-        try:
-            vm_output = subprocess.check_output(
-                ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            page_match = re.search(r"page size of (\d+) bytes", vm_output)
-            page_size = int(page_match.group(1)) if page_match else 4096
-            compressed_match = re.search(r"Pages occupied by compressor:\s+(\d+)\.", vm_output)
-            if compressed_match:
-                compressed_memory = int(compressed_match.group(1)) * page_size
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-        try:
-            swap_output = subprocess.check_output(
-                ["sysctl", "vm.swapusage"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            swap_total, swap_used = _parse_macos_swap(swap_output)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+        # memory_pressure -Q prints the kernel's memorystatus level as "free percentage".
+        free_level = ctypes.c_int()
+        if _macos_sysctl("kern.memorystatus_level", free_level):
+            pressure_percent = max(0.0, min(100.0, 100.0 - float(free_level.value)))
+        else:
+            try:
+                pressure_output = subprocess.check_output(
+                    ["memory_pressure", "-Q"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                measured = _parse_macos_pressure(pressure_output)
+                if measured is not None:
+                    pressure_percent = measured
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        read = _macos_vm_counters()
+        if read is not None:
+            counters, page_size = read
+            compressed_memory = int(counters.compressor_page_count) * page_size
+        else:
+            try:
+                vm_output = subprocess.check_output(
+                    ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                page_match = re.search(r"page size of (\d+) bytes", vm_output)
+                page_size = int(page_match.group(1)) if page_match else 4096
+                compressed_match = re.search(r"Pages occupied by compressor:\s+(\d+)\.", vm_output)
+                if compressed_match:
+                    compressed_memory = int(compressed_match.group(1)) * page_size
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        swap = _SwapUsage()
+        if _macos_sysctl("vm.swapusage", swap):
+            swap_total, swap_used = int(swap.total), int(swap.used)
+        else:
+            try:
+                swap_output = subprocess.check_output(
+                    ["sysctl", "vm.swapusage"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                swap_total, swap_used = _parse_macos_swap(swap_output)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
     elif sys.platform.startswith("linux"):
         meminfo = Path("/proc/meminfo")
         if meminfo.exists():
@@ -416,13 +550,9 @@ def get_capability_report() -> dict:
 
     if sys.platform == "win32":
         _detect_directml(devices, total_ram, available_ram)
+        _detect_qnn(devices, total_ram, available_ram)
     if sys.platform in {"win32", "linux"}:
         _detect_openvino(devices, available_ram)
-        # QNN provider discovery is intentionally not exposed yet. The current
-        # inference engine consumes PyTorch/Spandrel checkpoints and cannot
-        # execute them through ONNX Runtime QNN without a separate conversion
-        # and validation pipeline. Advertising those devices would create a
-        # selectable backend whose every job is guaranteed to fail.
 
     cpu_budget = max(512 * 1024 * 1024, int(available_ram * 0.65))
     devices.append(
@@ -440,6 +570,7 @@ def get_capability_report() -> dict:
 
     from .media_bridge import media_capabilities
 
+    has_npu = any(device["type"] == "npu" for device in devices)
     report = {
         "system_ram_total": total_ram,
         "system_ram_available": available_ram,
@@ -447,6 +578,8 @@ def get_capability_report() -> dict:
         "media": media_capabilities(),
         "gpu_suggestion": _gpu_suggestion(devices),
         "npu_hint": _npu_hint() if sys.platform in {"win32", "linux"} else None,
+        "npu_architectures": _npu_architectures() if has_npu else None,
+        "device_choice": _device_choice(devices),
     }
     report.update(_system_pressure_snapshot(total_ram, available_ram))
     return report
@@ -459,14 +592,20 @@ _DRM_ROOT = Path("/sys/class/drm")
 
 def _gpu_suggestion(devices: list[dict]) -> dict | None:
     """A GPU this edition cannot use, and the download (or driver) that would use it."""
-    if any(device["type"] in _GPU_TYPES for device in devices):
+    if any(
+        device["type"] in _GPU_TYPES or str(device.get("id", "")).startswith("qnn:")
+        for device in devices
+    ):
         return None
     try:
         if sys.platform == "win32":
             from .windows_adapters import directml_adapters
 
             for adapter in directml_adapters(probe=False):
-                download = "CUDA" if adapter["vendor_id"] == 0x10DE else "DirectML"
+                vendor_id = adapter.get("vendor_id")
+                if vendor_id not in {0x10DE, 0x1002, 0x8086}:
+                    continue
+                download = "CUDA" if vendor_id == 0x10DE else "DirectML"
                 return {"name": adapter["name"], "download": download}
         elif sys.platform == "linux":
             found: dict[str, Path] = {}
@@ -510,6 +649,104 @@ def _npu_hint() -> dict | None:
     except Exception:  # noqa: BLE001 - a hint must never break the capability report
         logger.debug("NPU hint failed", exc_info=True)
     return None
+
+
+def _detect_qnn(devices: list[dict], total_ram: int, available_ram: int) -> None:
+    """Snapdragon Hexagon NPU through ONNX Runtime's QNN execution provider."""
+    try:
+        from .qnn_devices import npu_devices
+
+        found = npu_devices()
+    except Exception:  # noqa: BLE001 - discovery must never hide the other devices
+        logger.debug("QNN discovery failed", exc_info=True)
+        return
+    for device in found:
+        devices.append(
+            {
+                "id": f"qnn:{device['key']}",
+                "type": "npu",
+                "name": f"{device['name']} (QNN)",
+                "total_memory": total_ram,
+                "free_memory": available_ram // 2,
+                "supports_fp16": False,
+                "recommended_tile_sizes": _recommended_tiles(available_ram // 2),
+                "is_integrated": True,
+            }
+        )
+
+
+_NPU_ARCHITECTURE_ORDER = ("SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet")
+
+
+def _npu_architectures() -> list[str]:
+    from .onnx_runtime import NPU_ARCHITECTURES
+
+    ordered = [arch for arch in _NPU_ARCHITECTURE_ORDER if arch in NPU_ARCHITECTURES]
+    extras = sorted(NPU_ARCHITECTURES - set(_NPU_ARCHITECTURE_ORDER))
+    return ordered + extras
+
+
+def _read_verdicts() -> dict:
+    try:
+        from .gpu_guard import gate_cache_directory
+
+        value = json.loads((gate_cache_directory() / "verdicts.json").read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
+    if device["type"] not in {"directml", "openvino", "npu"}:
+        return False
+    dev_id = device["id"]
+    dev_label = display_name(device["name"])
+    dev_raw = device["name"]
+    timings: list[tuple[float, float]] = []
+    for entry in verdicts.values():
+        if not isinstance(entry, dict) or entry.get("accepted") is not True:
+            continue
+        entry_id = entry.get("device_id")
+        entry_label = entry.get("device")
+        if entry_id:
+            if entry_id != dev_id:
+                continue
+        elif entry_label not in {dev_label, dev_raw}:
+            continue
+        gpu_ms = entry.get("gpu_ms")
+        cpu_ms = entry.get("cpu_ms")
+        if isinstance(gpu_ms, (int, float)) and isinstance(cpu_ms, (int, float)) and cpu_ms > 0:
+            timings.append((float(gpu_ms), float(cpu_ms)))
+    return bool(timings) and all(gpu_ms > cpu_ms for gpu_ms, cpu_ms in timings)
+
+
+def _device_rank(device: dict) -> tuple[int, int, int]:
+    kind = device["type"]
+    if kind in {"mps", "cuda", "rocm", "xpu"}:
+        tier = 3
+    elif kind in {"directml", "openvino"}:
+        tier = 2
+    else:
+        tier = 1
+    return (tier, 0 if device.get("is_integrated") else 1, int(device.get("total_memory") or 0))
+
+
+def _device_choice(devices: list[dict]) -> dict:
+    """Automatic default device choice and why it landed where it did."""
+    non_cpu = [device for device in devices if device["type"] != "cpu"]
+    if not non_cpu:
+        return {"device_id": "cpu", "code": "only_device"}
+    verdicts = _read_verdicts()
+    usable = [device for device in non_cpu if not _device_slower_than_cpu(device, verdicts)]
+    if usable:
+        best = max(usable, key=_device_rank)
+        return {"device_id": best["id"], "code": "picked"}
+    slower = max(non_cpu, key=_device_rank)
+    return {
+        "device_id": "cpu",
+        "code": "cpu_faster",
+        "slower_name": clean_device_name(slower["name"]),
+    }
 
 
 def _detect_openvino(devices: list[dict], available_ram: int) -> None:

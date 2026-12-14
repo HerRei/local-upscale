@@ -25,6 +25,8 @@ import type {
   EditModel,
   EditReference,
   EditSpeed,
+  Estimate,
+  ImproveEstimateScope,
   FixKind,
   FixStageSelection,
   MediaItem,
@@ -60,6 +62,15 @@ const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
   png16: 'PNG 16-bit',
   tiff16: 'TIFF 16-bit',
 };
+
+/** The containing folder of an input, including Unix and Windows roots. */
+export function inputFolder(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (index < 0) return '';
+  if (index === 0 || (index === 2 && trimmed[1] === ':')) return trimmed.slice(0, index + 1);
+  return trimmed.slice(0, index);
+}
 
 function outputFolderName(directory: string): string {
   const trimmed = directory.trim().replace(/[\\/]+$/, '');
@@ -113,13 +124,30 @@ export function outputSummary(
     steps?: readonly StepDefinition[];
     /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
     photoName?: string;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
     /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
     highDepth?: boolean;
     /** SDR to HDR is chosen: the line names the HDR format after the codec. */
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
-  const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
+  const mode = settings.output_location ?? 'folder';
+  const destination =
+    mode === 'beside'
+      ? (options.besideFolder ?? '')
+      : mode === 'ask' && options.runBusy
+        ? options.activeAskFolder || settings.output_directory
+        : settings.output_directory;
+  const folder =
+    options.includeFolder === false
+      ? ''
+      : mode === 'ask' && !options.runBusy
+        ? 'asks at start'
+        : mode === 'beside' && !destination
+          ? 'next to each original'
+          : outputFolderName(destination);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
@@ -185,6 +213,10 @@ export function outputTitle(
   options: Parameters<typeof outputSummary>[1] = {},
 ): string {
   const summary = outputSummary(settings, options);
+  if (settings.output_location === 'beside')
+    return options.besideFolder
+      ? `Saved next to the original, in ${options.besideFolder}`
+      : 'Saved next to each original';
   if (settings.task === 'video') return summary;
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
@@ -210,6 +242,10 @@ export interface EnhancePanelView {
   defaultSettings: UiSettings;
   selectedMedia: MediaItem | undefined;
   settingsLocked: boolean;
+  /** A job runs or waits. The panel stays open (EQ-1); a few controls still wait for it. */
+  runBusy: boolean;
+  /** The open photo is the one a running job works on: it takes no paint until that is done. */
+  paintClosedHere: boolean;
   movingModels: boolean;
   lockReason: string;
   activeQuality: Quality;
@@ -279,10 +315,10 @@ export interface EnhancePanelView {
   patchLink: 'photo' | 'example' | '';
   /** Whether a suggestion comparison is open in the preview. */
   suggestionPreviewing: boolean;
-  /** Incremented when `Use B` on a suggestion is refused with `CHANGED`. */
-  suggestionUseRefused: number;
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
+  startAnswer: Estimate | null;
+  estimateScope: ImproveEstimateScope | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
   costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
@@ -323,14 +359,14 @@ export interface EnhancePanelActions {
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
-  applyPreset: (kind: 'quick' | 'best') => void;
+  applyPreset: (kind: 'quick' | 'best', preserveSize?: boolean) => void;
   applyRecipe: (recipe: Recipe) => void;
   addRecipe: () => Promise<void>;
   updateRecipe: () => Promise<void>;
   applyWorkflow: (workflow: Workflow) => void;
-  setContent: (content: UiSettings['content']) => void;
+  setContent: (content: UiSettings['content'], preserveSize?: boolean) => void;
   /** Switch between classical faithful/frame-by-frame upscaling and Redraw · AI / Video AI. */
-  setUpscaleMethod?: (method: 'faithful' | 'generative') => void;
+  setUpscaleMethod?: (method: 'faithful' | 'generative', preserveSize?: boolean) => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** A fix model chosen in its row's list: a pick for this job, nothing saved. */
@@ -404,5 +440,4 @@ export interface EnhancePanelActions {
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
   /** Enables Suggestions when the user clicks Auto recipe before flipping the Labs switch. */
-  enableSuggestions?: () => Promise<void>;
 }

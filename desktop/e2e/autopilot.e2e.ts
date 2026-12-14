@@ -11,7 +11,7 @@ import {
 import { ready } from './fixtures';
 
 // Suggestions (Settings › Labs & Suggest button): the check on a click, Custom recipe card,
-// Apply recipe and Undo. The host is the fake one; its plan follows the scenario.
+// Use and Undo. The host is the fake one; its plan follows the scenario.
 // Screenshots for review are written only when LOCALSR_E2E_SHOTS_DIR names a folder.
 const SHOTS = process.env.LOCALSR_E2E_SHOTS_DIR;
 const NAFNET = 'nafnet_sidd_width64';
@@ -38,11 +38,10 @@ const shot = async (page: Page, name: string, testInfo: { project: { name: strin
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${testInfo.project.name}.png` });
 };
 
-test('Suggestions off: no Custom recipe card is drawn before clicking Suggest', async ({
-  page,
-}) => {
+test('Suggestions off: no Suggest button or Custom recipe card is drawn', async ({ page }) => {
   await open(page, { ...scenario(), settings: { ...ready.settings, suggestions: false } });
   await expect(card(page)).toHaveCount(0);
+  await expect(suggestButton(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Check this photo' })).toHaveCount(0);
 });
 
@@ -67,13 +66,21 @@ test('the Labs switch turns Suggestions on, and Suggest is offered in the panel'
 
 test('without the check in the engine there is no Labs tab', async ({ page }) => {
   await openApp(page, { ...ready, settings: { ...ready.settings, suggestions: false } });
+  await expect(suggestButton(page)).toHaveCount(0);
   await emit(page, 'native-menu-action', 'app.settings');
   await expect(
     page.getByRole('dialog', { name: 'Settings' }).getByRole('tab', { name: 'Labs' }),
   ).toHaveCount(0);
 });
 
-test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Apply recipe', async ({
+test('Suggest is hidden when the engine lacks diagnosis even if the setting is on', async ({
+  page,
+}) => {
+  await openApp(page, { ...ready, settings: { ...ready.settings, suggestions: true } });
+  await expect(suggestButton(page)).toHaveCount(0);
+});
+
+test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Use', async ({
   page,
 }, testInfo) => {
   await open(page, scenario({ download: 464_000_000 }));
@@ -90,13 +97,13 @@ test('Suggest checks the photo and shows Found and Custom recipe; nothing is tic
   expect(await hostCalls(page, 'use_suggestion')).toHaveLength(0);
 });
 
-test('Apply recipe ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
+test('Use ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
   await open(page, scenario());
   await suggestButton(page).click();
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await card(page).getByRole('button', { name: 'Use' }).click();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await expect(fix(page, 'Noise')).toBeChecked();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
   await shot(page, '3-in-use', testInfo);
   // The suggestion's model stays when another fix is ticked (4.3): a tick chooses models again.
   const noiseRow = fix(page, 'Noise').locator('../..');
@@ -118,16 +125,16 @@ test('Quick with no plan worth its time says so, and what Best would do', async 
   });
   await suggestButton(page).click();
   await expect(card(page).getByText('No extra fix at Quick, Best would tick Noise')).toBeVisible();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
   await shot(page, '4-nothing-at-quick', testInfo);
 });
 
-test('a clean photo reads Looks clean, with no Apply recipe', async ({ page }) => {
+test('a clean photo reads Looks clean, with no Use', async ({ page }) => {
   await open(page, scenario({ finding: 'none' }));
   await suggestButton(page).click();
   await expect(card(page).getByText('Looks clean')).toBeVisible();
   await expect(card(page).getByText(/No noise, blur or compression issues detected/)).toBeVisible();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
 });
 
 test('a failed check offers Try again', async ({ page }, testInfo) => {
@@ -164,6 +171,87 @@ test('settings the check does not cover explain why and offer switching back', a
   await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
   await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+});
+
+test('switching content for Suggest keeps the chosen size', async ({ page }) => {
+  await open(page, {
+    ...scenario(),
+    settings: { ...ready.settings, quality: 'best', suggestions: true, output_scale: 3 },
+  });
+  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
+  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(
+    card(page).getByText('Size is 3×. Suggestions are measured at Same, 2× and 4×.'),
+  ).toBeVisible();
+  const saves = await hostCalls(page, 'save_settings');
+  expect((saves.at(-1)?.args as { settings: { output_scale: number } }).settings.output_scale).toBe(
+    3,
+  );
+});
+
+test('switching content for Suggest keeps a custom pixel target', async ({ page }) => {
+  const target_size = { kind: 'long_edge' as const, pixels: 5120 };
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'best',
+      suggestions: true,
+      output_scale: 4,
+      target_size,
+    },
+  });
+  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
+  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+  const saves = await hostCalls(page, 'save_settings');
+  const settings = (
+    saves.at(-1)?.args as { settings: { output_scale: number; target_size: unknown } }
+  ).settings;
+  expect(settings).toMatchObject({ output_scale: 4, target_size });
+});
+
+test('a selected stock model is checked in Custom and the suggestion can be used and undone', async ({
+  page,
+}) => {
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'custom',
+      suggestions: true,
+      selected_model_id: 'localsr_quick_x4_v1',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Switch to Best & suggest' })).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'Use' }).click();
+  await expect(fix(page, 'Noise')).toBeChecked();
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+});
+
+test('an own file explains why Suggest offers a switch', async ({ page }) => {
+  await open(page, {
+    ...scenario(),
+    settings: {
+      ...ready.settings,
+      quality: 'custom',
+      suggestions: true,
+      selected_model_id: '__custom__',
+      custom_model_path: '/fake/own.safetensors',
+    },
+  });
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByText("Suggestions need one of LocalSR's models as the upscaler."),
+  ).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Switch to Best & suggest' })).toBeVisible();
 });
 
 const DIAGNOSIS = 'localsr_diagnosis_v1';
@@ -229,16 +317,14 @@ test('a failed download says so with Try again, and a second try starts it again
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
-test('a refused Apply recipe reads Not applied, with no instruction', async ({
-  page,
-}, testInfo) => {
+test('a refused Use reads Not used, with no instruction', async ({ page }, testInfo) => {
   await open(page, scenario({ refuseUse: true }));
   await suggestButton(page).click();
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
-  const line = card(page).getByText('Not applied: the photo or the settings changed.');
+  await card(page).getByRole('button', { name: 'Use' }).click();
+  const line = card(page).getByText('Not used: the photo or the settings changed.');
   await expect(line).toBeVisible();
   await expect(card(page).getByText(/Check again/)).toHaveCount(0);
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
   await shot(page, '11-not-used', testInfo);
 });
 
@@ -418,7 +504,7 @@ test('plan comparison uses the same square pill plus A/B and shows the progress 
   // Progress/status pill appears under the square while B runs.
   const loading = page.getByRole('status', { name: 'Previewing' });
   await expect(loading).toBeVisible();
-  await expect(loading.locator('progress.patch-progress')).toHaveCount(1);
+  await expect(loading.locator('[role="progressbar"].patch-progress')).toHaveCount(1);
   const pillBox = (await controls.boundingBox())!;
   const statusBox = (await loading.boundingBox())!;
   const frameBox = (await patchFrame(page).boundingBox())!;
@@ -527,7 +613,7 @@ test('a suggestion whose model is missing marks B incomplete, offers download un
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
 
-test('Close ends a plan comparison without changing fixes; Apply recipe on the card ticks Noise and ends the comparison', async ({
+test('Close ends a plan comparison without changing fixes; Use on the card ticks Noise and ends the comparison', async ({
   page,
 }) => {
   await open(page, patchScenario());
@@ -540,15 +626,144 @@ test('Close ends a plan comparison without changing fixes; Apply recipe on the c
   await expect(controls).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(fix(page, 'Noise')).not.toBeChecked();
-  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Use' })).toBeVisible();
 
   await card(page).getByRole('button', { name: 'Preview' }).click();
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
   await showPane(page, 'enhance');
-  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await card(page).getByRole('button', { name: 'Use' }).click();
   await expect(fix(page, 'Noise')).toBeChecked();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await showPane(page, 'preview');
   await expect(controls).toBeVisible();
   await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
 });
+
+test('Why this plan opens by keyboard and is remembered after restart', async ({
+  page,
+}, testInfo) => {
+  const { explanation, quicker } = await import('./apx-fixture');
+  await open(page, { ...scenario({ explain: explanation, alternatives: [quicker] }), photos: 2 });
+  await suggestButton(page).click();
+  const toggle = card(page).getByRole('button', { name: /Why this plan/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await shot(page, 'suggest-why-closed', testInfo);
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(card(page)).toContainText('It helped in 8 of 9 test photos like this.');
+  await expect(card(page)).toContainText('about 3 min instead of 1 min');
+  await shot(page, 'suggest-why-open', testInfo);
+  await shot(page, 'suggest-instead-quicker', testInfo);
+  await showPane(page, 'media');
+  await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+  await showPane(page, 'enhance');
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: /Why this plan/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await page.reload();
+  await showPane(page, 'enhance');
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: /Why this plan/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+});
+
+test('Quicker Use switches to Quick and Undo restores the preset', async ({ page }) => {
+  const { explanation, quicker } = await import('./apx-fixture');
+  await open(page, {
+    ...scenario({ explain: explanation, alternatives: [quicker] }),
+    settings: {
+      ...ready.settings,
+      selected_model_id: 'realplksr_nomoswebphoto_x4',
+      quality: 'best',
+      suggestions: true,
+    },
+  });
+  await suggestButton(page).click();
+  const modelBefore = await page.locator('.upscale-model-name-text').textContent();
+  await card(page).getByRole('button', { name: 'Use the quicker plan' }).click();
+  await expect(page.locator('.upscale-model-name-text')).not.toHaveText(modelBefore ?? '');
+  expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('quicker-1');
+  await expect(card(page).getByText('Quicker plan in use')).toBeVisible();
+  await expect(
+    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(
+    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page).getByText('Quicker plan in use')).toHaveCount(0);
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+  await expect(page.locator('.upscale-model-name-text')).toHaveText(modelBefore ?? '');
+});
+
+test('Quicker refuses a stale ID and refreshes the plan', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, scenario({ alternatives: [quicker], refuseUse: true }));
+  await suggestButton(page).click();
+  const before = (await hostCalls(page, 'get_snapshot_changes')).length;
+  await card(page).getByRole('button', { name: 'Use the quicker plan' }).click();
+  await expect(card(page).getByText('Not used: the photo or the settings changed.')).toBeVisible();
+  expect((await hostCalls(page, 'get_snapshot_changes')).length).toBeGreaterThan(before);
+});
+
+test('rough Quicker uses a ratio', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(
+    page,
+    scenario({
+      alternatives: [{ ...quicker, estimate: { ...quicker.estimate, source: 'catalog' } }],
+    }),
+  );
+  await suggestButton(page).click();
+  await expect(card(page)).toContainText('about 5 times as fast · rough estimate');
+});
+
+test('Preview the quicker plan sends its own ID in slot B', async ({ page }) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, patchScenario({ alternatives: [quicker] }));
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview the quicker plan' }).click();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'request_patch_preview')).some(
+        (call) => call.args.slot === 'b' && call.args.alternative === 'quicker-1',
+      ),
+    )
+    .toBe(true);
+});
+
+test('Quicker is hidden for video even when an old or malformed host offers it', async ({
+  page,
+}) => {
+  const { quicker } = await import('./apx-fixture');
+  await open(page, { ...scenario({ alternatives: [quicker] }), video: true, task: 'video' });
+  await suggestButton(page).click();
+  await expect(card(page).getByRole('button', { name: 'Use the quicker plan' })).toHaveCount(0);
+});
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`Why and Quicker in ${appearance} @visual`, async ({ page }, testInfo) => {
+    const { explanation, quicker } = await import('./apx-fixture');
+    await open(page, {
+      ...scenario({ explain: explanation, alternatives: [quicker] }),
+      settings: { ...ready.settings, quality: 'best', suggestions: true, appearance },
+    });
+    await suggestButton(page).click();
+    await expect(card(page)).toHaveScreenshot(`suggest-why-closed-${appearance}.png`);
+    await shot(page, `suggest-why-closed-${appearance}`, testInfo);
+    await card(page)
+      .getByRole('button', { name: /Why this plan/ })
+      .click();
+    await expect(card(page)).toHaveScreenshot(`suggest-why-open-${appearance}.png`);
+    await shot(page, `suggest-why-open-${appearance}`, testInfo);
+    await expect(card(page).locator('.instead')).toHaveScreenshot(
+      `suggest-instead-quicker-${appearance}.png`,
+    );
+    await shot(page, `suggest-instead-quicker-${appearance}`, testInfo);
+  });
+}

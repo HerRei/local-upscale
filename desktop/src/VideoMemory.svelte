@@ -173,12 +173,12 @@
 
 <style>
   .memory-panel {
-    margin: 16px 0;
+    margin: var(--space-6) 0;
     padding: 14px;
     background: var(--memory-fill);
     border: 1px solid var(--memory-border);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--text-md);
   }
   .memory-panel.failed {
     border-color: var(--memory-error-border);
@@ -188,7 +188,7 @@
     align-items: center;
     gap: 9px;
     font-weight: 600;
-    font-size: 13px;
+    font-size: var(--text-lg);
   }
   input {
     accent-color: var(--memory-control);
@@ -204,7 +204,7 @@
   .reading-title {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 12px;
+    gap: var(--space-3) var(--space-5);
     justify-content: space-between;
     padding-top: 13px;
     margin-top: 13px;
@@ -214,13 +214,13 @@
     color: var(--memory-label);
   }
   dl {
-    margin: 12px 0 0;
+    margin: var(--space-5) 0 0;
   }
   dl div {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 4px 10px;
+    gap: var(--space-2) 10px;
     margin-top: 7px;
   }
   dt {
@@ -231,7 +231,7 @@
     font-variant-numeric: tabular-nums;
   }
   .explanation {
-    font-size: 11px;
+    font-size: var(--text-sm);
   }
   .recovery {
     color: var(--memory-error-text);

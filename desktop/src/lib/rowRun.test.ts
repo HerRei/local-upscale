@@ -3,11 +3,13 @@ import {
   beingWorkedOn,
   followAllowed,
   formatTook,
+  keepSameRows,
+  liveQueueRow,
   plainFailureReason,
   queueRowStates,
   rowRun,
 } from './rowRun';
-import type { JobRecord } from './types';
+import type { JobRecord, JobStep } from './types';
 
 const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobRecord => ({
   id,
@@ -26,7 +28,7 @@ const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobReco
 describe('rowRun', () => {
   it('shows the running picture with its own progress and moves the model to the tooltip', () => {
     const jobs = [job('a', 'p1', { status: 'running', progress: 37.6 }), job('b', 'p2')];
-    expect(rowRun(jobs, 'p1', 'a')).toEqual({
+    expect(rowRun(jobs, 'p1', 'a')).toMatchObject({
       kind: 'running',
       progress: 37.6,
       text: 'Running · 38%',
@@ -65,7 +67,7 @@ describe('rowRun', () => {
     ];
     expect(rowRun(jobs, 'p1', 'a').progress).toBe(38);
     expect(rowRun(jobs, 'p2', 'a')).toMatchObject({ progress: 71, text: 'Running · 71%' });
-    expect(rowRun(jobs, 'p3', 'a')).toMatchObject({ kind: 'queued', text: 'Queued' });
+    expect(rowRun(jobs, 'p3', 'a')).toMatchObject({ kind: 'queued', text: 'Waiting · 1 of 1' });
   });
 
   it('has no progress yet while the job starts or reports 0', () => {
@@ -83,12 +85,12 @@ describe('rowRun', () => {
     );
   });
 
-  it('says Queued for a waiting picture, with the queue length in the tooltip', () => {
+  it('says Waiting with its place for a waiting picture, with the queue length in the tooltip', () => {
     const jobs = [job('a', 'p1'), job('b', 'p1')];
-    expect(rowRun(jobs, 'p1', '')).toEqual({
+    expect(rowRun(jobs, 'p1', '')).toMatchObject({
       kind: 'queued',
       progress: null,
-      text: 'Queued',
+      text: 'Waiting · 1 of 2',
       title: '2 queued',
     });
   });
@@ -199,7 +201,7 @@ describe('rowRun', () => {
 
     expect(
       rowRun([videoJob], 'v1', 'v1', { progress: 40, steps: sixSteps, stepNameSettings }),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'running',
       progress: 40,
       text: 'Step 3 of 6 · 40%',
@@ -225,7 +227,7 @@ describe('rowRun', () => {
     }));
     expect(
       rowRun([videoJob], 'v1', 'v1', { progress: 0, steps: step4Started, stepNameSettings }),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'running',
       progress: null,
       text: 'Step 4 of 6',
@@ -290,6 +292,73 @@ describe('queueRowStates', () => {
       'Cancelled by the user.',
     );
     expect((states.get('redone') as { cancelled?: JobRecord })?.cancelled).toBeUndefined();
+  });
+});
+
+describe('liveQueueRow', () => {
+  const jobs = [
+    job('run', 'one', { status: 'running', progress: 10, created_at: 1_000_000 }),
+    job('queue', 'one', { created_at: 1_000_001 }),
+    job('done', 'two', { status: 'completed', elapsed_seconds: 12, created_at: 999_000 }),
+    job('next', 'three', { created_at: 1_000_002 }),
+  ];
+  const live = {
+    progress: 63,
+    steps: [
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span',
+        state: 'done',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'fix',
+        fix: 'noise',
+        model_id: 'scunet',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ] satisfies JobStep[],
+  };
+
+  it('gives the active row exactly the state queueRowStates gives it with the live state', () => {
+    const rows = queueRowStates(jobs, 'run', ['run']);
+    const withLive = queueRowStates(jobs, 'run', ['run'], live);
+    const active = liveQueueRow(jobs, rows, 'run', live);
+    expect(active?.mediaId).toBe('one');
+    expect(active?.state).toEqual(withLive.get('one'));
+    expect(active?.state.run.text).toContain('63%');
+    // Live state reaches no other row.
+    for (const id of ['two', 'three']) expect(rows.get(id)).toEqual(withLive.get(id));
+  });
+
+  it('has no row without an active job', () => {
+    expect(liveQueueRow(jobs, queueRowStates(jobs, '', []), '', live)).toBeUndefined();
+  });
+});
+
+describe('keepSameRows', () => {
+  it('keeps the objects of rows that read the same and replaces the ones that changed', () => {
+    const jobs = [
+      job('run', 'one', { status: 'running', progress: 10, created_at: 1_000_000 }),
+      job('next', 'two', { created_at: 1_000_001 }),
+    ];
+    const first = keepSameRows(undefined, queueRowStates(jobs, 'run', []));
+    const same = keepSameRows(first, queueRowStates([...jobs], 'run', []));
+    expect(same.get('one')).toBe(first.get('one'));
+    expect(same.get('two')).toBe(first.get('two'));
+    const moved = keepSameRows(
+      same,
+      queueRowStates([{ ...jobs[0], progress: 20 }, jobs[1]], 'run', []),
+    );
+    expect(moved.get('one')).not.toBe(first.get('one'));
+    expect(moved.get('one')?.run.text).toBe('Running · 20%');
+    expect(moved.get('two')).toBe(first.get('two'));
   });
 });
 

@@ -993,3 +993,65 @@ describe('SaveDestination in OutputSheet', () => {
     expect(chooseOutput).toHaveBeenCalledTimes(1);
   });
 });
+
+it('offers all three Save to modes and writes the selected mode', async () => {
+  const update = renderSheet({ output_directory: '/Users/demo/Desktop' });
+  const select = screen.getByLabelText('Save to') as HTMLSelectElement;
+  expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+    'Next to each original',
+    'One folder',
+    'Ask when I start',
+  ]);
+  expect(select.value).toBe('folder');
+  expect(document.getElementById('help-save-to')?.textContent).toBe(
+    'Next to each original puts every result in the folder of its photo or video. One folder collects all results in the folder below. Ask when I start opens a folder picker each time you start. Results get new names, existing files are never replaced, and originals stay untouched.',
+  );
+  await fireEvent.change(select, { target: { value: 'beside' } });
+  expect(update).toHaveBeenCalledWith({ output_location: 'beside' });
+});
+
+it('summarises the folder for each mode and the open file', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'upscale' as const,
+    output_format: 'png' as const,
+    output_directory: '/out/Stored',
+  };
+  expect(outputSummary(settings)).toBe('PNG · Stored');
+  expect(
+    outputSummary({ ...settings, output_location: 'beside' }, { besideFolder: '/photos/Trip' }),
+  ).toBe('PNG · Trip');
+  expect(
+    outputTitle({ ...settings, output_location: 'beside' }, { besideFolder: '/photos/Trip' }),
+  ).toBe('Saved next to the original, in /photos/Trip');
+  expect(outputSummary({ ...settings, output_location: 'ask' })).toBe('PNG · asks at start');
+  expect(
+    outputSummary(
+      { ...settings, output_location: 'ask' },
+      { runBusy: true, activeAskFolder: '/out/Active' },
+    ),
+  ).toBe('PNG · Active');
+});
+
+it('shows the parent of an image sequence opened from its first frame', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    output_location: 'beside' as const,
+  };
+  // The host saves a sequence beside its folder, including when the accepted input is a frame.
+  const firstFrame = {
+    ...demoSnapshot().media[0],
+    path: '/photos/sequence/frame0001.png',
+    image_sequence: true,
+    beside_folder: '/photos',
+  };
+  const folder = { ...firstFrame, path: '/photos/sequence.png', beside_folder: '/photos' };
+  expect(outputSummary(settings, { besideFolder: firstFrame.beside_folder })).toMatch(/ · photos$/);
+  expect(outputSummary(settings, { besideFolder: folder.beside_folder })).toMatch(/ · photos$/);
+  expect(outputSummary(settings, { besideFolder: '/photos/sequence.png' })).toMatch(
+    / · sequence\.png$/,
+  );
+  expect(outputSummary(settings)).toMatch(/ · next to each original$/);
+  expect(outputTitle(settings)).toBe('Saved next to each original');
+});

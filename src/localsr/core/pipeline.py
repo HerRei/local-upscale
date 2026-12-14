@@ -8,7 +8,12 @@ from typing import Any
 
 from .image_formats import require_ordinary_source
 from .memory_errors import Refusal
-from .model_catalog import PHOTO_CATALOG_BY_ID
+from .model_catalog import (
+    PHOTO_CATALOG_BY_ID,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
+)
 from .steps import (
     DEFAULT_FIX_ORDER,
     DEV_STEPS_ENV,
@@ -166,6 +171,13 @@ def resolve_image_pipeline(
         return ImagePipeline(
             pipeline.preprocess_stages + pipeline.postprocess_stages, primary_index=None
         )
+    standin_primary = (
+        resolve_standin_checkpoint(pipeline.primary.model_id)
+        if not model_path and pipeline.primary.model_id
+        else None
+    )
+    if standin_primary is not None and Path(pipeline.primary.model_path) == standin_primary:
+        return pipeline
     if Path(pipeline.primary.model_path) != Path(model_path):
         raise ValueError("The primary pipeline stage does not match the authenticated job model.")
     return pipeline
@@ -267,6 +279,13 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
         kind = step.stage_kind or step.id
     model_id = str(item.get("model_id") or "")
     model_path = str(item.get("model_path") or "")
+    if model_id:
+        upcoming = coming_soon_model(model_id)
+        if upcoming is not None:
+            standin = resolve_standin_checkpoint(model_id)
+            if standin is None:
+                raise ValueError(coming_soon_error_message(upcoming))
+            model_path = str(standin)
     if step.needs_model and (not model_id or not model_path):
         raise ValueError(f"The {kind} stage requires a model ID and model path.")
     params = validate_step_params(step, item.get("params"))

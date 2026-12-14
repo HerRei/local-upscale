@@ -47,7 +47,9 @@ pub(crate) fn png_base64_has_alpha(encoded: &str) -> bool {
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(head) else {
         return false;
     };
-    bytes.starts_with(PNG_SIGNATURE) && &bytes[12..16] == b"IHDR" && matches!(bytes[25], 4 | 6)
+    bytes.starts_with(PNG_SIGNATURE)
+        && bytes.get(12..16) == Some(b"IHDR".as_slice())
+        && matches!(bytes.get(25), Some(4 | 6))
 }
 
 pub(crate) fn save_png_base64(preview_root: &Path, encoded: &str) -> AppResult<String> {
@@ -91,7 +93,11 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
                 destination.display()
             )));
         }
-        Ok(meta) if meta.len() == bytes.len() as u64 => {
+        // A cache file counts only when it holds exactly these bytes (it may be torn).
+        Ok(meta)
+            if meta.len() == bytes.len() as u64
+                && fs::read(&destination).is_ok_and(|saved| saved == bytes) =>
+        {
             return asset_url_for_file(&destination);
         }
         Ok(_) => {}
@@ -106,8 +112,9 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
             .write(true)
             .create_new(true)
             .open(&temporary)?;
+        // No sync: this is a cache. A file a power cut lost or tore is found below (its
+        // length or bytes differ from the picture) and written again.
         file.write_all(bytes)?;
-        file.sync_all()?;
         drop(file);
         if rename_with_retries(&temporary, &destination).is_ok() {
             return Ok(destination.clone());
@@ -219,6 +226,9 @@ pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
     }
     for step in &runtime.job_steps {
         urls.push(step.preview_url.as_str());
+    }
+    for saving in &runtime.saving {
+        urls.push(saving.preview_url.as_str());
     }
     urls
 }
@@ -529,6 +539,57 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_torn_cache_file_is_written_again() {
+        // The cache is written without a sync, so after a power cut a file can be missing, cut
+        // short, or have its full length with nothing (zeros) in it. All three are rebuilt.
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+        let bytes = b"\xff\xd8\xff\xe0jpeg-cache-entry";
+        let url = save_jpeg_bytes(&preview_root, bytes).unwrap();
+        let path = confined_preview_path(&preview_root, &url).unwrap();
+        for torn in [
+            None,
+            Some(vec![]),
+            Some(bytes[..5].to_vec()),
+            Some(vec![0; bytes.len()]),
+        ] {
+            match &torn {
+                None => fs::remove_file(&path).unwrap(),
+                Some(content) => fs::write(&path, content).unwrap(),
+            }
+            let again = save_jpeg_bytes(&preview_root, bytes).unwrap();
+            assert_eq!(again, url, "{torn:?}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{torn:?}");
+        }
+        let files: Vec<_> = fs::read_dir(&preview_root).unwrap().collect();
+        assert_eq!(files.len(), 1, "no temporary file stays behind");
+    }
+
+    /// `cargo test --lib preview_save_bench -- --ignored --nocapture`: the same run before
+    /// and after dropping the sync.
+    #[test]
+    #[ignore = "micro-benchmark: run by hand"]
+    fn preview_save_bench() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+        let mut times = Vec::new();
+        for n in 0..60u32 {
+            let mut bytes = vec![0xffu8, 0xd8, 0xff, 0xe0];
+            bytes.extend(
+                (0..300_000u32).map(|i| (i.wrapping_mul(2654435761).wrapping_add(n) >> 7) as u8),
+            );
+            let start = std::time::Instant::now();
+            save_jpeg_bytes(&preview_root, &bytes).unwrap();
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "PREVIEWBENCH save_jpeg_bytes(300 kB, new file) median={:.3}ms",
+            times[times.len() / 2]
+        );
+    }
+
+    #[test]
     fn png_alpha_is_read_from_the_header() {
         // PNG headers as Pillow writes them for a 2 x 2 picture in RGBA, RGB and LA.
         assert!(png_base64_has_alpha(
@@ -545,6 +606,35 @@ mod tests {
         ));
         assert!(!png_base64_has_alpha("iVBORw0KGgo"));
         assert!(!png_base64_has_alpha(""));
+    }
+
+    #[test]
+    fn png_alpha_handles_25_byte_base64_head_without_panicking() {
+        let mut head_25 = Vec::from(PNG_SIGNATURE);
+        head_25.extend_from_slice(&13u32.to_be_bytes());
+        head_25.extend_from_slice(b"IHDR");
+        head_25.extend_from_slice(&2u32.to_be_bytes());
+        head_25.extend_from_slice(&2u32.to_be_bytes());
+        head_25.push(8); // bit depth; colour type (byte 25) is missing
+        assert_eq!(head_25.len(), 25);
+        let encoded_25 = base64::engine::general_purpose::STANDARD.encode(&head_25);
+        assert_eq!(encoded_25.len(), 36);
+        assert!(encoded_25.ends_with("=="));
+        assert!(!png_base64_has_alpha(&encoded_25));
+
+        let mut rgb_png = head_25.clone();
+        rgb_png.extend_from_slice(&[2, 0, 0, 0]); // colour type 2 (RGB) + CRC placeholder
+        rgb_png.extend_from_slice(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+        assert!(!png_base64_has_alpha(
+            &base64::engine::general_purpose::STANDARD.encode(&rgb_png)
+        ));
+
+        let mut rgba_png = head_25;
+        rgba_png.extend_from_slice(&[6, 0, 0, 0]); // colour type 6 (RGBA) + CRC placeholder
+        rgba_png.extend_from_slice(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+        assert!(png_base64_has_alpha(
+            &base64::engine::general_purpose::STANDARD.encode(&rgba_png)
+        ));
     }
 
     #[test]

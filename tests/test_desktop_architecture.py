@@ -242,7 +242,16 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
     models = {model["model_id"]: model for model in manifest["models"]}
 
     assert "hat_s_x4_face" not in models and "hat_l_x4_face" not in models
-    assert all(model["automated_download_allowed"] for model in models.values())
+    assert all(
+        model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability", "available") == "available"
+    )
+    assert all(
+        not model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability") == "coming_soon"
+    )
     assert all(model["commercial_use_allowed"] is not None for model in models.values())
     assert all(not model["pair_with"] for model in models.values())
 
@@ -253,7 +262,9 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
         assert models[model_id]["license_name"] == "CC BY 4.0"
         assert models[model_id]["attribution_required"] is True
         assert models[model_id]["redistribution_allowed"] is True
-        assert models[model_id]["support_tier"] == "labs"
+    # The Best preset's model is supported; the anime model stays Labs (#97, #122).
+    assert models["realplksr_nomoswebphoto_x4"]["support_tier"] == "supported"
+    assert models["realplksr_hfa2k_anime_x4"]["support_tier"] == "labs"
 
 
 def test_tauri_preview_keeps_cargo_output_in_the_ephemeral_workspace() -> None:
@@ -276,7 +287,7 @@ def test_hosted_pr_workflows_run_in_parallel_on_fresh_runners() -> None:
         assert "--system-site-packages" not in workflow
 
     assert "needs:" not in ci
-    assert ci.count("runs-on: ubuntu-24.04") == 3
+    assert ci.count("runs-on: ubuntu-24.04") == 4
     assert "runs-on: windows-2022" in ci
     assert "runs-on: macos-latest" in ci
     assert preview.count("needs:") == 1

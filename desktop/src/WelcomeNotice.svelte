@@ -88,33 +88,33 @@
   .text b {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: calc(13px * var(--ui-scale));
+    gap: var(--space-4);
+    font-size: var(--text-lg);
     font-weight: 600;
   }
   .text span {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     line-height: 1.45;
     /* The short notice would otherwise leave "them." alone on its second line. */
     text-wrap: pretty;
   }
   .text .count {
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .buttons {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .notice-button {
-    padding: 6px 11px;
+    padding: var(--space-3) 11px;
     border: 1px solid var(--notice-outline);
     border-radius: var(--radius);
     background: var(--tint-subtle);
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 500;
     white-space: nowrap;
   }

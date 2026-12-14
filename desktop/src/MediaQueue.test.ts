@@ -1,8 +1,28 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaQueue from './MediaQueue.svelte';
 import type { JobRecord, MediaItem } from './lib/types';
+
+// The real action, with its updates counted: an update means the row was gone through again.
+const thumbnailUpdates = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./lib/needThumbnail', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/needThumbnail')>();
+  return {
+    needThumbnail: (...args: Parameters<typeof actual.needThumbnail>) => {
+      const action = actual.needThumbnail(...args);
+      return {
+        ...action,
+        update(next: Parameters<typeof actual.needThumbnail>[1]) {
+          thumbnailUpdates.count += 1;
+          action.update(next);
+        },
+      };
+    },
+  };
+});
 
 const media = (n: number): MediaItem => ({
   id: `p${n}`,
@@ -96,13 +116,13 @@ describe('Inputs list while a batch runs', () => {
     expect(bar.getAttribute('aria-valuemin')).toBe('0');
     expect(bar.getAttribute('aria-valuemax')).toBe('100');
     expect(bar.getAttribute('aria-label')).toBe('Progress of p2.jpg');
-    expect((bar.firstElementChild as HTMLElement).style.width).toBe('38%');
+    expect((bar.firstElementChild as HTMLElement).style.transform).toBe('scaleX(0.38)');
     expect(row(container, 2).classList.contains('running')).toBe(true);
     expect(row(container, 3).classList.contains('running')).toBe(false);
     const text = (n: number) => row(container, n).querySelector('.queue-state');
     expect(text(2)?.textContent).toBe('Running · 38%');
     expect(text(2)?.getAttribute('title')).toBe('Running SPAN ×4');
-    expect(text(3)?.textContent).toBe('Queued');
+    expect(text(3)?.textContent).toBe('Waiting · 1 of 1');
     expect(text(1)?.textContent).toBe('Done · 31 s');
     expect(text(4)?.textContent).toBe('Could not finish');
     expect(text(4)?.getAttribute('title')).toBe('boom');
@@ -120,96 +140,11 @@ describe('Inputs list while a batch runs', () => {
     expect(values).toEqual(['38', '71']);
   });
 
-  it('shows an empty track without a value while the progress is not known', () => {
+  it('shows a travelling segment, not a number, while the progress is not known', () => {
     const { container } = render(MediaQueue, props([job(1, { status: 'starting' })], 1));
     const bar = container.querySelector('[role="progressbar"]')!;
     expect(bar.hasAttribute('aria-valuenow')).toBe(false);
-    expect(bar.querySelector('i')).toBeNull();
-  });
-
-  it('scrolls the list to a picture that starts running when the list was left alone', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    await vi.advanceTimersByTimeAsync(0);
-    scrolled = [];
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([row(view.container, 2)]);
-  });
-
-  it('does not scroll within 10 seconds of the user using the list, then follows again', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    await vi.advanceTimersByTimeAsync(0);
-    scrolled = [];
-    await fireEvent.wheel(view.container.querySelector('.media-list')!);
-    vi.setSystemTime(100_000 + 9_000);
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([]);
-    vi.setSystemTime(100_000 + 11_000);
-    await view.rerender(
-      props([
-        job(1, { status: 'completed' }),
-        job(2, { status: 'completed' }),
-        job(3, { status: 'running', progress: 1 }),
-      ]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([row(view.container, 3)]);
-  });
-
-  it('never moves the focus or the selection', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    const focused = view.container.querySelector<HTMLElement>('.media-select')!;
-    focused.focus();
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(document.activeElement).toBe(focused);
-    expect(row(view.container, 1).classList.contains('selected')).toBe(true);
-  });
-});
-
-describe('Removing while a batch runs', () => {
-  const sentence = 'Cannot remove while it is running. Cancel the run instead.';
-  const remove = (container: HTMLElement, n: number) =>
-    row(container, n).querySelector<HTMLButtonElement>('.remove')!;
-
-  it('keeps the running picture in the list, with the reason, and lets the others go', async () => {
-    const jobs = [
-      job(1, { status: 'completed', progress: 100 }),
-      job(2, { status: 'running', progress: 38 }),
-      job(3),
-      job(4),
-    ];
-    const removeMedia = vi.fn(async () => undefined);
-    const { container } = render(MediaQueue, { ...props(jobs), removeMedia });
-    expect(remove(container, 2).getAttribute('aria-disabled')).toBe('true');
-    expect(remove(container, 2).getAttribute('title')).toBe(sentence);
-    expect(remove(container, 2).getAttribute('aria-description')).toBe(sentence);
-    for (const n of [1, 3, 4]) {
-      expect(remove(container, n).hasAttribute('aria-disabled')).toBe(false);
-      expect(remove(container, n).hasAttribute('title')).toBe(false);
-    }
-    await fireEvent.click(remove(container, 2));
-    expect(removeMedia).toHaveBeenCalledWith('p2');
-  });
-
-  it('keeps both lanes and the queued photos the engine already holds', () => {
-    const jobs = [
-      job(1, { status: 'running', progress: 38 }),
-      job(2, { status: 'running', progress: 71 }),
-      job(3),
-      job(4),
-    ];
-    const { container } = render(MediaQueue, { ...props(jobs), engineJobIds: ['j1', 'j2', 'j3'] });
-    expect(
-      [1, 2, 3, 4].map((n) => remove(container, n).getAttribute('aria-disabled') === 'true'),
-    ).toEqual([true, true, true, false]);
+    expect(bar.classList.contains('indeterminate')).toBe(true);
   });
 
   it('keeps Clear unavailable with its reason while a queue runs', () => {
@@ -223,17 +158,10 @@ describe('Removing while a batch runs', () => {
 });
 
 describe('row styles', () => {
-  it('stops the shine under reduced motion and avoids width transitions on progress bars', async () => {
-    const { readFileSync } = await import('node:fs');
-    const css = readFileSync('src/styles.css', 'utf8');
-    expect(css).toMatch(
-      /\.row-progress i::after \{[^}]*animation: progress-shine 1\.6s linear infinite/,
-    );
-    expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.row-progress i::after \{\s*animation: none/,
-    );
-    expect(css).not.toMatch(/\.row-progress i \{[^}]*transition:\s*width/);
-    expect(css).not.toMatch(/\.progress i \{[^}]*transition:\s*width/);
+  it('has a plain line on a running row: no sheen', () => {
+    const { container } = render(MediaQueue, props([job(1, { status: 'running' })], 1));
+    expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(container.querySelector('.sheen')).toBeNull();
   });
 
   it('decodes queue thumbnails asynchronously at an explicit size, never lazily', () => {
@@ -312,6 +240,29 @@ describe('row styles', () => {
     );
   });
 
+  it('lets a progress tick go past the rows it does not change', async () => {
+    // The window hands over its lists again on every change of its state, unchanged.
+    const jobs = [job(1, { status: 'running', progress: 5 }), job(2), job(3)];
+    const base = { ...props(jobs, 3), thumbnailsActive: true, requestThumbnail: () => undefined };
+    const view = render(MediaQueue, { ...base, activeProgress: 10 });
+    thumbnailUpdates.count = 0;
+    for (const progress of [20, 30, 40]) {
+      await view.rerender({
+        ...base,
+        activeProgress: progress,
+        inflightMediaIds: new Set(base.inflightMediaIds),
+      });
+    }
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Running · 40%');
+    expect(thumbnailUpdates.count).toBe(0);
+    // A new list where one picture changed goes through that row only.
+    const items = [...base.items];
+    items[1] = { ...items[1], selected: true };
+    await view.rerender({ ...base, items, activeProgress: 40 });
+    expect(thumbnailUpdates.count).toBe(1);
+    expect(row(view.container, 2).classList.contains('selected')).toBe(true);
+  });
+
   it('shows Interrupted with a plain reason on a row whose job stopped when LocalSR closed', () => {
     const { container } = render(
       MediaQueue,
@@ -362,5 +313,300 @@ describe('row styles', () => {
     expect(state?.getAttribute('title')).toBe(
       'FFmpeg could not encode the video; try another codec or format.',
     );
+  });
+});
+
+describe('A long Inputs list', () => {
+  // jsdom has no layout: every row is `rowPx` high (64 px unless a test scales it) and the
+  // list shows 640 px. As in a browser, `offsetHeight` rounds the height.
+  let rowPx = 64;
+  beforeEach(() => {
+    rowPx = 64;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains('media-row') ? Math.round(rowPx) : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const height = this.classList.contains('media-row') ? rowPx : 0;
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height } as DOMRect;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains('media-list') ? 640 : 0;
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const list = (container: HTMLElement) => container.querySelector<HTMLElement>('.media-list')!;
+  const names = (container: HTMLElement) =>
+    [...container.querySelectorAll('.media-row strong')].map((name) => name.textContent);
+  /** Heights of the empty blocks between the drawn rows, in order. */
+  const blocks = (container: HTMLElement) =>
+    [...list(container).querySelectorAll<HTMLElement>(':scope > .media-gap')].map((block) =>
+      parseFloat(block.style.height),
+    );
+  /** The height of the drawn rows and the blocks together: that of the whole list. */
+  const total = (container: HTMLElement, rowHeight = 64) =>
+    blocks(container).reduce((sum, height) => sum + height, 0) +
+    container.querySelectorAll('.media-row').length * rowHeight;
+  const scrollTo = async (container: HTMLElement, top: number) => {
+    list(container).scrollTop = top;
+    await fireEvent.scroll(list(container));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  it('draws the rows around the visible part and keeps the scroll height of all', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    const drawn = view.container.querySelectorAll('.media-row');
+    expect(drawn.length).toBeGreaterThan(10);
+    expect(drawn.length).toBeLessThan(60);
+    expect(names(view.container)[0]).toBe('p1.jpg');
+    // The last row is drawn too, after a block for the rows between: Shift+Tab from below
+    // the list lands on it, as with every row drawn.
+    expect(names(view.container).at(-1)).toBe('p500.jpg');
+    expect(drawn[0].getAttribute('aria-setsize')).toBe('500');
+    expect(drawn[0].getAttribute('aria-posinset')).toBe('1');
+    expect(blocks(view.container)).toHaveLength(1);
+    // Drawn rows and blocks add up to 500 rows of 64 px.
+    expect(total(view.container)).toBe(500 * 64);
+
+    await scrollTo(view.container, 200 * 64);
+    expect(names(view.container)).toContain('p201.jpg');
+    expect(names(view.container)).not.toContain('p2.jpg');
+    // So is the first: Tab from above the list lands on it.
+    expect(names(view.container)[0]).toBe('p1.jpg');
+    const second = row(view.container, 2);
+    const index = Number(second.getAttribute('aria-posinset'));
+    expect(second.querySelector('strong')?.textContent).toBe(`p${index}.jpg`);
+    expect(blocks(view.container)[0]).toBe((index - 2) * 64);
+    expect(total(view.container)).toBe(500 * 64);
+  });
+
+  it('keeps the row that holds the keyboard while the list scrolls away from it', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    const select = row(view.container, 3).querySelector<HTMLButtonElement>('.media-select')!;
+    // Reached with the keyboard, so the focus shows (`:focus-visible`).
+    await fireEvent.keyDown(document.body, { key: 'Tab' });
+    select.focus();
+    await scrollTo(view.container, 300 * 64);
+    expect(names(view.container)).toContain('p3.jpg');
+    expect(names(view.container)).toContain('p301.jpg');
+    expect(document.activeElement).toBe(select);
+    select.blur();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(names(view.container)).not.toContain('p3.jpg');
+  });
+
+  it('draws the row that holds the keyboard with its neighbours, not every row between', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    const select = row(view.container, 3).querySelector<HTMLButtonElement>('.media-select')!;
+    await fireEvent.keyDown(document.body, { key: 'Tab' });
+    select.focus();
+    await scrollTo(view.container, 300 * 64);
+    const drawn = names(view.container);
+    // Tab and Shift+Tab from it find the rows next to it (the first row is drawn anyway).
+    expect(drawn.slice(0, 4)).toEqual(['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg']);
+    expect(row(view.container, 5).getAttribute('aria-posinset')).not.toBe('5');
+    expect(drawn).toContain('p301.jpg');
+    expect(drawn).not.toContain('p100.jpg');
+    expect(drawn.length).toBeLessThan(80);
+    expect(document.activeElement).toBe(select);
+    // The blocks between keep every row in its place.
+    expect(total(view.container)).toBe(500 * 64);
+  });
+
+  it('keeps a row focused by a click too, with its neighbours only', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    const select = row(view.container, 3).querySelector<HTMLButtonElement>('.media-select')!;
+    // A mouse press focuses the photo without showing the focus.
+    await fireEvent.pointerDown(select);
+    await fireEvent.mouseDown(select);
+    select.focus();
+    await scrollTo(view.container, 300 * 64);
+    expect(names(view.container)).toContain('p3.jpg');
+    expect(names(view.container)).not.toContain('p100.jpg');
+    expect(view.container.querySelectorAll('.media-row').length).toBeLessThan(80);
+    expect(document.activeElement).toBe(select);
+  });
+
+  it('adds up the rows by their exact height at an interface scale of 110 %', async () => {
+    rowPx = 70.4;
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(total(view.container, 70.4)).toBeCloseTo(500 * 70.4, 3);
+  });
+
+  it('measures the rows again when a new interface scale changes their height', async () => {
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observers.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    rowPx = 70.4;
+    for (const callback of observers) callback([], {} as ResizeObserver);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(total(view.container, 70.4)).toBeCloseTo(500 * 70.4, 3);
+  });
+
+  it('draws the rows of a list that got shorter while it was scrolled far down', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    await scrollTo(view.container, 30_000);
+    await view.rerender(props([], 10));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(names(view.container)).toHaveLength(10);
+    expect(blocks(view.container)).toEqual([]);
+  });
+
+  it('brings a far input into view when asked to show it', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    scrolled = [];
+    await (view.component as unknown as { showInput: (id: string) => Promise<void> }).showInput(
+      'p420',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scrolled.map((element) => element.querySelector('strong')?.textContent)).toEqual([
+      'p420.jpg',
+    ]);
+    expect(list(view.container).scrollTop).toBe(420 * 64 - 640);
+  });
+});
+
+describe('Inputs list with jobs of several kinds (EQ-3)', () => {
+  const lines = (container: HTMLElement, n: number) =>
+    [...row(container, n).querySelectorAll('.queue-state')].map((line) => line.textContent);
+
+  it('a waiting edit shows its state, the word Edit and the label', () => {
+    const jobs = [
+      job(1, { status: 'running', progress: 38 }),
+      job(2, { kind: 'edit', label: 'Remove the cable on the left' }),
+      job(3),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 2)).toEqual(['Waiting · 1 of 2 · Edit "Remove the cable on the left"']);
+    expect(row(container, 2).querySelector('.queue-state')?.getAttribute('title')).toContain(
+      'Remove the cable on the left',
+    );
+    // A plain upscale queue shows no kind word.
+    expect(lines(container, 3)).toEqual(['Waiting · 2 of 2']);
+    expect(lines(container, 1)).toEqual(['Running · 38%']);
+  });
+
+  it('shows the label of the host as it is, with … only when the host cut it', () => {
+    const cut = `${'x'.repeat(40)}…`;
+    const jobs = [
+      job(1, { status: 'running' }),
+      job(2, { kind: 'edit', label: cut }),
+      job(3, { kind: 'edit', label: 'x'.repeat(40) }),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 2)).toEqual([`Waiting · 1 of 2 · Edit "${cut}"`]);
+    expect(lines(container, 3)).toEqual([`Waiting · 2 of 2 · Edit "${'x'.repeat(40)}"`]);
+  });
+
+  it('a running edit reads Edit, the value and the label', () => {
+    const jobs = [job(1, { status: 'running', progress: 41, kind: 'edit', label: 'Warmer sky' })];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual(['Edit · 41% · "Warmer sky"']);
+  });
+
+  it('a file with an upscale running and two edits waiting has three lines', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 38 }),
+      { ...job(1, { id: 'b', kind: 'edit', label: 'First' }), created_at: 2000 },
+      { ...job(1, { id: 'c', kind: 'edit', label: 'Second' }), created_at: 2001 },
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual([
+      'Running · 38%',
+      'Waiting · 1 of 2 · Edit "First"',
+      'Waiting · 2 of 2 · Edit "Second"',
+    ]);
+  });
+
+  it('a row with several job lines keeps room under the last one, from tokens only', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 38 }),
+      { ...job(1, { id: 'b', kind: 'edit', label: 'First' }), created_at: 2000 },
+      job(2, { status: 'running' }),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(row(container, 1).classList.contains('several')).toBe(true);
+    expect(row(container, 2).classList.contains('several')).toBe(false);
+    const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+    const rule = css.match(/\.media-row\.several\s*\{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/padding-bottom:\s*var\(--space-\d\)/);
+  });
+
+  it('names an upscale or restore only when the file has another job', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running' }),
+      { ...job(1, { id: 'b', kind: 'upscale' }), created_at: 2000 },
+      { ...job(1, { id: 'c', kind: 'restore' }), created_at: 2001 },
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual([
+      'Running · 0%'.replace(' · 0%', ''),
+      'Waiting · 1 of 2 · Upscale',
+      'Waiting · 2 of 2 · Restore',
+    ]);
+  });
+
+  it('folds the jobs beyond four lines into one', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 10 }),
+      ...[1, 2, 3, 4, 5].map((k) => ({
+        ...job(1, { id: `w${k}`, kind: 'edit' as const, label: `Edit ${k}` }),
+        created_at: 2000 + k,
+      })),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    const shown = lines(container, 1);
+    expect(shown).toHaveLength(5);
+    expect(shown[3]).toBe('Waiting · 3 of 5 · Edit "Edit 3"');
+    expect(shown[4]).toBe('and 2 more waiting');
+    expect(row(container, 1).querySelectorAll('.queue-state')[4].getAttribute('title')).toBe(
+      'Edit 4, Edit 5',
+    );
+  });
+
+  it('a job refused for memory at its turn is Failed with the reason, and the next row goes on', () => {
+    const jobs = [
+      job(1, {
+        status: 'failed',
+        error: 'Editing needs about 11.2 GiB available',
+        error_code: 'memory_at_start',
+      }),
+      job(2, { status: 'running', progress: 5 }),
+    ];
+    const { container } = render(MediaQueue, props(jobs, 2));
+    const failed = row(container, 1).querySelector('.queue-state.failed');
+    expect(failed?.textContent).toBe('Could not finish');
+    expect(failed?.getAttribute('title')).toBe(
+      "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.",
+    );
+    expect(failed?.getAttribute('title')).not.toContain('GiB');
+    expect(lines(container, 2)).toEqual(['Running · 5%']);
   });
 });

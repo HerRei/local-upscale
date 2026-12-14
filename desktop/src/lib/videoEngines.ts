@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -56,7 +57,7 @@ export function videoModelsForJob(
   task: TaskKind | '',
   videoTask: 'upscale' | 'denoise' = 'upscale',
 ): CatalogVideoModel[] {
-  return task === 'video' && videoTask !== 'denoise' ? catalog.video_models : [];
+  return task === 'video' && videoTask !== 'denoise' ? available(catalog.video_models) : [];
 }
 
 const unavailable = (reason: string, tag = 'Unavailable'): VideoUnavailable => ({ reason, tag });

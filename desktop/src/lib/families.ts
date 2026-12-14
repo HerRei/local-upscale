@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { editVariantName } from './editing';
 import { dereflectSizeName, dereflectTech } from './dereflect';
 import { displayName, type Fit } from './plan';
@@ -53,17 +54,19 @@ export function familyOf(
   snapshot: AppSnapshot,
   context: FamilyContext,
 ): SizeLine[] {
-  const image = snapshot.catalog.models.find((model) => model.model_id === modelId);
+  const availableModels = available(snapshot.catalog.models);
+  const image = availableModels.find((model) => model.model_id === modelId);
   const video = [
-    ...snapshot.catalog.video_models,
-    ...(snapshot.catalog.interpolation_models ?? []),
+    ...available(snapshot.catalog.video_models),
+    ...available(snapshot.catalog.interpolation_models ?? []),
   ];
-  const photoBundles = snapshot.catalog.photo_models ?? [];
-  const bundle = snapshot.edit.models.find((model) => model.model_id === modelId);
+  const photoBundles = available(snapshot.catalog.photo_models ?? []);
+  const availableEditModels = available(snapshot.edit.models);
+  const bundle = availableEditModels.find((model) => model.model_id === modelId);
   const { reflections } = context;
   let lines: SizeLine[] = [];
   if (image?.family) {
-    lines = snapshot.catalog.models
+    lines = availableModels
       .filter((model) => model.family === image.family)
       .map((model) => ({
         model_id: model.model_id,
@@ -109,7 +112,7 @@ export function familyOf(
       });
   }
   if (bundle && !bundle.kind) {
-    lines = snapshot.edit.models
+    lines = availableEditModels
       .filter((model) => model.family === bundle.family && !model.kind)
       .map((model) => ({
         model_id: model.model_id,

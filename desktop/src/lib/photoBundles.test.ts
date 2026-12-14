@@ -152,4 +152,25 @@ describe('Kandinsky ImageSR names', () => {
       false,
     );
   });
+
+  it('skips coming-soon photo bundles in listedPhotoModels and enhancesAtSameSize', () => {
+    const comingSoonCatalog = {
+      photo_models: [
+        { ...q8, model_id: 'kandinsky_soon', availability: 'coming_soon' as const },
+        bf16,
+      ],
+    };
+    expect(
+      listedPhotoModels(comingSoonCatalog, 'upscale', [PHOTO_BUNDLE_FEATURE]).map(
+        (model) => model.model_id,
+      ),
+    ).toEqual([bf16.model_id]);
+    expect(
+      enhancesAtSameSize(comingSoonCatalog, {
+        task: 'upscale',
+        selected_model_id: 'kandinsky_soon',
+        output_scale: 1,
+      }),
+    ).toBe(false);
+  });
 });

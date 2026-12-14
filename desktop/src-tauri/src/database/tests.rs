@@ -367,7 +367,7 @@ fn admission_keeps_ui_metadata_out_of_worker_requests_and_rolls_back() {
     let ui = r#"{"quality":"custom","content":"photo","recipe_name":"My recipe","fixes":["blur"]}"#;
     // A failing insert (a duplicate id) leaves nothing behind.
     assert!(db
-        .admit_jobs(&["m"], |_| Ok(vec![
+        .admit_jobs(|_| Ok(vec![
             job("one", "m", request, ui),
             job("one", "m", request, ui)
         ]))
@@ -375,22 +375,26 @@ fn admission_keeps_ui_metadata_out_of_worker_requests_and_rolls_back() {
     assert!(db.list_jobs().unwrap().is_empty());
     // A failing build leaves nothing behind either.
     assert!(db
-        .admit_jobs(&["m"], |_| Err(AppError::Validation("no".into())))
+        .admit_jobs(|_| Err(AppError::Validation("no".into())))
         .is_err());
-    db.admit_jobs(&["m"], |reserved| {
-        assert!(reserved.is_empty());
+    db.admit_jobs(|reserved| {
+        assert!(reserved.contains(Path::new("/tmp/a.png")));
+        assert!(!reserved.contains(Path::new("/out/a.png")));
         Ok(vec![job("one", "m", request, ui)])
     })
     .unwrap();
     assert_eq!(db.next_queued_job().unwrap().unwrap().request_json, request);
     assert_eq!(db.list_jobs().unwrap()[0].model_label, "swinir");
-    // The in-flight check is part of the same admission.
-    assert!(db
-        .admit_jobs(&["m"], |_| Ok(vec![job("two", "m", request, ui)]))
-        .is_err());
+    // The check for the same job in the queue is part of the same admission.
+    assert_eq!(
+        db.admit_jobs(|_| Ok(vec![job("two", "m", request, ui)]))
+            .unwrap_err()
+            .to_string(),
+        "This file is already in the queue with these settings."
+    );
     db.insert_media("n", "/tmp/n.png", "n.png", "image")
         .unwrap();
-    db.admit_jobs(&["n"], |reserved| {
+    db.admit_jobs(|reserved| {
         assert!(reserved.contains(Path::new("/out/a.png")));
         Ok(vec![])
     })
@@ -434,11 +438,9 @@ fn ui_metadata_leaves_the_timing_profile_alone() {
             r#"{{"type":"job_request","data":{{"job_id":"{media}","image_path":"/tmp/{media}.png","output_path":"/out/{media}.png","model_path":"m.pth","device":"cpu","tile_size":256}}}}"#
         )
     };
-    db.admit_jobs(&["a"], |_| {
-        Ok(vec![job("a", "a", &request("a"), r#"{"quality":"best"}"#)])
-    })
-    .unwrap();
-    db.admit_jobs(&["b"], |_| {
+    db.admit_jobs(|_| Ok(vec![job("a", "a", &request("a"), r#"{"quality":"best"}"#)]))
+        .unwrap();
+    db.admit_jobs(|_| {
         Ok(vec![job(
             "b",
             "b",
@@ -1832,4 +1834,793 @@ fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
         message.contains("frame folder") || message.contains("Image sequence"),
         "expected sequence folder explanation, got: {message}"
     );
+}
+
+fn admit(db: &Database, ids: &[&str]) -> Vec<String> {
+    let mut jobs = Vec::new();
+    db.admit_jobs(|_| {
+        Ok(ids
+            .iter()
+            .map(|media| {
+                let id = format!("job-{media}-{}", uuid::Uuid::new_v4());
+                jobs.push(id.clone());
+                NewJob {
+                    id,
+                    media_id: (*media).to_owned(),
+                    request_json: r#"{"type":"job_request","data":{}}"#.into(),
+                    ui_json: String::new(),
+                }
+            })
+            .collect())
+    })
+    .unwrap();
+    jobs
+}
+
+fn database_with(media: &[&str]) -> (tempfile::TempDir, Database) {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    for id in media {
+        db.insert_media(id, &format!("/tmp/{id}.png"), id, "image")
+            .unwrap();
+    }
+    (directory, db)
+}
+
+#[test]
+fn a_file_keeps_its_own_settings_until_they_are_dropped_or_the_file_goes() {
+    let (_directory, db) = database_with(&["a", "b"]);
+    let own = crate::types::EnhanceSettings {
+        quality: "best".into(),
+        output_scale: 2,
+        ..Default::default()
+    };
+    assert!(db.set_own_settings("a", Some(&own)).unwrap());
+    assert_eq!(
+        db.get_media("a").unwrap().unwrap().own_settings,
+        Some(own.clone())
+    );
+    assert_eq!(db.get_media("b").unwrap().unwrap().own_settings, None);
+    let listed = db.list_media().unwrap();
+    assert_eq!(listed[0].own_settings, Some(own.clone()));
+    assert_eq!(listed[1].own_settings, None);
+    // A second save replaces the first.
+    let newer = crate::types::EnhanceSettings {
+        output_scale: 4,
+        ..own.clone()
+    };
+    db.set_own_settings("a", Some(&newer)).unwrap();
+    assert_eq!(
+        db.get_media("a").unwrap().unwrap().own_settings,
+        Some(newer)
+    );
+    db.set_own_settings("a", None).unwrap();
+    assert_eq!(db.get_media("a").unwrap().unwrap().own_settings, None);
+    // An unknown id is not stored.
+    assert!(!db.set_own_settings("zzz", Some(&own)).unwrap());
+    // The settings go with the file.
+    db.set_own_settings("b", Some(&own)).unwrap();
+    db.remove_media_guarded("b", &[]).unwrap();
+    let rows: i64 = db
+        .connection
+        .query_row("SELECT COUNT(*) FROM media_settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn own_settings_that_no_longer_read_leave_the_file_on_the_shared_ones() {
+    let (_directory, db) = database_with(&["a"]);
+    db.connection
+        .execute(
+            "INSERT INTO media_settings (media_id, settings) VALUES ('a', '[1,2')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(db.get_media("a").unwrap().unwrap().own_settings, None);
+    assert_eq!(db.list_media().unwrap()[0].own_settings, None);
+}
+
+#[test]
+fn a_queue_of_three_ends_with_one_summary() {
+    let (_directory, db) = database_with(&["a", "b", "c"]);
+    assert_eq!(db.queue_summary().unwrap(), None, "no queue yet");
+    let jobs = admit(&db, &["a", "b", "c"]);
+    db.note_skipped(2);
+    assert_eq!(db.queue_summary().unwrap(), None, "still running");
+    db.finish_job(&jobs[0], "completed", "o.png", "").unwrap();
+    db.finish_job(&jobs[1], "failed", "", "boom").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None, "one job is still queued");
+    db.finish_job(&jobs[2], "cancelled", "", "").unwrap();
+    let summary = db.queue_summary().unwrap().unwrap();
+    assert_eq!(
+        (
+            summary.done,
+            summary.failed,
+            summary.cancelled,
+            summary.skipped
+        ),
+        (1, 1, 1, 2)
+    );
+    assert!(summary.seconds >= 0.0);
+    // The next queue starts clean.
+    let next = admit(&db, &["a"]);
+    assert_eq!(db.queue_summary().unwrap(), None);
+    db.finish_job(&next[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None, "one job is not a queue");
+}
+
+#[test]
+fn jobs_added_while_a_queue_runs_belong_to_its_summary() {
+    let (_directory, db) = database_with(&["a", "b"]);
+    let first = admit(&db, &["a"]);
+    let second = admit(&db, &["b"]);
+    db.finish_job(&first[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None);
+    db.finish_job(&second[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap().unwrap().done, 2);
+}
+
+// ---- Host list calls: the same results before and after the cost work, and what they cost ----
+
+/// A queue with every shape of row the result lists read: photos, videos, edits, video sections,
+/// hidden rows, kept parts, a frame folder, a vanished file. `files` makes the output files of
+/// the completed rows (the others point at nothing). Nothing depends on the clock or on chance.
+fn seed_history(db: &Database, root: &Path, media_count: usize, job_count: usize, files: bool) {
+    let transaction = db.connection.unchecked_transaction().unwrap();
+    for m in 0..media_count {
+        transaction
+            .execute(
+                "INSERT INTO media (id, path, name, kind, width, height, frame_count, fps, duration_seconds, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 640, 480, ?5, 24.0, ?6, ?7)",
+                params![
+                    format!("m{m}"),
+                    format!("/src/m{m}"),
+                    format!("clip{m}"),
+                    if m % 2 == 0 { "image" } else { "video" },
+                    if m % 2 == 0 { 0 } else { 240 },
+                    if m % 2 == 0 { 0.0 } else { 10.0 },
+                    m as i64
+                ],
+            )
+            .unwrap();
+    }
+    let sequence_dir = root.join("seq.frames");
+    if files {
+        std::fs::create_dir_all(&sequence_dir).unwrap();
+        std::fs::write(sequence_dir.join("00001.png"), b"x").unwrap();
+    }
+    for j in 0..job_count {
+        let media = format!("m{}", j % media_count);
+        let output = root.join(format!("out{j}.png"));
+        let (status, hidden) = match j % 9 {
+            0..=4 => ("completed", j % 11 == 0),
+            5 => ("failed", false),
+            6 => ("cancelled", false),
+            7 => ("interrupted", j % 5 == 0),
+            _ => ("completed", false),
+        };
+        let kind = j % 4;
+        let request = match kind {
+            0 => serde_json::json!({"type":"job_request","data":{
+                "model_path":"/models/a.pth","model_id":"model_a","output_scale":4,
+                "tile_size":256,"device":"mps","stages":[{"kind":"upscale","model_id":"model_a","model_path":"/models/a.pth"}],
+                "output_path":output}}),
+            1 => serde_json::json!({"type":"video_job_request","data":{
+                "model_path":"/models/v.pth","video_model_id":"vid","output_scale":2,
+                "output_video_path":output,"container": if j == 1 { "sequence" } else { "mp4" }}}),
+            2 => serde_json::json!({"type":"edit_job_request","data":{
+                "model_id":"qwen_edit_2511_q2_k","prompt":format!("make it {j}"),"max_dimension":2048,
+                "mask_path": if j % 8 == 2 { "/m.png" } else { "" },"reference_paths":["/r.png"],
+                "output_path":output}}),
+            _ => serde_json::json!({"type":"video_job_request","data":{
+                "model_path":"/models/v.pth","video_model_id":"vid","output_scale":2,
+                "start_frame":10,"end_frame":50,"output_video_path":output}}),
+        };
+        let output_text = if status == "completed" && j % 3 != 0 {
+            if files {
+                std::fs::write(&output, vec![b'x'; j % 50 + 1]).unwrap();
+            }
+            if j == 1 && files {
+                sequence_dir.display().to_string()
+            } else {
+                output.display().to_string()
+            }
+        } else if status == "completed" {
+            String::new()
+        } else {
+            // a failed or stopped row can still name a file
+            output.display().to_string()
+        };
+        let partial = if status == "completed" && j % 13 == 0 {
+            r#"{"finished_tiles":[[0,0,256,256]],"total_tiles":4,"kept_seconds":2.5,"kept_frames":60}"#
+        } else {
+            ""
+        };
+        let ui = if j % 6 == 0 {
+            r#"{"quality":"best","content":"photo","recipe_name":"r","fixes":["a"]}"#
+        } else {
+            ""
+        };
+        let at = 1_000_000 + (j as i64 / 2) * 10;
+        transaction
+            .execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, progress, output_path, error, created_at, updated_at, hidden, partial_json, ui_json, elapsed_seconds)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    format!("j{j:05}"),
+                    media,
+                    status,
+                    request.to_string(),
+                    output_text,
+                    if status == "failed" { "boom" } else { "" },
+                    at - 5,
+                    at,
+                    i32::from(hidden),
+                    partial,
+                    ui,
+                    (j % 40) as f64 + 1.0
+                ],
+            )
+            .unwrap();
+    }
+    transaction.commit().unwrap();
+}
+
+/// Everything the window reads from the history, as JSON with the temporary folder named `{DIR}`.
+fn history_snapshot(db: &Database, root: &Path, media_count: usize) -> String {
+    let mut all = serde_json::json!({
+        "jobs": db.list_jobs().unwrap(),
+        "all_results": db.list_all_media_results().unwrap(),
+    });
+    let mut pages = Vec::new();
+    for m in 0..media_count {
+        let media = format!("m{m}");
+        let first = db.list_media_results(&media, 7, None).unwrap();
+        let next = first.next_before.clone();
+        pages.push(serde_json::to_value(&first).unwrap());
+        if let Some(before) = next {
+            pages.push(
+                serde_json::to_value(db.list_media_results(&media, 7, Some(&before)).unwrap())
+                    .unwrap(),
+            );
+        }
+    }
+    all["pages"] = pages.into();
+    portable_paths(&mut all, &root.display().to_string());
+    serde_json::to_string_pretty(&all)
+        .unwrap()
+        .replace(&root.display().to_string(), "{DIR}")
+}
+
+/// The golden file must match on every OS: paths become "{DIR}/name" (Windows writes backslashes, which JSON
+/// escapes, so a plain text replace misses them), and a folder's own size (96 bytes on APFS, 4096 on ext4) becomes
+/// "{FOLDER}".
+fn portable_paths(value: &mut serde_json::Value, root: &str) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(rest) = text.strip_prefix(root) {
+                *text = format!("{{DIR}}{}", rest.replace('\\', "/"));
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|item| portable_paths(item, root))
+        }
+        serde_json::Value::Object(map) => {
+            let folder = map
+                .get("output_path")
+                .and_then(|path| path.as_str())
+                .is_some_and(|path| Path::new(path).is_dir());
+            if folder {
+                if let Some(size) = map.get_mut("size_bytes") {
+                    *size = serde_json::json!("{FOLDER}");
+                }
+            }
+            map.values_mut().for_each(|item| portable_paths(item, root));
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn the_history_lists_return_the_same_values_as_before_the_cost_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    seed_history(&db, directory.path(), 4, 60, true);
+    let snapshot = history_snapshot(&db, directory.path(), 4);
+    let golden = include_str!("history_golden.json");
+    if std::env::var_os("LOCALSR_WRITE_GOLDEN").is_some() {
+        std::fs::write(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/database/history_golden.json"),
+            &snapshot,
+        )
+        .unwrap();
+        return;
+    }
+    assert_eq!(snapshot.trim(), golden.trim());
+}
+
+#[test]
+fn the_typed_section_probe_agrees_with_the_value_probe() {
+    for request in [
+        r#"{"data":{"start_frame":10}}"#,
+        r#"{"data":{"end_frame":0}}"#,
+        r#"{"data":{"start_frame":1.5,"end_frame":"x"}}"#,
+        r#"{"data":{"start_frame":"3"}}"#,
+        r#"{"data":{"start_frame":null,"end_frame":null}}"#,
+        r#"{"data":{}}"#,
+        r#"{"data":"text"}"#,
+        r#"{"data":[1,2]}"#,
+        r#"[{"start_frame":1}]"#,
+        r#"{"data":{"start_frame":1,"start_frame":"x"}}"#,
+        r#"{"data":{"start_frame":"x","start_frame":2}}"#,
+        r#"{"x":{"data":{"start_frame":1}},"data":{"other":[{"start_frame":1}]}}"#,
+        r#"{"data":null}"#,
+        r#"{"type":"job_request"}"#,
+        r#"[]"#,
+        r#"7"#,
+        r#"not json"#,
+        "",
+    ] {
+        assert_eq!(
+            crate::results::is_section_json(request),
+            crate::results::is_section_request(&serde_json::from_str(request).unwrap_or_default()),
+            "{request}"
+        );
+    }
+}
+
+fn plan_of(db: &Database, sql: &str) -> String {
+    let mut statement = db
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap();
+    let unbound = std::iter::repeat_n(rusqlite::types::Null, statement.parameter_count());
+    statement
+        .query_map(rusqlite::params_from_iter(unbound), |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_history_queries_use_the_history_index_and_join_media() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    seed_history(&db, directory.path(), 4, 400, false);
+    db.connection.execute_batch("ANALYZE").unwrap();
+    let plan = plan_of(&db, &super::all_results_sql());
+    assert!(plan.contains("jobs_history_idx"), "plan:\n{plan}");
+    assert!(!plan.contains("CORRELATED"), "plan:\n{plan}");
+    let per_media = [
+        super::MEDIA_COUNT_SQL.to_owned(),
+        super::MEDIA_COMPLETED_SQL.to_owned(),
+        super::media_page_sql(),
+    ]
+    .map(|sql| plan_of(&db, &sql))
+    .join("\n");
+    // Each of the three names the media index (a plain scan or the history index would walk every job).
+    assert_eq!(
+        per_media.matches("jobs_media_results_idx").count(),
+        3,
+        "{per_media}"
+    );
+    assert!(!per_media.contains("jobs_history_idx"), "{per_media}");
+    assert!(!per_media.contains("SCAN jobs"), "plan:\n{per_media}");
+}
+
+#[test]
+fn an_existing_database_gets_the_history_index_and_keeps_its_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let before = {
+        let db = Database::open(&path).unwrap();
+        seed_history(&db, directory.path(), 4, 60, true);
+        // What a database from before this index looks like.
+        db.connection
+            .execute_batch("DROP INDEX jobs_history_idx")
+            .unwrap();
+        let gone: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='jobs_history_idx'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone, 0);
+        history_snapshot(&db, directory.path(), 4)
+    };
+    let db = Database::open(&path).unwrap();
+    let present: i64 = db
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='jobs_history_idx'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(present, 1);
+    assert_eq!(history_snapshot(&db, directory.path(), 4), before);
+}
+
+fn pragma_number(db: &Database, name: &str) -> i64 {
+    db.connection
+        .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn the_queue_is_a_wal_database_that_does_not_wait_for_the_disk_on_every_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    let mode: String = db
+        .connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    assert_eq!(pragma_number(&db, "synchronous"), 1, "NORMAL");
+}
+
+#[test]
+fn a_durable_write_syncs_fully_and_goes_back_to_normal() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    let seen = db
+        .durable(|| {
+            let outer = pragma_number(&db, "synchronous");
+            let inner = db.durable(|| Ok(pragma_number(&db, "synchronous")))?;
+            // The inner call ended; the outer write is still the durable one.
+            Ok((outer, inner, pragma_number(&db, "synchronous")))
+        })
+        .unwrap();
+    assert_eq!(seen, (2, 2, 2), "FULL while any durable write is open");
+    assert_eq!(pragma_number(&db, "synchronous"), 1);
+    let failed: AppResult<()> = db.durable(|| Err(AppError::Validation("no".into())));
+    assert!(failed.is_err());
+    assert_eq!(pragma_number(&db, "synchronous"), 1, "also after an error");
+}
+
+#[test]
+fn only_the_writes_that_must_survive_a_power_cut_ask_for_a_full_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    let calls = |db: &Database| db.durable_calls.get();
+    let request =
+        r#"{"type":"job_request","data":{"output_path":"/out/a.png","model_path":"/m.pth"}}"#;
+    type Write = Box<dyn Fn(&Database)>;
+    let mut durable_writes: Vec<(&str, Write)> = vec![
+        (
+            "insert_media",
+            Box::new(|db| {
+                db.insert_media("m", "/a.png", "a", "image").unwrap();
+            }),
+        ),
+        (
+            "admit_jobs",
+            Box::new(|db| {
+                db.admit_jobs(|_| {
+                    Ok(vec![NewJob {
+                        id: "j2".into(),
+                        media_id: "m".into(),
+                        request_json: request.into(),
+                        ui_json: String::new(),
+                    }])
+                })
+                .unwrap();
+            }),
+        ),
+        (
+            "insert_job",
+            Box::new(|db| db.insert_job("j1", "m", request).unwrap()),
+        ),
+        (
+            "set_own_settings",
+            Box::new(|db| {
+                db.set_own_settings("m", None).unwrap();
+            }),
+        ),
+        (
+            "record_scratch",
+            Box::new(|db| db.record_scratch("j1", Path::new("/s")).unwrap()),
+        ),
+        (
+            "forget_scratch",
+            Box::new(|db| db.forget_scratch("j1").unwrap()),
+        ),
+        (
+            "set_step_strokes",
+            Box::new(|db| {
+                db.set_step_strokes("m", "repair", "[]", 0).unwrap();
+            }),
+        ),
+        (
+            "finish_job",
+            Box::new(|db| db.finish_job("j1", "completed", "/out/a.png", "").unwrap()),
+        ),
+        (
+            "record_job_duration",
+            Box::new(|db| db.record_job_duration("j1", 2.0).unwrap()),
+        ),
+        (
+            "record_partial",
+            Box::new(|db| db.record_partial("j1", &serde_json::json!({})).unwrap()),
+        ),
+        (
+            "stop_queued_jobs",
+            Box::new(|db| db.stop_queued_jobs("x").unwrap()),
+        ),
+        (
+            "cancel_jobs_for_media",
+            Box::new(|db| {
+                db.cancel_jobs_for_media("m").unwrap();
+            }),
+        ),
+        (
+            "hide_all_results",
+            Box::new(|db| db.hide_all_results(&[]).unwrap()),
+        ),
+        (
+            "remove_media_guarded",
+            Box::new(|db| db.remove_media_guarded("m", &[]).unwrap()),
+        ),
+    ];
+    for (name, write) in durable_writes.drain(..) {
+        let before = calls(&db);
+        write(&db);
+        assert!(calls(&db) > before, "{name} must be durable");
+    }
+    db.insert_media("n", "/n.png", "n", "image").unwrap();
+    db.insert_job("j3", "n", request).unwrap();
+    let before = calls(&db);
+    db.update_job_progress("j3", 10.0).unwrap();
+    db.set_job_status("j3", "running").unwrap();
+    db.start_media_probe("/n.png").unwrap();
+    db.select_media("n").unwrap();
+    db.clear_media_preview("n").unwrap();
+    db.record_patch_seconds("a", "cpu", 1.0).unwrap();
+    assert_eq!(
+        calls(&db),
+        before,
+        "progress and caches may lose their last write"
+    );
+}
+
+fn median_ms(mut run: impl FnMut(), repeats: usize) -> f64 {
+    let mut times: Vec<f64> = (0..repeats)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            run();
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    times[times.len() / 2]
+}
+
+/// `cargo test --release --lib host_cost_bench -- --ignored --nocapture`. The same code runs
+/// before and after each change; the numbers go to the report.
+#[test]
+#[ignore = "micro-benchmark: run in release mode by hand"]
+fn host_cost_bench() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    seed_history(&db, directory.path(), 40, 4000, true);
+    let list_jobs = median_ms(|| drop(db.list_jobs().unwrap()), 15);
+    let all = median_ms(|| drop(db.list_all_media_results().unwrap()), 15);
+    let one = median_ms(
+        || {
+            for m in 0..40 {
+                drop(db.list_media_results(&format!("m{m}"), 50, None).unwrap());
+            }
+        },
+        15,
+    ) / 40.0;
+    let mut n = 0.0;
+    let progress = median_ms(
+        || {
+            n += 0.01;
+            db.update_job_progress("j00005", n).ok();
+        },
+        2000,
+    );
+    // progress needs a running job: make one
+    db.connection
+        .execute("UPDATE jobs SET status='running' WHERE id='j00007'", [])
+        .unwrap();
+    let mut n = 0.0;
+    let progress_running = median_ms(
+        || {
+            n += 0.01;
+            db.update_job_progress("j00007", n).unwrap();
+        },
+        2000,
+    );
+    let mut finish = 0usize;
+    for j in 0..300 {
+        db.connection
+            .execute(
+                "UPDATE jobs SET status='running' WHERE id=?1",
+                [format!("j{:05}", 3000 + j * 3)],
+            )
+            .unwrap();
+    }
+    let finish_ms = median_ms(
+        || {
+            db.finish_job(
+                &format!("j{:05}", 3000 + finish * 3),
+                "completed",
+                "/out/x.png",
+                "",
+            )
+            .unwrap();
+            finish += 1;
+        },
+        300,
+    );
+    println!(
+        "HOSTBENCH list_jobs={list_jobs:.3}ms list_all_media_results={all:.3}ms \
+         list_media_results(per media)={one:.3}ms progress(noop)={progress:.4}ms \
+         progress(running)={progress_running:.4}ms finish_job={finish_ms:.4}ms"
+    );
+}
+
+fn host_speed_key(device: &str, backend: &str) -> crate::speeds::SpeedKey {
+    crate::speeds::SpeedKey {
+        model_id: "span_photo_x4".into(),
+        model_sha256: "current-checkpoint".into(),
+        device: device.into(),
+        backend: backend.into(),
+        precision: "fp32".into(),
+        tile: 256,
+        halo: 16,
+        unit: "out_mp".into(),
+    }
+}
+
+fn host_record_speed(db: &Database, device: &str, backend: &str, seconds: f64, at: u64) {
+    db.record_speed(&crate::speeds::Sample {
+        key: host_speed_key(device, backend),
+        point: crate::speeds::SpeedPoint {
+            seconds,
+            measured_at: at,
+            ..Default::default()
+        },
+        source: crate::speeds::MeasuredSource::Job,
+    })
+    .unwrap();
+}
+
+#[test]
+fn host_speed_uses_the_lower_middle_of_the_newest_five() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    for (i, seconds) in [10.0, 6.0, 8.0, 9.0, 7.0, 5.0].into_iter().enumerate() {
+        host_record_speed(&db, "mps", "mps", seconds, i as u64 + 1);
+        if i == 3 {
+            assert_eq!(db.speed_rows().unwrap()[0].seconds, 8.0);
+        }
+    }
+    let row = &db.speed_rows().unwrap()[0];
+    assert_eq!((row.seconds, row.samples, row.measured_at), (7.0, 5, 6));
+    assert_eq!(row.spread, 1.0 / 7.0);
+}
+
+#[test]
+fn host_speed_three_consecutive_outliers_replace_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    for (i, seconds) in [3.0, 3.0, 3.0, 20.0, 21.0, 3.0, 22.0, 20.0, 21.0]
+        .into_iter()
+        .enumerate()
+    {
+        host_record_speed(&db, "mps", "mps", seconds, i as u64 + 1);
+        if i == 4 || i == 7 {
+            let row = &db.speed_rows().unwrap()[0];
+            assert_eq!(row.seconds, 3.0);
+            assert_eq!(row.measured_at, if i == 4 { 3 } else { 6 });
+        }
+    }
+    let row = &db.speed_rows().unwrap()[0];
+    assert_eq!((row.seconds, row.samples, row.measured_at), (21.0, 3, 9));
+}
+
+#[test]
+fn host_speed_neural_engine_samples_never_mix_with_gpu_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    host_record_speed(&db, "mps", "mps", 3.0, 1);
+    host_record_speed(&db, "mps", "coreml", 1.0, 2);
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.samples, 1);
+        assert_eq!(
+            row.seconds,
+            if row.key.backend == "coreml" {
+                1.0
+            } else {
+                3.0
+            }
+        );
+    }
+}
+
+#[test]
+fn host_speed_seeds_once_even_after_forgetting_and_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let db = Database::open(&path).unwrap();
+    let catalog = crate::catalog::load_catalog_in(dir.path()).unwrap();
+    db.save_engine_speeds(
+        "mps|auto|true",
+        &[serde_json::json!({
+            "model_id": "span_photo_x4", "unit": "megapixel", "backend": "coreml",
+            "seconds": 1.25, "updated": 531.5
+        })],
+    )
+    .unwrap();
+    db.seed_speeds(&catalog, None).unwrap();
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].seconds, rows[0].samples, rows[0].measured_at),
+        (1.25, 1, 531)
+    );
+    assert_eq!(rows[0].key.backend, "coreml");
+    db.forget_speeds().unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    db.seed_speeds(&catalog, None).unwrap();
+    assert!(db.speed_rows().unwrap().is_empty());
+}
+
+#[test]
+fn apxh_05_new_samples_survive_a_clock_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    host_record_speed(&db, "mps", "mps", 10.0, u64::MAX);
+    host_record_speed(&db, "mps", "mps", 8.0, 1000);
+    let rows = db.speed_rows().unwrap();
+    assert_eq!((rows[0].samples, rows[0].measured_at), (2, 1000));
+    assert_eq!(rows[0].seconds, 8.0);
+}
+
+#[test]
+fn apxh_13_invalid_legacy_benchmark_cv_does_not_corrupt_windows() {
+    use serde_json::json;
+    for cv in [f64::INFINITY, -5.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("queue.db")).unwrap();
+        let catalog = crate::catalog::load_catalog_in(dir.path()).unwrap();
+        let mut benchmark: crate::types::BenchmarkResult = serde_json::from_value(json!({
+            "workload_version":"localsr-benchmark-v3", "backend":"mps", "device":"mps",
+            "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+            "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+            "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+            "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+            "device_results":[{"device":"mps","device_type":"mps","device_name":"M1",
+                "model_id":"span_photo_x4","thermal_state":"","warmup_iterations":1,"stable":true,
+                "seconds_per_input_mp":8.0,"scenes":[]}]
+        }))
+        .unwrap();
+        benchmark.device_results[0].cv_percent = Some(cv);
+        db.seed_speeds(&catalog, Some(&benchmark)).unwrap();
+        let row = db.speed_rows().unwrap().pop().unwrap();
+        db.record_speed(&crate::speeds::Sample {
+            key: row.key,
+            source: row.source,
+            point: crate::speeds::SpeedPoint {
+                seconds: 0.5,
+                measured_at: 2,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let row = db.speed_rows().unwrap().pop().unwrap();
+        assert_eq!((row.seconds, row.samples, row.spread), (0.5, 2, 0.0));
+    }
 }

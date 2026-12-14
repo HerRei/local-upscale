@@ -31,6 +31,7 @@ export function createThemeController(
   const render = () => {
     const theme = appearance === 'system' ? (media.matches ? 'light' : 'dark') : appearance;
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.polarity = theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.palette = colourBlind ? 'colour-blind' : 'default';
     document.documentElement.dataset.contrast =
       contrast === 'system'

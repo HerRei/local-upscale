@@ -1,4 +1,5 @@
 import rawWorkflows from '../../src-tauri/resources/workflows.json';
+import { available } from './comingSoon';
 import { formatBytes } from './format';
 import {
   choosePresetModel,
@@ -64,7 +65,9 @@ export function workflowSettings(
   if (workflow.output_scale === 1) {
     // Same size is Restore, and its model is the last fix (`setSize` makes the same task).
     const final = fix_stages.at(-1);
-    const model = snapshot.catalog.models.find((entry) => entry.model_id === final?.model_id);
+    const model = available(snapshot.catalog.models).find(
+      (entry) => entry.model_id === final?.model_id,
+    );
     return {
       ...patch,
       task: 'denoise',
@@ -159,7 +162,7 @@ export function workflowRecipe(
   const fixes = merged.fix_stages;
   const prefix = (restoring ? fixes.slice(0, -1) : fixes).filter((selection) => selection.model_id);
   const modelOf = (modelId: string) =>
-    snapshot.catalog.models.find((model) => model.model_id === modelId);
+    available(snapshot.catalog.models).find((model) => model.model_id === modelId);
   return {
     id,
     name,

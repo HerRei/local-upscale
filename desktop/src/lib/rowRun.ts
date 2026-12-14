@@ -1,5 +1,7 @@
+import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
+import { timeText } from './timeText';
 import type { JobRecord, JobStep } from './types';
 
 /** How long after the user last used the list it keeps its scroll position. */
@@ -15,8 +17,20 @@ const INFLIGHT = ['queued', 'starting', 'running', 'cancelling'];
 export const SAVING_FROM = 99.5;
 export const isSaving = (progress: number): boolean => progress >= SAVING_FROM;
 
+/** One line of the state under a file's name: a file with several unfinished jobs has one each. */
+export interface RowLine {
+  text: string;
+  title: string;
+}
+
+/** A file shows at most this many lines; the jobs beyond them fold into one (EQ-3). */
+export const MAX_ROW_LINES = 4;
+
 export interface RowRun {
   kind: 'idle' | 'queued' | 'running' | 'done';
+  /** The lines of a row with a waiting job or several jobs; `text` is the first of them. Empty
+   *  for a row with nothing to say or only a finished job. */
+  lines: RowLine[];
   /** The running job's own progress, 0 to 100; null while it is not known yet. */
   progress: number | null;
   /** The short status the row shows; empty when the row has none to add. */
@@ -25,7 +39,27 @@ export interface RowRun {
   title: string;
 }
 
-const idle: RowRun = { kind: 'idle', progress: null, text: '', title: '' };
+const idle: RowRun = { kind: 'idle', lines: [], progress: null, text: '', title: '' };
+
+/** The place of each waiting job among all waiting jobs, in queue order. The host lists the newest
+ *  job first, so of two jobs made at the same time the one further down the list runs first. */
+export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: number }> {
+  const waiting = jobs
+    .map((job, index) => ({ job, index }))
+    .filter(({ job }) => job.status === 'queued')
+    .sort((a, b) => a.job.created_at - b.job.created_at || b.index - a.index);
+  return new Map(waiting.map(({ job }, k) => [job.id, { i: k + 1, n: waiting.length }]));
+}
+
+/** What a job is called inside a row: `Edit "label"` always for an edit; an upscale or a restore
+ *  only when its file has another job, so a plain queue reads as it always did. */
+function kindMarker(job: JobRecord, several: boolean): string {
+  if (job.kind === 'edit') return job.label ? `Edit "${job.label}"` : 'Edit';
+  if (!several) return '';
+  if (job.kind === 'restore') return job.label || 'Restore';
+  if (job.kind === 'upscale') return job.label || 'Upscale';
+  return '';
+}
 
 export function formatTook(seconds: number | undefined): string {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
@@ -71,6 +105,7 @@ export function rowRun(
     own,
     mediaId,
     activeJobId,
+    waitingOrder(jobs),
     (createdAt) =>
       jobs.some(
         (job) =>
@@ -84,6 +119,7 @@ function rowRunFor(
   own: JobRecord[],
   mediaId: string,
   activeJobId: string,
+  order: Map<string, { i: number; n: number }>,
   hasRecentWork: (createdAt: number) => boolean,
   live?: ActiveJobLive,
 ): RowRun {
@@ -98,36 +134,77 @@ function rowRunFor(
     const running =
       inflight.find((job) => job.id === activeJobId) ??
       inflight.find((job) => job.status !== 'queued');
-    if (!running) return { kind: 'queued', progress: null, text: 'Queued', title: baseTitle };
+    // A file with several unfinished jobs, or an edit, says which job each line is.
+    const several = inflight.length > 1;
+    const waiting = inflight
+      .filter((job) => job !== running && job.status === 'queued')
+      .sort((a, b) => (order.get(a.id)?.i ?? 0) - (order.get(b.id)?.i ?? 0));
+    const waitingLine = (job: JobRecord): RowLine => {
+      const place = order.get(job.id);
+      const marker = kindMarker(job, several);
+      const head = place ? `Waiting · ${place.i} of ${place.n}` : 'Waiting';
+      return {
+        text: marker ? `${head} · ${marker}` : head,
+        title: [
+          job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+          job.estimate ? timeText(job.estimate, { form: 'line' }).title : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      };
+    };
+    const withLines = (row: Omit<RowRun, 'lines'>): RowRun => {
+      const all = [...(row.kind === 'queued' ? [] : [{ text: row.text, title: row.title }])];
+      for (const job of waiting) all.push(waitingLine(job));
+      if (all.length <= MAX_ROW_LINES) return { ...row, lines: all };
+      const folded = all.slice(0, MAX_ROW_LINES);
+      const rest = waiting.slice(folded.length - (row.kind === 'queued' ? 0 : 1));
+      folded.push({
+        text: `and ${rest.length} more waiting`,
+        title: rest.map((job) => job.label || job.media_name).join(', '),
+      });
+      return { ...row, lines: folded };
+    };
+    if (!running) {
+      const row = withLines({ kind: 'queued', progress: null, text: '', title: baseTitle });
+      return { ...row, text: row.lines[0]?.text ?? 'Waiting' };
+    }
     const isActive = Boolean(activeJobId && running.id === activeJobId);
     const steps = isActive ? (live?.steps ?? []) : [];
     const stepIndex = steps.length >= 2 ? activeStepIndex(steps) : -1;
     const liveTitle = stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
     const title = liveTitle || baseTitle;
     if (running.status === 'cancelling')
-      return { kind: 'running', progress: null, text: 'Stopping…', title };
+      return withLines({ kind: 'running', progress: null, text: 'Stopping…', title });
     const rawProgress = isActive && live?.progress !== undefined ? live.progress : running.progress;
     const known =
       (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
       rawProgress > 0;
     const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
     if (progress !== null && isSaving(progress))
-      return { kind: 'running', progress: 100, text: 'Saving…', title };
+      return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
     if (stepIndex >= 0) {
       const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
-      return {
+      return withLines({
         kind: 'running',
         progress,
         text: progress === null ? prefix : `${prefix} · ${Math.round(progress)}%`,
         title,
-      };
+      });
     }
-    return {
+    if (running.kind === 'edit') {
+      const words = running.label ? `"${running.label}"` : '';
+      const text = ['Edit', progress === null ? '' : `${Math.round(progress)}%`, words]
+        .filter(Boolean)
+        .join(' · ');
+      return withLines({ kind: 'running', progress, text, title });
+    }
+    return withLines({
       kind: 'running',
       progress,
       text: progress === null ? 'Running' : `Running · ${Math.round(progress)}%`,
       title,
-    };
+    });
   }
   let latest: JobRecord | undefined;
   for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
@@ -137,9 +214,21 @@ function rowRunFor(
   const took = formatTook(latest.elapsed_seconds);
   const kept = keptPartialLabel(latest.error);
   if (kept) {
-    return { kind: 'done', progress: null, text: kept, title: took ? `${kept} · ${took}` : '' };
+    return {
+      kind: 'done',
+      lines: [],
+      progress: null,
+      text: kept,
+      title: took ? `${kept} · ${took}` : '',
+    };
   }
-  return { kind: 'done', progress: null, text: took ? `Done · ${took}` : 'Done', title: '' };
+  return {
+    kind: 'done',
+    lines: [],
+    progress: null,
+    text: took ? `Done · ${took}` : 'Done',
+    title: '',
+  };
 }
 
 export interface QueueRowState {
@@ -165,52 +254,13 @@ export function interruptedReason(error?: string): string {
   return error;
 }
 
-const RAW_FFMPEG_STDERR =
-  /\[[\w.,/#-]+\s*@\s*0x[0-9a-f]+\]|Conversion failed!|Error (?:while )?(?:opening|initializing) (?:encoder|output stream)/i;
-
 /**
- * Turns a raw worker/FFmpeg failure into one plain sentence for visible status text and tooltips,
- * leaving full logs for the log/diagnostics view. Plain human messages pass through untouched.
+ * Plain text for a failed job (status text, tooltips); empty when there is no reason. The wording
+ * lives in `plainError`.
  */
 export function plainFailureReason(error?: string): string {
-  const trimmed = (error ?? '').trim();
-  if (!trimmed) return '';
-  const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(trimmed);
-  if (externalFfmpeg) {
-    const stage = externalFfmpeg[1].toLowerCase();
-    if (stage.includes('encode')) {
-      return 'FFmpeg could not encode the video; try another codec or format.';
-    }
-    if (stage.includes('decode')) {
-      return 'FFmpeg could not read the source video.';
-    }
-    return 'FFmpeg could not finish exporting the video.';
-  }
-  if (RAW_FFMPEG_STDERR.test(trimmed)) {
-    const beforeBracket = trimmed.split(RAW_FFMPEG_STDERR)[0]?.trim() ?? '';
-    const cleaned = beforeBracket.replace(/[:;\s]+$/, '');
-    if (cleaned && !/^(?:ffmpeg|external ffmpeg)/i.test(cleaned)) {
-      const sentence = cleaned.split(/\r?\n/)[0].trim();
-      if (sentence) return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
-    }
-    return 'Could not export the video with the chosen codec or format.';
-  }
-  if (/Traceback \(most recent call last\):/.test(trimmed)) {
-    const lines = trimmed
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const last = lines.at(-1)?.replace(/^[A-Za-z_][\w.]*Error:\s*/, '') ?? '';
-    return last || 'Could not finish the job.';
-  }
-  if (/[\r\n]/.test(trimmed)) {
-    const first = trimmed
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean);
-    return first ?? '';
-  }
-  return trimmed;
+  if (!(error ?? '').trim()) return '';
+  return plainError(error).message;
 }
 
 /** Calculate each row once, sharing the index of jobs and the current batch's times. */
@@ -231,6 +281,7 @@ export function queueRowStates(
       times.push(job.created_at);
   }
   times.sort((a, b) => a - b);
+  const order = waitingOrder(jobs);
   const hasRecentWork = (createdAt: number): boolean => {
     if (!Number.isFinite(createdAt)) return false;
     let left = 0;
@@ -250,7 +301,7 @@ export function queueRowStates(
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
     rows.set(id, {
-      run: rowRunFor(own, id, activeJobId, hasRecentWork, live),
+      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live),
       worked: own.some(
         (job) =>
           ['starting', 'running', 'cancelling'].includes(job.status) ||
@@ -262,6 +313,60 @@ export function queueRowStates(
     });
   }
   return rows;
+}
+
+/**
+ * The row of the active job's picture with its live progress and step. Live state changes only
+ * that row, so the other rows can come from `queueRowStates` without it and stay as they are
+ * while a job runs.
+ */
+export function liveQueueRow(
+  jobs: JobRecord[],
+  rows: Map<string, QueueRowState>,
+  activeJobId: string,
+  live: ActiveJobLive,
+): { mediaId: string; state: QueueRowState } | undefined {
+  if (!activeJobId) return undefined;
+  const mediaId = jobs.find((job) => job.id === activeJobId)?.media_id;
+  if (mediaId === undefined) return undefined;
+  const base = rows.get(mediaId) ?? EMPTY_QUEUE_ROW;
+  return { mediaId, state: { ...base, run: rowRun(jobs, mediaId, activeJobId, live) } };
+}
+
+const sameRun = (left: RowRun, right: RowRun): boolean =>
+  left.kind === right.kind &&
+  left.progress === right.progress &&
+  left.text === right.text &&
+  left.title === right.title &&
+  left.lines.length === right.lines.length &&
+  left.lines.every(
+    (line, index) =>
+      line.text === right.lines[index].text && line.title === right.lines[index].title,
+  );
+
+/**
+ * `next`, with each row that reads the same as in `previous` replaced by the previous object,
+ * so a list that compares rows by identity redraws only the rows that changed.
+ */
+export function keepSameRows(
+  previous: Map<string, QueueRowState> | undefined,
+  next: Map<string, QueueRowState>,
+): Map<string, QueueRowState> {
+  if (!previous) return next;
+  for (const [id, row] of next) {
+    const before = previous.get(id);
+    if (
+      before &&
+      before.worked === row.worked &&
+      before.failed === row.failed &&
+      before.interrupted === row.interrupted &&
+      before.cancelled === row.cancelled &&
+      sameRun(before.run, row.run)
+    ) {
+      next.set(id, before);
+    }
+  }
+  return next;
 }
 
 /** The list follows the work only while the user has left it alone. */

@@ -539,7 +539,7 @@ describe('fixRows', () => {
 describe('fixRows, stabilise', () => {
   const features = ['video_stabilise'];
 
-  it('is the first video row, a common Labs step_stage row with the Smoothing choice', () => {
+  it('is the first video row, a common step_stage row with the Smoothing choice and no Labs tag', () => {
     const rows = fixRows('video', features);
     expect(rows.map((row) => row.id)).toEqual([
       'stabilise',
@@ -554,7 +554,7 @@ describe('fixRows, stabilise', () => {
     expect(row).toMatchObject({
       label: 'Stabilise',
       source: 'step_stage',
-      tag: 'Labs',
+      tag: '',
       common: true,
     });
     expect(row.choice).toMatchObject({
@@ -868,5 +868,16 @@ describe('fixRows, reflections', () => {
     // Stored: the row stays whatever the engine and the catalog list, on a photo only.
     expect(has(fixRows('image', [], STEPS, undefined, ['dereflect']))).toBe(true);
     expect(has(fixRows('video', [], STEPS, undefined, ['dereflect']))).toBe(false);
+  });
+
+  it('lowLightModel skips a coming-soon low-light model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    expect(lowLightModel(models)).toBeDefined();
+    const masked = models.map((model) =>
+      model.purposes.includes('lowlight')
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(lowLightModel(masked)).toBeUndefined();
   });
 });

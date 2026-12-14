@@ -1283,6 +1283,7 @@ def process_frame_face_aware(
     float_options = (
         {"float_output": True} if float_output else ({"bit_depth": 16} if bit_depth == 16 else {})
     )
+    float_options["tile_size"] = tile_size
 
     # Load both models once. Subsequent switching via switch_model is
     # instant — no torch reload, no VRAM spike.

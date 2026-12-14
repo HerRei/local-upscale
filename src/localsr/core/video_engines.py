@@ -9,13 +9,16 @@ the status bar, so an engine missing from a build degrades gracefully.
 
 from __future__ import annotations
 
+import ast
 import functools
 import logging
 import platform
 import subprocess
 import sys
+import threading
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
+from pathlib import Path
 
 SPANDREL_IMAGE_KIND = "spandrel_image"
 MLX_PROBE_ARGUMENT = "--mlx-probe"
@@ -46,6 +49,71 @@ def seedvr2_runtime_issue() -> str | None:
     return None
 
 
+_FLASHVSR_TORCH_ISSUE = (
+    "FlashVSR requires Apple Silicon (macOS arm64), NVIDIA CUDA, or AMD ROCm. "
+    "Frame-by-frame video remains available."
+)
+
+
+def _torch_version_file_has_cuda_or_hip() -> bool:
+    """Read ``cuda`` and ``hip`` from ``torch/version.py`` without importing ``torch``."""
+    spec = find_spec("torch")
+    locations = spec.submodule_search_locations if spec is not None else None
+    for location in locations or ():
+        version_path = Path(location) / "version.py"
+        if not version_path.is_file():
+            continue
+        try:
+            tree = ast.parse(version_path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            return False
+        values: dict[str, str | None] = {}
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                name = node.targets[0].id
+                value_node = node.value
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.value is not None
+            ):
+                name = node.target.id
+                value_node = node.value
+            else:
+                continue
+            if (
+                name in {"cuda", "hip"}
+                and isinstance(value_node, ast.Constant)
+                and (value_node.value is None or isinstance(value_node.value, str))
+            ):
+                values[name] = value_node.value
+        return bool(values.get("hip") or values.get("cuda"))
+    return False
+
+
+def _torch_supports_flashvsr() -> bool:
+    if "torch" in sys.modules:
+        torch_module = sys.modules["torch"]
+        if torch_module is None:
+            return False
+        torch_version = getattr(torch_module, "version", None)
+        return bool(getattr(torch_version, "hip", None) or getattr(torch_version, "cuda", None))
+    try:
+        torch_ver = version("torch")
+    except PackageNotFoundError:
+        return False
+    local = torch_ver.partition("+")[2].lower()
+    if local.startswith(("cu", "rocm")):
+        return True
+    if local.startswith(("cpu", "xpu")):
+        return False
+    return _torch_version_file_has_cuda_or_hip()
+
+
 def flashvsr_runtime_issue() -> str | None:
     """FlashVSR runs on Apple Silicon via MLX or on NVIDIA CUDA / AMD ROCm via PyTorch."""
     if sys.platform == "darwin" and platform.machine().lower() == "arm64":
@@ -59,20 +127,9 @@ def flashvsr_runtime_issue() -> str | None:
                 "FlashVSR could not start MLX on this Mac. Frame-by-frame video remains available."
             )
         return None
-    try:
-        import torch
-    except (ImportError, OSError):
-        return (
-            "FlashVSR requires Apple Silicon (macOS arm64), NVIDIA CUDA, or AMD ROCm. "
-            "Frame-by-frame video remains available."
-        )
-    torch_version = getattr(torch, "version", None)
-    if getattr(torch_version, "hip", None) or getattr(torch_version, "cuda", None):
+    if _torch_supports_flashvsr():
         return None
-    return (
-        "FlashVSR requires Apple Silicon (macOS arm64), NVIDIA CUDA, or AMD ROCm. "
-        "Frame-by-frame video remains available."
-    )
+    return _FLASHVSR_TORCH_ISSUE
 
 
 def mlx_installed() -> bool:
@@ -98,7 +155,18 @@ def mlx_usable() -> bool:
     """
     if sys.modules.get("mlx.core") is not None:
         return True
-    return _mlx_child_check()
+    with _MLX_CHECK_LOCK:
+        return _mlx_child_check()
+
+
+_MLX_CHECK_LOCK = threading.Lock()
+
+
+def start_mlx_check() -> None:
+    """Start the MLX check in the background where FlashVSR would use it, so the handshake
+    finds its answer (mlx_usable waits for a check under way rather than starting another)."""
+    if sys.platform == "darwin" and platform.machine().lower() == "arm64" and mlx_installed():
+        threading.Thread(target=mlx_usable, name="mlx-check", daemon=True).start()
 
 
 @functools.cache

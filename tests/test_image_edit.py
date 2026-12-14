@@ -3052,3 +3052,89 @@ def test_more_references_than_model_takes_is_refused(tmp_path):
                 "reference_paths": ["/a.png"],
             }
         )
+
+
+def _fixture_edit_request(tmp_path, monkeypatch, *, on_run=None):
+    from PIL import Image
+
+    request = {
+        "job_id": "fixture-edit",
+        "model_id": model()["model_id"],
+        "prompt": "Change the background.",
+        "device": "mps",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(tmp_path / "source.png"),
+        "output_path": str(tmp_path / "output.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    (tmp_path / "scratch").mkdir()
+    Image.new("RGB", (128, 96)).save(request["image_path"])
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            Image.new("RGB", (128, 96), "red").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"fixture log\n")
+            self.returncode = 0
+            if on_run:
+                on_run()
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    return request
+
+
+def test_a_finished_edit_says_its_notes_are_not_a_skipped_fix(monkeypatch, tmp_path):
+    request = _fixture_edit_request(tmp_path, monkeypatch)
+    messages = []
+    memory = EditMemory(26 * GIB, 25 * GIB, unified=True)
+    image_edit.run_edit_job(request, threading.Event(), messages.append, sampler=lambda _: memory)
+    completed = json.loads(messages[-1].to_json())["data"]
+    assert completed["notes"]
+    assert completed["notes_are_info"] is True
+
+
+def test_a_cancel_after_the_save_status_keeps_the_finished_edit(monkeypatch, tmp_path):
+    cancel = threading.Event()
+    request = _fixture_edit_request(tmp_path, monkeypatch)
+    messages = []
+    published_after = []
+    real_publish = image_edit.publish_output
+
+    def emit(message):
+        messages.append(message)
+        # The window's Cancel can still arrive between the status and the rename.
+        if json.loads(message.to_json())["type"] == "engine_status":
+            cancel.set()
+
+    def watching_publish(staged, output, cancel_event=None, **kw):
+        published_after.append(len(messages))
+        return real_publish(staged, output, cancel_event, **kw)
+
+    monkeypatch.setattr(image_edit, "publish_output", watching_publish)
+    memory = EditMemory(26 * GIB, 25 * GIB, unified=True)
+    image_edit.run_edit_job(request, cancel, emit, sampler=lambda _: memory)
+    assert cancel.is_set()
+    assert Path(request["output_path"]).is_file()
+    assert json.loads(messages[-1].to_json())["type"] == "job_completed"
+    kinds = [json.loads(m.to_json()) for m in messages]
+    saving = [
+        i
+        for i, m in enumerate(kinds)
+        if m["type"] == "engine_status" and m["data"]["message"].startswith("Writing a ")
+    ]
+    assert saving, "no save status was sent"
+    assert kinds[saving[0]]["data"]["message"] == (
+        "Writing a 128 \N{MULTIPLICATION SIGN} 96 PNG (0.0 MP)."
+    )
+    assert published_after == [saving[0] + 1]

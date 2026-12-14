@@ -630,4 +630,32 @@ describe('saved recipes preserve ticked step_stages and their options', () => {
       expect(details.steps.some((step) => step.name.includes(entry.planToken))).toBe(true);
     });
   }
+
+  it('clears coming-soon stand-ins in recipeSettingsPatch and never matches them in recipeMatches', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.availability === 'coming_soon')!;
+    const standInVideo = snapshot.catalog.video_models.find(
+      (model) => model.availability === 'coming_soon',
+    )!;
+    const recipe: Recipe = {
+      ...photoBase(),
+      task: 'video',
+      video_task: 'upscale',
+      model_id: standIn.model_id,
+      video_model_id: standInVideo.model_id,
+    } as Recipe;
+
+    const patch = recipeSettingsPatch(recipe, snapshot, snapshot.settings);
+    expect(patch.selected_model_id).toBe('');
+    expect(patch.selected_video_model_id).toBe('frame_by_frame');
+
+    const polluted: UiSettings = {
+      ...snapshot.settings,
+      ...patch,
+      task: 'video',
+      selected_model_id: standIn.model_id,
+      selected_video_model_id: standInVideo.model_id,
+    };
+    expect(recipeMatches(recipe, polluted, snapshot.catalog)).toBe(false);
+  });
 });

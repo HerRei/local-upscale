@@ -143,8 +143,13 @@ def _verified_model(data: dict[str, Any]) -> tuple[str | None, str | None]:
         CATALOG_BY_ID,
         PENDING_DIAGNOSIS_MODEL,
         ModelPurpose,
+        coming_soon_error_message,
+        coming_soon_model,
         verify_file_checksum,
     )
+
+    if upcoming := coming_soon_model(str(model_id)):
+        raise _Refused("model", coming_soon_error_message(upcoming))
 
     model = CATALOG_BY_ID.get(model_id)
     if model is None and model_id == PENDING_DIAGNOSIS_MODEL.model_id:

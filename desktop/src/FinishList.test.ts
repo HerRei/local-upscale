@@ -333,12 +333,12 @@ describe('FinishList', () => {
     const text = (extra: Record<string, unknown> = {}) =>
       props('image', [], { features: FEATURE, ...extra });
 
-    it('is a tick without a value, and carries Labs', async () => {
+    it('is a tick without a value and without a Labs tag', async () => {
       const user = userEvent.setup();
       const start = text();
       const view = render(FinishList, start);
       const box = screen.getByRole('checkbox', { name: 'Text' });
-      expect(box.closest('.fix-row')?.querySelector('.fix-tag')?.textContent).toBe('Labs');
+      expect(box.closest('.fix-row')?.querySelector('.fix-tag')).toBeNull();
       expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
         'Keeps lettering readable when the photo is enlarged.',
       );
@@ -653,6 +653,34 @@ describe('FinishList', () => {
         step_stages: [{ step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.85 } }],
       });
     });
+  });
+
+  it('opening a tray inline scrolls it clear of the panel foot', async () => {
+    // The Film grain and Faces trays opened behind the sticky foot (VB, 12-12).
+    const user = userEvent.setup();
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    document.body.appendChild(scroller);
+    render(FinishList, {
+      target: scroller,
+      props: props('image', [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }], {
+        features: WITH_GRAIN,
+        inlineExpand: true,
+      }),
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 300, 400);
+      if (this.classList.contains('fix-row')) return new DOMRect(0, 340, 300, 30);
+      if (this.classList.contains('inline-tray')) return new DOMRect(0, 370, 300, 120);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+    expect(screen.getByRole('group', { name: 'Film grain options' })).toBeTruthy();
+    expect(scroller.scrollTop).toBe(98);
+    vi.restoreAllMocks();
+    scroller.remove();
   });
 
   it('expanding More scrolls its scrollable parent to show all rows', async () => {

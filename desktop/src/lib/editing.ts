@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import type { Fit } from './plan';
 import type {
   CapabilityInfo,
@@ -438,7 +439,7 @@ export function recommendAnyEditModel(
   // to another (Qwen Small beside Q2_K) is offered in its place, never started with, and a
   // bundle gated behind explicit licence terms (FLUX.3 Image Klein) is never selected as a
   // default.
-  const models = listed.filter(
+  const models = available(listed).filter(
     (model) => !model.kind && !model.alternative_to && !model.terms_acceptance_required,
   );
   if (device?.id === 'mps') {
@@ -482,7 +483,7 @@ export function editSpeedAddon(
   if (!model || model.model_id === '__custom__' || !features.includes(EDIT_LIGHTNING_FEATURE)) {
     return undefined;
   }
-  return addons?.find(
+  return available(addons ?? []).find(
     (addon) =>
       addon.kind === 'speed_addon' && addon.speed === 'lightning' && addon.family === model.family,
   );
@@ -637,10 +638,15 @@ export function editExpertChanges(expert: EditExpertState): string[] {
   return changes;
 }
 
+/** `liveAvailableRam` of -1 says a job is running or waiting: the free memory then read is that
+ *  job's footprint, not what the next one will find, so only the computer's total counts. */
+export const FREE_MEMORY_UNKNOWN = -1;
+
 export function editAvailableSystemRam(
   capabilities: Pick<CapabilityInfo, 'system_ram_available'>,
   liveAvailableRam = 0,
 ): number {
+  if (liveAvailableRam < 0) return 0;
   return liveAvailableRam > 0 ? liveAvailableRam : capabilities.system_ram_available || 0;
 }
 

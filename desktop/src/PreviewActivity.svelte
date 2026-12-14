@@ -43,7 +43,7 @@
 <style>
   .preview-activity {
     max-width: 420px;
-    padding: 24px;
+    padding: var(--space-7);
   }
   .preview-activity.over-picture {
     padding: 14px 18px;
@@ -52,7 +52,7 @@
     background: var(--panel);
   }
   .over-picture h2 {
-    margin: 0 0 8px;
+    margin: 0 0 var(--space-4);
   }
   .filename {
     overflow: hidden;
@@ -64,9 +64,9 @@
     display: flex;
     justify-content: center;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .activity-dot {
     width: 6px;
@@ -79,10 +79,10 @@
   p.elapsed {
     margin: 9px 0 0;
     font-variant-numeric: tabular-nums;
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
   }
   p.slow-file {
-    margin: 16px 0 0;
+    margin: var(--space-6) 0 0;
     max-width: 320px;
   }
   @keyframes pulse {

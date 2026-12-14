@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { editFitFor } from './editing';
 import { formatBytes } from './format';
 import type { Fit } from './plan';
@@ -20,7 +21,7 @@ function sizeBytes(model: EditModel): number {
 
 /** The catalog's bundles for the step, smallest first; empty on an older host. */
 export function dereflectModels(edit: Pick<EditSetup, 'step_models'>): EditModel[] {
-  return (edit.step_models ?? [])
+  return available(edit.step_models ?? [])
     .filter((model) => model.kind === 'step_model' && model.task === DEREFLECT_STEP)
     .sort((left, right) => sizeBytes(left) - sizeBytes(right));
 }

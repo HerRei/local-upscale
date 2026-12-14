@@ -45,8 +45,12 @@ mps_driver_allocated_memory
 mps_recommended_max_memory
 mps_tensor_allocated_memory
 npu_hint
+npu_architectures
+device_choice
 oom
 output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
+notes_are_info  # JobCompleted field serialized by asdict(); the host reads it to tell facts from skipped fixes
+skip_model_speeds  # BenchmarkRequest field the host sends; the worker reads it from the JSON
 output_temporary_directory
 p05_ms
 p95_inference_ms
@@ -149,6 +153,8 @@ custom_files  # EditJobRequest
 # ctypes structure field written for Windows to read (core/gpu_guard.py job object).
 LimitFlags  # JOBOBJECT_BASIC_LIMIT_INFORMATION
 _fields_  # ctypes Structure layout (scripts/verify_appimage_gstreamer.py GList)
+next_in  # z_stream fields zlib reads (core/png_writer.py)
+next_out  # z_stream
 
 ImageBatchRequest  # protocol/messages.py: additive batch envelope built by the Rust host
 
@@ -256,3 +262,18 @@ _master_audio
 # The Python side's record of the desktop's EDIT_MASK_SOFTER_RATIO (lib/maskPaint.ts), which
 # decides when Edit shows the softer-mask note; the engine itself does not use it.
 MASK_SOFTER_RATIO
+# The leaderboard service (packaging/hosting/leaderboard): names socketserver and http.server
+# read or call themselves. handle_error is overridden so no traceback or peer address reaches
+# the journal; server_version and sys_version make the Server header just the service name.
+handle_error
+request_queue_size
+server_name
+server_port
+server_version
+sys_version
+close_connection
+do_HEAD
+do_POST
+do_PUT
+do_PATCH
+do_DELETE

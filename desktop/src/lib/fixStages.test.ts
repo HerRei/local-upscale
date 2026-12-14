@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import type { FixKind } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
-import { moveFixStage, toggleFixStage } from './fixStages';
+import { chooseFixModel, moveFixStage, rememberedFixModel, toggleFixStage } from './fixStages';
 import { pendingDownloads, resolvePlan, withKeptBytes } from './plan';
 
 describe('several fixes in one pass', () => {
@@ -189,5 +190,28 @@ describe('bytes kept by an interrupted download', () => {
     expect(withKeptBytes(kept, 'a', 0)).toEqual({});
     expect(withKeptBytes(kept, 'a', 'not a number')).toEqual({});
     expect(kept).toEqual({ a: 1200 });
+  });
+
+  it('skips coming-soon fix models in rememberedFixModel and chooseFixModel', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.availability === 'coming_soon')!;
+    const soonBlur = {
+      ...standIn,
+      purposes: ['deblur'],
+      fixes: ['blur'] as FixKind[],
+      native_scale: 1,
+    };
+    const withSoon = {
+      ...snapshot,
+      catalog: { ...snapshot.catalog, models: [soonBlur, ...snapshot.catalog.models] },
+    };
+
+    expect(
+      rememberedFixModel(withSoon, 'blur', 'best', { 'fix/blur/best': soonBlur.model_id }),
+    ).toBeUndefined();
+
+    const picked = chooseFixModel(withSoon, 'blur', 'best', { 'fix/blur/best': soonBlur.model_id });
+    expect(picked?.model_id).not.toBe(soonBlur.model_id);
+    expect(picked?.availability).not.toBe('coming_soon');
   });
 });

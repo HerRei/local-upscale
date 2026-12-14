@@ -56,12 +56,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix desktop run build:frontend
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py window desktop/dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --all-targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Freeze and exercise installed worker
         if: success() || failure()
         run: |
           python -m PyInstaller --noconfirm --clean --distpath build/acceptance/dist --workpath build/acceptance/pyinstaller packaging/tauri_worker.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py engine build/acceptance/dist/engine
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/smoke_worker.py build/acceptance/dist/engine/localsr-worker.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -71,6 +75,8 @@ jobs:
         if: success() || failure()
         run: |
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py host desktop/src-tauri/target/debug/localsr-next.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item -Recurse build/acceptance/dist/engine desktop/src-tauri/target/debug/engine
           $app = Resolve-Path desktop/src-tauri/target/debug/localsr-next.exe

@@ -1143,4 +1143,32 @@ describe('the Quick add-on stage of an Edit', () => {
     expect(installed.stages[1].sizeBytes).toBe(0);
     expect(pendingDownloads(installed.stages).bytes).toBe(installed.model.total_size_bytes);
   });
+
+  it('skips coming-soon models across choosePresetModel and resolvePlan', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.availability === 'coming_soon')!;
+    expect(standIn).toBeDefined();
+
+    for (const quality of ['quick', 'best'] as const) {
+      for (const content of ['photo', 'illustration'] as const) {
+        const picked = choosePresetModel(snapshot, 'upscale', quality, content, {
+          [`upscale/${content}/${quality}`]: standIn.model_id,
+        });
+        expect(picked?.availability).not.toBe('coming_soon');
+      }
+    }
+
+    const planned = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'upscale',
+        selected_model_id: standIn.model_id,
+        fix_stages: [{ fix: 'noise', model_id: standIn.model_id }],
+      },
+      { usingTemporalVideo: false },
+    );
+    expect(planned.every((stage) => stage.model?.availability !== 'coming_soon')).toBe(true);
+    expect(planned.find((stage) => stage.role === 'primary')?.model).toBeUndefined();
+  });
 });

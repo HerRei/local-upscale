@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addLabels,
+  editJobLabel,
+  jobCountText,
+  photoJobLabel,
+  queueMatch,
+  type WantedJob,
+} from './queueRun';
+import type { JobRecord } from './types';
+
+const job = (over: Partial<JobRecord>): JobRecord => ({
+  id: 'j1',
+  media_id: 'p1',
+  media_name: 'p1.png',
+  media_kind: 'image',
+  status: 'queued',
+  progress: 0,
+  output_path: '',
+  error: '',
+  created_at: 1,
+  ...over,
+});
+
+describe('queueMatch', () => {
+  const none = new Map<string, Set<string>>();
+  const wanted = (over: Partial<WantedJob> = {}): WantedJob => ({
+    label: 'Upscale 4×',
+    exact: true,
+    model: 'RealPLKSR Photo',
+    ...over,
+  });
+  it('knows a job the window queued by its recipe key', () => {
+    const recorded = new Map([['p1', new Set(['a'])]]);
+    const open = [job({ status: 'running' })];
+    expect(queueMatch('p1', open, recorded, 'a', 'upscale', wanted())).toBe('running');
+    expect(queueMatch('p1', open, recorded, 'b', 'upscale', wanted())).toBeNull();
+  });
+  it('does not count an ended job', () => {
+    expect(
+      queueMatch('p1', [job({ status: 'completed' })], none, 'a', 'upscale', wanted()),
+    ).toBeNull();
+  });
+  it('matches an edit by its kind and label, never by a cut label', () => {
+    const edit = job({ kind: 'edit', label: 'Make the sky warmer' });
+    const same = wanted({ label: 'Make the sky warmer' });
+    expect(queueMatch('p1', [edit], none, 'a', 'edit', same)).toBe('waiting');
+    expect(queueMatch('p1', [edit], none, 'a', 'edit', wanted({ label: 'Remove the cable' }))).toBe(
+      null,
+    );
+    expect(queueMatch('p1', [edit], none, 'a', 'upscale', wanted())).toBeNull();
+    const cut = job({ kind: 'edit', label: 'A very long instruction about the whole sky…' });
+    expect(
+      queueMatch('p1', [cut], none, 'a', 'edit', wanted({ label: cut.label, exact: false })),
+    ).toBeNull();
+  });
+  it('sees a photo job for another size or another model as a different job', () => {
+    const open = job({ kind: 'upscale', label: 'Upscale 4×', model_name: 'RealPLKSR Photo' });
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted())).toBe('waiting');
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ label: 'Upscale 2×' }))).toBe(
+      null,
+    );
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ model: 'Other model' }))).toBe(
+      null,
+    );
+    // Not knowing the model of either side proves nothing against the match.
+    expect(queueMatch('p1', [open], none, 'a', 'upscale', wanted({ model: '' }))).toBe('waiting');
+  });
+  it('treats an older host that names no kind as before', () => {
+    expect(queueMatch('p1', [job({})], none, 'a', 'edit', wanted({ label: 'x' }))).toBeNull();
+    expect(queueMatch('p1', [job({})], none, 'a', 'upscale', wanted())).toBe('waiting');
+  });
+});
+
+describe('photoJobLabel', () => {
+  it('words a job the way the host does', () => {
+    expect(photoJobLabel('upscale', 4)).toBe('Upscale 4×');
+    expect(photoJobLabel('upscale', 1)).toBe('Upscale');
+    expect(photoJobLabel('restore', 1)).toBe('Restore');
+  });
+});
+
+describe('addLabels', () => {
+  it('names the buttons by how many a press would add', () => {
+    expect(addLabels(1, 1, true)).toEqual({ pair: false });
+    expect(addLabels(3, 3, true)).toEqual({ pair: true, rest: 'Add all 3' });
+    expect(addLabels(3, 2, true)).toEqual({ pair: true, rest: 'Add 2 to queue' });
+    expect(addLabels(3, 1, true)).toEqual({ pair: false });
+    expect(addLabels(3, 1, false)).toEqual({ pair: true, rest: 'Add 1 to queue' });
+    expect(addLabels(3, 0, false)).toEqual({ pair: false });
+  });
+});
+
+describe('editJobLabel', () => {
+  it('cuts to 40 characters and marks a cut only', () => {
+    expect(editJobLabel('  Remove   the\ncable ')).toBe('Remove the cable');
+    expect(editJobLabel('x'.repeat(40))).toBe('x'.repeat(40));
+    expect(editJobLabel('x'.repeat(41))).toBe(`${'x'.repeat(40)}…`);
+  });
+});
+
+describe('jobCountText', () => {
+  it('says job where one file can have several', () => {
+    expect(jobCountText(1)).toBe('1 job');
+    expect(jobCountText(3)).toBe('3 jobs');
+  });
+});

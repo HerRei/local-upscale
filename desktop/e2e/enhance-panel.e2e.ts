@@ -1585,7 +1585,7 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   await page.getByRole('button', { name: 'Not now' }).click();
   await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
   await finishRow(page, 'Text').getByRole('checkbox').check();
-  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
+  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveCount(0);
   await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveText('Check…');
   await expect(page.locator('.foot-plan')).toHaveAttribute(
     'title',

@@ -21,6 +21,7 @@
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
+  import Progress from './Progress.svelte';
   import type { PatchRegion, PatchState } from './lib/types';
 
   export let media: { id?: string; width: number; height: number };
@@ -838,16 +839,11 @@
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          {#if barDeterminate}
-            <progress
-              class="patch-progress"
-              aria-label="Preview progress"
-              max={barMax}
-              value={barVal}
-            ></progress>
-          {:else}
-            <progress class="patch-progress" aria-label="Preview progress"></progress>
-          {/if}
+          <Progress
+            class="patch-progress"
+            label="Preview progress"
+            value={barDeterminate && barMax > 0 ? barVal / barMax : null}
+          />
           {#if showLongRunHud}
             <div class="patch-progress-meta">
               <span class="patch-pct-text">{pctHeadline}</span>

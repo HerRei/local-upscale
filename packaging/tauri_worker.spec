@@ -96,6 +96,10 @@ for distribution in (
     "spandrel", "einops", "rotary-embedding-torch", "omegaconf", "gguf",
 ):
     datas += copy_metadata(distribution, recursive=True)
+datas += collect_data_files(
+    "cv2",
+    includes=["data/haarcascade_frontalface_default.xml", "data/haarcascade_frontalface_alt2.xml"],
+)
 onnx_hidden = []
 if find_spec("onnxruntime") is not None:
     # Runtime graph conversion (DirectML/OpenVINO) needs onnx as well; audio cleanup
@@ -266,6 +270,8 @@ analysis = Analysis(
         # worker does not enable that path, and linuxdeploy cannot patch
         # Triton's large native library while producing the CUDA AppImage.
         "triton",
+        # Development-only diagnostics stay out of release worker bundles.
+        "localsr.devdiag",
     ],
     noarchive=False,
     optimize=1,

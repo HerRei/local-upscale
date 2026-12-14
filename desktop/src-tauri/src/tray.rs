@@ -531,6 +531,7 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        crate::native_menu::set_start_label(&handle, !snapshot.active_job_id.is_empty());
         apply_snapshot(&handle, &snapshot);
     });
 }

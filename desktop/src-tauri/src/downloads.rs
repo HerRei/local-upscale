@@ -36,6 +36,9 @@ pub(crate) struct PlannedFile {
     pub destination: PathBuf,
     pub partial: PathBuf,
     pub expected_size: u64,
+    /// A verified-looking copy of this file sits in another family's folder, so it is linked,
+    /// not downloaded (`shared_files`): it needs no free space for its bytes.
+    pub linkable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,7 +557,7 @@ fn check_summed_disk_space_locked(
             .destination
             .metadata()
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.expected_size);
-        if installed {
+        if installed || file.linkable {
             continue;
         }
         let partial_size = std::fs::metadata(&file.partial)
@@ -773,6 +776,17 @@ impl DownloadTarget {
     }
 
     fn validate_policy(&self, accepted_terms: bool) -> AppResult<()> {
+        let coming_soon_name = match self {
+            Self::Image(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Video(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Edit(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = coming_soon_name {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(name),
+            ));
+        }
         let (allowed, terms_required) = match self {
             Self::Image(model) => (
                 model.automated_download_allowed,
@@ -816,6 +830,7 @@ impl DownloadTarget {
                     partial: partial_path(&destination),
                     destination,
                     expected_size: model.size_bytes,
+                    linkable: false,
                 }])
             }
             Self::Video(model) => planned_bundle_files(state, &model.family, &model.files, env),
@@ -903,10 +918,20 @@ fn planned_bundle_files(
             env,
         )?;
         let destination = state.model_root().join(family).join(&file.filename);
+        let linkable = crate::shared_files::has_candidate(
+            &crate::shared_files::sources_for_destination(
+                state,
+                &destination,
+                file.size_bytes,
+                &file.sha256,
+            ),
+            file.size_bytes,
+        );
         planned.push(PlannedFile {
             partial: partial_path(&destination),
             destination,
             expected_size: file.size_bytes,
+            linkable,
         });
     }
     Ok(planned)
@@ -1035,6 +1060,10 @@ async fn download_one<R: tauri::Runtime>(
     env: DownloadEnv,
 ) -> AppResult<()> {
     validate_artifact_metadata_with_env(url, expected_size, expected_sha256, env)?;
+    // One download of a file at a time, whichever family folder it goes to: the second
+    // family then finds the first one's verified copy and links it.
+    let content_mutex = file_lock_for(state, &PathBuf::from(format!("sha256:{expected_sha256}")))?;
+    let _content_guard = lock_file_with_cancel(&content_mutex, cancellation, cancel_notify).await?;
     let file_mutex = file_lock_for(state, destination)?;
     let _file_guard = lock_file_with_cancel(&file_mutex, cancellation, cancel_notify).await?;
     if tracked_verify(
@@ -1091,10 +1120,27 @@ async fn download_one<R: tauri::Runtime>(
     if reused? {
         return Ok(());
     }
+    if link_shared_file(
+        state,
+        app,
+        model_id,
+        destination,
+        expected_size,
+        expected_sha256,
+        completed_before,
+        overall_total,
+    )
+    .await?
+    {
+        // The half-fetched copy of this file, if any, is of no use now.
+        let _ = fs::remove_file(&partial).await;
+        return Ok(());
+    }
     let fallback = PlannedFile {
         destination: destination.to_path_buf(),
         partial: partial.clone(),
         expected_size,
+        linkable: false,
     };
     check_summed_disk_space(state, &fallback, parent, env)?;
 
@@ -1496,6 +1542,51 @@ async fn reuse_complete_partial(
     Ok(false)
 }
 
+/// Link `destination` to the verified copy of the same file in another family's folder.
+/// False when there is none (or none that hashes right): the caller downloads it.
+#[allow(clippy::too_many_arguments)]
+async fn link_shared_file<R: tauri::Runtime>(
+    state: &AppState,
+    app: &AppHandle<R>,
+    model_id: &str,
+    destination: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    completed_before: u64,
+    overall_total: u64,
+) -> AppResult<bool> {
+    let sources = crate::shared_files::sources_for_destination(
+        state,
+        destination,
+        expected_size,
+        expected_sha256,
+    );
+    if !crate::shared_files::has_candidate(&sources, expected_size) {
+        return Ok(false);
+    }
+    let temporary = appended_path(destination, ".link");
+    set_verifying(
+        state,
+        app,
+        model_id,
+        true,
+        completed_before + expected_size,
+        overall_total,
+    );
+    let (hash_temporary, hash_sha256) = (temporary.clone(), expected_sha256.to_owned());
+    let linked = tokio::task::spawn_blocking(move || {
+        crate::shared_files::link_verified(&sources, &hash_temporary, expected_size, &hash_sha256)
+    })
+    .await
+    .map_err(|error| AppError::Download(format!("link task failed: {error}")))?;
+    set_verifying(state, app, model_id, false, completed_before, overall_total);
+    if linked.is_none() {
+        return Ok(false);
+    }
+    install_atomically(&temporary, destination).await?;
+    Ok(true)
+}
+
 async fn install_atomically(partial: &Path, destination: &Path) -> AppResult<()> {
     let backup = appended_path(destination, ".replaced");
     let had_destination = fs::metadata(destination).await.is_ok();
@@ -1848,6 +1939,42 @@ mod tests {
         model.installed = false;
         model.installed_path = None;
         model
+    }
+
+    #[test]
+    fn coming_soon_models_refuse_download_with_the_engines_message() {
+        let catalog = serde_json::from_str::<CatalogManifest>(include_str!(
+            "../resources/model-catalog.json"
+        ))
+        .unwrap();
+        let photo = catalog
+            .models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let video = catalog
+            .video_models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let photo_err = DownloadTarget::Image(Box::new(photo.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            photo_err,
+            format!("{} is coming soon and can't be used yet.", photo.name)
+        );
+        let video_err = DownloadTarget::Video(Box::new(video.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            video_err,
+            format!("{} is coming soon and can't be used yet.", video.name)
+        );
     }
 
     #[test]
@@ -3049,6 +3176,7 @@ mod tests {
         let family_dir = directory.path().join("family");
         let shared = PlannedFile {
             destination: family_dir.join("shared.safetensors"),
+            linkable: false,
             partial: family_dir.join("shared.safetensors.part"),
             expected_size: 800,
         };
@@ -3056,11 +3184,13 @@ mod tests {
             destination: family_dir.join("a.safetensors"),
             partial: family_dir.join("a.safetensors.part"),
             expected_size: 400,
+            linkable: false,
         };
         let unique_b = PlannedFile {
             destination: family_dir.join("b.safetensors"),
             partial: family_dir.join("b.safetensors.part"),
             expected_size: 400,
+            linkable: false,
         };
         let mut downloads = HashMap::new();
         downloads.insert(
@@ -3114,6 +3244,7 @@ mod tests {
             destination: directory.path().join("edit.gguf"),
             partial: directory.path().join("edit.gguf.part"),
             expected_size: size,
+            linkable: false,
         };
         let env = DownloadEnv {
             allow_local_http: true,
@@ -3137,6 +3268,231 @@ mod tests {
         assert!(small.is_ok());
         // exFAT, NTFS and the others hold it.
         assert!(check(12_000_000_000).is_ok());
+    }
+
+    /// A server that counts the requests for each file name.
+    async fn counting_server(
+        files: Vec<(&'static str, Vec<u8>)>,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<std::sync::Mutex<HashMap<String, usize>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        #[derive(Clone)]
+        struct Served {
+            files: Arc<Vec<(&'static str, Vec<u8>)>>,
+            hits: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+        }
+        let hits = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route(
+                "/{name}",
+                get(
+                    |AxumPath(name): AxumPath<String>, AxumState(served): AxumState<Served>| async move {
+                        *served.hits.lock().unwrap().entry(name.clone()).or_insert(0) += 1;
+                        let body = served
+                            .files
+                            .iter()
+                            .find(|(file, _)| *file == name)
+                            .map(|(_, bytes)| bytes.clone())
+                            .unwrap();
+                        Response::builder()
+                            .status(AxumStatus::OK)
+                            .header(http_header::CONTENT_LENGTH, body.len())
+                            .body(Body::from(body))
+                            .unwrap()
+                    },
+                ),
+            )
+            .with_state(Served {
+                files: Arc::new(files),
+                hits: hits.clone(),
+            });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (addr, hits, server)
+    }
+
+    fn pinned(addr: std::net::SocketAddr, name: &str, bytes: &[u8]) -> ModelFile {
+        ModelFile {
+            role: name.into(),
+            filename: name.into(),
+            size_bytes: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+            download_url: format!("http://{addr}/{name}"),
+        }
+    }
+
+    const LINK_ENV: DownloadEnv = DownloadEnv {
+        allow_local_http: true,
+        available_space_override: Some(10_000_000),
+        retry_clock: None,
+    };
+
+    #[test]
+    fn a_second_family_links_the_file_it_shares_instead_of_downloading_it() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = b"the vae both families use".to_vec();
+            let (addr, hits, server) = counting_server(vec![
+                ("vae.bin", shared.clone()),
+                ("a.bin", b"family a".to_vec()),
+                ("b.bin", b"family b".to_vec()),
+            ])
+            .await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle(
+                    "bundle_a",
+                    "family_a",
+                    vec![vae.clone(), pinned(addr, "a.bin", b"family a")],
+                ),
+                test_video_bundle(
+                    "bundle_b",
+                    "family_b",
+                    vec![vae, pinned(addr, "b.bin", b"family b")],
+                ),
+            ];
+            let handle = app.handle().clone();
+            download_model_with_env(
+                state.clone(),
+                handle.clone(),
+                "bundle_a".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            download_model_with_env(state.clone(), handle, "bundle_b".into(), false, LINK_ENV)
+                .await
+                .unwrap();
+
+            // No second request for the shared file, one for the file only family B has.
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            assert_eq!(hits.lock().unwrap().get("b.bin"), Some(&1));
+            let a = state.paths.model_root.join("family_a/vae.bin");
+            let b = state.paths.model_root.join("family_b/vae.bin");
+            assert_eq!(std::fs::read(&b).unwrap(), shared);
+            assert!(same_file::is_same_file(&a, &b).unwrap(), "one file on disk");
+            // The result is the file the catalog pins.
+            assert!(verified_file(&b, shared.len() as u64, &sha256_hex(&shared)));
+            // Nothing was left beside it.
+            let names: Vec<String> = std::fs::read_dir(state.paths.model_root.join("family_b"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+
+            // Removing family A's name leaves family B's file whole, and the other way round.
+            std::fs::remove_file(&a).unwrap();
+            assert!(verified_file(&b, shared.len() as u64, &sha256_hex(&shared)));
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn a_damaged_copy_in_another_family_is_not_linked_and_is_left_alone() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = b"the vae both families use".to_vec();
+            let (addr, hits, server) = counting_server(vec![("vae.bin", shared.clone())]).await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle("bundle_a", "family_a", vec![vae.clone()]),
+                test_video_bundle("bundle_b", "family_b", vec![vae]),
+            ];
+            // Family A holds a file of the right size with other bytes.
+            let damaged = vec![b'x'; shared.len()];
+            let a = state.paths.model_root.join("family_a/vae.bin");
+            std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+            std::fs::write(&a, &damaged).unwrap();
+            // And a half-downloaded copy of the whole file: never a source either.
+            std::fs::write(a.with_extension("bin.part"), &shared).unwrap();
+
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            let b = state.paths.model_root.join("family_b/vae.bin");
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1), "downloaded");
+            assert_eq!(std::fs::read(&b).unwrap(), shared);
+            assert!(!same_file::is_same_file(&a, &b).unwrap());
+            assert_eq!(std::fs::read(&a).unwrap(), damaged);
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn a_linked_file_needs_no_free_space_for_its_bytes() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = vec![7_u8; 50_000];
+            let (addr, _hits, server) = counting_server(vec![
+                ("vae.bin", shared.clone()),
+                ("b.bin", b"family b".to_vec()),
+            ])
+            .await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle("bundle_a", "family_a", vec![vae.clone()]),
+                test_video_bundle(
+                    "bundle_b",
+                    "family_b",
+                    vec![vae, pinned(addr, "b.bin", b"family b")],
+                ),
+            ];
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_a".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            // 1 000 bytes free: far short of the 50 000-byte file, enough for the 8 bytes
+            // family B still has to fetch.
+            let tight = DownloadEnv {
+                available_space_override: Some(1_000),
+                ..LINK_ENV
+            };
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                tight,
+            )
+            .await
+            .unwrap();
+            assert!(verified_file(
+                &state.paths.model_root.join("family_b/vae.bin"),
+                shared.len() as u64,
+                &sha256_hex(&shared)
+            ));
+            server.abort();
+        });
     }
 
     #[test]

@@ -7,6 +7,7 @@
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
+  import ImproveEstimate from './ImproveEstimate.svelte';
   import ModelCredit from './ModelCredit.svelte';
   import OutputSheet from './OutputSheet.svelte';
   import PlanSheet from './PlanSheet.svelte';
@@ -35,6 +36,7 @@
     editStartNote,
     editSystemMemoryState,
     editVariantName,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
     choosePhotoBundleForPreset,
@@ -50,7 +52,9 @@
     type EnhancePanelActions,
     type EnhancePanelView,
   } from './lib/enhancePanel';
-  import { formatEta } from './lib/eta-display';
+  import { timeText } from './lib/timeText';
+  import { modelDisplayName } from './lib/modelNames';
+  import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
     bitDepthState,
     colourOutputValue,
@@ -189,7 +193,6 @@
     previewSuggestion,
     dismissSuggestion,
     loadSpeeds,
-    enableSuggestions,
   } = actions;
 
   $: ({
@@ -199,6 +202,8 @@
     defaultSettings,
     selectedMedia,
     settingsLocked,
+    runBusy,
+    paintClosedHere,
     movingModels,
     lockReason,
     activeQuality,
@@ -259,8 +264,8 @@
     interpolationSupported,
     patchLink,
     suggestionPreviewing,
-    suggestionUseRefused,
-    startSeconds,
+    startAnswer,
+    estimateScope,
     costCount,
     repairFacts,
     removeFacts,
@@ -314,6 +319,9 @@
     audioDisabled,
     slowMotion,
     photoName,
+    besideFolder: selectedMedia?.beside_folder,
+    runBusy,
+    activeAskFolder: snapshot.runtime.active_ask_output_directory,
     highDepth: tenBit,
     sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });
@@ -322,6 +330,9 @@
     audioDisabled,
     slowMotion,
     photoName,
+    besideFolder: selectedMedia?.beside_folder,
+    runBusy,
+    activeAskFolder: snapshot.runtime.active_ask_output_directory,
     highDepth: tenBit,
     sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });
@@ -431,7 +442,7 @@
         editSizeShown,
         editExpertState,
         editSpeed === 'lightning' ? editAddon : undefined,
-        snapshot.runtime.live_system_ram_available,
+        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
       )
     : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
@@ -622,7 +633,39 @@
   ]
     .filter(Boolean)
     .join(' ');
-  $: costTime = startSeconds === null ? null : formatEta(startSeconds);
+  $: costTime = timeText(startAnswer, {
+    form: 'line',
+    count: costCount,
+    kind: settings.task === 'edit' ? 'edits' : 'photos',
+    deviceName: activeDevice?.name,
+    modelName: (id) => modelDisplayName(snapshot, id, true),
+  });
+  $: costTitle =
+    estimateScope && $measurementOutcome?.scope === JSON.stringify(estimateScope)
+      ? partialMeasurement($measurementOutcome.progress, (id) =>
+          modelDisplayName(snapshot, id, true),
+        ) || costTime.title
+      : costTime.title;
+  $: ownsProbe = Boolean(
+    estimateScope &&
+    $measurement?.scope === JSON.stringify(estimateScope) &&
+    ($measurement.pending ||
+      (snapshot.runtime.speed_probe?.state === 'running' &&
+        snapshot.runtime.speed_probe.scope_key === $measurement.id)),
+  );
+  let footCost: HTMLDivElement | undefined;
+  let reservedCostHeight = 0;
+  let previousCostScope = '';
+  let previouslyOwnedProbe = false;
+  $: costScopeKey = JSON.stringify(estimateScope);
+  $: if (costScopeKey !== previousCostScope) {
+    previousCostScope = costScopeKey;
+    reservedCostHeight = 0;
+  }
+  $: if (ownsProbe !== previouslyOwnedProbe) {
+    if (ownsProbe && footCost) reservedCostHeight = footCost.getBoundingClientRect().height;
+    previouslyOwnedProbe = ownsProbe;
+  }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: canSave =
@@ -654,7 +697,7 @@
     Boolean(snapshot.runtime.active_job_id) &&
     (!activeJobMediaId || selectedMedia?.id === activeJobMediaId);
   $: activePlanMarks =
-    settingsLocked && jobForSelected && !(planState.status === 'loading' && planState.first)
+    runBusy && jobForSelected && !(planState.status === 'loading' && planState.first)
       ? planMarks(snapshot.runtime.job_steps ?? [], planSteps)
       : [];
   $: planLineText =
@@ -966,23 +1009,19 @@
     return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
   }
   $: diagnosisSupported = Boolean(snapshot.engine?.features.includes('diagnosis'));
-  $: autoRecipeDisabled =
-    settingsLocked || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
+  $: autoRecipeDisabled = settingsLocked || runBusy || !selectedMedia;
   $: autoRecipeTitle = settingsLocked
     ? lockedTitle
-    : !selectedMedia
-      ? 'Open a photo or video first.'
-      : !diagnosisSupported && !settings.suggestions
-        ? 'This engine cannot inspect media yet.'
+    : runBusy
+      ? 'Available when the queue is done.'
+      : !selectedMedia
+        ? 'Open a photo or video first.'
         : selectedMedia.kind === 'video'
           ? 'Inspect this video and suggest fixes'
           : 'Inspect this photo and suggest fixes';
 
   async function onAutoRecipeClick(): Promise<void> {
     if (autoRecipeDisabled || !selectedMedia) return;
-    if (!settings.suggestions && enableSuggestions) {
-      await enableSuggestions();
-    }
     suggestionRows?.triggerAutoRecipe(selectedMedia.id);
   }
 
@@ -1124,7 +1163,10 @@
           </div>
         </div>
         {#if settings.task}
-          <div class="recipe-bar" class:single={settings.task === 'edit'}>
+          <div
+            class="recipe-bar"
+            class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
+          >
             <Popover
               bind:open={recipesOpen}
               align="left"
@@ -1176,7 +1218,7 @@
                 onClose={() => close(false)}
               />
             </Popover>
-            {#if settings.task !== 'edit'}
+            {#if settings.task !== 'edit' && settings.suggestions && diagnosisSupported}
               <button
                 type="button"
                 class="button compact auto-recipe-btn"
@@ -1269,62 +1311,56 @@
                 >{/if}
             </div>
           </div>
-          <SuggestionRows
-            bind:this={suggestionRows}
-            card={true}
-            onSaveRecipe={onSaveCustomRecipe}
-            onMakePhotoPreset={async () => {
-              const code = snapshot.runtime.autopilot?.reason?.code;
-              const wasGenerative = methodIsGenerative;
-              if (wasGenerative) {
-                setUpscaleMethod?.('faithful');
-              }
-              if (code === 'not_photo' || settings.content !== 'photo') {
-                setContent('photo');
-              }
-              if (code === 'size' || settings.output_scale === 3 || settings.target_size) {
-                setSize(4);
-              }
-              if (
-                !wasGenerative &&
-                (code === 'quality' ||
-                  code === 'main_model' ||
-                  (activeQuality !== 'quick' && activeQuality !== 'best'))
-              ) {
-                if (activeQuality === 'custom') applyPreset('best');
-                else if (changedPicks.length > 0) resetPicks();
-                else applyPreset(presetKind);
-              }
-            }}
-            {snapshot}
-            {settings}
-            {selectedMedia}
-            {qualityName}
-            locked={settingsLocked}
-            {lockedTitle}
-            check={checkPhoto}
-            download={async (modelId) => {
-              const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
-              if (target) await runDownload(target);
-            }}
-            cancelDownload={cancelCheckDownload}
-            downloads={downloadMap}
-            {downloadFailures}
-            use={useSuggestion}
-            undo={undoSuggestion}
-            previewOffered={patchLink === 'photo' &&
-              !(
-                snapshot.runtime.autopilot?.change?.output_scale === 1 &&
-                !snapshot.runtime.autopilot.change.fix &&
-                !snapshot.runtime.autopilot.change.fixes?.length &&
-                !snapshot.runtime.autopilot.change.steps?.length
-              )}
-            previewing={suggestionPreviewing}
-            preview={previewSuggestion}
-            dismiss={dismissSuggestion}
-            useRefused={suggestionUseRefused}
-            {loadSpeeds}
-          />
+          {#if settings.suggestions && diagnosisSupported}<SuggestionRows
+              bind:this={suggestionRows}
+              card={true}
+              onSaveRecipe={onSaveCustomRecipe}
+              onMakePhotoPreset={async () => {
+                const code = snapshot.runtime.autopilot?.reason?.code;
+                const wasGenerative = methodIsGenerative;
+                if (wasGenerative) {
+                  setUpscaleMethod?.('faithful', true);
+                }
+                if (code === 'not_photo') {
+                  setContent('photo', true);
+                }
+                if (code === 'size') {
+                  setSize(4);
+                }
+                if (!wasGenerative && (code === 'quality' || code === 'main_model')) {
+                  if (activeQuality === 'custom') applyPreset('best', true);
+                  else if (changedPicks.length > 0) resetPicks();
+                  else applyPreset(presetKind);
+                }
+              }}
+              {snapshot}
+              {settings}
+              {selectedMedia}
+              {qualityName}
+              locked={settingsLocked}
+              {lockedTitle}
+              check={checkPhoto}
+              download={async (modelId) => {
+                const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
+                if (target) await runDownload(target);
+              }}
+              cancelDownload={cancelCheckDownload}
+              downloads={downloadMap}
+              {downloadFailures}
+              use={useSuggestion}
+              undo={undoSuggestion}
+              previewOffered={patchLink === 'photo' &&
+                !(
+                  snapshot.runtime.autopilot?.change?.output_scale === 1 &&
+                  !snapshot.runtime.autopilot.change.fix &&
+                  !snapshot.runtime.autopilot.change.fixes?.length &&
+                  !snapshot.runtime.autopilot.change.steps?.length
+                )}
+              previewing={suggestionPreviewing}
+              preview={previewSuggestion}
+              dismiss={dismissSuggestion}
+              {loadSpeeds}
+            />{/if}
         {/if}
       </section>
 
@@ -1384,6 +1420,7 @@
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
+              paintClosed={paintClosedHere}
               dropCount={editDropCount ?? 0}
               dropping={Boolean(editDropping)}
               paintMask={() => paintEditMask?.()}
@@ -1440,8 +1477,8 @@
                   <span class="panel-label" id="method-label">Method</span><HelpTip
                     label="Method"
                     text={settings.task === 'video'
-                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Video AI runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
-                      : 'Faithful keeps original structure with fast classical models, and Redraw · AI runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
+                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Redraw runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
+                      : 'Faithful keeps original structure with fast classical models, and Redraw runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
                   />
                 </div>
                 <div
@@ -1474,7 +1511,7 @@
                       : !preferredPhotoBundle && !chosenPhotoModel}
                     title={settings.task === 'video'
                       ? videoAiUnavailableReason ||
-                        'Multi-frame temporal video AI (FlashVSR v1.1 / SeedVR2 · Labs)'
+                        'Multi-frame temporal video (FlashVSR v1.1 / SeedVR2 · Labs)'
                       : creativeUnavailableReason ||
                         'Kandinsky ImageSR 2.0 (Labs): redraws fine texture and detail'}
                     on:keydown={radioGroupKeydown}
@@ -1483,7 +1520,7 @@
                       else if (settings.task === 'video' && preferredVideoBundle)
                         pickVideoModel?.(preferredVideoBundle);
                       else if (preferredPhotoBundle) pickPhotoModel?.(preferredPhotoBundle);
-                    }}>{settings.task === 'video' ? 'Video AI' : 'Redraw · AI'}</button
+                    }}>Redraw</button
                   >
                 </div>
               </div>
@@ -1726,7 +1763,8 @@
                     Every photo is different. <button
                       class="link-button"
                       type="button"
-                      disabled={settingsLocked}
+                      disabled={settingsLocked || runBusy}
+                      title={runBusy ? 'Available when the queue is done.' : undefined}
                       on:click={openUpscaleLibrary}>Try others on this one</button
                     >
                   </p>
@@ -1919,6 +1957,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -1962,6 +2001,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -1993,6 +2033,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
@@ -2069,6 +2110,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -2134,6 +2176,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
@@ -2265,7 +2308,9 @@
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
-            liveAvailableRam={snapshot.runtime.live_system_ram_available}
+            liveAvailableRam={runBusy
+              ? FREE_MEMORY_UNKNOWN
+              : snapshot.runtime.live_system_ram_available}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}
             defaults={defaultSettings}
@@ -2507,11 +2552,30 @@
             onOpenFfmpegSettings={() => openSettings('storage', 'ffmpeg')}
           />
         </Popover>
-      {/if}{#if costTime}
-        <div class="foot-line foot-cost">
-          <span class="foot-cost-time"
-            >about {costTime}{costCount > 1 ? ` for ${costCount} edits` : ''}</span
-          >
+      {/if}{#if startAnswer || (estimateScope && engineFeatures.includes('speed_probe_v1'))}
+        <div
+          class="foot-line foot-cost"
+          bind:this={footCost}
+          style:min-height={reservedCostHeight ? `${reservedCostHeight}px` : undefined}
+          class:has-improve={Boolean(
+            estimateScope && (engineFeatures.includes('speed_probe_v1') || startAnswer?.improve),
+          )}
+        >
+          {#if !ownsProbe}<span
+              class="foot-cost-time"
+              title={costTitle}
+              aria-describedby="start-estimate-description"
+              ><span aria-hidden="true"
+                >{costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}</span
+              ><span class="visually-hidden">{costTime.spoken}</span></span
+            ><span id="start-estimate-description" class="visually-hidden">{costTitle}</span>{/if}
+          {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
+              estimate={startAnswer}
+              scope={estimateScope}
+              progress={snapshot.runtime.speed_probe}
+              busy={runBusy}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
         </div>
       {/if}
     </div>
@@ -2528,12 +2592,12 @@
   .top-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .recipe-bar {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .recipe-bar.single {
     grid-template-columns: 1fr;
@@ -2542,7 +2606,7 @@
     display: flex;
     justify-content: flex-start;
     margin-top: -2px;
-    padding-left: 2px;
+    padding-left: var(--space-1);
   }
   .recipe-save-inline {
     font-size: calc(11.5px * var(--ui-scale));
@@ -2552,19 +2616,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-top: 2px;
+    gap: var(--space-4);
+    margin-top: var(--space-1);
     min-height: calc(24px * var(--ui-scale));
   }
   .edit-lightning-key {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-width: 0;
   }
   .edit-lightning-meta {
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2573,7 +2637,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 0 8px;
+    padding: 0 var(--space-4);
     min-height: 24px;
     font-size: calc(11.5px * var(--ui-scale));
   }
@@ -2586,7 +2650,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: var(--space-3);
     padding: 0 9px;
   }
   .auto-recipe-btn {
@@ -2594,7 +2658,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--space-3);
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
     background: color-mix(in srgb, var(--accent) 13%, var(--raised));
     color: var(--text);
@@ -2614,32 +2678,32 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     min-width: 0;
     min-height: calc(24px * var(--ui-scale));
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .preset-block {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-2);
   }
   .preset-meta {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     padding-left: 0;
     min-height: 16px;
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
     color: var(--tertiary);
   }
   .preset-meta-copy {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2670,7 +2734,7 @@
   .video-target-pop {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .video-target-head {
     color: var(--secondary);
@@ -2684,7 +2748,7 @@
   }
   .video-target-pill {
     min-height: 28px;
-    padding: 0 6px;
+    padding: 0 var(--space-3);
     border: 1px solid var(--hairline);
     border-radius: var(--radius);
     background: var(--recess);
@@ -2705,12 +2769,12 @@
   .video-target-note {
     margin: 0;
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.35;
   }
   .upscale-model-row {
     grid-template-columns: 76px minmax(0, 1fr) auto;
-    margin-top: 8px;
+    margin-top: var(--space-4);
     padding: 0;
     gap: 0;
   }
@@ -2726,10 +2790,10 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-height: 34px;
-    padding: 0 4px 0 11px;
-    font-size: calc(12px * var(--ui-scale));
+    padding: 0 var(--space-2) 0 11px;
+    font-size: var(--text-md);
   }
   .upscale-model-row .plan-end {
     min-height: 34px;
@@ -2739,7 +2803,7 @@
     padding-left: 11px;
   }
   .upscale-model-row .try-others {
-    margin-top: 2px;
+    margin-top: var(--space-1);
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

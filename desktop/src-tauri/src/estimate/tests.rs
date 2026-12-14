@@ -1,0 +1,338 @@
+use super::*;
+use crate::speeds::{Sample, SpeedKey, SpeedPoint};
+
+fn photo_request() -> Value {
+    json!({"type":"job_request","data":{"device":"cpu","output_scale":4,"precision":"auto",
+        "stages":[{"kind":"upscale","model_id":"span_photo_x4"}]}})
+}
+
+fn photo() -> MediaItem {
+    serde_json::from_value(json!({
+        "id":"photo", "path":"/in.png", "name":"in.png", "kind":"image",
+        "width":1000, "height":1000, "frame_count":1, "fps":0.0, "duration_seconds":0.0,
+        "preview_data_url":"", "probe_status":"", "error":"", "selected":true
+    }))
+    .unwrap()
+}
+
+fn catalog() -> CatalogManifest {
+    crate::catalog::load_catalog_in(tempfile::tempdir().unwrap().path()).unwrap()
+}
+
+fn database() -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    (dir, db)
+}
+
+fn sample(catalog: &CatalogManifest, work: &Work, source: MeasuredSource, at: u64) -> Sample {
+    Sample {
+        key: SpeedKey {
+            model_id: work.model_id.clone(),
+            model_sha256: speeds::model_digest(catalog, &work.model_id).unwrap(),
+            device: work.device.clone(),
+            backend: speeds::backend_for_device(&work.device).into(),
+            precision: "fp32".into(),
+            tile: work.tile,
+            halo: work.halo,
+            unit: work.unit.into(),
+        },
+        point: SpeedPoint {
+            seconds: 0.5,
+            measured_at: at,
+            ..Default::default()
+        },
+        source,
+    }
+}
+
+#[test]
+fn apxh_01_auto_uses_the_precision_observed_on_its_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    lock(&state.capabilities).unwrap().devices = [("cuda:0", "cuda"), ("mps", "mps")]
+        .into_iter()
+        .map(|(id, device_type)| DeviceInfo {
+            id: id.into(),
+            device_type: device_type.into(),
+            supports_fp16: true,
+            ..Default::default()
+        })
+        .collect();
+    lock(&state.database)
+        .unwrap()
+        .insert_media("photo", "/in.png", "in.png", "image")
+        .unwrap();
+    for (device, backend, precision, neural) in [
+        ("cuda:0", "cuda", "float16", false),
+        ("mps", "mps+coreml", "fp16", true),
+        ("cuda:0", "cuda", "bf16", false),
+    ] {
+        let mut request = photo_request();
+        request["data"]["device"] = json!(device);
+        request["data"]["neural_engine"] = json!(neural);
+        let db = lock(&state.database).unwrap();
+        db.forget_speeds().unwrap();
+        let id = format!("job-{precision}");
+        db.insert_job(&id, "photo", &request.to_string()).unwrap();
+        drop(db);
+        speeds::stage_started(
+            &state,
+            &json!({"job_id":id,"stage_index":0,"model_id":"span_photo_x4"}),
+        );
+        speeds::stage_completed(&state, &json!({"job_id":id,"stage_index":0,"stage_kind":"upscale",
+            "timing":{"seconds":8.0,"units":16.0,"unit":"out_mp","backend":backend,"precision":precision}})).unwrap();
+        let estimate = for_jobs(&state, &[(request.clone(), &photo())], false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            estimate.source,
+            EstimateSource::Job,
+            "{device} / {precision}"
+        );
+        assert_eq!(estimate.parts[0].seconds, 8.0);
+        request["data"]["precision"] = json!("fp32");
+        let explicit = for_jobs(&state, &[(request, &photo())], false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.source, EstimateSource::Catalog);
+    }
+}
+
+#[test]
+fn apxh_02_fresh_measurement_replaces_stale_stage_speed() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let work = &work_for(&catalog, &request, &photo())[0];
+    let capabilities = CapabilityInfo::default();
+    let now = speeds::now();
+    let mut version = sample(&catalog, work, MeasuredSource::Job, now - 1);
+    version.point.context.engine_version = "test old".into();
+    let engine = EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "new".into(),
+        features: vec![],
+        model_formats: vec![],
+        video_engines: vec![],
+    };
+    let aged = sample(&catalog, work, MeasuredSource::Job, now - 121 * 86_400);
+    for (stale, expected) in [(aged, Stale::Age), (version, Stale::Version)] {
+        for _ in 0..2 {
+            db.record_speed(&stale).unwrap();
+        }
+        let current = Estimator::new(&db, &catalog, &capabilities, Some(&engine), false).unwrap();
+        assert_eq!(
+            current.model(work, &request["data"]).0.parts[0].stale,
+            Some(expected)
+        );
+        db.record_speed(&sample(&catalog, work, MeasuredSource::Probe, now))
+            .unwrap();
+        let current = Estimator::new(&db, &catalog, &capabilities, Some(&engine), false).unwrap();
+        let estimate = current.model(work, &request["data"]).0;
+        assert_eq!(estimate.source, EstimateSource::Probe);
+        assert_eq!(estimate.parts[0].stale, None);
+        db.forget_speeds().unwrap();
+    }
+}
+
+#[test]
+fn apxh_02_old_whole_job_yields_to_a_fresh_measured_breakdown() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let media = photo();
+    let (key, units) =
+        crate::queue_timing::work_profile_of(request.clone(), media.width, media.height, 0, "");
+    let work = &work_for(&catalog, &request, &media)[0];
+    let now = speeds::now();
+    let capabilities = CapabilityInfo::default();
+    let mut estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    let old = now - 121 * 86_400;
+    estimator.runs.insert(
+        key.clone(),
+        vec![
+            WorkRun {
+                key: key.clone(),
+                units,
+                seconds: 20.0,
+                measured_at: old
+            };
+            2
+        ],
+    );
+    let estimate = estimator
+        .job(&request, &media, &mut HashSet::new())
+        .unwrap();
+    assert!(estimate.whole_job);
+    assert_eq!(estimate.parts[0].stale, Some(Stale::Age));
+    estimator.rows.push({
+        db.record_speed(&sample(&catalog, work, MeasuredSource::Benchmark, now))
+            .unwrap();
+        db.speed_rows().unwrap().pop().unwrap()
+    });
+    let estimate = estimator
+        .job(&request, &media, &mut HashSet::new())
+        .unwrap();
+    assert_eq!(estimate.source, EstimateSource::Benchmark);
+    assert!(!estimate.whole_job);
+    assert!(estimate.parts.iter().all(|part| part.stale.is_none()));
+}
+
+#[test]
+fn apxh_07_video_audio_has_no_unmeasured_whole_job_estimate() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let capabilities = CapabilityInfo::default();
+    let media = MediaItem {
+        kind: "video".into(),
+        width: 1920,
+        height: 1080,
+        has_audio: true,
+        frame_count: 18_000,
+        fps: 30.0,
+        duration_seconds: 600.0,
+        ..photo()
+    };
+    let mut request = json!({"type":"video_job_request","data":{
+        "device":"cpu", "model_kind":"temporal", "video_model_id":"seedvr2",
+        "output_scale":2, "audio_denoise":true, "audio_denoise_model_id":"deepfilternet3",
+        "start_frame":30, "end_frame":89
+    }});
+    let estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    assert!(estimator
+        .job(&request, &media, &mut HashSet::new())
+        .is_none());
+    request["data"]["audio_denoise"] = json!(false);
+    assert!(estimator
+        .job(&request, &media, &mut HashSet::new())
+        .is_some());
+}
+
+#[test]
+fn apxh_08_resample_only_legacy_request_skips_inference() {
+    let catalog = catalog();
+    let request = json!({"type":"job_request","data":{
+        "device":"cpu","model_id":"span_photo_x4","model_path":"/models/span.pth",
+        "target_size":{"max_width":500}
+    }});
+    assert!(work_for(&catalog, &request, &photo()).is_empty());
+}
+
+#[test]
+fn apxh_08_kandinsky_work_uses_the_engine_factor() {
+    let catalog = catalog();
+    let mut request = json!({"type":"job_request","data":{"device":"mps","output_scale":3,
+        "stages":[{"kind":"upscale","model_id":"kandinsky_imagesr_2_q8"}]}});
+    for scale in [Some(3), None] {
+        request["data"]["output_scale"] = json!(scale);
+        let work = &work_for(&catalog, &request, &photo())[0];
+        assert_eq!(work.factor, 4);
+        assert_eq!(
+            work.units,
+            crate::queue_timing::photo_bundle_tiles(1000, 1000, 4) as f64
+        );
+    }
+}
+
+#[test]
+fn apxh_08_kandinsky_job_speeds_stay_with_the_measured_factor() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("photo", "/in.png", "in.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            "/in.png", "image", 1000, 1000, 1, 0.0, 0.0, "", "", "", false, "",
+        )
+        .unwrap();
+    }
+    let model = "kandinsky_imagesr_2_q8";
+    let mut request = json!({"type":"job_request","data":{"device":"mps","precision":"auto",
+        "stages":[{"kind":"upscale","model_id":model}]}});
+    for (factor, rate) in [(2, 8.0), (4, 24.0)] {
+        request["data"]["output_scale"] = json!(factor);
+        let id = format!("job-{factor}");
+        lock(&state.database)
+            .unwrap()
+            .insert_job(&id, "photo", &request.to_string())
+            .unwrap();
+        speeds::stage_started(
+            &state,
+            &json!({"job_id":id,"stage_index":0,"model_id":model}),
+        );
+        speeds::stage_completed(&state, &json!({"job_id":id,"stage_index":0,"stage_kind":"upscale",
+            "timing":{"seconds":rate,"units":1.0,"unit":"tile1024","backend":"mps","precision":"float16"}})).unwrap();
+    }
+    for (factor, rate) in [(2, 8.0), (4, 24.0)] {
+        request["data"]["output_scale"] = json!(factor);
+        let estimate = for_jobs(&state, &[(request.clone(), &photo())], false)
+            .unwrap()
+            .unwrap();
+        let part = &estimate.parts[0];
+        assert_eq!(part.source, EstimateSource::Job);
+        assert_eq!(
+            part.seconds,
+            rate * crate::queue_timing::photo_bundle_tiles(1000, 1000, factor) as f64
+        );
+    }
+}
+
+#[test]
+fn apxh_09_rejects_rates_that_underflow_or_overflow() {
+    use crate::queue_timing::typical_rate_and_spread;
+    for run in [(f64::MAX, f64::MIN_POSITIVE), (f64::MIN_POSITIVE, f64::MAX)] {
+        assert_eq!(typical_rate_and_spread(&[run; 2]), None);
+    }
+    assert_eq!(
+        typical_rate_and_spread(&[(f64::MAX, f64::MIN_POSITIVE), (1.0, 2.0), (1.0, 4.0)]),
+        Some((2.0, 0.0))
+    );
+}
+
+#[test]
+fn apxh_11_added_step_cancels_the_common_base_range() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let base_work = &work_for(&catalog, &request, &photo())[0];
+    let mut added_work = base_work.clone();
+    added_work.model_id = "ddcolor_modelscope".into();
+    added_work.stage = "colour".into();
+    added_work.unit = "run";
+    added_work.units = 1.0;
+    let mut measured = sample(&catalog, &added_work, MeasuredSource::Probe, speeds::now());
+    measured.point.seconds = 1.0;
+    db.record_speed(&measured).unwrap();
+    let capabilities = CapabilityInfo::default();
+    let estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    let base = estimator.model(base_work, &request["data"]).0;
+    let added = estimator.model(&added_work, &request["data"]).0;
+    assert_eq!(base.source, EstimateSource::Catalog);
+    assert_eq!(added.source, EstimateSource::Probe);
+    let after = Estimate::sum([base.clone(), added.clone()]).unwrap();
+    let delta = after.added_after(Some(base)).unwrap();
+    assert_eq!(
+        (delta.low, delta.seconds, delta.high),
+        (added.low, added.seconds, added.high)
+    );
+    assert_eq!(delta.source, EstimateSource::Probe);
+    assert_eq!(delta.parts.len(), 1);
+}
+
+#[test]
+fn apxh_11_mixed_whole_job_delta_keeps_the_weakest_source() {
+    let before = Estimate::rough("upscale", 20.0);
+    let mut after = Estimate::rough("job", 25.0);
+    after.source = EstimateSource::Job;
+    after.parts[0].source = EstimateSource::Job;
+    after.whole_job = true;
+    let delta = after.added_after(Some(before)).unwrap();
+    assert_eq!(delta.source, EstimateSource::Catalog);
+    assert!(!delta.whole_job);
+    assert_eq!(delta.low, 0.0);
+    assert!(delta.high > delta.seconds);
+}

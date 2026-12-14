@@ -36,6 +36,7 @@ import {
   editVariantName,
   editVramOptions,
   recommendAnyEditModel,
+  FREE_MEMORY_UNKNOWN,
 } from './editing';
 import type { DeviceInfo, EditModel } from './types';
 
@@ -918,5 +919,48 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
         sysState: flux1024,
       }),
     ).toBeNull();
+  });
+
+  it('recommendAnyEditModel and editSpeedAddon ignore coming-soon stand-ins', () => {
+    const soonModels = models.map((model) => ({ ...model, availability: 'coming_soon' as const }));
+    const roomyCaps = {
+      ...demoSnapshot().capabilities,
+      system_memory: 32 * EDIT_GIB,
+      memory_available: 24 * EDIT_GIB,
+    };
+    expect(recommendAnyEditModel(soonModels, roomyCaps, gpu('cuda:0', 48))).toBeUndefined();
+
+    const qwen = models.find((model) => model.family === 'qwen-image-edit-2511')!;
+    const soonAddon: EditModel = { ...lightning, availability: 'coming_soon' };
+    expect(editSpeedAddon(qwen, [soonAddon], ['edit_lightning'])).toBeUndefined();
+  });
+
+  it('during a run the free-memory note is not produced, the total one still is', () => {
+    const klein8b = customEditPreviewModel('flux2-klein', {
+      diffusion: Math.round(2.4 * EDIT_GIB),
+      text_encoder: Math.round(8.1 * EDIT_GIB),
+      vae: Math.round(0.32 * EDIT_GIB),
+    });
+    const gpu4 = rtx3050();
+    const pc16 = laptop(16, 8.9);
+    // Idle: 12.9 GiB needed, 8.9 free.
+    expect(editSystemMemoryState(klein8b, pc16, gpu4, 512, autoExpert).exceedsAvailable).toBe(true);
+    // A job runs: the free figure is that job's footprint; only the total counts.
+    const during = editSystemMemoryState(
+      klein8b,
+      pc16,
+      gpu4,
+      512,
+      autoExpert,
+      undefined,
+      FREE_MEMORY_UNKNOWN,
+    );
+    expect(during.exceedsAvailable).toBe(false);
+    expect(during.exceedsTotal).toBe(false);
+    const tiny = laptop(8, 6);
+    expect(
+      editSystemMemoryState(klein8b, tiny, gpu4, 512, autoExpert, undefined, FREE_MEMORY_UNKNOWN)
+        .exceedsTotal,
+    ).toBe(true);
   });
 });

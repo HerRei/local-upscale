@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import HelpTip from './HelpTip.svelte';
   import {
     engineListRows,
@@ -147,11 +148,12 @@
               </div>
             {/if}
             {#if rowDownloading}
-              <progress
+              <Progress
                 class="download-progress"
-                max={download.total || 1}
-                value={download.downloaded}
-              ></progress>
+                gap="var(--space-3)"
+                value={download.downloaded / (download.total || 1)}
+                label="Engine download"
+              />
               <p class="engine-progress-label" role="status">
                 {#if download.stage === 'downloading'}
                   {downloadDetailText || 'Downloading…'}

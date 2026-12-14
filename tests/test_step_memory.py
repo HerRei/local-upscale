@@ -92,8 +92,14 @@ def test_a_nearly_empty_cache_costs_nothing(monkeypatch):
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
 def test_the_apple_gpu_gives_its_cached_blocks_back():
+    # Counted from what the device holds once its cache is flushed: tests that ran before in
+    # the same process may keep tensors of their own on it.
+    image_job.free_device_memory_now("mps")
+    baseline = torch.mps.driver_allocated_memory()
     block = torch.empty(256 * 1024 * 1024, dtype=torch.float32, device="mps")  # 1 GiB
     del block
-    assert torch.mps.driver_allocated_memory() >= 2**30  # cached, nothing refers to it
+    cached = torch.mps.driver_allocated_memory()
+    assert cached >= baseline + 2**30, (baseline, cached)  # nothing refers to it
     image_job.free_device_memory("mps")
-    assert torch.mps.driver_allocated_memory() < 2**29
+    after = torch.mps.driver_allocated_memory()
+    assert after < baseline + 2**29, (baseline, cached, after)

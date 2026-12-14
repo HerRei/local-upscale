@@ -61,8 +61,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 0;
-    margin-top: 6px;
+    gap: var(--space-2) 0;
+    margin-top: var(--space-3);
   }
   .creativity-key {
     flex: 0 0 76px;
@@ -74,7 +74,7 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .creativity-switch button {
-    padding: 0 4px;
+    padding: 0 var(--space-2);
     font-size: calc(11.5px * var(--ui-scale));
     white-space: nowrap;
   }
@@ -82,7 +82,7 @@
   .creativity-see {
     flex: 1 0 100%;
     padding-left: 76px;
-    margin: 2px 0 0;
+    margin: var(--space-1) 0 0;
     color: var(--secondary);
     font-size: calc(11.5px * var(--ui-scale));
     line-height: 1.35;

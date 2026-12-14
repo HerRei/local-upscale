@@ -278,6 +278,290 @@ fn high_frequency_worker_events_are_sampled_but_final_progress_is_forwarded() {
 }
 
 #[test]
+fn held_back_progress_goes_out_latest_first_when_its_interval_ends() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    };
+    let tiles = |out: Vec<WorkerEnvelope>| -> Vec<u64> {
+        out.iter()
+            .map(|envelope| envelope.data["completed_tiles"].as_u64().unwrap_or(0))
+            .collect()
+    };
+    assert_eq!(tiles(gate.admit(progress(1), at(0))), vec![1]);
+    // A burst inside the interval: only the newest waits, none goes out yet.
+    for completed in 2..=9 {
+        assert!(gate
+            .admit(progress(completed), at(completed * 5))
+            .is_empty());
+    }
+    assert_eq!(gate.next_due(), Some(at(100)));
+    assert!(gate.take_due(at(99)).is_empty());
+    assert_eq!(tiles(gate.take_due(at(100))), vec![9]);
+    assert_eq!(gate.next_due(), None);
+    // The interval counts from what was last sent.
+    assert!(gate.admit(progress(10), at(150)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(200)));
+    // A fresh value past the interval replaces the held one.
+    assert_eq!(tiles(gate.admit(progress(11), at(201))), vec![11]);
+    assert_eq!(gate.next_due(), None);
+
+    // Tile positions pass held progress; the window keeps the higher count.
+    assert!(gate.admit(progress(12), at(210)).is_empty());
+    let tile = WorkerEnvelope {
+        message_type: "tile_update".into(),
+        data: json!({"job_id": "job-1", "phase": "started", "completed_tiles": 12}),
+    };
+    assert_eq!(gate.admit(tile, at(211)).len(), 1);
+    // A stage or the end of the job sends what is held first, so nothing arrives after it.
+    let completed = WorkerEnvelope {
+        message_type: "job_completed".into(),
+        data: json!({"job_id": "job-1"}),
+    };
+    let out = gate.admit(completed, at(212));
+    assert_eq!(
+        out.iter()
+            .map(|envelope| envelope.message_type.as_str())
+            .collect::<Vec<_>>(),
+        vec!["progress", "job_completed"]
+    );
+    assert_eq!(gate.next_due(), None);
+
+    // What a job held back does not reach the next one.
+    let other = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-2", "completed_tiles": completed, "total_tiles": 10}),
+    };
+    assert_eq!(gate.admit(other(1), at(300)).len(), 1);
+    assert!(gate.admit(other(2), at(310)).is_empty());
+    assert_eq!(tiles(gate.admit(progress(50), at(320))), vec![50]);
+    assert_eq!(gate.next_due(), None);
+    // The last tile is never held.
+    assert_eq!(tiles(gate.admit(progress(100), at(321))), vec![100]);
+}
+
+fn kinds(out: &[WorkerEnvelope]) -> Vec<String> {
+    out.iter()
+        .map(|envelope| {
+            let phase = string(&envelope.data, "phase");
+            if phase.is_empty() {
+                envelope.message_type.clone()
+            } else {
+                format!("{} {phase}", envelope.message_type)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_tile_reset_sends_what_is_held_first() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    for kind in ["tile_update", "benchmark_tile"] {
+        let mut gate = WorkerEventGate::default();
+        let tile = |completed: u64| {
+            envelope(
+                kind,
+                json!({"job_id": "job-1", "phase": "completed", "completed_tiles": completed,
+                       "total_tiles": 40, "jpeg_base64": "AAAA"}),
+            )
+        };
+        let progress = |completed: u64| {
+            envelope(
+                "progress",
+                json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 40}),
+            )
+        };
+        assert_eq!(gate.admit(tile(1), at(0)).len(), 1);
+        assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+        assert!(gate.admit(tile(2), at(10)).is_empty());
+        assert!(gate.admit(progress(2), at(11)).is_empty());
+        // A smaller tile after running out of memory: the old grid's tile and count must
+        // not reach the window after the reset that clears it.
+        let out = gate.admit(
+            envelope(kind, json!({"job_id": "job-1", "phase": "reset"})),
+            at(20),
+        );
+        assert_eq!(
+            kinds(&out),
+            vec![
+                format!("{kind} completed"),
+                "progress".to_string(),
+                format!("{kind} reset")
+            ]
+        );
+        assert_eq!(gate.next_due(), None);
+    }
+}
+
+#[test]
+fn events_sent_ahead_of_a_stage_count_toward_their_interval() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| {
+        envelope(
+            "progress",
+            json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+        )
+    };
+    assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+    assert!(gate.admit(progress(2), at(10)).is_empty());
+    let stage = envelope(
+        "stage_started",
+        json!({"job_id": "job-1", "stage_index": 1}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(stage, at(20))),
+        vec!["progress", "stage_started"]
+    );
+    // Sent 90 ms after the one that went out ahead of the stage: held, not sent.
+    assert!(gate.admit(progress(3), at(110)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(120)));
+}
+
+#[test]
+fn per_frame_stage_progress_and_memory_reports_keep_frame_events_to_their_rate() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let frames = |out: Vec<WorkerEnvelope>| {
+        out.iter()
+            .filter(|envelope| envelope.message_type == "video_frame_completed")
+            .count()
+    };
+    let frame = |done: u64| {
+        envelope(
+            "video_frame_completed",
+            json!({"job_id": "job-1", "frames_processed": done, "total_frames": 300}),
+        )
+    };
+    // One second at 30 frames a second, with de-flicker on: each frame brings its stage
+    // progress, a memory sample, a log line and a warning.
+    let mut sent = 0;
+    for index in 0..30u64 {
+        let ms = index * 33;
+        sent += frames(gate.take_due(at(ms)));
+        sent += frames(gate.admit(frame(index + 1), at(ms)));
+        let reports = [
+            envelope(
+                "video_stage_progress",
+                json!({"job_id": "job-1", "stage": "deflickering", "completed": index + 1,
+                       "total": 300}),
+            ),
+            envelope("video_memory", json!({"job_id": "job-1"})),
+            envelope("log", json!({"level": "info", "message": "frame"})),
+            envelope("warning", json!({"message": "slow disk"})),
+        ];
+        for (offset, report) in (1..).zip(reports) {
+            sent += frames(gate.admit(report, at(ms + offset)));
+        }
+    }
+    sent += frames(gate.take_due(at(1000)));
+    assert!(sent <= 11, "{sent} frame events went out in one second");
+    // A new stage still sends what is held first.
+    assert!(gate.admit(frame(40), at(1010)).is_empty());
+    let saving = envelope(
+        "video_stage_progress",
+        json!({"job_id": "job-1", "stage": "saving"}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(saving, at(1020))),
+        vec!["video_frame_completed", "video_stage_progress"]
+    );
+}
+
+/// A flusher on its own thread, as for an engine: what it sends, and a note when it ends.
+fn flusher_for(
+    gate: &Arc<SharedGate>,
+) -> (
+    mpsc::Receiver<(Instant, WorkerEnvelope)>,
+    mpsc::Receiver<()>,
+) {
+    let (sent, received) = mpsc::channel();
+    let (ended, flusher_ended) = mpsc::channel();
+    let gate = gate.clone();
+    thread::spawn(move || {
+        run_flusher(&gate, |envelope| {
+            let _ = sent.send((Instant::now(), envelope));
+        });
+        let _ = ended.send(());
+    });
+    (received, flusher_ended)
+}
+
+fn progress_of(completed: u64) -> WorkerEnvelope {
+    envelope(
+        "progress",
+        json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    )
+}
+
+#[test]
+fn the_flusher_sends_a_held_event_once_it_is_due_and_ends_with_the_engine() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let first = Instant::now();
+    let mut now_sent = Vec::new();
+    let mut send_now = |envelope: WorkerEnvelope| now_sent.push(envelope);
+    assert_eq!(
+        admit_into(&gate, progress_of(1), first, &mut send_now),
+        Some(true)
+    );
+    let later = first + Duration::from_millis(10);
+    assert_eq!(
+        admit_into(&gate, progress_of(2), later, &mut send_now),
+        Some(false)
+    );
+    let (when, held) = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the held progress goes out");
+    assert_eq!(held.data["completed_tiles"], 2);
+    assert!(when >= first + Duration::from_millis(100));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert_eq!(now_sent.len(), 1);
+}
+
+#[test]
+fn the_flusher_ends_without_sending_what_is_held_when_the_engine_stops() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let now = Instant::now();
+    assert_eq!(admit_into(&gate, progress_of(1), now, |_| {}), Some(true));
+    assert_eq!(admit_into(&gate, progress_of(2), now, |_| {}), Some(false));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert!(received.try_recv().is_err());
+    assert_eq!(gate.state.lock().unwrap().0.next_due(), None);
+}
+
+#[test]
+fn the_flusher_ends_when_the_reader_fails_while_holding_the_gate() {
+    let gate = Arc::new(SharedGate::default());
+    let (_received, flusher_ended) = flusher_for(&gate);
+    // Let the flusher wait for work first, as it does while an engine runs.
+    thread::sleep(Duration::from_millis(50));
+    let reader_gate = gate.clone();
+    let reader = thread::spawn(move || {
+        let _close_gate = CloseGateOnDrop(reader_gate.clone());
+        let _holding = reader_gate.state.lock();
+        panic!("the reader failed");
+    });
+    assert!(reader.join().is_err());
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends after the reader failed");
+}
+
+#[test]
 fn ordinary_progress_preserves_the_active_image_stage() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -1903,6 +2187,52 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
         std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
         link
     }));
+    // EQ H-3: the folder the host copies references into allows a plain file in a folder of
+    // its own there, nothing a queue row can make point elsewhere.
+    fn copies(root: &Path) -> (PathBuf, PathBuf) {
+        let next_root = crate::paths::AppPaths::under(root).next_root;
+        let folder = crate::reference_copies::copies_root(&next_root).join("f");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(root.join("elsewhere").join("p.png"), b"png").unwrap();
+        (next_root, folder)
+    }
+    let hard_link: Elsewhere = |root| {
+        // A second name in the copies' folder for a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-hard.png");
+        std::fs::hard_link(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    };
+    cases.push(("edit_job_request", "/data/reference_paths/0", hard_link));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // Out of the folder with `..`, to a file the host keeps beside it.
+        let (next_root, folder) = copies(root);
+        std::fs::write(next_root.join("settings.png"), b"png").unwrap();
+        folder.join("..").join("..").join("settings.png")
+    }));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A file at the top of the copies' folder, in no folder of its own.
+        let (_, folder) = copies(root);
+        let top = folder.parent().unwrap().join("top.png");
+        std::fs::write(&top, b"png").unwrap();
+        top
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A link in a copy folder to a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-link.png");
+        std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A copy folder that is a link to a folder outside.
+        let (_, folder) = copies(root);
+        let linked = folder.parent().unwrap().join("g");
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        linked.join("p.png")
+    }));
     let dispatch = |state: &Arc<AppState>| -> Option<Value> {
         let (sender, receiver) = mpsc::channel();
         *lock(&state.worker.sender).unwrap() = Some(sender);
@@ -2340,6 +2670,15 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
     assert_eq!(
         finished_notice(&state, &json!({"job_id": "a", "notes": "Blur fix skipped"})).as_deref(),
         Some("a is ready. A fix was skipped; open LocalSR for details.")
+    );
+    // An edit's notes only say where it ran; that is not a skipped fix.
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Text encoder and VAE ran on the GPU.", "notes_are_info": true})
+        )
+        .as_deref(),
+        Some("a is ready.")
     );
     assert_eq!(
         finished_notice(
@@ -3856,6 +4195,55 @@ fn de_flickering_is_named_and_keeps_the_progress_and_estimate() {
     assert_eq!(runtime.status_detail, "Frame 6 of 52 · ETA 1:30");
     assert_eq!(runtime.progress, 42.0);
     assert_eq!(runtime.estimated_remaining_seconds, 90.0);
+}
+
+#[test]
+fn de_flickering_keeps_the_status_line_while_frame_events_move_the_progress() {
+    // De-flicker runs three frames behind the upscaler, one frame between two of its
+    // frames, so frame events keep arriving after it until the job's last frame.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "a".into();
+        runtime.estimated_remaining_seconds = 90.0;
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "video_stage_progress",
+            json!({"job_id": "a", "stage": "deflickering", "completed": 6, "total": 52}),
+        ),
+    )
+    .unwrap();
+    for (kind, data) in [
+        (
+            "video_frame_completed",
+            json!({"job_id": "a", "frames_processed": 9, "total_frames": 52,
+                   "elapsed_seconds": 9.0, "estimated_remaining_seconds": 43.0}),
+        ),
+        (
+            "video_frame_started",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52}),
+        ),
+        (
+            "video_tile_progress",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52, "completed_tiles": 1,
+                   "total_tiles": 4, "elapsed_seconds": 9.5, "estimated_remaining_seconds": 42.0}),
+        ),
+    ] {
+        apply_worker_envelope(&state, &envelope(kind, data)).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.status_title, "De-flickering", "after {kind}");
+        assert_eq!(
+            runtime.status_detail, "Frame 6 of 52 · ETA 1:30",
+            "after {kind}"
+        );
+    }
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.frames_processed, 9);
+    assert!((runtime.progress - 9.25 / 52.0 * 100.0).abs() < 1e-9);
+    assert_eq!(runtime.estimated_remaining_seconds, 42.0);
 }
 
 #[test]
@@ -6333,6 +6721,543 @@ mod edit_batches {
         assert_eq!(of("b").status, "cancelled");
         assert_eq!(of("c").status, "cancelled");
     }
+
+    /// LocalSR is quit and opened again with `directory`'s profile: the queue file and the
+    /// list of photos are what is left; references and every grant made in the session are not.
+    fn restarted(directory: &Path) -> (Arc<AppState>, mpsc::Receiver<String>) {
+        let paths = crate::paths::AppPaths::under(&directory.join("app"));
+        let state = Arc::new(AppState::from_paths(paths).unwrap());
+        *lock(&state.edit_runtime).unwrap() =
+            directory.join("sd-cli").to_string_lossy().into_owned();
+        *lock(&state.engine).unwrap() = Some(
+            serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+                "engine_id": "e", "engine_version": "1",
+                "features": ["image", "image_edit", "edit_mask", "edit_references"],
+                "model_formats": [], "video_engines": []}))
+            .unwrap(),
+        );
+        lock(&state.runtime).unwrap().worker = "ready".into();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        (state, receiver)
+    }
+
+    fn first_queued(state: &AppState) -> String {
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    /// EQ H-3, the failing-first test of eq/h3-failing-test.rs with the edit queued as Start
+    /// queues it: the edit reads copies of its references that LocalSR made in its own folder
+    /// when it was queued, so it runs after a restart and after the person's file is gone.
+    #[test]
+    fn a_queued_edit_keeps_its_references_across_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let state = edit_state(directory.path());
+            let reference = crate::commands::tests::edit_batches::ready_reference(
+                &state,
+                directory.path(),
+                "ref.png",
+            );
+            let mut input = edit_input(&["a"]);
+            input.reference_ids = vec![reference];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+        }
+        // The reference the person picked is deleted after the edit was queued.
+        std::fs::remove_file(directory.path().join("refs").join("ref.png")).unwrap();
+        let (state, receiver) = restarted(directory.path());
+        let id = first_queued(&state);
+        begin_dispatch(&state, true).unwrap();
+        let sent: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+        )
+        .unwrap();
+        assert_eq!(sent["type"], "edit_job_request");
+        let reference = PathBuf::from(sent["data"]["reference_paths"][0].as_str().unwrap());
+        assert_eq!(std::fs::read(&reference).unwrap(), b"reference ref.png");
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    /// EQ H-3: the copies go once no job that waits or runs names them, and only those.
+    #[test]
+    fn the_copies_of_references_go_when_their_edits_ended() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        let mut input = edit_input(&["a", "b"]);
+        input.reference_ids = vec![reference];
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        let first = next_sent(&state, &receiver);
+        let copy = PathBuf::from(first["data"]["reference_paths"][0].as_str().unwrap());
+        complete(&state, &first);
+        // The second edit names the same copy: it stays.
+        let second = next_sent(&state, &receiver);
+        assert_eq!(
+            second["data"]["reference_paths"][0],
+            first["data"]["reference_paths"][0]
+        );
+        assert!(copy.is_file());
+        complete(&state, &second);
+        // Nothing is left to send; nothing names the copy any more.
+        assert!(!begin_dispatch(&state, true).unwrap());
+        assert!(!copy.exists());
+        assert!(!copy.parent().unwrap().exists());
+        // The folder itself stays, and nothing outside it was touched.
+        assert!(state.paths.next_root.join("edit-refs").is_dir());
+        assert!(directory.path().join("refs").join("ref.png").is_file());
+    }
+
+    /// EQ H-4: a photo replaced by another file after its edit was queued fails that edit with
+    /// a sentence that says so, and the next edit is sent.
+    #[test]
+    fn a_photo_replaced_after_its_edit_was_queued_fails_that_edit_and_the_next_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, receiver) = batch_of_three(directory.path());
+        let a_job = first_queued(&state);
+        // Another program saves a new file in a's place: written beside it, renamed over it.
+        let replacement = directory.path().join("a.tmp");
+        std::fs::write(&replacement, b"another picture").unwrap();
+        std::fs::rename(&replacement, directory.path().join("a.png")).unwrap();
+        let sent = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&sent), "b");
+        assert!(
+            sent["data"]["expected_source_file_identity"].is_object(),
+            "{sent}"
+        );
+        assert_eq!(status(&state, &a_job), "failed");
+        assert_eq!(
+            failure(&state, &a_job),
+            "a.png was changed or moved after this job was added. Add it again."
+        );
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+}
+
+/// EQ H-4: the same for a photo job: a source replaced after Start fails its job unsent.
+#[test]
+fn a_photo_replaced_after_it_was_queued_fails_its_job_unsent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert!(
+        request["data"]["expected_source_file_identity"].is_object(),
+        "{request}"
+    );
+    let replacement = root.join("photos").join("a.tmp");
+    std::fs::write(&replacement, b"another picture").unwrap();
+    std::fs::rename(&replacement, root.join("photos").join("a.png")).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        failure(&state, &job.id),
+        "a.png was changed or moved after this job was added. Add it again."
+    );
+}
+
+/// The device list the engine reports: the CPU, with `free` bytes free.
+fn cpu_with_free_memory(state: &AppState, free: u64) {
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        name: "CPU".into(),
+        total_memory: 64 << 30,
+        free_memory: free,
+        ..Default::default()
+    }];
+}
+
+/// EQ H-6: the tile size is picked when the job is sent, from the memory free then. A photo
+/// added while another job held the memory gets the tile an idle engine picks, and its row
+/// records the tile that ran, so its time counts for that work.
+#[test]
+fn a_photo_queued_while_memory_was_low_gets_the_tile_the_memory_at_its_turn_allows() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // The running job ended: its memory is free again when this one's turn comes.
+    cpu_with_free_memory(&state, 32 << 30);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &job.id))),
+    )
+    .unwrap();
+    assert_eq!(sent["data"]["tile_size"], 512, "{sent}");
+    let recorded: Value = serde_json::from_str(
+        &lock(&state.database)
+            .unwrap()
+            .job_for_cpu_retry(&job.id)
+            .unwrap()
+            .unwrap()
+            .request_json,
+    )
+    .unwrap();
+    assert_eq!(recorded["data"]["tile_size"], 512);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: low memory at the job's turn keeps the smaller tile; a tile the person chose is
+/// never changed.
+#[test]
+fn the_tile_at_a_jobs_turn_stays_small_when_memory_is_short_and_a_chosen_one_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut chosen = start_into(&root.join("out"));
+    chosen.tile_size = 384;
+    chosen.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, chosen).unwrap();
+    cpu_with_free_memory(&state, 32 << 30);
+    let first = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&first.id, "cancelled", "", "")
+        .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 384);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Short memory at the turn: the job keeps the small tile.
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: a photo added while a job runs keeps 256 px in the queue, whatever memory the last
+/// report showed then; its tile is picked at its turn.
+#[test]
+fn a_photo_added_while_a_job_runs_gets_its_tile_only_at_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    cpu_with_free_memory(&state, 32 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // At its turn the memory is short: it keeps 256 px.
+    cpu_with_free_memory(&state, 1 << 30);
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-2: the same photo can be queued again with other settings; the same job again is
+/// refused while it waits.
+#[test]
+fn a_photo_is_queued_again_with_another_scale_but_not_twice_with_the_same_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut twice = start_into(&root.join("out"));
+    twice.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, twice).unwrap();
+    let error = crate::commands::start_jobs_checked(&state, start_into(&root.join("out")))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "This file is already in the queue with these settings."
+    );
+    assert_eq!(
+        lock(&state.database).unwrap().queued_job_count().unwrap(),
+        2
+    );
+}
+
+/// EQ H-5: settings saved while a job runs. The waiting job's request stays as it was
+/// queued, byte for byte.
+#[test]
+fn a_settings_save_during_a_run_leaves_the_waiting_jobs_request_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let before = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.output_scale = 2;
+    changed.halo = 8;
+    changed.tile_size = 512;
+    changed.output_format = "tif".into();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert_eq!(lock(&state.settings).unwrap().output_scale, 2);
+    let after = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    assert_eq!(after, before);
+}
+
+/// EQ-5: Save to changed while a job runs. The waiting job keeps the folder it was added with
+/// and is sent to write there; the old folder is not kept as a grant for anything new.
+#[test]
+fn a_folder_change_during_a_run_leaves_the_waiting_jobs_output_and_lets_it_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("A"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("A"))).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    choose_output(&state, &root.join("B"));
+    assert!(state.grants.check_output_folder(&root.join("A")).is_err());
+    assert_eq!(
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .request_json,
+        queued.request_json
+    );
+    // The running job ends; the waiting one is sent into A.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &queued.id))),
+    )
+    .unwrap();
+    let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        output.parent().unwrap(),
+        std::fs::canonicalize(root.join("A")).unwrap()
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ-5 / H-5: your own edit model's files changed while an edit of them waits. The waiting
+/// edit still runs with the files it was queued with (chosen in LocalSR's dialog, kept for
+/// that job alone); once it ended, the old files are no longer allowed.
+#[test]
+fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    // The files were saved in the settings: they are the saved model grants.
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    crate::commands::start_edit_checked(
+        &state,
+        crate::editing::StartEditInput {
+            media_id: "m1".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
+            prompt: "Remove the scratches".into(),
+            runtime_path: String::new(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 40,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            ask_output_directory: None,
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+        },
+    )
+    .unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .id;
+    // Another job runs; the person chooses other files and saves.
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let other = dir.join("own2");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut changed = lock(&state.settings).unwrap().clone();
+    for (slot, name) in [
+        (
+            &mut changed.custom_edit_model.diffusion_path,
+            "diffusion.gguf",
+        ),
+        (
+            &mut changed.custom_edit_model.text_encoder_path,
+            "text_encoder.gguf",
+        ),
+        (&mut changed.custom_edit_model.vision_path, "vision.gguf"),
+        (&mut changed.custom_edit_model.vae_path, "vae.safetensors"),
+    ] {
+        let path = other.join(name);
+        std::fs::write(&path, b"other weights").unwrap();
+        state.grants.grant_model_file(&path);
+        *slot = path.to_string_lossy().into_owned();
+    }
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    // The old files are no longer granted for anything new, only for the edit that waits.
+    let old_file = Path::new(&old.diffusion_path);
+    assert!(state.grants.check_model_file(old_file).is_err());
+    assert!(state
+        .grants
+        .check_queued_model_path(old_file, "other")
+        .is_err());
+    // The running job ends; the waiting edit is sent with its own files.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    begin_dispatch(&state, false).unwrap();
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+    )
+    .unwrap();
+    assert_eq!(
+        sent["data"]["custom_files"]["diffusion"],
+        json!(old.diffusion_path)
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Once that edit ended, the old files are no longer usable.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&id, "completed", "", "")
+        .unwrap();
+    lock(&state.runtime).unwrap().take_active_job();
+    begin_dispatch(&state, false).unwrap();
+    assert!(state.grants.check_queued_model_path(old_file, &id).is_err());
+}
+
+/// EQ-5: a queue row cannot get a model file held: the host holds files only for the jobs it
+/// queued, at that moment, and only files granted then.
+#[test]
+fn a_model_file_is_held_only_for_the_job_the_host_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    let held = PathBuf::from(&old.diffusion_path);
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&held));
+    // A file that was never granted is not held, whatever job asks.
+    let stranger = dir.join("stranger.gguf");
+    std::fs::write(&stranger, b"x").unwrap();
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&stranger));
+    assert!(state
+        .grants
+        .check_queued_model_path(&stranger, "queued-by-host")
+        .is_err());
+    // The settings stop naming the file: only the job it was held for may use it.
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.custom_edit_model = Default::default();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_ok());
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "hostile-row")
+        .is_err());
+    // The job is not in the queue (the row is gone): the hold goes at the next dispatch.
+    begin_dispatch(&state, false).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_err());
 }
 
 #[test]
@@ -7189,4 +8114,651 @@ fn crop_answers_that_leave_the_zoom_soft_are_kept_for_a_report() {
     assert_eq!(recent.len(), 2, "{recent:?}");
     assert!(recent[0].ends_with("engine_failed: original: Image exceeds the Compare cache budget"));
     assert!(recent[1].ends_with("store_failed: showing: access denied"));
+}
+
+// The save contract: a photo's result is shown from the moment the engine holds it in memory,
+// by its job id, and the job ends only when its file is in place.
+
+/// One photo job "a" on screen, sent alone (not as a batch).
+fn running_photo(directory: &std::path::Path) -> Arc<AppState> {
+    let state = batch_state(directory);
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.worker = "ready".into();
+    runtime.active_job_id = "a".into();
+    drop(runtime);
+    state
+}
+
+/// The engine's status as job `id`'s result begins to be written (`emit_save_status`).
+fn writing(id: &str) -> WorkerEnvelope {
+    envelope(
+        "engine_status",
+        json!({"job_id": id, "message": "Writing a 6,400 × 4,268 PNG (27 MP)."}),
+    )
+}
+
+fn picture_ready(id: &str) -> WorkerEnvelope {
+    envelope(
+        "result_picture_ready",
+        json!({"job_id": id, "width": 6400, "height": 4268}),
+    )
+}
+
+/// The engine's answer to a preview_request by job id: the picture, with no path.
+fn picture_preview(id: &str, bytes: &[u8]) -> WorkerEnvelope {
+    envelope(
+        "preview_ready",
+        json!({"job_id": id, "image_path": "", "width": 6400, "height": 4268,
+               "preview_width": 2048, "preview_height": 1366,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+    )
+}
+
+fn preview_bytes(state: &AppState, url: &str) -> Option<Vec<u8>> {
+    let path = crate::preview_cache::confined_preview_path(&state.paths.preview_root, url)?;
+    std::fs::read(path).ok()
+}
+
+fn preview_files(state: &AppState) -> usize {
+    std::fs::read_dir(&state.paths.preview_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .count()
+}
+
+#[test]
+fn the_shown_photo_s_finished_picture_is_asked_for_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap());
+    assert!(accept_envelope(&state, &writing("a")).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    let request = saving_preview_request(&state, &picture_ready("a"));
+    assert_eq!(
+        request,
+        Some(json!({"type": "preview_request", "data": {
+            "job_id": "a", "max_dimension": RESULT_PREVIEW_MAX_DIMENSION
+        }}))
+    );
+    assert!(protocol_validator().is_valid(&request.unwrap()));
+    // Overlapped saves: the next photo starts while "a" is still being written. "a" is off
+    // screen from then on, and nothing would show its picture.
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    assert_eq!(saving_preview_request(&state, &picture_ready("a")), None);
+    // The picture of a job the host never sent is ignored; nothing is asked for it.
+    assert!(!accept_envelope(&state, &picture_ready("ghost")).unwrap());
+    assert_eq!(
+        saving_preview_request(&state, &picture_ready("ghost")),
+        None
+    );
+    assert!(lock(&state.runtime)
+        .unwrap()
+        .saving
+        .iter()
+        .all(|entry| entry.job_id != "ghost"));
+}
+
+#[test]
+fn a_saving_photo_is_listed_by_its_job_until_its_file_is_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let output = directory
+        .path()
+        .join("out")
+        .join("a.png")
+        .to_string_lossy()
+        .into_owned();
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let saving = || lock(&state.runtime).unwrap().saving.clone();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    assert!(saving().is_empty());
+    apply(writing("a"));
+    assert_eq!(
+        saving(),
+        [crate::types::SavingResult {
+            job_id: "a".into(),
+            ..Default::default()
+        }]
+    );
+    apply(picture_ready("a"));
+    assert_eq!((saving()[0].width, saving()[0].height), (6400, 4268));
+    apply(picture_preview("a", b"the picture in memory"));
+    let entry = saving()[0].clone();
+    assert_eq!((entry.preview_width, entry.preview_height), (2048, 1366));
+    assert_eq!(
+        preview_bytes(&state, &entry.preview_url).as_deref(),
+        Some(b"the picture in memory".as_slice())
+    );
+    {
+        // The job's own: not a finished result, not a comparison found by its empty path.
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(runtime.result_preview_data_url.is_empty());
+        assert!(runtime.comparison_preview_data_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+        // The folder sweep keeps it while it is shown.
+        let database = lock(&state.database).unwrap();
+        crate::preview_cache::sweep_unreferenced(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+        )
+        .unwrap();
+    }
+    assert!(preview_bytes(&state, &entry.preview_url).is_some());
+    // A window that reloads while the file is written finds the save in the snapshot.
+    assert_eq!(state.snapshot().unwrap().runtime.saving, saving());
+
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output}),
+    ));
+    assert!(saving().is_empty());
+    // The finished picture stays on screen until the saved file's own preview replaces it.
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(shown, entry.preview_url);
+    assert!(preview_bytes(&state, &shown).is_some());
+    apply(envelope(
+        "preview_ready",
+        json!({"image_path": output, "width": 6400, "height": 4268,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"the saved file")}),
+    ));
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(
+        preview_bytes(&state, &shown).as_deref(),
+        Some(b"the saved file".as_slice())
+    );
+    assert_eq!(preview_bytes(&state, &entry.preview_url), None);
+}
+
+#[test]
+fn overlapping_saves_keep_their_own_state_by_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    let output = |id: &str| {
+        directory
+            .path()
+            .join("out")
+            .join(format!("{id}.png"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let ids = || -> Vec<String> {
+        lock(&state.runtime)
+            .unwrap()
+            .saving
+            .iter()
+            .map(|entry| entry.job_id.clone())
+            .collect()
+    };
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    // "b" starts before "a" is written; "a"'s picture and end come after that.
+    apply(envelope("job_started", json!({"job_id": "b"})));
+    apply(picture_ready("a"));
+    assert_eq!(ids(), ["a"]);
+    assert_eq!(lock(&state.runtime).unwrap().saving[0].width, 6400);
+    apply(writing("b"));
+    assert_eq!(ids(), ["a", "b"]);
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output("a")}),
+    ));
+    assert_eq!(ids(), ["b"]);
+    assert_eq!(status(&state, "a"), "completed");
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.active_job_id, "b");
+        assert!(runtime.result_preview_data_url.is_empty());
+    }
+    // A picture answered for "a" after it ended is kept nowhere.
+    apply(picture_preview("a", b"late"));
+    assert_eq!(preview_files(&state), 0);
+    assert_eq!(ids(), ["b"]);
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "b", "error_message": "The disk went away."}),
+    ));
+    assert!(ids().is_empty());
+}
+
+#[test]
+fn a_picture_answered_by_job_id_is_never_matched_by_its_empty_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    // Nothing runs, nothing is compared: the result and comparison paths are empty, as the
+    // answer's path is.
+    apply_worker_envelope(&state, &picture_preview("a", b"a job's picture")).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "preview_failed",
+            json!({"job_id": "a", "image_path": "",
+                   "error_message": "That result's picture is no longer available."}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert!(runtime.comparison_preview_data_url.is_empty());
+    assert!(runtime.comparison_error.is_empty());
+    assert!(runtime.saving.is_empty());
+    assert_eq!(preview_files(&state), 0);
+}
+
+#[test]
+fn a_withdrawn_or_failed_save_ends_without_a_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    apply(picture_ready("a"));
+    // The engine no longer has the picture (a later photo's replaced it): the job is still
+    // being saved, without a preview.
+    apply(envelope(
+        "preview_failed",
+        json!({"job_id": "a", "image_path": "",
+               "error_message": "That result's picture is no longer available."}),
+    ));
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.saving.len(), 1);
+        assert!(runtime.saving[0].preview_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+    }
+    apply(picture_preview("a", b"offered while it was written"));
+    let offered = lock(&state.runtime).unwrap().saving[0].preview_url.clone();
+    assert!(preview_bytes(&state, &offered).is_some());
+    // The rename refused: a file of that name appeared meanwhile. The job fails with no file
+    // and no result, and its picture is let go.
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "a", "error_message": "A file named \"a.png\" already exists in the output folder. Nothing was replaced, and this result was not saved."}),
+    ));
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.saving.is_empty());
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(preview_bytes(&state, &offered), None);
+}
+
+#[test]
+fn the_window_learns_of_a_save_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: &WorkerEnvelope| apply_worker_envelope(&state, message).unwrap();
+    apply(&envelope("job_started", json!({"job_id": "a"})));
+    // The status that the write began reaches the window marked, keyed by the job.
+    let mut started = writing("a");
+    apply(&started);
+    mark_save_start(&mut started);
+    assert_eq!(started.data["saving"], true);
+    assert_eq!(started.data["job_id"], "a");
+    let mut other = envelope(
+        "engine_status",
+        json!({"job_id": "a", "message": "Preparing the model for the Neural Engine."}),
+    );
+    mark_save_start(&mut other);
+    assert!(other.data.get("saving").is_none());
+    // The picture reaches it as a preview-folder URL, without its pixels.
+    apply(&picture_ready("a"));
+    let mut preview = picture_preview("a", b"the picture in memory");
+    apply(&preview);
+    attach_preview_url_to_envelope(&state, &mut preview);
+    let entry = lock(&state.runtime).unwrap().saving[0].clone();
+    assert!(preview.data.get("jpeg_base64").is_none());
+    assert_eq!(preview.data["preview_url"], entry.preview_url.as_str());
+    assert_eq!(preview.data["job_id"], "a");
+}
+
+#[test]
+fn an_engine_that_stops_ends_every_save_it_was_making() {
+    let mut runtime = RuntimeStatus {
+        saving: vec![
+            crate::types::SavingResult {
+                job_id: "a".into(),
+                preview_url: "asset://localhost/a.jpg".into(),
+                ..Default::default()
+            },
+            crate::types::SavingResult {
+                job_id: "b".into(),
+                ..Default::default()
+            },
+        ],
+        ..RuntimeStatus::default()
+    };
+    assert_eq!(runtime.take_saving(), ["asset://localhost/a.jpg"]);
+    assert!(runtime.saving.is_empty());
+}
+
+#[test]
+fn the_save_status_is_the_one_the_engine_sends() {
+    // Photo and edit jobs both take their save line from save_status_message.
+    let engine = include_str!("../../../../src/localsr/core/output_publish.py");
+    assert!(
+        engine.contains(&format!("f\"{SAVE_STATUS_PREFIX}{{width:,}}")),
+        "save_status_message in output_publish.py no longer starts with {SAVE_STATUS_PREFIX:?}"
+    );
+}
+
+const MODEL_SPEED_BENCHMARK: &str = "benchmark-model-speeds";
+const SPAN_CHECKPOINT: &str = "3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca";
+const FBCNN_CHECKPOINT: &str = "8b0e4ef23d59cf7ac934a342cb31a17619e4fa4a0b3374a9d78c5174312387e8";
+const MEASUREMENT_CATALOG: &str = "worker-catalog-revision";
+
+fn begin_model_speed_benchmark(state: &AppState) {
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(true));
+}
+
+fn benchmark_speed_measurement() -> Value {
+    json!({
+        "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
+        "model_sha256":SPAN_CHECKPOINT, "catalog_revision":MEASUREMENT_CATALOG,
+        "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
+        "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
+    })
+}
+
+fn benchmark_measurement_event(row: Value) -> WorkerEnvelope {
+    envelope(
+        "benchmark_model_speed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "measurement": row}),
+    )
+}
+
+fn benchmark_speed_completion(rows: Option<Value>) -> WorkerEnvelope {
+    let mut result = json!({
+        "workload_version": "localsr-benchmark-v3.1", "backend": "mps",
+        "device": "mps", "model_id": "span_photo_x4", "model_name": "SPAN",
+        "scale": 4, "input_width": 256, "input_height": 256, "warmup_count": 1,
+        "measured_frame_count": 3, "median_inference_ms": 10, "p95_inference_ms": 11,
+        "end_to_end_fps": 10, "processed_megapixels_per_second": 5, "total_elapsed_seconds": 8,
+        "peak_memory_bytes": null, "score": 1000
+    });
+    if let Some(rows) = rows {
+        result["model_speeds"] = rows;
+    }
+    envelope(
+        "benchmark_completed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "result": result}),
+    )
+}
+
+#[test]
+fn benchmark_model_speed_stores_only_valid_catalog_events_as_they_arrive() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let good = benchmark_speed_measurement();
+    let event = benchmark_measurement_event(good.clone());
+    let stray_was_accepted = accept_envelope(&state, &event).unwrap();
+    begin_model_speed_benchmark(&state);
+    for (field, value) in [
+        ("status", json!("route_rejected")),
+        ("model_id", json!("external-checkpoint")),
+        ("model_sha256", json!("wrong-checksum")),
+        ("model_sha256", Value::Null),
+        ("seconds", json!(0)),
+    ] {
+        let mut invalid = good.clone();
+        invalid[field] = value;
+        accept_envelope(&state, &benchmark_measurement_event(invalid)).unwrap();
+    }
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    assert!(accept_envelope(&state, &event).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.samples),
+        (0.028, 1234, 1)
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    assert!(!stray_was_accepted);
+    assert!(should_emit_state_changed("benchmark_model_speed"));
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+}
+
+#[test]
+fn benchmark_model_speed_keeps_finished_measurements_when_cancelled_without_saving_score() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut gpu = benchmark_speed_measurement();
+    gpu["neural_engine"] = json!(false);
+    gpu["backend"] = json!("mps");
+    assert!(accept_envelope(&state, &benchmark_measurement_event(gpu)).unwrap());
+    assert!(accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap());
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "benchmark_cancelled",
+            json!({"job_id": MODEL_SPEED_BENCHMARK}),
+        )
+    )
+    .unwrap());
+    let late = accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap();
+    assert_eq!(
+        lock(&state.database).unwrap().speed_rows().unwrap().len(),
+        2
+    );
+    assert!(!late);
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+    assert!(settings::load_benchmark(&state.paths).is_none());
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+}
+
+#[test]
+fn benchmark_model_speed_does_not_record_streamed_rows_again_at_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut streamed = benchmark_speed_measurement();
+    streamed["backend"] = json!("mps");
+    let event = benchmark_measurement_event(streamed.clone());
+    assert!(accept_envelope(&state, &event).unwrap());
+    assert!(accept_envelope(&state, &event).unwrap());
+    let live = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(live.iter().map(|row| row.samples).collect::<Vec<_>>(), [1]);
+    // The Neural Engine request fell back to the GPU. Both timings belong to the same
+    // database row, while only the earlier request was already recorded.
+    let mut gpu = streamed.clone();
+    gpu["neural_engine"] = json!(false);
+    let mut terminal_only = gpu.clone();
+    terminal_only["model_id"] = json!("fbcnn_color");
+    terminal_only["model_sha256"] = json!(FBCNN_CHECKPOINT);
+    let completion = benchmark_speed_completion(Some(json!([streamed, gpu, terminal_only])));
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    let saved = settings::load_benchmark(&state.paths).unwrap();
+    assert_eq!(saved.score, 1000.0);
+    assert_eq!(saved.model_speeds.len(), 3);
+    // A second benchmark is a new sample, even if it reports the same device and model.
+    begin_model_speed_benchmark(&state);
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let after = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        after.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [2, 4]
+    );
+}
+
+#[test]
+fn completed_benchmark_records_only_successful_catalog_model_speeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let activate = || {
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    };
+    activate();
+    assert!(accept_envelope(&state, &benchmark_speed_completion(None)).unwrap());
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    let good = benchmark_speed_measurement();
+    let mut rejected = good.clone();
+    rejected["status"] = json!("route_rejected");
+    rejected["device"] = json!("cuda:0");
+    let mut unknown = good.clone();
+    unknown["model_id"] = json!("external-checkpoint");
+    let mut unverified = good.clone();
+    unverified.as_object_mut().unwrap().remove("model_sha256");
+    activate();
+    assert!(accept_envelope(
+        &state,
+        &benchmark_speed_completion(Some(json!([good, rejected, unknown, unverified])))
+    )
+    .unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
+    assert_eq!(row.samples, 1);
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.load_seconds),
+        (0.028, 1234, Some(1.2))
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    let saved = serde_json::to_value(settings::load_benchmark(&state.paths).unwrap()).unwrap();
+    assert_eq!(saved["model_speeds"][0]["seconds"], 0.028);
+    assert_eq!(saved["model_speeds"][0]["model_sha256"], SPAN_CHECKPOINT);
+    assert_eq!(
+        saved["model_speeds"][0]["catalog_revision"],
+        MEASUREMENT_CATALOG
+    );
+    assert!(saved["model_speeds"][3]["model_sha256"].is_null());
+}
+
+#[test]
+fn apxh_03_null_metadata_keeps_the_benchmark_result_readable() {
+    let result: crate::types::BenchmarkResult = serde_json::from_value(json!({
+        "workload_version":"localsr-benchmark-v3.1", "backend":"mps", "device":"mps",
+        "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+        "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+        "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+        "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+        "model_speeds":[
+            {"model_id":"span_photo_x4","device":"mps","status":"route_rejected",
+                "unit":null,"backend":null,"precision":null,"tile":null,"halo":null,"samples":null,"reason":null},
+            {"model_id":"fbcnn_color","device":"mps","status":"ok","unit":"out_mp",
+                "backend":"mps","precision":"fp32","seconds":0.75,"samples":3,
+                "model_sha256":FBCNN_CHECKPOINT}
+        ]
+    })).unwrap();
+    assert_eq!(result.model_speeds.len(), 2);
+    assert_eq!(result.model_speeds[0].model_sha256, None);
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    crate::benchmark_speeds::save(&state, &result).unwrap();
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key.model_id, "fbcnn_color");
+}
+
+#[test]
+fn linux_allocator_environment_sets_glibc_tunables_when_unconfigured() {
+    let expected = Some((
+        "GLIBC_TUNABLES",
+        "glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=68719476736:glibc.malloc.top_pad=268435456:glibc.malloc.arena_max=1",
+    ));
+    assert_eq!(
+        linux_allocator_environment([("PATH", "/usr/bin"), ("HOME", "/home/user")]),
+        expected
+    );
+    // Empty user overrides count as unset, matching portable-copy environment checks.
+    assert_eq!(
+        linux_allocator_environment([("GLIBC_TUNABLES", ""), ("MALLOC_ARENA_MAX", "")]),
+        expected
+    );
+}
+
+#[test]
+fn linux_allocator_environment_skips_when_user_set_malloc_or_glibc_tunables() {
+    for name in [
+        "GLIBC_TUNABLES",
+        "MALLOC_MMAP_MAX_",
+        "MALLOC_TRIM_THRESHOLD_",
+        "MALLOC_TOP_PAD_",
+        "MALLOC_ARENA_MAX",
+        "MALLOC_MMAP_THRESHOLD_",
+        "MALLOC_CHECK_",
+        "MALLOC_PERTURB_",
+    ] {
+        assert_eq!(
+            linux_allocator_environment([("PATH", "/usr/bin"), (name, "1")]),
+            None,
+            "expected {name} to suppress allocator defaults"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn set_helper_overrides_leaves_linux_allocator_tunables_unset_on_other_oses() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    assert!(!command.get_envs().any(|(name, _)| {
+        name.to_str()
+            .is_some_and(|key| key == "GLIBC_TUNABLES" || key.starts_with("MALLOC_"))
+    }));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn set_helper_overrides_matches_linux_allocator_environment_decision() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    let expected = linux_allocator_environment(env::vars_os());
+    let found = command
+        .get_envs()
+        .find(|(name, _)| *name == "GLIBC_TUNABLES")
+        .and_then(|(_, value)| value.and_then(|raw| raw.to_str()));
+    assert_eq!(found, expected.map(|(_, value)| value));
 }

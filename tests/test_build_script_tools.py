@@ -91,3 +91,35 @@ def test_linux_smoke_keeps_the_job_temp_dir_after_the_runtime_directory_is_remov
 
     assert len(seen) == 2
     assert seen[1] == str(job_temp)
+
+
+def test_every_build_scans_window_engine_and_host_for_devdiag_after_the_tauri_build(
+    monkeypatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(sys, "argv", ["build", "--skip-worker", "--skip-checks", "--no-bundle"])
+    monkeypatch.setattr(build, "run", lambda command, **kwargs: commands.append(list(command)))
+    monkeypatch.setattr(build, "write_bundle_overlay", lambda **kwargs: None)
+    monkeypatch.setattr(
+        build, "tauri_build_environment", lambda: {"CARGO_TARGET_DIR": str(tmp_path)}
+    )
+    monkeypatch.setattr(build, "_symlink_engine_libs_for_linuxdeploy", lambda: [])
+
+    assert build.main() == 0
+
+    tauri = next(i for i, c in enumerate(commands) if "tauri" in c and "build" in c)
+    scans = [
+        c[2:] for c in commands if len(c) > 1 and c[1].endswith("check_release_has_no_devdiag.py")
+    ]
+    host = "localsr-next.exe" if build.os.name == "nt" else "localsr-next"
+    assert scans == [
+        ["window", str(build.DESKTOP / "dist")],
+        ["engine", str(build.ENGINE_DIR)],
+        ["host", str(tmp_path / "release" / host)],
+    ]
+    first_scan = next(
+        i
+        for i, c in enumerate(commands)
+        if len(c) > 1 and c[1].endswith("check_release_has_no_devdiag.py")
+    )
+    assert first_scan > tauri

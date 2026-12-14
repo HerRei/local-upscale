@@ -1,4 +1,5 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
+export type ModelAvailability = 'available' | 'coming_soon';
 export type SettingsSection =
   'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
@@ -59,6 +60,8 @@ export interface CatalogModel {
   stage?: StageKind;
   fixes?: FixKind[];
   content?: ContentKind[];
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   installed_path?: string;
 }
@@ -94,6 +97,8 @@ export interface EditModel {
   task?: string;
   name: string;
   family: string;
+  role?: string;
+  description?: string;
   quantization: string;
   /** The library's name for this size where the quantization gives none (`Small`). */
   variant_name?: string;
@@ -134,6 +139,8 @@ export interface EditModel {
   attribution_required?: boolean;
   terms_acceptance_required: boolean;
   automated_download_allowed: boolean;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   total_size_bytes: number;
 }
@@ -184,6 +191,8 @@ export interface StartEditInput {
   seed: number;
   accepted_terms: boolean;
   output_directory: string;
+  /** The folder picked for this idle Ask start. */
+  ask_output_directory?: string;
   edit_text_encoder?: EditPlacement;
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
@@ -223,6 +232,9 @@ export interface CatalogVideoModel {
   terms_acceptance_required: boolean;
   engine_id: string;
   support_tier: string;
+  architecture?: string;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;
@@ -277,6 +289,8 @@ export interface MediaItem {
   fps: number;
   /** A numbered PNG/TIFF sequence opened as one video; sequence_fps overrides its sidecar or 24. */
   image_sequence?: boolean;
+  /** The host's resolved Beside destination, or absent when it is unknown. */
+  beside_folder?: string | null;
   sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
@@ -297,13 +311,46 @@ export interface MediaItem {
   remove_rev?: number;
   /** How many strokes paint the area of each other step that takes one on this photo (Noise, Natural sharpen, ...); a step without paint is not listed and runs on the whole photo. Dust & scratches and Remove objects have their own counts above. Present with the host feature `step_areas`. */
   step_areas?: Record<string, number>;
+  /** The photo's or video's own Enhance settings; absent when it uses the shared ones (C18). */
+  own_settings?: EnhanceSettings | null;
+  /** Why the last Start left this file out; absent when it was not left out (C19). */
+  skip_reason?: string;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
   selected: boolean;
 }
 
+/**
+ * The part of the Enhance settings one file can keep for itself: what the image contains, the
+ * Fix and Finish rows, the size, the preset and the model picks. Not the output, hardware or
+ * advanced settings, which stay shared (C18). The host reads every field it is sent.
+ */
+export interface EnhanceSettings {
+  quality: Quality | '';
+  content: Exclude<ContentKind, 'face'>;
+  fixes: FixKind[];
+  preset_pins: Record<string, string>;
+  selected_model_id: string;
+  selected_video_model_id: string;
+  fix_stages: FixStageSelection[];
+  step_stages?: StepStageSelection[];
+  primary_params?: Record<string, number>;
+  output_scale: number;
+  target_size?: TargetSizeSetting | null;
+}
+
+/** How a queue of two or more jobs ended (C19); `seconds` runs from the first job queued to the last one finished. */
+export interface QueueSummary {
+  done: number;
+  failed: number;
+  cancelled: number;
+  skipped: number;
+  seconds: number;
+}
+
 export interface JobRecord {
+  estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
   model_label?: string;
@@ -314,6 +361,8 @@ export interface JobRecord {
   status: JobStatus;
   progress: number;
   output_path: string;
+  /** The frozen output path of a waiting or running job. */
+  planned_output_path?: string;
   error: string;
   created_at: number;
   work_key?: string;
@@ -321,6 +370,22 @@ export interface JobRecord {
   elapsed_seconds?: number;
   /** What one work unit typically took in comparable earlier runs; 0 or missing until two ran. */
   seconds_per_unit?: number;
+  /** What the job is. Older hosts leave it out; the window then reads the picture's kind. */
+  kind?: 'upscale' | 'restore' | 'edit' | 'video' | 'trial';
+  /** Why a job failed at its turn, as a code the window maps to a sentence (EQ-7). */
+  error_code?:
+    | 'memory_at_start'
+    | 'source_changed'
+    | 'path_not_allowed'
+    | 'model_missing'
+    | 'folder_not_writable'
+    | 'cannot_run';
+  /** The job's own words: for an edit the first 40 characters of the instruction. */
+  label?: string;
+  /** The model the job runs, by name; missing means the panel's model is shown (C33). */
+  model_name?: string;
+  /** Whether the job is an enhance run rather than a restore (C33); missing follows the panel. */
+  enhance?: boolean;
 }
 
 export interface DeviceInfo {
@@ -504,6 +569,8 @@ export interface RecipeStage {
   mask_path?: string;
 }
 
+export type OutputLocation = 'folder' | 'beside' | 'ask';
+
 export interface UiSettings {
   appearance: 'dark' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
@@ -550,6 +617,8 @@ export interface UiSettings {
   /** A photo's output size instead of the factor `output_scale` (which stays for when it is cleared). */
   target_size?: TargetSizeSetting | null;
   output_directory: string;
+  /** The stored folder stays available in every mode. Missing means Folder. */
+  output_location?: OutputLocation;
   output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
   preserve_metadata: boolean;
@@ -685,6 +754,22 @@ export interface JobStep {
   kept: boolean;
 }
 
+/**
+ * A photo job whose finished result is being written, by job id (`types.rs`, `SavingResult`):
+ * from the engine's status that the write began until the job's `job_completed`, `job_failed`
+ * or `job_cancelled`. Only `job_completed` says the file is in place.
+ */
+export interface SavingResult {
+  job_id: string;
+  /** The finished picture's size once the engine holds it in memory; 0 until then. */
+  width: number;
+  height: number;
+  /** The finished picture's preview, from the pixels being written; empty until it arrived. */
+  preview_url: string;
+  preview_width: number;
+  preview_height: number;
+}
+
 export interface LastSteps {
   job_id: string;
   media_id: string;
@@ -721,7 +806,7 @@ export interface PatchStep {
 /** A reason code and its values; the window turns it into words (docs/design/autopilot.md, 8.3). */
 export interface AutopilotReason {
   code: string;
-  args: Record<string, number | string | string[]>;
+  args: Record<string, number | string | boolean | string[]>;
 }
 
 /** One defect the photo check looked for. Only a sure `clear` or `strong` reaches the planner. */
@@ -765,15 +850,48 @@ export interface AutopilotChange {
   video_deflicker?: boolean;
 }
 
+/** One rejected option in a plan decision. */
+export interface AutopilotRejected {
+  id: string;
+  reason: AutopilotReason;
+}
+
+/** One decision in the plan, in panel order. */
+export interface AutopilotExplainItem {
+  element: string;
+  action: string;
+  chosen?: string;
+  because: AutopilotReason[];
+  rejected: AutopilotRejected[];
+  estimate?: Estimate;
+}
+
+/** A complete alternative to the main plan, with comparable job times. */
+export interface AutopilotAlternative {
+  kind: string;
+  plan_id: string;
+  change: AutopilotChange;
+  estimate: Estimate;
+  main_estimate: Estimate;
+  saved_seconds: number;
+  download_bytes: number;
+  sets_preset?: string;
+  notes: AutopilotReason[];
+}
+
 /** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
 export interface AutopilotApplied {
   media_id: string;
   plan_id: string;
+  kind?: string;
   fields: Record<string, unknown>;
 }
 
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
+  estimate?: Estimate | null;
+  explain?: AutopilotExplainItem[];
+  alternatives?: AutopilotAlternative[];
   plan_id: string;
   media_id: string;
   quality: string;
@@ -825,7 +943,54 @@ export interface PatchReplace {
   model_id: string;
 }
 
+export type ImproveEstimateScope =
+  | { kind: 'start'; media_ids: string[]; input: StartBatchInput }
+  | { kind: 'edit'; input: StartEditInput }
+  | { kind: 'plan'; plan_id: string }
+  | { kind: 'trials'; media_id: string; model_ids: string[]; base: StartBatchInput }
+  | { kind: 'model'; model_id: string; device: string };
+
+export interface SpeedProbeProgress {
+  state: 'running' | 'done' | 'stopped' | 'failed';
+  scope_key: string;
+  done: number;
+  total: number;
+  fraction: number;
+  current_model_id: string;
+  items: {
+    model_id: string;
+    state: 'waiting' | 'running' | 'measured' | 'missing' | 'rejected' | 'stopped' | 'failed';
+    code?: 'route' | 'memory' | 'engine';
+  }[];
+}
+
+export interface FolderScan {
+  paths: string[];
+  results_left_out: number;
+  /** When adding this folder should also change Save to. */
+  output_directory?: string;
+}
+
+export interface OutputFallbackNote {
+  kind: 'photo' | 'video' | 'file';
+  count: number;
+  folder: string;
+  message: string;
+}
+
 export interface RuntimeStatus {
+  /** The picker choice from the current Ask run, for appending without another picker. */
+  active_ask_output_directory?: string;
+  /** Files redirected to the stored folder by the latest successful Start or Add. */
+  output_fallbacks?: OutputFallbackNote[];
+  speed_probe?: SpeedProbeProgress;
+  speed_revision?: number;
+  benchmark?: {
+    phase: BenchmarkPhaseId;
+    phases: { id: BenchmarkPhaseId; state: 'waiting' | 'running' | 'done' | 'skipped' }[];
+    model_index?: number;
+    model_total?: number;
+  };
   /** Sent when the engine lists `patch_preview`. */
   patches?: { a: PatchState; b: PatchState };
   /** Suggestions for the selected photo; absent while they are switched off. */
@@ -864,10 +1029,14 @@ export interface RuntimeStatus {
   /** What the engine said about the hardware route during this job; outlives progress ticks
    *  (worker.rs keeps it in the host's snapshot until the job ends). */
   hardware_note: string;
+  /** Sent once every job of a queue of two or more has ended; the next queue clears it (C19). */
+  queue_summary?: QueueSummary;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
   /** Queued jobs left from before LocalSR closed that this start-up continues. */
   resumed_queued_jobs?: number;
+  /** C32: ids of catalog models that running or waiting jobs name; missing means none. */
+  models_in_queue?: string[];
   queue_paused?: boolean;
   frames_processed?: number;
   total_frames?: number;
@@ -884,6 +1053,8 @@ export interface RuntimeStatus {
   /** The running photo job's steps; empty outside a job of two or more steps. */
   job_steps?: JobStep[];
   last_steps?: LastSteps | null;
+  /** The photo jobs whose results are being written, in the order their saves began. */
+  saving?: SavingResult[];
 }
 
 export interface BenchmarkRender {
@@ -969,7 +1140,57 @@ export interface BenchmarkedModelSummary {
   recommended_seconds_per_input_mp?: number | null;
 }
 
+export type BenchmarkPhaseId = 'quick' | 'best' | 'cleanup' | 'model_speeds';
+
+export interface BenchmarkModelSpeed {
+  model_id: string;
+  model_sha256?: string | null;
+  catalog_revision?: string | null;
+  device: string;
+  backend: string;
+  precision: string;
+  requested_precision?: string;
+  tile: number;
+  halo: number;
+  unit: 'out_mp' | 'run' | 'tile1024';
+  seconds: number | null;
+  samples: number;
+  cv_percent: number | null;
+  load_seconds: number | null;
+  status: 'ok' | 'missing' | 'route_rejected' | 'failed';
+  reason: string;
+  neural_engine: boolean;
+  measured_at: number | null;
+}
+
+export interface LeaderboardModelSpeed {
+  model_id: string;
+  device_type: string;
+  precision: string;
+  unit: BenchmarkModelSpeed['unit'];
+  seconds: number;
+  cv_percent: number;
+}
+
+export interface BenchmarkPlanAnswer {
+  score: Estimate;
+  model_speeds: { models: number; estimate: Estimate };
+  kandinsky?: { installed: boolean; estimate: Estimate } | null;
+}
+
+export interface BenchmarkSpeedRow {
+  model_id: string;
+  name: string;
+  group: 'upscale' | 'fix' | 'redraw';
+  role: string;
+  device_id: string;
+  device_name: string;
+  estimate: Estimate | null;
+  state: 'idle' | 'waiting' | 'running' | 'measured' | 'skipped' | 'rejected';
+}
+
 export interface BenchmarkResult {
+  model_speeds?: BenchmarkModelSpeed[];
   workload_version: string;
   backend: string;
   device: string;
@@ -1122,6 +1343,11 @@ export interface AppSnapshot {
   edit: EditSetup;
   default_model_directory?: string;
   model_directory_missing?: boolean;
+  /**
+   * Installed catalog files that are one file on disk under several family folders (a hard
+   * link): `family/filename` to the file's SHA-256. The window counts each such file once.
+   */
+  shared_model_files?: Record<string, string>;
   gpu_download_notice?: string | null;
   linux_menu_offer?: boolean;
   linux_menu_installed?: boolean;
@@ -1144,6 +1370,11 @@ export interface WorkerEnvelope {
   data: Record<string, unknown>;
 }
 
+export interface BenchmarkModelSpeedEvent extends WorkerEnvelope {
+  type: 'benchmark_model_speed';
+  data: { job_id: string; measurement: BenchmarkModelSpeed };
+}
+
 export interface StartBatchInput {
   ui?: ResultUi;
   media_ids: string[];
@@ -1160,6 +1391,8 @@ export interface StartBatchInput {
   primary_params?: Record<string, number>;
   custom_model_path: string;
   output_directory: string;
+  /** The folder picked for this idle Ask start. */
+  ask_output_directory?: string;
   output_format: string;
   output_bit_depth?: 8 | 16;
   output_scale: number;
@@ -1316,7 +1549,40 @@ export interface ComparisonPair {
   showing: ComparisonSlot;
   against: ComparisonSlot;
 }
+export type EstimateSource = 'job' | 'probe' | 'benchmark' | 'anchor' | 'shared' | 'catalog';
+
+export interface EstimatePart {
+  model_id: string;
+  stage: string;
+  seconds: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  samples?: number;
+  stale?: 'age' | 'version';
+  anchor_model_id?: string;
+}
+
+export type ImproveEstimateBlock =
+  'queue_busy' | 'engine_not_ready' | 'downloading' | 'updating' | 'benchmark_running';
+
+export interface Estimate {
+  seconds: number;
+  low: number;
+  high: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  parts: EstimatePart[];
+  whole_job?: boolean;
+  device_name?: string;
+  class_name?: string;
+  shared_count?: number;
+  improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+}
+
+export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };
+
 export interface TrialEstimate {
+  estimate?: Estimate | null;
   model_id: string;
   model_label: string;
   seconds: number | null;

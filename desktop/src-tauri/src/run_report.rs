@@ -807,7 +807,17 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
     let wants_folders =
         intent.auto_start && (intent.output_dir.is_some() || !intent.output_dirs.is_empty());
     if intent.result_file.is_none() && !wants_folders {
-        return;
+        // Folder mode can keep coalescing plain native auto-starts as before. In
+        // the other modes a named launch must be distinguishable from a manual
+        // press so its files use the saved folder without a picker.
+        let needs_destination_binding = intent.auto_start
+            && !intent.files.is_empty()
+            && state.settings.lock().is_ok_and(|settings| {
+                settings.output_location.unwrap_or_default() != crate::types::OutputLocation::Folder
+            });
+        if !needs_destination_binding {
+            return;
+        }
     }
     // Every folder is checked again with its links resolved and pinned by directory identity;
     // one that fails refuses the request (a request file's results must not go elsewhere).
@@ -826,7 +836,26 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
             }
         }
     }
-    let sources: Vec<Source> = intent.files.iter().map(|file| Source::new(file)).collect();
+    let native_without_output =
+        !intent.from_request_file && !wants_folders && intent.result_file.is_none();
+    let sources: Vec<Source> = intent
+        .files
+        .iter()
+        .map(|file| {
+            let mut source = Source::new(file);
+            if native_without_output && source.canonical.is_none() {
+                // A plain Open With already granted this input, possibly on a share.
+                // Its launch can use the stored folder without a plugin's local-folder privilege.
+                source.canonical = state
+                    .grants
+                    .check_media_input(Path::new(file))
+                    .ok()
+                    .filter(|path| path.is_file())
+                    .and_then(|path| path.into_os_string().into_string().ok());
+            }
+            source
+        })
+        .collect();
     // Validate and exclusively publish the initial report BEFORE registering output folders or
     // arming auto-start, so a symlinked temp parent or pre-existing file at `result_file` is
     // refused cleanly without overwriting anything or starting orphaned jobs.

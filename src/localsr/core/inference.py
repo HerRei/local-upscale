@@ -2,6 +2,7 @@ import functools
 import gc
 import json
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Collection, Mapping
@@ -92,11 +93,13 @@ def _introduced_periodic_signal(output: torch.Tensor, source: torch.Tensor) -> t
 
 
 def _clear_device_cache(device: torch.device) -> None:
-    if device.type == "mps":
+    # Only a backend that is really there: emptying the cache of an unusable Metal device
+    # crashes the process.
+    if device.type == "mps" and torch.backends.mps.is_available():
         torch.mps.empty_cache()
-    elif device.type == "cuda":
+    elif device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
-    elif device.type == "xpu":
+    elif device.type == "xpu" and hasattr(torch, "xpu") and torch.xpu.is_available():
         torch.xpu.empty_cache()
 
 
@@ -130,12 +133,12 @@ def _resolve_torch_device(device_str: str) -> torch.device:
             )
         return torch_directml.device(index)
     if device_str.startswith("qnn"):
-        raise RuntimeError("QNN acceleration is not available in the PyTorch/Spandrel engine yet.")
+        raise RuntimeError("QNN devices run through ONNX Runtime, not PyTorch.")
     return torch.device(device_str)
 
 
 def _fixed_window(
-    img_tensor: torch.Tensor, tile, shape: tuple[int, int]
+    img_tensor: torch.Tensor, tile, shape: tuple[int, int], phase: int = 1
 ) -> tuple[torch.Tensor, int, int] | None:
     """Cut a fixed (height, width) input around a tile's core from real image pixels.
 
@@ -154,6 +157,12 @@ def _fixed_window(
         virtual = length + 2 * halo
         start = core_start + halo - (side - core_size) // 2
         start = max(0, min(start, virtual - side))
+        # Pixel-unshuffle networks depend on the input origin modulo their
+        # shuffle factor. Keep an edge window on the regular tile's grid.
+        if core_start + core_size == length:
+            aligned = start + (core_start - start) % phase
+            if aligned <= core_start:
+                start = aligned
         low, high = start - halo, start - halo + side
         reflect_before = max(0, -low)
         reflect_after = max(0, min(high, length + halo) - length)
@@ -254,7 +263,7 @@ def _clear_gpu_memory_limit(device: torch.device) -> None:
 
 
 def _onnx_route(device_str: str):
-    """The ONNX Runtime route for a DirectML or OpenVINO device id, or None for PyTorch."""
+    """The ONNX Runtime route for a DirectML, OpenVINO or QNN device id, or None for PyTorch."""
     kind, _, key = device_str.partition(":")
     if kind == "directml":
         from .onnx_runtime import OnnxRoute, directml_available
@@ -339,25 +348,113 @@ def _onnx_route(device_str: str):
             device=device_str,
             kind=kind,
         )
+    if kind == "qnn":
+        from .hardware import display_name
+        from .onnx_runtime import OnnxRoute
+        from .qnn_devices import device_for
+
+        try:
+            index = int(key)
+        except ValueError as error:
+            raise RuntimeError(f"Invalid QNN device identifier: {device_str}") from error
+        if index < 0:
+            raise RuntimeError(f"Invalid QNN device identifier: {device_str}")
+        device = device_for(key)
+        if device is None:
+            raise RuntimeError(
+                "The selected Snapdragon NPU is no longer available through QNN. "
+                "Choose another device in the Hardware settings."
+            )
+        driver = device.get("driver")
+        return OnnxRoute(
+            "QNNExecutionProvider",
+            device_index=index,
+            ep_device=device.get("ep_device"),
+            identity=str(driver or ""),
+            label=f"{display_name(device['name'])} (QNN)",
+            persist=bool(driver),
+            device=device_str,
+            kind="NPU",
+            backend_path=str(device.get("backend_path") or ""),
+        )
     return None
 
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
 AUTO_FP16_NOTE = "Ran in FP16 on the Apple GPU (verified for this model)."
+AUTO_FP16_NOTE_GPU = "Ran in FP16 on the GPU (verified for this model on this backend)."
 # Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
 # devices they run on the CPU (DDColor, BiRefNet, and HVI-CIDNet for Low light).
 CPU_ONLY_ON_OTHER_BACKENDS = frozenset({"DDColor", "BiRefNet", "HVI-CIDNet"})
 _GATE_ARCH_ALIASES = {"RealESRGAN": "ESRGAN", "RealPLKSR": "PLKSR"}
 
+# The FP16 gate's pass bar (scripts/fp16_gate.py measures it per backend).
+FP16_PASS_PSNR_DB = 45.0
+# PSNR averages a few badly wrong pixels away; no output value may move further than this.
+FP16_PASS_MAX_ABS_ERROR = 16
+FP16_PASS_SPEEDUP = 1.15
+APPLE_FP16_BACKEND = "mps-apple"
+# RealESRGAN-style models are off by up to 54 levels in FP16 on the GPUs measured after
+# Apple, so Auto keeps them FP32 on every backend but the Apple one (whose committed
+# decision predates this rule and stays as measured).
+_FP32_OFF_APPLE = frozenset({"ESRGAN", "RealESRGAN"})
+
+
+def fp16_backend_key(device_type: str, device_index: int | None = None) -> str | None:
+    """Name the GPU backend an FP16 gate entry belongs to, or None when it has no gate.
+
+    ``mps-apple`` for Metal, ``rocm-<gfx arch>`` (for example ``rocm-gfx1200``) for AMD
+    ROCm and ``cuda-sm<major><minor>`` (for example ``cuda-sm89``) for NVIDIA. ROCm reports
+    as ``cuda`` in torch and is told apart by ``torch.version.hip``. The gate script writes
+    its results under this name and the engine reads them back under it.
+    """
+    if device_type == "mps":
+        return APPLE_FP16_BACKEND
+    if device_type != "cuda":
+        return None
+    try:
+        index = torch.cuda.current_device() if device_index is None else device_index
+        properties = torch.cuda.get_device_properties(index)
+    except (RuntimeError, AssertionError):
+        return None
+    if getattr(torch.version, "hip", None):
+        # gcnArchName looks like "gfx1200" or "gfx90a:sramecc+:xnack-".
+        arch = str(getattr(properties, "gcnArchName", "")).split(":")[0].strip().lower()
+        return f"rocm-{arch}" if arch.startswith("gfx") else None
+    return f"cuda-sm{properties.major}{properties.minor}"
+
 
 @functools.cache
-def load_fp16_gate() -> dict[str, dict[str, Any]]:
-    """Load the committed MPS FP16 gate table shipped with localsr.core."""
+def load_fp16_gate() -> dict[str, dict[str, dict[str, Any]]]:
+    """Load the committed FP16 gate table shipped with localsr.core.
+
+    The table is keyed by backend name (``fp16_backend_key``), then by architecture.
+    """
     path = Path(__file__).with_name("fp16_gate.json")
     if not path.is_file():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
+
+
+def _entry_allows_fp16(entry: object, backend: str) -> bool:
+    if not isinstance(entry, Mapping) or entry.get("passed") is not True:
+        return False
+    if backend == APPLE_FP16_BACKEND:
+        return True
+    # Any other backend must also show the numbers: a bare "passed" is not enough.
+    psnr = entry.get("min_psnr")
+    max_error = entry.get("max_abs_error")
+    speedup = entry.get("speedup")
+    return (
+        entry.get("nan_inf") is False
+        and isinstance(psnr, int | float)
+        and psnr >= FP16_PASS_PSNR_DB
+        and isinstance(max_error, int | float)
+        and max_error <= FP16_PASS_MAX_ABS_ERROR
+        and isinstance(speedup, int | float)
+        and speedup >= FP16_PASS_SPEEDUP
+    )
 
 
 def resolve_precision(
@@ -367,28 +464,41 @@ def resolve_precision(
     half_supported: bool,
     *,
     coreml_active: bool = False,
-    gate: Mapping[str, Mapping[str, Any]] | None = None,
+    gate: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    device_index: int | None = None,
+    backend: str | None = None,
 ) -> tuple[torch.dtype, bool]:
-    """Resolve requested precision to a torch dtype and whether auto chose Apple GPU FP16.
+    """Resolve requested precision to a torch dtype and whether auto chose GPU FP16.
 
     The CPU runs FP32 whatever precision was asked for: PyTorch has no fast FP16 path
     on the CPU, and a 4x photo in FP16 there ran on one core for many minutes a tile.
-    On MPS without Core ML, ``auto`` selects FP16 only when the architecture passed the
-    committed MPS gate and ``half_supported`` is true; every other device keeps FP32.
+    ``auto`` selects FP16 only when the architecture passed the committed gate entry of
+    this very backend (``fp16_backend_key``) and ``half_supported`` is true, and not on
+    MPS with Core ML. A backend with no entry, or none of its own, keeps FP32.
     """
     if device_type == "cpu":
         return torch.float32, False
     if precision_str == "fp16":
         return (torch.float16 if half_supported else torch.float32), False
     if precision_str == "auto":
-        if device_type == "mps" and not coreml_active and half_supported:
+        if device_type in {"mps", "cuda"} and not coreml_active and half_supported:
+            if backend is None:
+                backend = fp16_backend_key(device_type, device_index)
             table = load_fp16_gate() if gate is None else gate
-            canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
-            entry = table.get(architecture) or table.get(canonical)
-            if isinstance(entry, Mapping) and entry.get("passed") is True:
-                return torch.float16, True
+            backend_table = table.get(backend) if backend else None
+            if isinstance(backend_table, Mapping):
+                canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
+                if backend != APPLE_FP16_BACKEND and canonical in _FP32_OFF_APPLE:
+                    return torch.float32, False
+                entry = backend_table.get(architecture) or backend_table.get(canonical)
+                if _entry_allows_fp16(entry, backend):
+                    return torch.float16, True
         return torch.float32, False
     return torch.float32, False
+
+
+def _auto_fp16_note(device: torch.device) -> str:
+    return AUTO_FP16_NOTE if device.type == "mps" else AUTO_FP16_NOTE_GPU
 
 
 def _model_modules(model) -> list[torch.nn.Module]:
@@ -590,6 +700,7 @@ class InferenceEngine:
             architecture,
             bool(model_info.half_supported),
             coreml_active=bool(coreml_units),
+            device_index=getattr(device, "index", None),
         )
         backend_id = f"{device_str}+coreml" if coreml_units else device_str
 
@@ -621,7 +732,7 @@ class InferenceEngine:
                 self._sync_legacy_fields()
                 self._attach_status(cached_model)
                 if auto_fp16:
-                    self.add_note(AUTO_FP16_NOTE)
+                    self.add_note(_auto_fp16_note(device))
                 return device, precision
             if not stamp_matches:
                 self._drop_prepared_backends(normalized_path)
@@ -659,7 +770,7 @@ class InferenceEngine:
         self._sync_legacy_fields()
         self._attach_status(model)
         if auto_fp16:
-            self.add_note(AUTO_FP16_NOTE)
+            self.add_note(_auto_fp16_note(device))
         return device, precision
 
     def keep_loaded(
@@ -746,19 +857,23 @@ class InferenceEngine:
         if path is not None:
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
+            devices = [] if entry is None else [entry[1]]
             self._loaded_backend_ids.pop(path, None)
             self._loaded_stamps.pop(path, None)
             self._drop_prepared_backends(path)
             del entry
+            # The adapter's parsed descriptor is the loaded module itself (moved in place).
+            self._release_parsed(path)
             if self._active_path == path:
                 self._active_path = next(iter(self._loaded_models), None)
             self._sync_legacy_fields()
             gc.collect()
+            self._clear_device_caches(devices)
         else:
             self._parked.clear()
-            for _, (model, _, _) in self._loaded_models.items():
-                del model
+            devices = [device for _, device, _ in self._loaded_models.values()]
             self._loaded_models.clear()
+            self._release_parsed()
             self._loaded_backend_ids.clear()
             self._loaded_stamps.clear()
             if memory_pressure:
@@ -766,6 +881,23 @@ class InferenceEngine:
             self._active_path = None
             self._sync_legacy_fields()
             gc.collect()
+            self._clear_device_caches(devices)
+
+    def _release_parsed(self, path: str | None = None) -> None:
+        release = getattr(self.model_adapter, "release_parsed", None)
+        if release is not None:
+            release(path)
+
+    @staticmethod
+    def _clear_device_caches(devices) -> None:
+        """Hand the freed weights back to the driver, once per kind of device."""
+        for kind in {device.type: device for device in devices}.values():
+            try:
+                _clear_device_cache(kind)
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).debug(
+                    "Could not empty the %s cache", kind.type, exc_info=True
+                )
 
     def release_under_memory_pressure(self) -> None:
         """Release all loaded models and prepared backend caches under memory pressure."""
@@ -809,6 +941,7 @@ class InferenceEngine:
         float_output: bool = False,
         bit_depth: int = 8,
         cancel_event: threading.Event | None = None,
+        tile_size: int | None = None,
     ) -> np.ndarray:
         """Render a tile, recovering unstable regions with more real context.
 
@@ -839,6 +972,7 @@ class InferenceEngine:
                 model,
                 float_output=float_output,
                 bit_depth=bit_depth,
+                tile_size=tile_size,
             )
 
         try:
@@ -949,6 +1083,7 @@ class InferenceEngine:
         *,
         float_output: bool = False,
         bit_depth: int = 8,
+        tile_size: int | None = None,
     ) -> np.ndarray:
         """Run inference on a single tile and return the core output as uint8 or uint16 (C, H, W).
 
@@ -957,8 +1092,31 @@ class InferenceEngine:
         divisibility, inference, and halo/padding stripping.
         """
         fixed_shape = getattr(model, "fixed_input_shape", None)
+        phase = getattr(model, "window_phase", 1)
+        # Match the better-context fixed window on PyTorch's partial ESRGAN
+        # edges too, without changing any full tiles.
+        if (
+            not fixed_shape
+            and tile_size is not None
+            and getattr(model_info, "architecture", "") in {"ESRGAN", "RealESRGAN"}
+            and (tile.core_w < tile_size or tile.core_h < tile_size)
+        ):
+            from .coreml_runtime import (
+                MAXIMUM_PIXELS,
+                MAXIMUM_PIXELS_BY_ARCHITECTURE,
+                SIDE_ALIGNMENT,
+            )
+
+            multiple = math.lcm(SIDE_ALIGNMENT, max(1, model_info.size_requirements_mult))
+            side = max(tile_size + 2 * halo, model_info.size_requirements_min, 1)
+            side = ((side + multiple - 1) // multiple) * multiple
+            limit = MAXIMUM_PIXELS_BY_ARCHITECTURE.get(model_info.architecture, MAXIMUM_PIXELS)
+            if side * side <= limit:
+                fixed_shape = (side, side)
+                factor = getattr(getattr(model, "model", model), "shuffle_factor", phase)
+                phase = factor if isinstance(factor, int) and factor > 0 else 1
         if fixed_shape:
-            window = _fixed_window(img_tensor, tile, fixed_shape)
+            window = _fixed_window(img_tensor, tile, fixed_shape, phase)
             if window is not None:
                 tile_input, core_top, core_left = window
                 return self._infer_tile(
@@ -1231,6 +1389,7 @@ class InferenceEngine:
                         halo,
                         model,
                         cancel_event=cancel_event,
+                        tile_size=current_tile_size,
                         **({"float_output": True} if float_output else {}),
                     )
 
@@ -1504,6 +1663,7 @@ class InferenceEngine:
                                 halo,
                                 model,
                                 cancel_event=cancel_event,
+                                tile_size=current_tile_size,
                                 **({"bit_depth": 16} if output_bit_depth == 16 else {}),
                             )
                         except InterruptedError:

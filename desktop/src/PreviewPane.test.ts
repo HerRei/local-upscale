@@ -2518,7 +2518,7 @@ describe('Patch', () => {
       patch: patchState('running', stepsOf(['done', 'running', 'waiting'])),
     });
     expect(screen.getByRole('status', { name: 'Previewing' })).toBeTruthy();
-    expect(view.container.querySelector('progress.patch-progress')).not.toBeNull();
+    expect(view.container.querySelector('[role="progressbar"].patch-progress')).not.toBeNull();
     // The picture on the square is the finished first step's: of the current settings.
     expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
   });

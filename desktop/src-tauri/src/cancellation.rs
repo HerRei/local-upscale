@@ -230,7 +230,7 @@ impl Cancellation {
                                 )
                             })?;
                         // Walk `parent` without following symlinks/junctions, verify its live
-                        // filesystem identity matches the approved launch folder, and create
+                        // filesystem identity matches the folder authorized for this job, and create
                         // the scratch child directly inside that verified handle. Keep
                         // `parent_handle` open for handle-relative cleanup when the job ends.
                         let parent_handle = crate::verified_dir::VerifiedDirHandle::open_existing(
@@ -244,11 +244,13 @@ impl Cancellation {
                         })?;
                         if parent_handle.identity() != expected_id {
                             return Err(crate::error::AppError::Validation(format!(
-                                    "The output folder {} changed after this plugin launch was accepted.",
-                                    parent.display()
-                                )));
+                                "The output folder {} changed after this job was queued.",
+                                parent.display()
+                            )));
                         }
-                        let created = parent_handle.create_subdir(&scratch_name, 0o700)?;
+                        let created = parent_handle
+                            .create_subdir(&scratch_name, 0o700)
+                            .map_err(|error| output_dir_error(parent, error))?;
                         let id_val = created.identity();
                         let created_path = created.path().to_path_buf();
                         (created_path, Some(parent_handle), Some(id_val))
@@ -278,6 +280,11 @@ impl Cancellation {
                     data["expected_scratch_dir_identity"] = serde_json::to_value(id_val)?;
                 }
                 if video {
+                    // The queued video record can pin a Beside folder for scratch
+                    // creation. The video worker's wire request needs only the scratch path.
+                    if let Some(fields) = data.as_object_mut() {
+                        fields.remove("expected_output_dir_identity");
+                    }
                     data["temporary_directory"] = scratch.to_string_lossy().into_owned().into();
                 } else {
                     data["scratch_directory"] = scratch.to_string_lossy().into_owned().into();

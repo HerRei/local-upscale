@@ -338,6 +338,9 @@ fn collect_entries(
     {
         let catalog = lock(&state.catalog)?;
         for model in catalog.models.iter().chain(&catalog.step_downloads) {
+            if model.is_coming_soon() {
+                continue;
+            }
             let filename = safe_model_filename(&model.filename)?;
             let rel = PathBuf::from(filename);
             if !seen.insert(rel.clone()) {
@@ -378,6 +381,9 @@ fn collect_entries(
         }
 
         for bundle in crate::catalog::bundles(&catalog) {
+            if bundle.is_coming_soon() {
+                continue;
+            }
             let family = safe_model_filename(&bundle.family)?;
             for file in &bundle.files {
                 let filename = safe_model_filename(&file.filename)?;
@@ -403,6 +409,9 @@ fn collect_entries(
 
     // Editing bundles and their add-ons live in the family's folder.
     for bundle in crate::editing::entries_in(old_root)? {
+        if bundle.is_coming_soon() {
+            continue;
+        }
         let family = safe_model_filename(&bundle.family)?;
         for file in &bundle.files {
             let filename = safe_model_filename(&file.filename)?;

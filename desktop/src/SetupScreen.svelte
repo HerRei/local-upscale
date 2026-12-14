@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, tick } from 'svelte';
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { modal } from './lib/modal';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
@@ -241,7 +242,7 @@
           />
         </div>
       </section>
-      {#if error}<p class="setup-error" role="alert">{error}</p>{/if}
+      {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
       <div class="setup-footer">
         <p class="setup-note">You can change all of this later in Settings.</p>
         <div class="setup-buttons">
@@ -272,7 +273,7 @@
   }
   h3 {
     margin: 0 0 10px;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 600;
     color: var(--text);
     outline: none;
@@ -281,7 +282,7 @@
     margin: 0 0 14px;
   }
   .setup-section {
-    padding-top: 12px;
+    padding-top: var(--space-5);
     border-top: 1px solid var(--border);
   }
   .setup-appearance-toggle {
@@ -291,10 +292,10 @@
   .setup-footer {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-top: 16px;
+    gap: var(--space-5);
+    margin-top: var(--space-6);
     border-top: 1px solid var(--border);
-    padding-top: 12px;
+    padding-top: var(--space-5);
   }
   .setup-note {
     margin: 0;
@@ -302,10 +303,9 @@
   .setup-buttons {
     display: flex;
     margin-left: auto;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .setup-error {
     margin: 10px 0 0;
-    color: var(--danger-text);
   }
 </style>

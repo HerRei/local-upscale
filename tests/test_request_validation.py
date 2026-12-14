@@ -259,9 +259,15 @@ def test_a_pipe_as_a_source_is_refused_before_it_is_opened(tmp_path):
         validate_video_job(video_request(video_path=str(pipe)))
     with pytest.raises(InvalidRequest, match="pipe, device or socket"):
         validate_probe({"media_path": str(pipe)})
+    from localsr.worker.request_validation import validate_region_request
+
+    with pytest.raises(InvalidRequest, match="pipe, device or socket"):
+        validate_region_request(region_request(image_path=str(pipe)))
     # A missing file or a folder keeps the reader's own message.
     validate_image_job(image_request(image_path=str(tmp_path / "missing.png")))
     validate_image_job(image_request(image_path=str(tmp_path)))
+    validate_region_request(region_request(image_path=str(tmp_path / "missing.png")))
+    validate_region_request(region_request(image_path=str(tmp_path)))
 
 
 @pytest.mark.parametrize(

@@ -36,3 +36,23 @@ test.describe('Use as input', () => {
     expect(await hostCalls(page, 'use_result_as_input')).toHaveLength(2);
   });
 });
+
+test('beside mode follows the result used as the next input', async ({ page }) => {
+  await openApp(page, {
+    ...withOutputs,
+    worker: 'ready',
+    finished: true,
+    pairs: true,
+    settings: { ...withOutputs.settings, output_location: 'beside' },
+  });
+  const tabs = page.getByRole('tablist', { name: 'Media' });
+  await tabs.getByRole('tab', { name: /^Outputs/ }).click();
+  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: 'Use as input' }).click();
+  const call = (await hostCalls(page, 'use_result_as_input'))[0].args as { path: string };
+  const folder = call.path.slice(0, call.path.lastIndexOf('/'));
+  await expect(page.locator('.foot-output')).toHaveAttribute(
+    'title',
+    `Saved next to the original, in ${folder}`,
+  );
+});

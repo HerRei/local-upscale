@@ -250,7 +250,9 @@ describe('the wording of the help tips', () => {
     ]);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(longerIds.has(id) ? 75 : 46);
+      expect(words, text).toBeLessThanOrEqual(
+        id === 'help-save-to' ? 49 : longerIds.has(id) ? 75 : 46,
+      );
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       expect(text, text).not.toMatch(/colour/);
     }

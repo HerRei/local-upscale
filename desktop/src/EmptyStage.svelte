@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { themeColor } from './lib/themeColor';
 
   export let addFiles: () => void;
   export let dropping = false;
@@ -8,24 +9,23 @@
   let shot: HTMLSpanElement;
   let canvas: HTMLCanvasElement;
   let dividerLeft = 50;
-  let frame = 0;
 
   // A small dusk landscape: sharp on the right of the divider, pixelated on the left.
   function paintScene(context: CanvasRenderingContext2D, width: number, height: number): void {
     const sky = context.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#2a4a86');
-    sky.addColorStop(0.55, '#d9876a');
-    sky.addColorStop(1, '#f2c48d');
+    sky.addColorStop(0, themeColor('--empty-sky-top'));
+    sky.addColorStop(0.55, themeColor('--empty-sky-mid'));
+    sky.addColorStop(1, themeColor('--empty-sky-bottom'));
     context.fillStyle = sky;
     context.fillRect(0, 0, width, height);
-    context.fillStyle = '#ffe7b8';
+    context.fillStyle = themeColor('--empty-sun');
     context.beginPath();
     context.arc(width * 0.7, height * 0.46, height * 0.1, 0, Math.PI * 2);
     context.fill();
     const ridges: [string, number, number][] = [
-      ['#6b5a7a', 0.55, 0.18],
-      ['#3f3c5c', 0.68, 0.14],
-      ['#1f2338', 0.82, 0.1],
+      [themeColor('--empty-ridge-far'), 0.55, 0.18],
+      [themeColor('--empty-ridge-mid'), 0.68, 0.14],
+      [themeColor('--empty-ridge-near'), 0.82, 0.1],
     ];
     ridges.forEach(([color, base, amplitude], index) => {
       context.fillStyle = color;
@@ -64,39 +64,19 @@
     if (!sharpContext || !tinyContext) return;
     paintScene(sharpContext, width, height);
     paintScene(tinyContext, tiny.width, tiny.height);
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-    const draw = (time: number) => {
-      const phase = reduceMotion ? 0.5 : (Math.sin(time / 1100) * 0.5 + 0.5) * 0.7 + 0.15;
-      const x = width * phase;
-      context.imageSmoothingEnabled = false;
-      context.drawImage(tiny, 0, 0, width, height);
-      context.save();
-      context.beginPath();
-      context.rect(x, 0, width - x, height);
-      context.clip();
-      context.drawImage(sharp, 0, 0);
-      context.restore();
-      dividerLeft = phase * 100;
-      if (!reduceMotion && !document.hidden) frame = requestAnimationFrame(draw);
-      else frame = 0;
-    };
-    draw(0);
-    if (reduceMotion) return;
-    const onVisibility = () => {
-      if (document.hidden) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      } else if (!frame) {
-        frame = requestAnimationFrame(draw);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      cancelAnimationFrame(frame);
-      frame = 0;
-    };
+    // The picture is still: the divider rests in the middle.
+    const phase = 0.5;
+    const x = width * phase;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(tiny, 0, 0, width, height);
+    context.save();
+    context.beginPath();
+    context.rect(x, 0, width - x, height);
+    context.clip();
+    context.drawImage(sharp, 0, 0);
+    context.restore();
+    dividerLeft = phase * 100;
   });
 </script>
 
@@ -123,7 +103,7 @@
       <span class="capabilities" aria-hidden="true">
         <span>Upscale 2–4×</span>
         <span>Remove noise, blur, JPEG</span>
-        <span>Video · Labs</span>
+        <span>Video</span>
       </span>
     </span>
   </button>
@@ -154,7 +134,7 @@
     font: inherit;
     text-align: center;
     cursor: pointer;
-    transition: background 0.25s;
+    transition: background var(--dur-2);
   }
   .well:hover {
     background: var(--dropzone-fill);
@@ -164,7 +144,7 @@
   }
   .well:focus-visible {
     outline: 2px solid var(--focus);
-    outline-offset: 3px;
+    outline-offset: 1px;
   }
   /* The link sits outside the button, which cannot hold another control. */
   .workflow-link {
@@ -173,12 +153,12 @@
     bottom: 22px;
     transform: translateX(-50%);
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     white-space: nowrap;
   }
   .workflow-link:focus-visible {
     outline: 2px solid var(--focus);
-    outline-offset: 3px;
+    outline-offset: 1px;
   }
   .edge {
     position: absolute;
@@ -193,27 +173,27 @@
     stroke: var(--dropzone-grid);
     stroke-width: 1.5;
     stroke-dasharray: 7 7;
-    transition: stroke 0.25s;
+    transition: stroke var(--dur-2);
   }
   .content {
     position: relative;
     display: grid;
     justify-items: center;
     gap: 14px;
-    padding: 24px;
+    padding: var(--space-7);
   }
   .shot {
     display: block;
     position: relative;
     width: 216px;
     height: 144px;
-    margin-bottom: 4px;
+    margin-bottom: var(--space-2);
     overflow: hidden;
     border-radius: var(--radius-surface);
     box-shadow:
       0 18px 40px -14px var(--shadow-card-deep),
       0 0 0 1px var(--tint-subtle);
-    transition: box-shadow 0.25s;
+    transition: box-shadow var(--dur-2);
   }
   .shot canvas {
     position: absolute;
@@ -244,11 +224,11 @@
   .chip {
     position: absolute;
     top: 8px;
-    padding: 4px 6px;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius);
     background: var(--badge-backdrop);
     color: var(--badge-text);
-    font-size: calc(10px * var(--ui-scale));
+    font-size: var(--text-xs);
     font-weight: 600;
     line-height: 1;
   }
@@ -266,18 +246,18 @@
   .subtitle {
     margin-top: -6px;
     color: var(--secondary);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
   }
   .capabilities {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 6px 14px;
-    margin: 2px 0 0;
+    gap: var(--space-3) 14px;
+    margin: var(--space-1) 0 0;
     padding: 0;
     list-style: none;
     color: var(--tertiary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .capabilities span + span::before {
     content: '·';

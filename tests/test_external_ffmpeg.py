@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -281,6 +282,41 @@ def test_user_ffmpeg_selection_is_validated(tmp_path, monkeypatch):
         impostor.chmod(0o755)
     with pytest.raises(ExternalFFmpegError, match="does not identify as FFmpeg"):
         load_external_ffmpeg(str(impostor))
+
+
+@pytest.fixture
+def frozen_engine_library_path(tmp_path, monkeypatch):
+    """A frozen Linux engine: PyInstaller put the bundle's own libraries on LD_LIBRARY_PATH."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path / "_internal"))
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    monkeypatch.delenv("LOCALSR_EXTERNAL_FFMPEG", raising=False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for FFmpeg")
+def test_the_user_ffmpeg_starts_without_the_engine_libraries(tmp_path, frozen_engine_library_path):
+    # With the bundle's older libstdc++ on its library path, Fedora 45's FFmpeg does not
+    # start, and "use the FFmpeg installed on this computer" refused it (0.7.4 on ddp).
+    marker = tmp_path / "library-paths.txt"
+    fake = tmp_path / "ffmpeg"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'echo "${{LD_LIBRARY_PATH}}" >> "{marker}"\n'
+        '[ -n "$LD_LIBRARY_PATH" ] && exit 127\n'
+        'case "$*" in\n'
+        '  *-version*) echo "ffmpeg version 9.9-test" ;;\n'
+        '  *-encoders*) echo " V....D libx264 H.264" ;;\n'
+        '  *-i*) echo "  Stream #0:1: Audio: aac" >&2 ;;\n'
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    ffmpeg = load_external_ffmpeg(str(fake))
+    assert ffmpeg is not None and ffmpeg.version == "9.9-test"
+    assert "libx264" in ffmpeg.encoders
+    assert external_has_audio(ffmpeg, str(tmp_path / "clip.mp4"))
+    external_timing(ffmpeg, str(tmp_path / "clip.mp4"))
+    external_ffmpeg._run(ffmpeg, ["-version"], cancel_event=None, stage="test")
+    assert marker.read_text().splitlines() == [""] * 5
 
 
 def test_cancelled_conversion_leaves_no_intermediate(tmp_path, user_ffmpeg, clean_runtime):

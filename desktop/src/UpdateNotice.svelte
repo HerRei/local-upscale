@@ -1,5 +1,7 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import {
     dismissVersion,
@@ -90,7 +92,7 @@
       {:else if status.stage === 'downloading'}
         <b>Downloading LocalSR {status.version}…</b>
         {#if downloadDetailText}<span>{downloadDetailText}</span>{/if}
-        <span class="progress" style={`--done: ${percent}%`}><i></i></span>
+        <Progress gap="var(--space-2)" value={percent / 100} label="Update download" />
       {:else if status.stage === 'installing'}
         <b>Installing LocalSR {status.version}…</b>
         <span>LocalSR restarts when it is done.</span>
@@ -104,7 +106,7 @@
               : 'LocalSR restarts to finish the update.'}</span
         >
       {/if}
-      {#if error}<span class="error" role="alert">{error}</span>{/if}
+      {#if error}<InlineMessage raw={error} />{/if}
     </div>
     <div class="buttons">
       {#if status.stage === 'available'}
@@ -155,7 +157,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
@@ -189,49 +191,30 @@
     min-width: 0;
   }
   .text b {
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
     font-weight: 600;
   }
   .text span {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
-  }
-  .text .error {
-    color: var(--danger-text-muted);
-  }
-  .progress {
-    display: block;
-    height: 4px;
-    margin-top: 4px;
-    overflow: hidden;
-    border-radius: 2px;
-    background: var(--raised);
-  }
-  .progress i {
-    display: block;
-    width: var(--done);
-    height: 100%;
-    border-radius: 2px;
-    background: var(--accent);
-    transition: width 0.3s;
+    font-size: var(--text-md);
   }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
   .percent {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-variant-numeric: tabular-nums;
   }
   .notice-button {
-    padding: 6px 11px;
+    padding: var(--space-3) 11px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--raised);
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 500;
     white-space: nowrap;
   }

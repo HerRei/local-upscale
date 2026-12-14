@@ -6,6 +6,12 @@
    */
   import { tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import WhyPlan from './WhyPlan.svelte';
+  import { quickerText } from './lib/explainPlan';
+  import ImproveEstimate from './ImproveEstimate.svelte';
+  import { timeText } from './lib/timeText';
+  import { modelDisplayName } from './lib/modelNames';
+  import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
     CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
@@ -51,8 +57,6 @@
   export let preview: (plan: AutopilotPlan) => void = () => {};
   /** Dismiss also ends a comparison of this plan on the photo. */
   export let dismiss: (() => void) | undefined = undefined;
-  /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
-  export let useRefused = 0;
   /** Render as the Custom Recipe card under the Recipe bar. */
   export let card = false;
   /** Opens the recipe save editor so an applied custom recipe can be saved to Recipes. */
@@ -120,34 +124,57 @@
   /** What a refused or failed request said; `where` is the row it belongs under. */
   let problem: {
     where: 'check' | 'use' | 'undo';
+    alternative?: boolean;
     message: string;
     retry: () => Promise<void>;
   } | null = null;
   let speeds: ModelSpeedsAnswer = NO_SPEEDS;
   let speedKey = '';
 
-  $: plan = snapshot.runtime.autopilot;
+  let plan: AutopilotPlan | undefined;
+  let rememberedPlan: AutopilotPlan | undefined;
+  let rememberedSettings = '';
+  $: {
+    const incoming = snapshot.runtime.autopilot;
+    const currentSettings = JSON.stringify(settings);
+    if (
+      incoming?.reason.code === 'busy' &&
+      rememberedPlan &&
+      incoming.media_id === rememberedPlan.media_id &&
+      (currentSettings === rememberedSettings ||
+        Boolean(
+          incoming.applied &&
+          (incoming.applied.plan_id === rememberedPlan.plan_id ||
+            rememberedPlan.alternatives?.some(
+              (alternative) => alternative.plan_id === incoming.applied?.plan_id,
+            )),
+        ))
+    ) {
+      plan = { ...rememberedPlan, applied: incoming.applied };
+    } else {
+      plan = incoming;
+      if (incoming?.check === 'checked' && incoming.reason.code !== 'busy') {
+        rememberedPlan = incoming;
+        rememberedSettings = currentSettings;
+      } else if (
+        incoming?.reason.code !== 'busy' ||
+        currentSettings !== rememberedSettings ||
+        incoming.media_id !== rememberedPlan?.media_id
+      ) {
+        rememberedPlan = undefined;
+      }
+    }
+  }
   $: models = snapshot.catalog.models;
   $: change = plan?.change;
   $: megapixels = selectedMedia ? (selectedMedia.width * selectedMedia.height) / 1_000_000 : 0;
   $: device = settings.device_id;
-  $: void askSpeeds(`${device}|${plan?.state ?? ''}`);
+  $: if (plan && !('estimate' in plan)) void askSpeeds(`${device}|${plan.state}`);
   // A new plan (another state, photo or setting) clears what a refused request said.
   let seenPlan = '';
   $: if ((plan?.plan_id ?? '') !== seenPlan) {
     seenPlan = plan?.plan_id ?? '';
     problem = null;
-  }
-  let seenUseRefused = 0;
-  $: if (useRefused !== seenUseRefused) {
-    seenUseRefused = useRefused;
-    if (useRefused > 0) {
-      problem = {
-        where: 'use',
-        message: CHANGED_SENTENCE,
-        retry: () => doUse(plan?.plan_id ?? ''),
-      };
-    }
   }
 
   // The first click on `Check this photo · … download` asks for the model and, once it has
@@ -349,7 +376,12 @@
     photoName: (id) =>
       snapshot.media.find((item) => item.id === id)?.name ??
       (isVideo ? 'another video' : 'another photo'),
-    addedSeconds: speeds && change ? addedSeconds() : undefined,
+    addedSeconds:
+      plan && 'estimate' in plan
+        ? plan.estimate?.seconds
+        : speeds && change
+          ? addedSeconds()
+          : undefined,
     qualityName,
     formatBytes,
     formatTime: formatRoughDuration,
@@ -358,6 +390,57 @@
   });
 
   $: suggested = view?.suggested;
+  $: quicker =
+    !isVideo &&
+    plan?.check === 'checked' &&
+    ['suggest', 'matches'].includes(plan.state) &&
+    !plan.applied
+      ? plan.alternatives?.find(
+          (entry) =>
+            entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
+        )
+      : undefined;
+  $: quickerCopy = quicker
+    ? quickerText(quicker, (id) => modelDisplayName(snapshot, id, true))
+    : undefined;
+  $: planTime =
+    plan && 'estimate' in plan
+      ? timeText(plan.estimate, {
+          form: 'line',
+          modelName: (id) => modelDisplayName(snapshot, id, true),
+          deviceName: snapshot.capabilities.devices.find((entry) => entry.id === settings.device_id)
+            ?.name,
+        })
+      : null;
+  $: planScope = plan ? { kind: 'plan' as const, plan_id: plan.plan_id } : null;
+  $: planTitle =
+    planScope && $measurementOutcome?.scope === JSON.stringify(planScope)
+      ? partialMeasurement($measurementOutcome.progress, (id) =>
+          modelDisplayName(snapshot, id, true),
+        ) || planTime?.title
+      : planTime?.title;
+  $: ownsProbe = Boolean(
+    planScope &&
+    $measurement?.scope === JSON.stringify(planScope) &&
+    ($measurement.pending ||
+      (snapshot.runtime.speed_probe?.state === 'running' &&
+        snapshot.runtime.speed_probe.scope_key === $measurement.id)),
+  );
+  $: planCost =
+    plan && 'estimate' in plan
+      ? [
+          planTime && plan.estimate
+            ? plan.estimate?.seconds
+              ? `adds ${planTime.text}${planTime.label ? ` · ${planTime.label}` : ''}`
+              : 'no extra time'
+            : 'No time yet',
+          plan.download_bytes > 0 ? `${formatBytes(plan.download_bytes)} download` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : suggested && 'cost' in suggested
+        ? suggested.cost
+        : '';
   $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
   $: hasMultiChange = Boolean(
     change &&
@@ -391,13 +474,13 @@
     if (code === 'main_model') {
       if (isVideo) {
         return {
-          body: 'Video AI enhances the whole clip on its own, without per-frame clean-up steps.',
+          body: 'Redraw enhances the whole clip on its own, without per-frame clean-up steps.',
           actionLabel: 'Switch to Per frame & suggest',
         };
       }
       if (args.model_id === 'custom') {
         return {
-          body: "Suggestions aren't measured with a custom checkpoint file.",
+          body: "Suggestions need one of LocalSR's models as the upscaler.",
           actionLabel: 'Switch to Best & suggest',
         };
       }
@@ -466,11 +549,20 @@
           Boolean(problem)))),
   );
 
+  // Reveal a newly inserted refusal without moving keyboard focus or animating the inspector.
+  function revealRefusal(node: HTMLElement): void {
+    requestAnimationFrame(() => {
+      if (node.isConnected)
+        node.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    });
+  }
+
   async function doUse(planId: string): Promise<void> {
     problem = null;
+    const alternative = planId !== plan?.plan_id;
     const outcome = await runUse(use, planId);
     if (outcome.ok) return;
-    problem = { where: 'use', message: outcome.message, retry: () => doUse(planId) };
+    problem = { where: 'use', alternative, message: outcome.message, retry: () => doUse(planId) };
   }
 
   async function run(where: 'check' | 'undo', task: () => Promise<void>): Promise<void> {
@@ -550,7 +642,30 @@
           {:else}
             <span class="suggestion-text">{suggested.change}</span>
           {/if}
-          {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
+          {#if planCost || plan?.estimate?.improve}<div class="suggestion-cost estimate-cost">
+              {#if !ownsProbe}<span
+                  title={planTitle}
+                  aria-describedby="suggest-estimate-description"
+                  >{#if planTime && plan?.estimate}<span aria-hidden="true">{planCost}</span><span
+                      class="visually-hidden"
+                      >{`${plan.estimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${plan.download_bytes > 0 ? `, ${formatBytes(plan.download_bytes)} download` : ''}`}</span
+                    >{:else}{planCost}{/if}</span
+                ><span id="suggest-estimate-description" class="visually-hidden">{planTitle}</span
+                >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || plan?.estimate?.improve}<ImproveEstimate
+                  estimate={plan?.estimate}
+                  scope={planScope}
+                  progress={snapshot.runtime.speed_probe}
+                  busy={Boolean(snapshot.runtime.active_job_id) ||
+                    snapshot.jobs.some(
+                      (job) => job.status === 'queued' || job.status === 'starting',
+                    )}
+                  modelName={(id) => modelDisplayName(snapshot, id, true)}
+                />{/if}
+            </div>{/if}
+          {#if plan?.check === 'checked'}<WhyPlan
+              {plan}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
           <div class="suggestion-buttons">
             {#if previewOffered}<button
                 type="button"
@@ -567,12 +682,14 @@
               class="button compact accent-outline"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
-              on:click={() => void doUse(plan?.plan_id ?? '')}>Apply recipe</button
+              on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
             >
           </div>
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
-            <span class="recipe-draft-title">Custom recipe active</span>
+            <span class="recipe-draft-title"
+              >{plan?.applied?.kind === 'quicker' ? 'In use' : 'Custom recipe active'}</span
+            >
             <div class="recipe-draft-links">
               {#if onSaveRecipe}<button
                   type="button"
@@ -590,10 +707,9 @@
             </div>
           </div>
           <div class="recipe-draft-finding">
-            <span>{view.found.text}</span>{#if view.found.tip}<HelpTip
-                label="Found"
-                text={view.found.tip}
-              />{/if}
+            <span
+              >{plan?.applied?.kind === 'quicker' ? 'Quicker plan in use' : view.found.text}</span
+            >{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
           </div>
         {:else}
           <div class="recipe-draft-head">
@@ -678,19 +794,67 @@
               </div>
             {/if}
           {/if}
+          {#if plan?.check === 'checked' && (plan.state === 'matches' || plan.state === 'nothing_at_quality')}<WhyPlan
+              {plan}
+              modelName={(id) => modelDisplayName(snapshot, id, true)}
+            />{/if}
         {/if}
+      {/if}
+      {#if quicker && quickerCopy && plan}
+        <div class="instead">
+          <div class="instead-head">
+            Instead <HelpTip
+              label="Instead"
+              text="Other plans for this photo. Use takes one in place of the suggestion; Undo brings your settings back."
+            />
+          </div>
+          <div class="instead-row">
+            <span
+              >Quicker · {quickerCopy.time.replace(
+                /(\d(?:\.\d+)?) (s|min|h)\b/g,
+                '$1\u00a0$2',
+              )}</span
+            ><span class="instead-actions">
+              {#if previewOffered}<button
+                  type="button"
+                  class="link-button"
+                  disabled={locked}
+                  aria-label="Preview the quicker plan"
+                  on:click={() =>
+                    plan &&
+                    preview({
+                      ...plan,
+                      plan_id: quicker.plan_id,
+                      change: quicker.change,
+                      state: 'suggest',
+                    })}>Preview</button
+                >{/if}
+              <button
+                type="button"
+                class="button compact"
+                disabled={locked}
+                aria-label="Use the quicker plan"
+                title={quicker.sets_preset === 'quick'
+                  ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
+                  : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
+                on:click={() => void doUse(quicker.plan_id)}>Use</button
+              >
+            </span>
+          </div>
+          {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
+        </div>
       {/if}
       {#if problem}
         <div class="suggestion-line" role="status">
           {#if problem.where === 'check'}
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
-            <span class="suggestion-text suggestion-refused"
-              >Not applied: the photo or the settings changed.</span
+            <span use:revealRefusal class="suggestion-text suggestion-refused"
+              >Not used: the photo or the settings changed.</span
             >
           {:else}
             <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not apply the recipe.' : 'Could not undo.'}</span
+              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
             >
             <button type="button" class="link-button" on:click={() => void problem?.retry()}
               >Try again</button
@@ -789,7 +953,7 @@
         <div class="panel-key"></div>
         <div class="suggestion-line">
           {#if refused}
-            <span class="suggestion-text suggestion-refused"
+            <span use:revealRefusal class="suggestion-text suggestion-refused"
               >Not used: the photo or the settings changed.</span
             >
           {:else}
@@ -806,36 +970,70 @@
   </div>{/if}
 
 <style>
+  .instead {
+    font-size: var(--text-md);
+    border-top: 1px solid var(--section-divider);
+    padding-top: var(--space-2);
+  }
+  .instead-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 500;
+  }
+  .instead-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .instead-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .instead-detail {
+    color: var(--secondary);
+    font-size: var(--text-sm);
+  }
   .suggestion-rows {
     display: grid;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .suggestion-line {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 10px;
+    gap: var(--space-2) 10px;
     min-width: 0;
   }
   .suggestion-body {
     display: grid;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 0;
   }
   .suggestion-text {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .suggestion-cost {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
+  }
+  .estimate-cost {
+    position: relative;
+    padding-bottom: var(--space-2);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
   }
   .suggestion-buttons {
     display: flex;
     justify-content: flex-end;
-    gap: 6px;
-    margin-top: 4px;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
   }
   .suggestion-action {
     color: var(--accent-text, var(--text));
@@ -844,6 +1042,9 @@
   .suggestion-suggested {
     align-items: start;
   }
+  .suggestion-refused {
+    scroll-margin-bottom: 1px;
+  }
   .suggestion-other .suggestion-text,
   .suggestion-refused {
     color: var(--secondary);
@@ -851,7 +1052,7 @@
   .recipe-draft {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-3);
     padding: 9px 10px;
     border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--border));
     border-radius: var(--radius-surface);
@@ -865,16 +1066,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .recipe-draft-title-group {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
   }
   .recipe-draft-title {
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 600;
     color: var(--text);
   }
@@ -887,8 +1088,8 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 4px;
+    gap: var(--space-4);
+    padding-bottom: var(--space-2);
     border-bottom: 1px solid var(--section-divider);
     color: var(--secondary);
   }
@@ -896,26 +1097,26 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2);
     color: var(--secondary);
     font-size: calc(11.5px * var(--ui-scale));
   }
   .recipe-draft-steps {
     list-style: none;
     margin: 0;
-    padding: 6px 8px;
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--hairline);
     border-radius: var(--radius);
     background: var(--panel);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-2);
   }
   .recipe-draft-steps li {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     font-size: calc(11.5px * var(--ui-scale));
   }
   .recipe-step-name {
@@ -924,7 +1125,7 @@
   }
   .recipe-step-detail {
     color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     text-align: right;
   }
   .link-button.muted {

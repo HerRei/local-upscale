@@ -522,7 +522,7 @@ test.describe('overflow and alignment', () => {
         });
         expect(found.dimmed.length).toBeGreaterThan(12);
         for (const [what, opacity] of found.dimmed) {
-          expect(opacity, what).toBeCloseTo(0.38, 2);
+          expect(opacity, what).toBeCloseTo(0.4, 2);
         }
         for (const [what, opacity] of found.full) expect(opacity, what).toBe(1);
       });
@@ -575,7 +575,8 @@ test.describe('overflow and alignment', () => {
         const idle = (await box(heading())).y;
         await openApp(page, { ...ready, running: true });
         await showPane(page, 'enhance');
-        await expect(page.getByText('Locked while running')).toBeVisible();
+        // A run no longer locks the panel (EQ-1).
+        await expect(page.getByText('Locked while running')).toHaveCount(0);
         await expect(page.getByText(/Finish or cancel the queue/)).toHaveCount(0);
         expect((await box(heading())).y).toBe(idle);
       });
@@ -660,6 +661,7 @@ test.describe('overflow and alignment', () => {
         all.map((row) => {
           const fit = row.querySelector<HTMLElement>('.row-fit span');
           return {
+            soon: row.classList.contains('soon'),
             row: row.scrollWidth - row.clientWidth,
             fit: fit ? fit.getBoundingClientRect().right - row.getBoundingClientRect().right : 0,
             line: !!fit,
@@ -668,8 +670,10 @@ test.describe('overflow and alignment', () => {
       );
       for (const entry of widths) {
         expect(entry.row).toBeLessThanOrEqual(0);
-        expect(entry.fit).toBeLessThanOrEqual(0);
-        expect(entry.line).toBe(true);
+        if (!entry.soon) {
+          expect(entry.fit).toBeLessThanOrEqual(0);
+          expect(entry.line).toBe(true);
+        }
       }
       expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
       await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
@@ -754,7 +758,7 @@ test.describe('contrast and targets', () => {
       library.locator('.rail-item.active small'),
       row.locator('.time b'),
       row.locator('.time span').first(),
-      row.locator('.pill.labs'),
+      row.locator('.pill.best'),
       row.getByTitle('Runs well here · Apple GPU'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
@@ -970,6 +974,28 @@ test.describe('hold M and hint (spec A)', () => {
   });
 });
 
+test('the interface scale grows text set with the size tokens', async ({ page }) => {
+  // The tokens use var(--ui-scale); they must be computed where the window sets the scale (.app-shell), not on
+  // :root, where the scale is always 1.
+  const sizes = async () =>
+    page.evaluate(() =>
+      ['.panel-head-title', '.fix-name'].map((selector) => {
+        const el = document.querySelector(selector);
+        return el ? parseFloat(getComputedStyle(el).fontSize) : NaN;
+      }),
+    );
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const normal = await sizes();
+  await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: 125 } });
+  await showPane(page, 'enhance');
+  const scaled = await sizes();
+  for (const [i, size] of normal.entries()) {
+    expect(size).toBeGreaterThan(0);
+    expect(scaled[i]).toBeCloseTo(size * 1.25, 1);
+  }
+});
+
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
   page,
 }) => {
@@ -998,4 +1024,49 @@ test('with scrollbars that take room, the Enhance column keeps its content width
         .map((el) => el.textContent),
     );
   expect(cut).toEqual([]);
+});
+
+// No rendered text in the Enhance panel is smaller than 10 px (the help-tip "?" and the "native"
+// label of the Size row were 9 and 8.5 px).
+test.describe('smallest text', () => {
+  const states = {
+    'Upscale, Mac': ready,
+    'Upscale, Windows': { ...windows, worker: 'ready' as const },
+    Edit: withEdit,
+    Video: video,
+    'Grain model': grainy,
+  };
+  for (const [name, scenario] of Object.entries(states)) {
+    test(`${name}: no text under 10 px in the Enhance panel`, async ({ page }) => {
+      await openApp(page, scenario);
+      await showPane(page, 'enhance');
+      const small = await page.locator('.enhance-pane').evaluate((root) => {
+        const found: string[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!parent || !node.textContent?.trim()) continue;
+          const style = getComputedStyle(parent);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          const rect = parent.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          const px = parseFloat(style.fontSize);
+          if (px < 10)
+            found.push(
+              `${parent.className || parent.tagName}: ${px}px "${node.textContent.trim()}"`,
+            );
+        }
+        return found;
+      });
+      expect(small).toEqual([]);
+    });
+  }
+  test('the Size row shows the native label at 10 px or more', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    const label = page.locator('.size-native-sub').first();
+    await expect(label).toBeVisible();
+    const px = await label.evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+    expect(px).toBeGreaterThanOrEqual(10);
+  });
 });

@@ -59,6 +59,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
             step_downloads: Vec::new(),
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
+        drop_coming_soon_models(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
         keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
         if !document.ui.output_name_pattern.is_empty()
@@ -96,6 +97,48 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
         }
         settings.automatic_video_format = true;
     }
+}
+
+fn is_coming_soon_model_id(catalog: &CatalogManifest, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .any(|model| model.is_coming_soon() && model.model_id == id)
+        || crate::catalog::bundles(catalog)
+            .any(|model| model.is_coming_soon() && model.model_id == id)
+        || crate::editing::bundled_entries().is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|model| model.is_coming_soon() && model.model_id == id)
+        })
+}
+
+/// A stored setting that names a coming-soon stand-in is treated as missing.
+fn drop_coming_soon_models(settings: &mut UiSettings, catalog: &CatalogManifest) {
+    if is_coming_soon_model_id(catalog, &settings.selected_model_id) {
+        settings.selected_model_id.clear();
+    }
+    if is_coming_soon_model_id(catalog, &settings.selected_video_model_id) {
+        settings.selected_video_model_id = "frame_by_frame".into();
+    }
+    if is_coming_soon_model_id(catalog, &settings.edit_model_id) {
+        settings.edit_model_id.clear();
+    }
+    if is_coming_soon_model_id(catalog, &settings.video_audio_model) {
+        settings.video_audio_model.clear();
+    }
+    for stage in &mut settings.fix_stages {
+        if is_coming_soon_model_id(catalog, &stage.model_id) {
+            stage.model_id.clear();
+        }
+    }
+    settings
+        .preset_pins
+        .retain(|_, model_id| !is_coming_soon_model_id(catalog, model_id));
 }
 
 /// A newer LocalSR may have saved steps, parameter values or step models this version does
@@ -496,7 +539,9 @@ fn migrate_v1(value: &mut Value) -> Option<()> {
             catalog
                 .models
                 .iter()
-                .find(|model| model.model_id == id && model.native_scale == 1)
+                .find(|model| {
+                    !model.is_coming_soon() && model.model_id == id && model.native_scale == 1
+                })
                 .map(|model| model.fixes.clone())
                 .unwrap_or_default()
         };
@@ -1823,5 +1868,41 @@ mod recipe_list_tests {
         expected.extend((0..19).map(|index| format!("p{index}")));
         assert_eq!(settings.recipe_pins, expected);
         assert_eq!(settings.recipe_recent, recent[..12]);
+    }
+
+    #[test]
+    fn stored_settings_naming_a_coming_soon_model_are_treated_as_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        write(
+            &paths,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "selected_model_id": "localsr_scans_s_x4_v1",
+                    "selected_video_model_id": "localsr_vsr_x2",
+                    "fix_stages": [{"fix": "colour", "model_id": "localsr_colour_v2"}],
+                    "step_stages": [{"step": "faces", "model_id": "localsr_face_realistic_x1"}],
+                    "preset_pins": {
+                        "upscale/photo/best": "localsr_scans_m_x4_v1",
+                        "upscale/photo/quick": "span_photo_x4"
+                    }
+                },
+                "recipes": []
+            }),
+        );
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.selected_model_id, "");
+        assert_eq!(settings.selected_video_model_id, "frame_by_frame");
+        assert_eq!(settings.fix_stages[0].model_id, "");
+        assert!(settings.step_stages.is_empty());
+        assert_eq!(
+            settings
+                .preset_pins
+                .get("upscale/photo/quick")
+                .map(String::as_str),
+            Some("span_photo_x4")
+        );
+        assert!(!settings.preset_pins.contains_key("upscale/photo/best"));
     }
 }

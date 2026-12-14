@@ -3,6 +3,7 @@ from enum import StrEnum
 
 from .model_catalog import (
     CatalogModel,
+    ModelAvailability,
     ModelPurpose,
 )
 
@@ -115,7 +116,8 @@ def rank_models_for_preset(
     eligible = [
         model
         for model in models
-        if model.native_scale >= target_scale
+        if model.availability == ModelAvailability.AVAILABLE
+        and model.native_scale >= target_scale
         and _purpose_match(model, purpose) > 0
         and _rights_allow_preset(model)
         and model.preset_eligible

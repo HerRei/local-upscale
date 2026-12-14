@@ -3,6 +3,40 @@ use crate::paths::AppPaths;
 use crate::types::{RecipeStage, StepStageSelection};
 
 #[test]
+fn w10_saving_a_preset_or_model_switch_keeps_the_supplied_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let target = crate::target_size::TargetSizeSetting {
+        kind: "long_edge".into(),
+        pixels: 3000,
+        ..Default::default()
+    };
+    for (quality, model) in [
+        ("custom", "hat_s_x4"),
+        ("best", "realplksr_nomoswebphoto_x4"),
+        ("quick", "localsr_quick_x4_v1"),
+    ] {
+        save_settings_checked(
+            &state,
+            UiSettings {
+                task: "upscale".into(),
+                quality: quality.into(),
+                selected_model_id: model.into(),
+                output_scale: 3,
+                target_size: Some(target.clone()),
+                ..UiSettings::default()
+            },
+        )
+        .unwrap();
+        let settings = lock(&state.settings).unwrap();
+        assert_eq!(settings.quality, quality);
+        assert_eq!(settings.selected_model_id, model);
+        assert_eq!(settings.output_scale, 3);
+        assert_eq!(settings.target_size, Some(target.clone()));
+    }
+}
+
+#[test]
 fn the_download_page_is_the_one_the_release_publishes() {
     let release: serde_json::Value =
         serde_json::from_str(include_str!("../../../../ci/public-beta-release.json")).unwrap();
@@ -213,6 +247,7 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -227,6 +262,8 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         error: String::new(),
         selected: true,
     }
@@ -1000,6 +1037,7 @@ fn input(task: &str) -> StartBatchInput {
         fix_stages: Vec::new(),
         custom_model_path: String::new(),
         output_directory: String::new(),
+        ask_output_directory: None,
         output_format: "png".into(),
         output_bit_depth: 8,
         output_scale: 4,
@@ -1166,6 +1204,7 @@ fn model_trials_queue_ordinary_jobs_in_order_named_by_model() {
         recipe_name: "Mine".into(),
         fixes: vec![],
         launch_folder: false,
+        trial: false,
     });
     let jobs = admit_model_trials(&state, "media", &ids, &base).unwrap();
     assert_eq!(jobs.len(), 3);
@@ -2160,6 +2199,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -2173,6 +2213,8 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2330,6 +2372,7 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -2343,6 +2386,8 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2641,6 +2686,7 @@ fn video_media() -> crate::types::MediaItem {
         frame_count: 48,
         fps: 23.976,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 2.0,
         preview_data_url: String::new(),
@@ -2654,6 +2700,8 @@ fn video_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3499,6 +3547,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -3512,6 +3561,8 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3873,6 +3924,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         frame_count: 10,
         fps: 24.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.4,
         preview_data_url: String::new(),
@@ -3885,6 +3937,8 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
@@ -4164,6 +4218,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     seed: 1,
                     accepted_terms: true,
                     output_directory: ungranted_dir.to_string_lossy().into_owned(),
+                    ask_output_directory: None,
                     edit_text_encoder: "auto".into(),
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
@@ -4191,6 +4246,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     seed: 1,
                     accepted_terms: true,
                     output_directory: String::new(),
+                    ask_output_directory: None,
                     edit_text_encoder: "auto".into(),
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
@@ -4876,6 +4932,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
@@ -4965,6 +5022,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: te.into(),
         edit_vae: vae.into(),
         edit_vram_limit_mb: None,
@@ -5120,6 +5178,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -5175,7 +5234,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
 
 /// A state that can edit photo "m1" on the Mac in Quick: the engine lists `edit_lightning`,
 /// the Lightning file is installed, and your own Qwen Image Edit 2511 files are chosen.
-fn own_qwen_edit_state(dir: &Path) -> AppState {
+pub(crate) fn own_qwen_edit_state(dir: &Path) -> AppState {
     let state = AppState::from_paths(AppPaths::under(&dir.join("app"))).unwrap();
     let addons = crate::editing::addons_in(&state.model_root()).unwrap();
     let folder = state.model_root().join(&addons[0].family);
@@ -5268,6 +5327,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -5516,6 +5576,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         seed: 42,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -6055,7 +6116,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
     let launched = Uuid::new_v4().to_string();
     {
         let db = lock(&state.database).unwrap();
-        db.admit_jobs(&[media_id.as_str()], |_| {
+        db.admit_jobs(|_| {
             Ok(vec![NewJob {
                 id: launched.clone(),
                 media_id: media_id.clone(),
@@ -6423,7 +6484,7 @@ fn a_benchmark_asked_for_while_work_runs_leaves_that_work_s_cancellation_alone()
             runtime.active_batch_job_ids = batch;
         }
         lock(&state.worker.cancellation).unwrap().job_id = "running".into();
-        let error = start_benchmark_checked(&state).unwrap_err();
+        let error = start_benchmark_checked(&state, StartBenchmarkInput::default()).unwrap_err();
         assert!(
             error.to_string().contains("wait for the current work"),
             "{error}"
@@ -6745,6 +6806,7 @@ fn photo_media() -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -6758,6 +6820,8 @@ fn photo_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7215,6 +7279,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -7228,6 +7293,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7470,6 +7537,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         attribution_required: false,
         terms_acceptance_required: false,
         automated_download_allowed: true,
+        availability: String::new(),
+        expected_size_bytes: None,
         installed: true,
         total_size_bytes: 0,
     };
@@ -7486,6 +7555,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         seed: 42,
         accepted_terms: false,
         output_directory: "/out".into(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -7512,6 +7582,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         seed: 7,
         accepted_terms: false,
         output_directory: "/out".into(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -7851,6 +7922,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
@@ -7864,6 +7936,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -8435,6 +8509,7 @@ fn estimate_edit_needs_two_runs() {
         seed: 1,
         accepted_terms: false,
         output_directory: String::new(),
+        ask_output_directory: None,
         edit_text_encoder: "auto".into(),
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
@@ -8743,27 +8818,36 @@ mod repair {
         assert!(get_repair_strokes_checked(&state, "missing").is_err());
     }
 
+    /// EQ H-5: paint changes while a job of the photo waits. The waiting job keeps the mask
+    /// it was queued with; the photo added again runs with the new one.
     #[test]
-    fn paint_is_refused_while_a_job_waits() {
+    fn paint_changes_while_a_job_waits_and_the_waiting_job_keeps_its_mask() {
         let (_directory, state) = repairing_state();
         set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0)]).unwrap();
-        start_jobs_checked(
-            &state,
-            StartBatchInput {
-                media_ids: vec!["c".into()],
-                ..estimate_input(4)
-            },
-        )
-        .unwrap();
-        let error = set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("Marks can be changed when the queue is done."),
-            "{error}"
-        );
-        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 1);
-        assert_eq!(marks(&state, "a"), (1, 1));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let mask_of = |request: &Value| -> PathBuf {
+            PathBuf::from(request["data"]["stages"][0]["mask_path"].as_str().unwrap())
+        };
+        let first = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let first_request: Value = serde_json::from_str(&first.request_json).unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job("other".into());
+        set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)]).unwrap();
+        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 2);
+        assert_eq!(marks(&state, "a"), (2, 2));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let requests = queued_requests(&state);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], first_request);
+        assert_ne!(mask_of(&requests[0]), mask_of(&requests[1]));
+        assert_eq!(mask_of(&requests[0]), mask_of(&first_request));
+        assert!(mask_of(&requests[0]).is_file());
+        assert!(mask_of(&requests[1]).is_file());
     }
 
     #[test]
@@ -10211,6 +10295,7 @@ pub(crate) mod edit_batches {
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            ask_output_directory: None,
             edit_text_encoder: "auto".into(),
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
@@ -10385,19 +10470,212 @@ pub(crate) mod edit_batches {
         );
     }
 
+    /// A reference image the person chose for the next edit, loaded and ready: the file is
+    /// `refs/{name}` beside the photos, granted as choosing it in LocalSR's dialog grants it.
+    /// Returns its id.
+    pub(crate) fn ready_reference(state: &AppState, directory: &Path, name: &str) -> String {
+        let folder = directory.join("refs");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, format!("reference {name}")).unwrap();
+        state.grants.grant_media_file(&path);
+        {
+            let mut engine = lock(&state.engine).unwrap();
+            let features = &mut engine.as_mut().unwrap().features;
+            if !features.iter().any(|f| f == EDIT_REFERENCES_FEATURE) {
+                features.push(EDIT_REFERENCES_FEATURE.into());
+            }
+        }
+        let id = format!("ref-{name}");
+        lock(&state.edit_references)
+            .unwrap()
+            .push(crate::editing::StoredEditReference {
+                id: id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                name: name.into(),
+                width: 64,
+                height: 64,
+                preview_data_url: String::new(),
+                status: "ready".into(),
+                error: String::new(),
+            });
+        id
+    }
+
+    /// The engine runs job `id`, as after the host sent it.
+    pub(crate) fn running(state: &AppState, id: &str) {
+        lock(&state.database)
+            .unwrap()
+            .set_job_status(id, "running")
+            .unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(id.to_owned());
+    }
+
+    /// EQ H-1: an edit is added to a queue that runs, behind the jobs already in it.
     #[test]
-    fn a_batch_is_refused_while_the_queue_runs() {
+    fn an_edit_joins_a_running_queue_and_runs_after_it() {
         let directory = tempfile::tempdir().unwrap();
         let state = edit_state(directory.path());
         start_edit_checked(&state, edit_input(&["a"])).unwrap();
-        let error = start_edit_checked(&state, edit_input(&["b", "c"]))
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        start_edit_checked(&state, edit_input(&["b", "c"])).unwrap();
+        let waiting: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(waiting, ["b", "c"]);
+        // The running edit keeps the engine; the next to be sent is the first one added.
+        let next = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.id, first);
+        assert_eq!(queued(&state)[0].1["data"]["job_id"], json!(next.id));
+        assert_eq!(lock(&state.runtime).unwrap().active_job_id, first);
+    }
+
+    /// EQ H-2: a photo can have several edits in the queue; only the same edit again (the
+    /// same request apart from its id and output name) is refused.
+    #[test]
+    fn two_instructions_on_one_photo_both_queue_and_the_same_edit_twice_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        let mut warmer = edit_input(&["a"]);
+        warmer.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, warmer.clone()).unwrap();
+        // Another seed is another edit too.
+        let mut reseeded = edit_input(&["a"]);
+        reseeded.seed = 7;
+        start_edit_checked(&state, reseeded).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+        for again in [edit_input(&["a"]), warmer] {
+            let error = start_edit_checked(&state, again).unwrap_err().to_string();
+            assert_eq!(error, "This edit is already in the queue.");
+        }
+        // A batch in which one photo already has this edit queues nothing.
+        let error = start_edit_checked(&state, edit_input(&["b", "a"]))
             .unwrap_err()
             .to_string();
+        assert_eq!(error, "This edit is already in the queue.");
+        assert_eq!(queued(&state).len(), 3);
+        // The same edit is refused while it runs, and taken again once it ended.
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        assert!(start_edit_checked(&state, edit_input(&["a"])).is_err());
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&first, "completed", "", "")
+            .unwrap();
+        lock(&state.runtime).unwrap().take_active_job();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+    }
+
+    /// EQ H-2: an edit of a photo whose upscale waits or runs is queued too.
+    #[test]
+    fn an_edit_of_a_photo_with_an_upscale_in_the_queue_is_queued() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let upscale = json!({"type": "job_request", "data": {"job_id": "up",
+            "image_path": directory.path().join("a.png"), "output_path": "/out/a.png",
+            "model_path": "", "output_format": "png", "device": "cpu"}});
+        lock(&state.database)
+            .unwrap()
+            .insert_job("up", "a", &upscale.to_string())
+            .unwrap();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        running(&state, "up");
+        let mut second = edit_input(&["a"]);
+        second.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, second).unwrap();
+        let photos: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(photos, ["a", "a"]);
+    }
+
+    /// EQ H-3: reference images can be added and removed while a queue runs; a queued edit
+    /// keeps the references it was queued with.
+    #[test]
+    fn references_change_while_an_edit_waits_and_it_keeps_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let first = ready_reference(&state, directory.path(), "first.png");
+        let mut with_reference = edit_input(&["a"]);
+        with_reference.reference_ids = vec![first.clone()];
+        start_edit_checked(&state, with_reference).unwrap();
+        let (_, queued_edit) = queued(&state).pop().unwrap();
+        let copy = PathBuf::from(queued_edit["data"]["reference_paths"][0].as_str().unwrap());
+        // The edit reads a copy LocalSR made in its own folder, not the person's file.
+        assert_ne!(copy, directory.path().join("refs").join("first.png"));
         assert!(
-            error.contains("the processing queue is already active"),
-            "{error}"
+            copy.starts_with(state.paths.next_root.join("edit-refs")),
+            "{copy:?}"
         );
-        assert_eq!(queued(&state).len(), 1);
+        assert_eq!(fs::read(&copy).unwrap(), b"reference first.png");
+        // While it waits, the reference list changes.
+        let other = directory.path().join("other.png");
+        fs::write(&other, b"other").unwrap();
+        state.grants.grant_media_file(&other);
+        let (added, _) =
+            add_edit_references_checked(&state, vec![other.to_string_lossy().into_owned()])
+                .unwrap();
+        assert_eq!(added.added, 1);
+        remove_edit_references_checked(&state, &[first]).unwrap();
+        fs::remove_file(directory.path().join("refs").join("first.png")).unwrap();
+        let (_, still) = queued(&state).pop().unwrap();
+        assert_eq!(
+            still["data"]["reference_paths"],
+            queued_edit["data"]["reference_paths"]
+        );
+        assert!(copy.is_file());
+    }
+
+    /// EQ H-8: each job says what kind it is and carries the short label its row shows; for
+    /// an edit, the instruction with its white space made single, cut to 40 characters.
+    #[test]
+    fn a_queued_edit_lists_its_kind_and_the_first_40_characters_of_its_instruction() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let mut long = edit_input(&["a"]);
+        long.prompt = "  Remove the cable on the left\n and   the bird on the right side  ".into();
+        start_edit_checked(&state, long).unwrap();
+        let mut forty = edit_input(&["b"]);
+        forty.prompt = "Make the sky warmer and the sea greener!".into();
+        assert_eq!(forty.prompt.chars().count(), 40);
+        start_edit_checked(&state, forty).unwrap();
+        let mut accented = edit_input(&["c"]);
+        accented.prompt = "Färbe den Himmel über dem See wärmer ein, bitte".into();
+        start_edit_checked(&state, accented).unwrap();
+        let jobs: Vec<Value> = lock(&state.database)
+            .unwrap()
+            .list_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| serde_json::to_value(job).unwrap())
+            .collect();
+        let of = |media: &str| {
+            jobs.iter()
+                .find(|job| job["media_id"] == media)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(of("a")["kind"], "edit");
+        assert_eq!(
+            of("a")["label"],
+            "Remove the cable on the left and the bir…"
+        );
+        assert_eq!(of("b")["label"], "Make the sky warmer and the sea greener!");
+        assert_eq!(
+            of("c")["label"],
+            "Färbe den Himmel über dem See wärmer ein…"
+        );
     }
 
     #[test]
@@ -11606,7 +11884,7 @@ fn adding_already_listed_media_during_an_inflight_job_returns_its_id_without_err
 }
 
 #[test]
-fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
+fn c27_a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory
         .path()
@@ -11625,6 +11903,7 @@ fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_out
         },
         &folder,
     );
+    c27_save_destinations::save_to(&state, "ask", &state.paths.default_output, "");
     let mut input = estimate_input(4);
     input.media_ids = vec!["a".into()];
     input.launch_ids = vec!["L".into()];
@@ -11866,8 +12145,9 @@ mod video_section {
     }
 
     #[test]
-    fn a_section_sends_the_engine_its_frames_and_writes_into_the_cache() {
+    fn c27_a_section_sends_the_engine_its_frames_and_writes_into_the_cache_in_ask() {
         let (directory, state) = section_state();
+        c27_save_destinations::save_to(&state, "ask", &state.paths.default_output, "");
         start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
         let (_, request) = only_job(&state);
         let data = &request["data"];
@@ -13655,6 +13935,87 @@ fn live_deleted_model_flips_uninstalled_in_snapshot_and_refuses_start_jobs() {
 }
 
 #[test]
+fn removing_one_family_keeps_the_file_it_shares_with_another_family() {
+    use std::io::{Read, Write};
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let bundled = crate::catalog::bundled_catalog().unwrap();
+    let find = |id: &str| {
+        bundled
+            .video_models
+            .iter()
+            .find(|model| model.model_id == id)
+            .unwrap()
+            .clone()
+    };
+    let (three, seven) = (find("seedvr2_3b_q4"), find("seedvr2_7b_q4"));
+    assert_ne!(three.family, seven.family);
+    let vae = "ema_vae_fp16.safetensors";
+    let three_vae = paths.model_root.join(&three.family).join(vae);
+    for bundle in [&three, &seven] {
+        let dir = paths.model_root.join(&bundle.family);
+        fs::create_dir_all(&dir).unwrap();
+        for file in &bundle.files {
+            let path = dir.join(&file.filename);
+            if file.filename == vae && bundle.family == seven.family {
+                // The second family's name for the first family's file.
+                fs::hard_link(&three_vae, &path).unwrap();
+            } else {
+                // Files of their catalog sizes (sparse: no space is used).
+                fs::File::create(&path)
+                    .unwrap()
+                    .set_len(file.size_bytes)
+                    .unwrap();
+            }
+            if file.filename == vae && bundle.family == three.family {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(b"vae-bytes")
+                    .unwrap();
+            }
+        }
+    }
+    state.refresh_catalog().unwrap();
+    let shared = state.snapshot().unwrap().shared_model_files;
+    let keys = [
+        format!("{}/{vae}", three.family),
+        format!("{}/{vae}", seven.family),
+    ];
+    assert_eq!(shared.len(), 2, "{shared:?}");
+    for key in &keys {
+        assert_eq!(
+            shared[key],
+            "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1"
+        );
+    }
+    let installed = |id: &str| {
+        lock(&state.catalog)
+            .unwrap()
+            .video_models
+            .iter()
+            .any(|model| model.model_id == id && model.installed)
+    };
+    assert!(installed("seedvr2_3b_q4") && installed("seedvr2_7b_q4"));
+
+    remove_model_checked(&state, "seedvr2_3b_q4").unwrap();
+    assert!(!three_vae.exists());
+    assert!(!installed("seedvr2_3b_q4"));
+    assert!(installed("seedvr2_7b_q4"), "the other family still works");
+    let mut kept = [0_u8; 9];
+    fs::File::open(paths.model_root.join(&seven.family).join(vae))
+        .unwrap()
+        .read_exact(&mut kept)
+        .unwrap();
+    assert_eq!(&kept, b"vae-bytes");
+    // One name left: nothing is shared any more.
+    assert!(state.snapshot().unwrap().shared_model_files.is_empty());
+}
+
+#[test]
 fn remove_model_refuses_uninstalled_or_queued_edit_and_video_bundles_while_allowing_unneeded_sibling(
 ) {
     let directory = tempfile::tempdir().unwrap();
@@ -14144,12 +14505,12 @@ fn hfs_adding_5000_small_files_and_duplicates_scales_cleanly() {
 }
 
 #[test]
-fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
+fn c27_hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let directory = tempfile::tempdir().unwrap();
     let canonical_root = fs::canonicalize(directory.path()).unwrap();
     let (state, models) = trial_state(&canonical_root.join("app"), 1, upscaler);
 
-    let seq_dir = canonical_root.join("shot_seq");
+    let seq_dir = canonical_root.join("shot_seq.png");
     fs::create_dir(&seq_dir).unwrap();
     fs::write(seq_dir.join("frame_0001.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     fs::write(seq_dir.join("frame_0002.png"), b"\x89PNG\r\n\x1a\n").unwrap();
@@ -14208,15 +14569,53 @@ fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     options.media_ids = vec![media_id];
     options.model_id = models[0].clone();
     options.video_model_id = "frame_by_frame".into();
+    options.video_container = "sequence".into();
+    options.video_codec = "png16".into();
+    options.video_bit_depth = 10;
     options.device = "mps".into();
     options.output_directory = out_dir.to_string_lossy().into_owned();
 
-    start_jobs_checked(&state, options).unwrap();
+    c27_save_destinations::save_to(&state, "beside", &out_dir, "");
+    start_jobs_checked(&state, options.clone()).unwrap();
     let queued = lock(&state.database)
         .unwrap()
         .next_queued_job()
         .unwrap()
         .unwrap();
+    let queued_output = lock(&state.database)
+        .unwrap()
+        .requested_output(&queued.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Path::new(&queued_output).parent(), seq_dir.parent());
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let folder = snapshot["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == encoded)
+        .unwrap();
+    assert_eq!(
+        folder["beside_folder"].as_str(),
+        Path::new(&queued_output).parent().and_then(Path::to_str)
+    );
+    assert_eq!(Path::new(&queued_output).extension().unwrap(), "frames");
+    let mut dispatch: Value = serde_json::from_str(&queued.request_json).unwrap();
+    assert!(dispatch["data"]["expected_output_dir_identity"].is_object());
+    let mut scratch = crate::cancellation::Cancellation::default();
+    scratch.prepare(&queued.id, &mut dispatch).unwrap();
+    assert!(dispatch["data"]
+        .get("expected_output_dir_identity")
+        .is_none());
+    fs::create_dir(&queued_output).unwrap();
+    fs::write(Path::new(&queued_output).join("frame_0001.png"), b"result").unwrap();
+    assert_eq!(fs::read_dir(&queued_output).unwrap().count(), 1);
+    fs::remove_dir_all(&queued_output).unwrap();
+    assert_eq!(
+        Path::new(dispatch["data"]["temporary_directory"].as_str().unwrap()).parent(),
+        seq_dir.parent()
+    );
+    scratch.finish().unwrap();
     {
         let db = lock(&state.database).unwrap();
         db.set_job_status(&queued.id, "running").unwrap();
@@ -14232,6 +14631,55 @@ fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
     let parsed: serde_json::Value = serde_json::from_str(&retried.request_json).unwrap();
     assert_eq!(parsed["data"]["device"], "cpu");
     assert_eq!(parsed["data"]["image_sequence"], true);
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+    }
+    let first = insert_image_sequence(&state, &seq_dir.join("frame_0001.png")).unwrap();
+    let first_id = {
+        let db = lock(&state.database).unwrap();
+        db.update_media_probe(
+            &first,
+            "video",
+            64,
+            64,
+            2,
+            24.0,
+            2.0 / 24.0,
+            "prev",
+            "",
+            "",
+            false,
+            "progressive",
+        )
+        .unwrap();
+        db.get_media_by_path(&first).unwrap().unwrap().id
+    };
+    options.media_ids = vec![first_id];
+    start_jobs_checked(&state, options).unwrap();
+    let dispatch = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&dispatch.request_json).unwrap();
+    let output = Path::new(request["data"]["output_video_path"].as_str().unwrap());
+    assert_eq!(output.parent(), seq_dir.parent());
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let frame = snapshot["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == first)
+        .unwrap();
+    assert_eq!(
+        frame["beside_folder"].as_str(),
+        output.parent().and_then(Path::to_str)
+    );
+    fs::create_dir(output).unwrap();
+    fs::write(output.join("frame_0001.png"), b"result").unwrap();
+    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
 }
 
 #[test]
@@ -15176,8 +15624,13 @@ fn edit_references_add_probe_remove_start_refusals_and_estimate() {
     let wire: Value = serde_json::from_str(&job.request_json).unwrap();
     let sent_refs = wire["data"]["reference_paths"].as_array().unwrap();
     assert_eq!(sent_refs.len(), 2);
-    assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
-    assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
+    // The edit names copies made when it was queued (EQ H-3), in order, with the same content.
+    let copy = |index: usize| PathBuf::from(sent_refs[index].as_str().unwrap());
+    assert!(copy(0).starts_with(crate::reference_copies::copies_root(&state.paths.next_root)));
+    assert_eq!(fs::read(copy(0)).unwrap(), fs::read(&lamp).unwrap());
+    assert!(copy(0).to_string_lossy().ends_with(".jpg"));
+    assert_eq!(fs::read(copy(1)).unwrap(), fs::read(&jacket).unwrap());
+    assert!(copy(1).to_string_lossy().ends_with(".png"));
 }
 
 #[test]
@@ -15205,3 +15658,1618 @@ fn save_as_panel_starts_in_the_last_copy_folder_then_the_result_folder() {
     fs::remove_dir_all(&copy_dir).unwrap();
     assert_eq!(save_as_start_folder(Some(&copy), &result), Some(output_dir));
 }
+
+#[test]
+fn coming_soon_models_are_refused_for_settings_recipes_trials_imports_and_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(dir.path());
+    let state = AppState::from_paths(paths).unwrap();
+    {
+        let mut guard = lock(&state.catalog).unwrap();
+        let span = guard
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "span_photo_x4")
+            .unwrap();
+        span.installed = true;
+        span.installed_path = Some("/models/span_photo_x4.pth".into());
+    }
+    let catalog = lock(&state.catalog).unwrap().clone();
+    let job_input = |model_id: &str| StartBatchInput {
+        media_ids: vec!["media".into()],
+        model_id: model_id.into(),
+        ..input("upscale")
+    };
+    let stand_in_upscaler = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.native_scale > 1)
+        .unwrap()
+        .clone();
+    let stand_in_fix = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.fixes.iter().any(|f| f == "colour"))
+        .unwrap()
+        .clone();
+    let stand_in_face = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.purposes.iter().any(|p| p == "face_recovery"))
+        .unwrap()
+        .clone();
+    let stand_in_video = catalog
+        .video_models
+        .iter()
+        .find(|m| m.is_coming_soon())
+        .unwrap()
+        .clone();
+
+    let expected = |name: &str| format!("{name} is coming soon and can't be used yet.");
+
+    // Choosing a coming-soon model in settings is refused.
+    let bad_settings = UiSettings {
+        selected_model_id: stand_in_upscaler.model_id.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        save_settings_checked(&state, bad_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    let bad_video_settings = UiSettings {
+        selected_video_model_id: stand_in_video.model_id.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        save_settings_checked(&state, bad_video_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    let mut bad_pin_settings = UiSettings::default();
+    bad_pin_settings.preset_pins.insert(
+        "upscale/photo/best".into(),
+        stand_in_upscaler.model_id.clone(),
+    );
+    assert_eq!(
+        save_settings_checked(&state, bad_pin_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    // Saving a recipe naming a coming-soon model is refused.
+    let mut bad_recipe: Recipe = serde_json::from_value(serde_json::json!({
+        "id": "soon-recipe",
+        "name": "Soon",
+        "task": "upscale",
+        "model_id": stand_in_upscaler.model_id,
+        "output_scale": 4,
+        "tile_size": 256,
+        "halo": 8,
+        "precision": "auto",
+        "safe_memory": false,
+        "output_format": "png"
+    }))
+    .unwrap();
+    assert_eq!(
+        save_recipe_checked(&state, bad_recipe.clone())
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+    bad_recipe.model_id = "span_photo_x4".into();
+    bad_recipe.video_model_id = stand_in_video.model_id.clone();
+    assert_eq!(
+        save_recipe_checked(&state, bad_recipe)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    // Importing a checkpoint for a coming-soon catalog entry is refused.
+    let dummy_file = dir.path().join("standin.safetensors");
+    fs::write(&dummy_file, b"weights").unwrap();
+    assert_eq!(
+        import_catalog_model_checked(
+            &state,
+            &stand_in_upscaler.model_id,
+            &dummy_file.to_string_lossy(),
+            true,
+        )
+        .unwrap_err()
+        .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    // Running a job (upscale, fix stage, step stage, temporal video) naming a stand-in is refused.
+    let photo_job = job_input(&stand_in_upscaler.model_id);
+    assert_eq!(
+        resolve_model_selection(&state, &photo_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    let mut fix_job = job_input("span_photo_x4");
+    fix_job.fix_stages = vec![crate::types::FixStageSelection {
+        fix: "colour".into(),
+        model_id: stand_in_fix.model_id.clone(),
+        params: None,
+        mask_path: None,
+    }];
+    assert_eq!(
+        resolve_model_selection(&state, &fix_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_fix.name)
+    );
+
+    let mut step_job = job_input("span_photo_x4");
+    step_job.step_stages = vec![crate::types::StepStageSelection {
+        step: "faces".into(),
+        model_id: Some(stand_in_face.model_id.clone()),
+        params: None,
+        mask_path: None,
+    }];
+    assert_eq!(
+        resolve_model_selection(&state, &step_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_face.name)
+    );
+
+    let mut video_job = job_input("");
+    video_job.task = "video".into();
+    video_job.video_model_id = stand_in_video.model_id.clone();
+    video_job.output_scale = 2;
+    assert_eq!(
+        resolve_model_selection(&state, &video_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    // Benchmark preset candidates never include coming-soon models.
+    assert!(!benchmark_preset_candidates(&catalog.models)
+        .iter()
+        .any(|(_, model)| model.is_coming_soon()));
+}
+
+/// A state with one upscaler selected for an MPS job on the Neural Engine, an engine that
+/// prepares, a computer that reports the CPU and the GPU, and the worker's messages.
+fn prepare_state(directory: &Path) -> (AppState, Vec<String>, std::sync::mpsc::Receiver<String>) {
+    let (state, ids) = trial_state(directory, 1, upscaler);
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "upscale".into();
+        settings.selected_model_id = ids[0].clone();
+        settings.device_id = "mps".into();
+        settings.neural_engine = true;
+    }
+    {
+        let mut capabilities = lock(&state.capabilities).unwrap();
+        capabilities.system_ram_total = 32 << 30;
+        capabilities.devices = vec![
+            crate::types::DeviceInfo {
+                id: "mps".into(),
+                name: "Apple GPU".into(),
+                device_type: "mps".into(),
+                free_memory: 24 << 30,
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "cpu".into(),
+                name: "CPU".into(),
+                device_type: "cpu".into(),
+                ..Default::default()
+            },
+        ];
+    }
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0".into(),
+        features: vec!["model_prepare".into()],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
+        video_engines: Vec::new(),
+    });
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    (state, ids, receiver)
+}
+
+/// The job Start sends for the current settings, as it builds it.
+fn started_photo_job(state: &AppState) -> Value {
+    let settings = lock(&state.settings).unwrap().clone();
+    let mut input = preview_batch_input(state, &settings, None, "upscale").unwrap();
+    input.media_ids = vec!["media".into()];
+    prepare_start_input(state, &mut input, StartScope::Patch).unwrap();
+    let selection = resolve_model_selection(state, &input).unwrap();
+    apply_effective_tile_size(state, &mut input, &selection).unwrap();
+    let engine = lock(&state.engine).unwrap().clone();
+    build_job_message_for_engine(
+        "job",
+        &plain_image("/in/photo.png"),
+        Path::new("/out/photo.png"),
+        Path::new("/work"),
+        &input,
+        &selection,
+        engine.as_ref(),
+    )
+    .unwrap()["data"]
+        .clone()
+}
+
+/// The prepare names what that job loads, field by field.
+fn assert_prepares_the_started_job(state: &AppState) {
+    let request = prepare_request(state).unwrap().expect("a model to prepare");
+    assert_eq!(request["type"], "prepare_request");
+    let job = started_photo_job(state);
+    for field in [
+        "model_path",
+        "device",
+        "precision",
+        "tile_size",
+        "halo",
+        "neural_engine",
+    ] {
+        assert_eq!(request["data"][field], job[field], "{field}");
+    }
+    assert_eq!(
+        request["data"]["approved_checkpoint_sha256"],
+        job.get("approved_checkpoint_sha256")
+            .cloned()
+            .unwrap_or(Value::Null)
+    );
+}
+
+#[test]
+fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let sent = || receiver.try_iter().collect::<Vec<_>>();
+    // An engine without the feature is not asked.
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .clear();
+    prepare_next_photo_job(&state).unwrap();
+    assert!(sent().is_empty());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("model_prepare".into());
+
+    // The request names what the job would load, at the job's device, tile size and precision.
+    assert_prepares_the_started_job(&state);
+
+    // Sent once; again for other settings, or a minute later (the engine may have given its
+    // idle models back by then).
+    prepare_next_photo_job(&state).unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(sent().len(), 1);
+    {
+        let mut last = lock(&state.worker.last_prepare).unwrap();
+        let (_, at) = last.as_mut().unwrap();
+        *at = at.checked_sub(PREPARE_AGAIN_AFTER).unwrap();
+    }
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(sent().len(), 1);
+    // Another tile overlap stands for any other setting the request carries.
+    lock(&state.settings).unwrap().halo = 16;
+    prepare_next_photo_job(&state).unwrap();
+    let again = sent();
+    assert_eq!(again.len(), 1);
+    assert!(again[0].contains("\"halo\":16"));
+
+    // Not while a job runs, not in safe-memory mode, not for video.
+    lock(&state.settings).unwrap().halo = 24;
+    lock(&state.runtime).unwrap().active_job_id = "job".into();
+    prepare_next_photo_job(&state).unwrap();
+    assert!(sent().is_empty());
+    lock(&state.runtime).unwrap().active_job_id.clear();
+    lock(&state.settings).unwrap().safe_memory = true;
+    assert!(prepare_request(&state).unwrap().is_none());
+    lock(&state.settings).unwrap().safe_memory = false;
+    lock(&state.settings).unwrap().task = "video".into();
+    assert!(prepare_request(&state).unwrap().is_none());
+    // A model the job could not use leaves nothing to prepare.
+    lock(&state.settings).unwrap().task = "upscale".into();
+    lock(&state.settings).unwrap().selected_model_id = "no_such_model".into();
+    assert!(prepare_request(&state).unwrap().is_none());
+}
+
+/// EQ H-7: between two jobs the engine is idle, but the next job is already waiting: the
+/// engine loads that job's model, so it is not asked to prepare the panel's meanwhile.
+#[test]
+fn no_model_is_prepared_while_a_job_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let edit = json!({"type": "edit_job_request", "data": {"job_id": "edit",
+        "model_id": "qwen_edit_2511_q2_k", "prompt": "Make the sky warmer"}});
+    lock(&state.database)
+        .unwrap()
+        .insert_job("edit", "media", &edit.to_string())
+        .unwrap();
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+    // Once nothing waits, the panel's model is prepared again.
+    lock(&state.database)
+        .unwrap()
+        .finish_job("edit", "completed", "", "")
+        .unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
+
+/// EQ H-8: the kind and the label of each job in the list, read from its request.
+/// EQ C32, C33, EQ-7: the list names a job's model and whether it enhances at the same size,
+/// a job refused at its turn carries the code of its reason, and the run names every catalog
+/// model its running and waiting jobs use.
+#[test]
+fn the_job_list_names_models_enhance_and_refusal_codes_and_the_queue_its_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let hat = json!({"type": "job_request", "data": {"output_scale": 4,
+        "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}});
+    let enhance = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "upscale", "model_id": "kandinsky_imagesr_2_q8", "model_path": ""}]}});
+    let restore = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                    "model_path": "/m/scunet.pth"}]}});
+    let edit = json!({"type": "edit_job_request", "data": {"prompt": "Warmer"}});
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in [
+            ("hat", &hat),
+            ("enhance", &enhance),
+            ("restore", &restore),
+            ("edit", &edit),
+            ("moved", &hat),
+            ("outside", &hat),
+            ("broken", &hat),
+            ("other", &hat),
+        ] {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+        db.finish_job(
+            "moved",
+            "failed",
+            "",
+            "photo.png was changed or moved after this job was added. Add it again.",
+        )
+        .unwrap();
+        db.finish_job("outside", "failed", "", QUEUED_PATH_NOT_ALLOWED)
+            .unwrap();
+        db.finish_job("broken", "failed", "", QUEUED_JOB_CANNOT_RUN)
+            .unwrap();
+        db.finish_job("other", "failed", "", "The engine stopped.")
+            .unwrap();
+        // A finished job's models are not in the queue.
+        db.finish_job("restore", "completed", "/out/r.png", "")
+            .unwrap();
+    }
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let job = |id: &str| -> Value {
+        snapshot["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(job("hat")["model_name"], job("hat")["model_label"]);
+    assert!(job("hat")["model_name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty()));
+    assert_eq!(job("hat")["enhance"], false);
+    assert_eq!(job("enhance")["enhance"], true);
+    assert_eq!(job("restore")["enhance"], false);
+    assert_eq!(job("edit")["enhance"], Value::Null);
+    assert_eq!(job("moved")["error_code"], "source_changed");
+    assert_eq!(job("outside")["error_code"], "path_not_allowed");
+    assert_eq!(job("broken")["error_code"], "cannot_run");
+    assert_eq!(job("other")["error_code"], Value::Null);
+    assert_eq!(job("hat")["error_code"], Value::Null);
+    assert_eq!(
+        snapshot["runtime"]["models_in_queue"],
+        json!(["hat_s_x4", "kandinsky_imagesr_2_q8"])
+    );
+}
+
+#[test]
+fn every_job_in_the_list_names_its_kind_and_label() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let rows = [
+        (
+            "up4",
+            json!({"type": "job_request", "data": {"output_scale": 4,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "up2",
+            json!({"type": "job_request", "data": {"output_scale": 2,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "target",
+            json!({"type": "job_request", "data": {"target_size": {"long_edge": 4000},
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "restore",
+            json!({"type": "job_request", "data": {"output_scale": 1,
+            "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                        "model_path": "/m/scunet.pth"}]}}),
+        ),
+        (
+            "video",
+            json!({"type": "video_job_request", "data": {"video_model_id": "frame_by_frame"}}),
+        ),
+        (
+            "edit",
+            json!({"type": "edit_job_request", "data": {"prompt": "Make the sky warmer"}}),
+        ),
+    ];
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in &rows {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+    }
+    let jobs: Vec<Value> = lock(&state.database)
+        .unwrap()
+        .list_jobs()
+        .unwrap()
+        .into_iter()
+        .map(|job| serde_json::to_value(job).unwrap())
+        .collect();
+    let of = |id: &str| -> (String, String) {
+        let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+        (
+            job["kind"].as_str().unwrap_or("missing").to_owned(),
+            job["label"].as_str().unwrap_or("missing").to_owned(),
+        )
+    };
+    assert_eq!(of("up4"), ("upscale".into(), "Upscale 4×".into()));
+    assert_eq!(of("up2"), ("upscale".into(), "Upscale 2×".into()));
+    assert_eq!(of("target"), ("upscale".into(), "Upscale".into()));
+    assert_eq!(of("restore"), ("restore".into(), "Restore".into()));
+    assert_eq!(of("video"), ("video".into(), "Video".into()));
+    assert_eq!(of("edit"), ("edit".into(), "Make the sky warmer".into()));
+}
+
+/// EQ H-8: a model trial ("Try others") is listed as a trial, with its upscale's label.
+#[test]
+fn a_model_trial_is_listed_as_a_trial() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    admit_model_trials(&state, "media", &ids, &base).unwrap();
+    for job in lock(&state.database).unwrap().list_jobs().unwrap() {
+        let job = serde_json::to_value(job).unwrap();
+        assert_eq!(job["kind"], "trial", "{job}");
+        assert_eq!(job["label"], "Upscale 4×", "{job}");
+    }
+}
+
+#[test]
+fn the_prepare_uses_the_device_the_job_falls_back_to() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    // The saved device is gone (an eGPU unplugged): the job runs on the CPU.
+    lock(&state.settings).unwrap().device_id = "cuda:1".into();
+    assert_eq!(started_photo_job(&state)["device"], "cpu");
+    assert_prepares_the_started_job(&state);
+    // While the hardware is still being detected, Start refuses the job: nothing to prepare.
+    lock(&state.capabilities).unwrap().system_ram_total = 0;
+    assert!(prepare_request(&state).unwrap().is_none());
+}
+
+#[test]
+fn no_model_is_prepared_that_the_job_would_put_aside() {
+    use crate::types::FixStageSelection;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    // A fix runs alone first: the job releases every other model before it.
+    let fix_model = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| {
+                m.native_scale == 1
+                    && !m.is_coming_soon()
+                    && m.fixes.iter().any(|f| f == "noise")
+                    && !m.purposes.iter().any(|p| p == "face" || p == "background")
+            })
+            .expect("a noise fix model");
+        model.installed = true;
+        model.installed_path = Some(directory.path().join("photo.png").to_string_lossy().into());
+        model.model_id.clone()
+    };
+    lock(&state.settings).unwrap().fix_stages = vec![FixStageSelection {
+        fix: "noise".into(),
+        model_id: fix_model,
+        params: None,
+        mask_path: None,
+    }];
+    let settings = lock(&state.settings).unwrap().clone();
+    let input = preview_batch_input(&state, &settings, None, "upscale").unwrap();
+    let ModelSelection::Image { preprocess, .. } = resolve_model_selection(&state, &input).unwrap()
+    else {
+        panic!("an image selection");
+    };
+    assert_eq!(preprocess.len(), 1, "the recipe runs its fix first");
+    assert!(prepare_request(&state).unwrap().is_none());
+    lock(&state.settings).unwrap().fix_stages.clear();
+
+    // Kandinsky ImageSR is a bundle folder the engine loads its own way.
+    let bundle = directory.path().join("kandinsky_imagesr_2");
+    fs::create_dir_all(&bundle).unwrap();
+    let bundle_id = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .photo_models
+            .iter_mut()
+            .find(|model| model.model_id == "kandinsky_imagesr_2_q8")
+            .expect("Kandinsky ImageSR in the catalog");
+        model.installed = true;
+        model.installed_path = Some(bundle.to_string_lossy().into_owned());
+        model.model_id.clone()
+    };
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(PHOTO_BUNDLE_FEATURE.into());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.selected_model_id = bundle_id;
+        settings.output_scale = 2;
+    }
+    let settings = lock(&state.settings).unwrap().clone();
+    let input = preview_batch_input(&state, &settings, None, "upscale").unwrap();
+    assert!(
+        resolve_model_selection(&state, &input).is_ok(),
+        "the bundle is a model the job can use"
+    );
+    assert!(prepare_request(&state).unwrap().is_none());
+}
+
+#[test]
+fn a_photo_selected_again_within_the_minute_reads_no_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let checkpoint = directory.path().join("own.pth");
+    fs::write(&checkpoint, b"weights").unwrap();
+    state.grants.grant_model_file(&checkpoint);
+    set_custom_checkpoint_consent(&state, &checkpoint, true).unwrap();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.selected_model_id = "__custom__".into();
+        settings.custom_model_path = checkpoint.to_string_lossy().into_owned();
+        settings.allow_unsafe_pickle_model = true;
+    }
+    prepare_next_photo_job(&state).unwrap();
+    let first = receiver.try_iter().collect::<Vec<_>>();
+    assert_eq!(first.len(), 1);
+    // Reading the checkpoint again would find other approved weights and ask again; a photo
+    // selected within the minute with the same settings does not read it at all.
+    fs::write(&checkpoint, b"other weights").unwrap();
+    set_custom_checkpoint_consent(&state, &checkpoint, true).unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert!(receiver.try_iter().next().is_none());
+}
+
+#[test]
+fn no_model_is_prepared_when_cleanup_uses_the_native_runtime() {
+    use crate::types::StepStageSelection;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    // Reflections (native_bundle step in cleanup) releases every model before the upscaler,
+    // even when the bundle and feature are present so the job itself would run.
+    let model_root = state.model_root();
+    let q2 = crate::editing::step_models_in(&model_root)
+        .unwrap()
+        .into_iter()
+        .find(|model| model.model_id == "windowseat_q2")
+        .expect("windowseat_q2 in editing catalog");
+    let q2_folder = model_root.join(&q2.family);
+    fs::create_dir_all(&q2_folder).unwrap();
+    for file in &q2.files {
+        fs::File::create(q2_folder.join(&file.filename))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("image_dereflect".into());
+    lock(&state.settings).unwrap().step_stages = vec![StepStageSelection {
+        step: "dereflect".into(),
+        model_id: Some("windowseat_q2".into()),
+        params: None,
+        mask_path: None,
+    }];
+    assert!(prepare_request(&state).unwrap().is_none());
+
+    // Classic and GAN Remove objects keep the upscaler; generative Remove releases every model.
+    let remove_selection = |method: &str| StepStageSelection {
+        step: "remove".into(),
+        model_id: None,
+        params: Some(serde_json::Map::from_iter([(
+            "remove_method".into(),
+            json!(method),
+        )])),
+        mask_path: None,
+    };
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("classic")];
+    assert!(prepare_request(&state).unwrap().is_some());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("gan")];
+    assert!(prepare_request(&state).unwrap().is_some());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("auto")];
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(REMOVE_GENERATIVE_FEATURE.into());
+    lock(&state.settings).unwrap().step_stages = vec![remove_selection("generative")];
+    assert!(
+        prepare_request(&state).unwrap().is_none(),
+        "generative remove releases every model or refuses without a bundle"
+    );
+}
+
+#[test]
+fn sending_a_job_clears_last_prepare_so_selecting_again_prepares_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+
+    crate::worker::send(
+        &state,
+        &json!({
+            "type": "job_request",
+            "data": {"job_id": "job-1"},
+        }),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.last_prepare).unwrap().is_none());
+    let sent: Vec<String> = receiver.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
+
+mod own_settings_and_queue_end {
+    use super::*;
+    use crate::types::EnhanceSettings;
+
+    /// The shared plan of `estimate_input` as one file's own settings.
+    fn own_of(scale: u32, fixes: bool) -> EnhanceSettings {
+        let shared = estimate_input(scale);
+        EnhanceSettings {
+            selected_model_id: shared.model_id,
+            fix_stages: if fixes { shared.fix_stages } else { Vec::new() },
+            output_scale: scale,
+            ..Default::default()
+        }
+    }
+
+    fn batch(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            ..estimate_input(4)
+        }
+    }
+
+    fn requests(state: &AppState) -> Vec<serde_json::Value> {
+        let mut requests = Vec::new();
+        loop {
+            let database = lock(&state.database).unwrap();
+            let Some(job) = database.next_queued_job().unwrap() else {
+                break;
+            };
+            database
+                .finish_job(&job.id, "completed", "out.png", "")
+                .unwrap();
+            let mut request: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+            // The test photos are named after their ids.
+            let path = request["data"]["image_path"].as_str().unwrap().to_owned();
+            let name = Path::new(&path)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            request["media_id"] = name.into();
+            requests.push(request);
+        }
+        requests
+    }
+
+    fn scale_of(request: &serde_json::Value) -> u64 {
+        request["data"]["output_scale"].as_u64().unwrap()
+    }
+
+    fn fix_count(request: &serde_json::Value) -> usize {
+        request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|stage| stage["fix"].is_string())
+            .count()
+    }
+
+    #[test]
+    fn a_photo_keeps_its_own_settings_and_the_others_do_not() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        let media = lock(&state.database).unwrap().list_media().unwrap();
+        assert_eq!(media[0].own_settings, Some(own_of(2, false)));
+        assert_eq!(media[1].own_settings, None);
+        let snapshot = serde_json::to_value(&media[0]).unwrap();
+        assert_eq!(snapshot["own_settings"]["output_scale"], 2);
+        assert!(serde_json::to_value(&media[1])
+            .unwrap()
+            .get("own_settings")
+            .is_none());
+        set_media_settings_checked(&state, "a", None).unwrap();
+        assert_eq!(
+            lock(&state.database).unwrap().list_media().unwrap()[0].own_settings,
+            None
+        );
+        assert!(set_media_settings_checked(&state, "missing", Some(&own_of(2, false))).is_err());
+    }
+
+    #[test]
+    fn settings_that_the_saved_settings_would_refuse_are_refused() {
+        let (_directory, state) = estimate_state();
+        let mut bad = own_of(2, false);
+        bad.output_scale = 0;
+        assert!(set_media_settings_checked(&state, "a", Some(&bad)).is_err());
+        let mut bad = own_of(2, false);
+        bad.quality = "no_such_quality".into();
+        assert!(set_media_settings_checked(&state, "a", Some(&bad)).is_err());
+        assert_eq!(
+            lock(&state.database)
+                .unwrap()
+                .get_media("a")
+                .unwrap()
+                .unwrap()
+                .own_settings,
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_for_the_photo_uses_its_own_settings() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        start_jobs_checked(&state, batch(&["a", "b"])).unwrap();
+        let queued = requests(&state);
+        assert_eq!(queued.len(), 2);
+        let own = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+        let shared = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+        assert_eq!((scale_of(own), fix_count(own)), (2, 0));
+        assert_eq!((scale_of(shared), fix_count(shared)), (4, 2));
+    }
+
+    #[test]
+    fn a_change_to_the_shared_settings_leaves_the_own_ones_alone() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, true))).unwrap();
+        let mut shared = batch(&["a", "b"]);
+        shared.output_scale = 4;
+        shared.fix_stages.clear();
+        start_jobs_checked(&state, shared).unwrap();
+        let queued = requests(&state);
+        let own = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+        let other = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+        assert_eq!((scale_of(own), fix_count(own)), (2, 2));
+        assert_eq!((scale_of(other), fix_count(other)), (4, 0));
+    }
+
+    #[test]
+    fn an_item_whose_own_settings_name_a_missing_model_blocks_only_itself() {
+        let (_directory, state) = estimate_state();
+        let mut own = own_of(2, false);
+        own.selected_model_id = "no_such_model".into();
+        set_media_settings_checked(&state, "a", Some(&own)).unwrap();
+        start_jobs_checked(&state, batch(&["a", "b"])).unwrap();
+        let queued = requests(&state);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["media_id"], "b");
+        let snapshot = state.snapshot().unwrap();
+        let blocked = snapshot.media.iter().find(|m| m.id == "a").unwrap();
+        assert!(
+            blocked
+                .skip_reason
+                .as_deref()
+                .is_some_and(|r| !r.is_empty()),
+            "{:?}",
+            blocked.skip_reason
+        );
+        assert_eq!(
+            snapshot
+                .media
+                .iter()
+                .find(|m| m.id == "b")
+                .unwrap()
+                .skip_reason,
+            None
+        );
+    }
+
+    #[test]
+    fn when_every_file_is_blocked_start_fails_with_the_reason() {
+        let (_directory, state) = estimate_state();
+        let mut own = own_of(2, false);
+        own.selected_model_id = "no_such_model".into();
+        set_media_settings_checked(&state, "a", Some(&own)).unwrap();
+        let error = start_jobs_checked(&state, batch(&["a"])).unwrap_err();
+        assert!(error.to_string().contains("unknown image model"), "{error}");
+    }
+
+    /// Makes photo "a" 4200 x 3000: at 4x that is 16800 px wide, over WebP's 16383 (the others,
+    /// 2000 x 1500, come to 8000).
+    fn widen_a(state: &AppState) {
+        let database = lock(&state.database).unwrap();
+        let path = database.get_media("a").unwrap().unwrap().path;
+        database
+            .update_media_probe(
+                &path, "image", 4200, 3000, 1, 0.0, 0.0, "preview", "", "", true, "",
+            )
+            .unwrap();
+    }
+
+    fn webp_at(scale: u32, ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            output_format: "webp".into(),
+            ..{
+                let mut input = batch(ids);
+                input.output_scale = scale;
+                input
+            }
+        }
+    }
+
+    #[test]
+    fn one_photo_too_large_for_the_format_is_skipped_and_the_rest_start() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b", "c"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input).unwrap();
+        let queued = requests(&state);
+        let started: Vec<_> = queued
+            .iter()
+            .map(|r| r["media_id"].as_str().unwrap())
+            .collect();
+        assert!(!started.contains(&"a"), "{started:?}");
+        assert!(
+            started.contains(&"b") && started.contains(&"c"),
+            "{started:?}"
+        );
+        let reason = state
+            .snapshot()
+            .unwrap()
+            .media
+            .iter()
+            .find(|m| m.id == "a")
+            .unwrap()
+            .skip_reason
+            .clone()
+            .unwrap();
+        assert!(
+            reason.starts_with("A WebP image holds at most 16383 pixels on a side"),
+            "{reason}"
+        );
+        assert!(reason.ends_with('.'), "{reason}");
+    }
+
+    #[test]
+    fn every_photo_too_large_still_fails_start_with_the_size_message() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a"]);
+        input.fix_stages.clear();
+        let error = start_jobs_checked(&state, input).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Size: a WebP image holds at most"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_skip_reason_goes_away_when_the_file_is_started_again() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input.clone()).unwrap();
+        requests(&state);
+        assert!(state.snapshot().unwrap().media[0].skip_reason.is_some());
+        // The same photo, started again at a size that fits, loses its reason.
+        input.output_scale = 2;
+        input.media_ids = vec!["a".into()];
+        start_jobs_checked(&state, input).unwrap();
+        assert_eq!(state.snapshot().unwrap().media[0].skip_reason, None);
+        // A reason goes with the file.
+        widen_a(&state);
+        let mut again = webp_at(4, &["a", "b"]);
+        again.fix_stages.clear();
+        requests(&state);
+        start_jobs_checked(&state, again).unwrap();
+        requests(&state);
+        assert!(lock(&state.skip_reasons).unwrap().contains_key("a"));
+        remove_media_checked(&state, "a").unwrap();
+        assert!(!lock(&state.skip_reasons).unwrap().contains_key("a"));
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_summary_once_a_queue_of_two_ends() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b", "c"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input).unwrap();
+        assert_eq!(state.snapshot().unwrap().runtime.queue_summary, None);
+        let ids: Vec<String> = {
+            let database = lock(&state.database).unwrap();
+            database
+                .list_jobs()
+                .unwrap()
+                .into_iter()
+                .map(|job| job.id)
+                .collect()
+        };
+        assert_eq!(ids.len(), 2);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .finish_job(&ids[0], "completed", "o.png", "")
+                .unwrap();
+        }
+        assert_eq!(state.snapshot().unwrap().runtime.queue_summary, None);
+        {
+            let database = lock(&state.database).unwrap();
+            database.finish_job(&ids[1], "failed", "", "boom").unwrap();
+        }
+        let summary = state.snapshot().unwrap().runtime.queue_summary.unwrap();
+        assert_eq!(
+            (
+                summary.done,
+                summary.failed,
+                summary.cancelled,
+                summary.skipped
+            ),
+            (1, 1, 0, 1)
+        );
+        let json = serde_json::to_value(state.snapshot().unwrap().runtime).unwrap();
+        assert_eq!(json["queue_summary"]["skipped"], 1);
+    }
+}
+
+fn leaderboard_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_leaderboard_error_serializes_as_a_bare_code() {
+    assert_eq!(
+        serde_json::to_value(LeaderboardError::code("busy")).unwrap(),
+        serde_json::json!({ "code": "busy" })
+    );
+    assert_eq!(
+        serde_json::to_value(LeaderboardError {
+            code: "refused",
+            detail: Some("Rejected: x".into()),
+        })
+        .unwrap(),
+        serde_json::json!({ "code": "refused", "detail": "Rejected: x" })
+    );
+}
+
+#[test]
+fn leaderboard_statuses_map_to_codes() {
+    assert_eq!(leaderboard_status_error(429, None).code, "busy");
+    assert_eq!(leaderboard_status_error(503, None).code, "refused");
+    assert_eq!(
+        leaderboard_status_error(422, Some("no".into())).code,
+        "refused"
+    );
+    assert_eq!(leaderboard_status_error(500, None).code, "refused");
+}
+
+#[test]
+fn a_build_without_a_usable_address_has_no_leaderboard() {
+    let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
+    for endpoint in [
+        None,
+        Some("http://example.invalid/v1/leaderboard"),
+        Some(""),
+    ] {
+        assert_eq!(
+            rt.block_on(fetch_leaderboard_from(endpoint))
+                .unwrap_err()
+                .code,
+            "not_configured"
+        );
+        assert_eq!(
+            rt.block_on(submit_leaderboard_to(endpoint, "{}".into(), &state))
+                .unwrap_err()
+                .code,
+            "not_configured"
+        );
+    }
+}
+
+#[test]
+fn an_unreachable_server_is_a_code_never_a_sentence_with_the_raw_error() {
+    let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
+    // Nothing listens on port 1 of the loopback address.
+    let endpoint = Some("https://127.0.0.1:1/v1/leaderboard");
+    let fetched = rt.block_on(fetch_leaderboard_from(endpoint)).unwrap_err();
+    assert_eq!(fetched, LeaderboardError::code("unreachable"));
+    let submitted = rt
+        .block_on(submit_leaderboard_to(endpoint, "{\"a\":1}".into(), &state))
+        .unwrap_err();
+    assert_eq!(submitted, LeaderboardError::code("unreachable"));
+    let text = serde_json::to_string(&fetched).unwrap();
+    assert!(!text.contains("127.0.0.1") && !text.contains("error"));
+}
+
+#[test]
+fn a_body_that_is_not_a_json_object_is_never_sent() {
+    let rt = leaderboard_runtime();
+    let (_dir, state) = estimate_state();
+    for body in ["", "not json", "[1]", "3"] {
+        let error = rt
+            .block_on(submit_leaderboard_to(
+                Some("https://127.0.0.1:1/v1/leaderboard"),
+                body.into(),
+                &state,
+            ))
+            .unwrap_err();
+        assert_eq!(error.code, "refused", "{body}");
+    }
+}
+
+#[test]
+fn only_https_addresses_from_the_server_are_kept() {
+    assert_eq!(
+        sanitize_leaderboard_url(Some(" https://leaderboard.localsr.com/ ")).as_deref(),
+        Some("https://leaderboard.localsr.com/")
+    );
+    assert_eq!(sanitize_leaderboard_url(Some("http://x/")), None);
+    assert_eq!(sanitize_leaderboard_url(Some("javascript:alert(1)")), None);
+    assert_eq!(sanitize_leaderboard_url(None), None);
+}
+
+#[test]
+fn only_the_public_boards_own_address_is_opened() {
+    assert!(is_public_board_url("https://leaderboard.localsr.com/"));
+    assert!(is_public_board_url("https://leaderboard.localsr.com"));
+    assert!(is_public_board_url(
+        "https://leaderboard.localsr.com/?os=macOS"
+    ));
+    assert!(!is_public_board_url(
+        "https://leaderboard.localsr.com.evil.example/"
+    ));
+    assert!(!is_public_board_url(
+        "https://leaderboard.localsr.com/@evil.example"
+    ));
+    assert!(!is_public_board_url("http://leaderboard.localsr.com/"));
+    assert!(!is_public_board_url("https://example.com/"));
+    assert!(!is_public_board_url("file:///etc/passwd"));
+}
+
+#[test]
+fn a_build_knows_whether_it_has_a_leaderboard_without_asking_anyone() {
+    // The address is set when the build is made; this test build has none.
+    assert_eq!(
+        benchmark_leaderboard_configured(),
+        usable_leaderboard_endpoint(leaderboard_endpoint()).is_ok()
+    );
+    assert!(
+        usable_leaderboard_endpoint(Some("https://leaderboard.localsr.com/v1/leaderboard")).is_ok()
+    );
+    assert!(usable_leaderboard_endpoint(Some("http://leaderboard.localsr.com/")).is_err());
+}
+
+mod leaderboard_answers {
+    use super::*;
+    use futures_util::stream;
+
+    fn chunks(sizes: &[usize]) -> impl futures_util::Stream<Item = Result<Vec<u8>, ()>> {
+        stream::iter(
+            sizes
+                .iter()
+                .map(|size| Ok::<_, ()>(vec![b' '; *size]))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn an_answer_is_read_up_to_its_ceiling_and_no_further() {
+        let rt = leaderboard_runtime();
+        let ok = rt
+            .block_on(read_limited_body(chunks(&[100, 100]), 200))
+            .unwrap();
+        assert_eq!(ok.len(), 200);
+        let over = rt
+            .block_on(read_limited_body(chunks(&[100, 101]), 200))
+            .unwrap_err();
+        assert_eq!(over, LeaderboardError::code("refused"));
+    }
+
+    #[test]
+    fn reading_stops_at_the_first_chunk_past_the_ceiling() {
+        let rt = leaderboard_runtime();
+        let pulled = std::cell::Cell::new(0usize);
+        let source = stream::iter((0..1000).map(|_| {
+            pulled.set(pulled.get() + 1);
+            Ok::<_, ()>(vec![b'x'; 10])
+        }));
+        let error = rt.block_on(read_limited_body(source, 35)).unwrap_err();
+        assert_eq!(error.code, "refused");
+        assert!(pulled.get() <= 5, "pulled {} chunks", pulled.get());
+    }
+
+    #[test]
+    fn the_board_and_share_answer_have_bounded_sizes() {
+        assert_eq!(LEADERBOARD_GET_LIMIT, 16 * 1024 * 1024);
+        assert_eq!(LEADERBOARD_POST_LIMIT, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_board_that_is_not_json_or_not_a_board_is_refused_never_empty() {
+        for body in [
+            "",
+            "not json",
+            "null",
+            "3",
+            "\"x\"",
+            "{}",
+            "{\"entries\": 5}",
+            "{\"entries\": {\"a\": 1}}",
+        ] {
+            assert_eq!(
+                fetch_answer_from_bytes(body.as_bytes()).unwrap_err(),
+                LeaderboardError::code("refused"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_board_in_either_shape_is_kept_and_an_empty_one_is_still_a_board() {
+        let a = fetch_answer_from_bytes(b"[{\"id\":\"a\"}]").unwrap();
+        assert_eq!(a.entries.as_array().unwrap().len(), 1);
+        let b = fetch_answer_from_bytes(
+            b"{\"entries\":[],\"total_runs\":0,\"updated_at\":\"2026-12-12T08:00:00Z\"}",
+        )
+        .unwrap();
+        assert_eq!(b.entries.as_array().unwrap().len(), 0);
+        assert_eq!(b.status, "ok");
+        assert_eq!(b.total_runs, Some(0));
+    }
+
+    #[test]
+    fn all_entries_reach_the_window() {
+        assert_eq!(LEADERBOARD_GET_LIMIT, 16 * 1024 * 1024);
+        let rows: Vec<String> = (0..1500).map(|i| format!("{{\"id\":\"r{i}\"}}")).collect();
+        let body = format!("{{\"entries\":[{}]}}", rows.join(","));
+        let board = fetch_answer_from_bytes(body.as_bytes()).unwrap();
+        let kept = board.entries.as_array().unwrap();
+        assert_eq!(kept.len(), 1500);
+        assert_eq!(kept[0]["id"], "r0");
+        let posted = submit_answer_from_bytes(
+            format!(
+                "{{\"message\":\"ok\",\"rank\":1,\"entries\":[{}]}}",
+                rows.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(posted.entries.unwrap().as_array().unwrap().len(), 1500);
+    }
+
+    #[test]
+    fn an_answer_to_a_share_that_is_not_the_expected_shape_is_refused_never_uploaded() {
+        for body in [
+            "",
+            "not json",
+            "null",
+            "[]",
+            "{}",
+            "{\"rank\": \"first\"}",
+            "{\"message\": \"ok\", \"entries\": 7}",
+            "{\"message\": 5}",
+        ] {
+            assert_eq!(
+                submit_answer_from_bytes(body.as_bytes()).unwrap_err(),
+                LeaderboardError::code("refused"),
+                "{body}"
+            );
+        }
+        let good =
+            submit_answer_from_bytes(b"{\"message\":\"Thanks.\",\"rank\":2,\"total_entries\":22}")
+                .unwrap();
+        assert_eq!(good.status, "uploaded");
+        assert_eq!(good.rank, Some(2));
+    }
+}
+#[test]
+fn host_estimate_matches_t1_when_two_runs_exist() {
+    let (_directory, state) = estimate_state();
+    for (media, seconds) in [("a", 12.0), ("b", 4.0)] {
+        start_jobs_checked(
+            &state,
+            StartBatchInput {
+                media_ids: vec![media.into()],
+                ..estimate_input(4)
+            },
+        )
+        .unwrap();
+        let db = lock(&state.database).unwrap();
+        let job = db.next_queued_job().unwrap().unwrap();
+        db.finish_job(&job.id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(&job.id, seconds).unwrap();
+    }
+    let ids = vec!["c".into()];
+    let old = estimate_start_checked(&state, ids.clone(), estimate_input(4)).unwrap();
+    let estimate = estimate_start_answer(&state, ids, estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(estimate.seconds), old);
+    assert!(estimate.whole_job);
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Job);
+    assert!(estimate.measured_at.is_some());
+}
+
+#[test]
+fn host_estimate_catalog_only_plan_has_a_range() {
+    let (_directory, state) = estimate_state();
+    let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Catalog);
+    assert!(
+        0.0 < estimate.low && estimate.low < estimate.seconds && estimate.seconds < estimate.high
+    );
+    assert_eq!(estimate.parts.len(), 3);
+    assert!(estimate.measured_at.is_none());
+}
+
+#[test]
+fn host_estimate_span_12_mp_png_matches_measured_job() {
+    let (_directory, state) = estimate_state();
+    let mut media = lock(&state.database)
+        .unwrap()
+        .get_media("c")
+        .unwrap()
+        .unwrap();
+    (media.width, media.height) = (4000, 3000);
+    let request = json!({"type":"job_request","data":{
+        "device":"mps", "precision":"auto", "output_scale":4, "output_format":"png",
+        "tile_size":256, "halo":16, "neural_engine":false,
+        "stages":[{"kind":"upscale","model_id":"span_photo_x4"}]
+    }});
+    let estimate = crate::estimate::for_jobs(&state, &[(request, &media)], false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        (estimate.seconds - 17.6).abs() <= 17.6 * 0.2,
+        "{estimate:?}"
+    );
+}
+
+fn host_probe_state() -> (
+    tempfile::TempDir,
+    Arc<AppState>,
+    std::sync::mpsc::Receiver<String>,
+) {
+    let (directory, state) = estimate_state();
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("speed_probe_v1".into());
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    (directory, state, receiver)
+}
+
+fn host_probe_scope(model: &str) -> crate::speed_probe::Scope {
+    crate::speed_probe::Scope::Model {
+        model_id: model.into(),
+        device: "cpu".into(),
+    }
+}
+
+#[test]
+fn host_probe_refuses_running_and_waiting_jobs() {
+    let (_directory, state, pipe) = host_probe_state();
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let check = || {
+        let error =
+            crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({"code":"queue_busy"})
+        );
+        assert!(pipe.try_recv().is_err());
+    };
+    check();
+    lock(&state.runtime).unwrap().take_active_job();
+    lock(&state.database)
+        .unwrap()
+        .insert_job("waiting", "a", "{}")
+        .unwrap();
+    check();
+}
+
+#[test]
+fn host_probe_start_keeps_finished_rows_and_queues_the_job() {
+    let (_directory, state, pipe) = host_probe_state();
+    crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(request["type"], "speed_probe_request");
+    assert_eq!(request["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(request["data"]["items"][0]["model_id"], "hat_s_x4");
+    let job = request["data"]["job_id"].as_str().unwrap();
+    let emit = |kind: &str, data: Value| {
+        crate::worker::apply_job_envelope(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: kind.into(),
+                data,
+            },
+        )
+        .unwrap()
+    };
+    emit(
+        "speed_probe_item",
+        json!({
+            "job_id": job, "model_id":"hat_s_x4", "device":"cpu", "backend":"cpu",
+            "precision":"fp32", "tile":256, "halo":16, "unit":"out_mp",
+            "seconds":0.4, "samples":3, "status":"ok"
+        }),
+    );
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let stop: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(stop["type"], "cancel_request");
+    assert_eq!(stop["data"]["job_id"], job);
+    assert_eq!(lock(&state.runtime).unwrap().active_job_id, job);
+    emit(
+        "speed_probe_done",
+        json!({"job_id":job, "items":1, "cancelled":true}),
+    );
+    let db = lock(&state.database).unwrap();
+    assert!(db.next_queued_job().unwrap().is_some());
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].source, crate::speeds::MeasuredSource::Probe);
+    assert_eq!(rows[0].seconds, 0.4);
+    let runtime = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(runtime["speed_probe"]["state"], "stopped");
+    assert_eq!(runtime["speed_probe"]["items"][0]["state"], "measured");
+    assert_eq!(runtime["active_job_id"], "");
+}
+
+#[test]
+fn host_probe_sends_nothing_for_missing_models_or_an_old_engine() {
+    let (_directory, state, pipe) = host_probe_state();
+    crate::speed_probe::start_checked(&state, &host_probe_scope("span_photo_x4")).unwrap();
+    assert!(pipe.try_recv().is_err());
+    let runtime = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(runtime["speed_probe"]["items"][0]["state"], "missing");
+    assert!(lock(&state.downloads).unwrap().is_empty());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .clear();
+    let error =
+        crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap(),
+        json!({"code":"engine_not_ready"})
+    );
+    assert!(pipe.try_recv().is_err());
+}
+
+#[test]
+fn apxh_03_missing_probe_metadata_does_not_drop_later_items() {
+    let (_directory, state, pipe) = host_probe_state();
+    let id = crate::speed_probe::start_checked(
+        &state,
+        &crate::speed_probe::Scope::Start {
+            media_ids: vec!["a".into()],
+            input: Box::new(estimate_input(4)),
+        },
+    )
+    .unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    let items = request["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (index, item) in items.iter().enumerate() {
+        let mut row = json!({"job_id":id, "model_id":item["model_id"], "device":item["device"]});
+        match index {
+            0 => row["status"] = json!("missing"),
+            1 => {
+                row["status"] = json!("route_rejected");
+                row["unit"] = json!("out_mp");
+                row["tile"] = Value::Null;
+                row["reason"] = Value::Null;
+            }
+            _ => {
+                row["status"] = json!("ok");
+                row["backend"] = json!("cpu");
+                row["precision"] = json!("fp32");
+                row["unit"] = json!("out_mp");
+                row["seconds"] = json!(0.4);
+                row["samples"] = json!(3);
+            }
+        }
+        crate::speed_probe::item(&state, &row).unwrap();
+    }
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert!(crate::speed_probe::done(
+        &mut runtime,
+        &json!({"job_id":id})
+    ));
+    let progress = serde_json::to_value(runtime.speed_probe.as_ref().unwrap()).unwrap();
+    assert_eq!(progress["done"], 3);
+    assert_eq!(progress["state"], "done");
+    assert_eq!(progress["items"][0]["state"], "missing");
+    assert_eq!(progress["items"][1]["state"], "rejected");
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].key.model_id.as_str(),
+        items[2]["model_id"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
+    let (_directory, state) = estimate_state();
+    let app = tauri::test::mock_app();
+    app.manage(state.clone());
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "mps".into(),
+        device_type: "mps".into(),
+        neural_engine: true,
+        ..Default::default()
+    }];
+    for model in &mut lock(&state.catalog).unwrap().models {
+        model.installed = matches!(
+            model.model_id.as_str(),
+            "realplksr_nomoswebphoto_x4" | "span_photo_x4" | "fbcnn_color"
+        );
+        if model.model_id == "fbcnn_color" {
+            model.shared_tile_statistics = true;
+        }
+        if model.model_id == "realplksr_nomoswebphoto_x4" {
+            model.architecture = "PLKSR".into();
+        }
+    }
+    let plan = serde_json::to_value(crate::benchmark_speeds::benchmark_plan(app.state()).unwrap())
+        .unwrap();
+    let rows = serde_json::to_value(
+        crate::benchmark_speeds::speed_rows(app.state(), Some("neural-engine".into())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plan["model_speeds"]["models"], 3);
+    assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 28.0);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["model_id"], "span_photo_x4");
+}
+
+#[test]
+fn apxh_12_stopping_a_probe_clears_the_running_item() {
+    let (_directory, state, pipe) = host_probe_state();
+    let id = crate::speed_probe::start_checked(
+        &state,
+        &crate::speed_probe::Scope::Start {
+            media_ids: vec!["a".into()],
+            input: Box::new(estimate_input(4)),
+        },
+    )
+    .unwrap();
+    pipe.try_recv().unwrap();
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let cancel: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert!(crate::speed_probe::done(
+        &mut runtime,
+        &json!({"job_id":id,"cancelled":true})
+    ));
+    let progress = serde_json::to_value(runtime.speed_probe.as_ref().unwrap()).unwrap();
+    assert_eq!(progress["state"], "stopped");
+    assert_eq!(progress["items"][0]["state"], "stopped");
+    assert_eq!(progress["items"][1]["state"], "waiting");
+    assert_eq!(progress["done"], 0);
+}
+
+#[test]
+fn apxh_13_model_probe_clamps_the_reference_tile() {
+    let (_directory, state, pipe) = host_probe_state();
+    lock(&state.settings).unwrap().tile_size = 0;
+    crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(request["data"]["items"][0]["tile"], 64);
+}
+
+mod c27_save_destinations;

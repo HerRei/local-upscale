@@ -24,6 +24,7 @@ from pathlib import Path
 
 import av
 
+from .child_processes import native_environment
 from .child_processes import start as start_child
 from .child_processes import stop as stop_child
 from .disk_space import available_bytes
@@ -162,6 +163,8 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
         raise ExternalFFmpegError(
             f"The selected external FFmpeg is not an executable file: {selected}"
         )
+    # Every launch of the user's FFmpeg gets the system's library path: a frozen Linux engine
+    # has its own libraries first on it, and a newer FFmpeg would load those and not start.
     try:
         version = subprocess.run(
             [str(executable), "-hide_banner", "-version"],
@@ -170,6 +173,7 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
             text=True,
             timeout=20,
             creationflags=_creation_flags(),
+            env=native_environment(),
         )
         encoders = subprocess.run(
             [str(executable), "-hide_banner", "-encoders"],
@@ -178,6 +182,7 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
             text=True,
             timeout=20,
             creationflags=_creation_flags(),
+            env=native_environment(),
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise ExternalFFmpegError(f"Could not run the selected FFmpeg: {error}") from error
@@ -220,6 +225,7 @@ def _run(
             stderr=errors,
             text=True,
             creationflags=_creation_flags(),
+            env=native_environment(),
         )
         stdout = process.stdout
         assert stdout is not None
@@ -504,6 +510,7 @@ def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
         text=True,
         timeout=30,
         creationflags=_creation_flags(),
+        env=native_environment(),
     )
     duration = _DURATION.search(result.stderr)
     fps = _FPS.search(result.stderr)
@@ -524,6 +531,7 @@ def external_has_audio(ffmpeg: ExternalFFmpeg, path: str) -> bool:
         text=True,
         timeout=30,
         creationflags=_creation_flags(),
+        env=native_environment(),
     )
     return bool(re.search(r"Stream #.*: Audio:", result.stderr))
 

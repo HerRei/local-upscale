@@ -1,6 +1,6 @@
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 # The worker protocol is deliberately versioned independently from the desktop
 # application.  Version 1 is a backwards-compatible superset of the original
@@ -237,11 +237,18 @@ class BenchmarkRequest:
     device: str
     workload: str = "v1"
     models: list[dict[str, str]] | None = None
+    # v3's unscored model-speeds phase: leave it out, include Kandinsky, and the precision and
+    # tile it times at. Left out of the message when not set.
+    skip_model_speeds: bool | None = None
+    include_kandinsky: bool | None = None
+    precision: str | None = None
+    tile: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
-        if data["models"] is None:
-            del data["models"]
+        for key in ("models", "skip_model_speeds", "include_kandinsky", "precision", "tile"):
+            if data[key] is None:
+                del data[key]
         return json.dumps({"type": "benchmark_request", "data": data})
 
 
@@ -281,9 +288,16 @@ class CapabilitiesInfo:
     # A GPU this edition cannot use and the download (or driver) that would use it.
     gpu_suggestion: dict | None = None
     npu_hint: dict | None = None
+    npu_architectures: list[str] | None = None
+    device_choice: dict | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "capabilities_info", "data": asdict(self)})
+        data = asdict(self)
+        if data["npu_architectures"] is None:
+            del data["npu_architectures"]
+        if data["device_choice"] is None:
+            del data["device_choice"]
+        return json.dumps({"type": "capabilities_info", "data": data})
 
 
 @dataclass
@@ -334,9 +348,18 @@ class StageCompleted:
     stage_kind: str
     step: str = ""
     fix: str = ""
+    # One measured speed sample of a stage that ran to its end: seconds, units, unit
+    # ("out_mp", "run" or "tile1024"), and, when known, backend, precision, tile, halo and cold
+    # (the model was loaded for this stage). A stage that was cut short sends none, and an old
+    # host never sees the field. A stage of three tiles or more leaves its first tile out of
+    # both seconds and units (warm-up).
+    timing: dict[str, Any] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "stage_completed", "data": asdict(self)})
+        data = asdict(self)
+        if data["timing"] is None:
+            del data["timing"]
+        return json.dumps({"type": "stage_completed", "data": data})
 
 
 @dataclass
@@ -408,6 +431,8 @@ class PreviewReady:
     slot: str = ""
     generation: int = 0
     target_id: str = ""
+    # Set when the request asked for a job's finished picture by its job_id.
+    job_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "preview_ready", "data": asdict(self)})
@@ -420,9 +445,26 @@ class PreviewFailed:
     slot: str = ""
     generation: int = 0
     target_id: str = ""
+    job_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "preview_failed", "data": asdict(self)})
+
+
+@dataclass
+class ResultPictureReady:
+    """A photo job's finished picture exists in the engine and its preview can be asked for
+    with a preview_request carrying this job_id. It has no pixels, and it does not mean the
+    file is saved: only job_completed, sent after the file is complete and renamed into
+    place, says that. It comes after the job's last tile and before its job_completed,
+    job_failed or job_cancelled."""
+
+    job_id: str
+    width: int
+    height: int
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "result_picture_ready", "data": asdict(self)})
 
 
 @dataclass
@@ -580,6 +622,8 @@ class JobCompleted:
     output_path: str = ""
     # What the user should know about a job that finished, such as a skipped fix.
     notes: str = ""
+    # True when the notes only state facts (an edit's placement), so none is a skipped fix.
+    notes_are_info: bool = False
     # A photo stopped with its finished part kept: the tiles done, as [x, y, width,
     # height] in the saved image's pixels, of how many.
     partial: bool = False
@@ -689,6 +733,15 @@ class BenchmarkProgress:
 
     def to_json(self) -> str:
         return json.dumps({"type": "benchmark_progress", "data": asdict(self)})
+
+
+@dataclass
+class BenchmarkModelSpeed:
+    job_id: str
+    measurement: dict[str, object]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "benchmark_model_speed", "data": asdict(self)}, allow_nan=False)
 
 
 @dataclass
@@ -847,6 +900,56 @@ class ModelSpeeds:
 
     def to_json(self) -> str:
         return json.dumps({"type": "model_speeds", "data": asdict(self)})
+
+
+@dataclass
+class SpeedProbeItem:
+    """The timing of one installed model (engine feature speed_probe_v1).
+
+    ``unit`` is what ``seconds`` counts: "out_mp" (one output megapixel), "run" (one fixed-size
+    pass) or "tile1024" (one 1024 px output tile). ``status`` is "ok", "missing" (not installed;
+    nothing is downloaded), "route_rejected" (this device must not run it) or "failed"; only
+    "ok" carries numbers, and ``reason`` says in plain words why not.
+    """
+
+    job_id: str
+    model_id: str
+    device: str
+    backend: str
+    precision: str
+    tile: int
+    halo: int
+    unit: str
+    seconds: float | None
+    samples: int
+    cv_percent: float | None
+    load_seconds: float | None
+    status: str
+    reason: str = ""
+    neural_engine: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "speed_probe_item", "data": asdict(self)}, allow_nan=False)
+
+
+@dataclass
+class SpeedProbeDone:
+    """The end of a speed probe: ``items`` were sent. A cancel keeps them (``cancelled``); a
+    failure of the whole request is in ``error_message``."""
+
+    job_id: str
+    items: int
+    cancelled: bool = False
+    error_message: str = ""
+    restart_required: bool = False
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        if not data["error_message"]:
+            del data["error_message"]
+        if not data["restart_required"]:
+            del data["restart_required"]
+        return json.dumps({"type": "speed_probe_done", "data": data})
 
 
 @dataclass

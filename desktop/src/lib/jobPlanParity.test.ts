@@ -818,17 +818,20 @@ function buildCorpus(): ParityCase[] {
   const shipped = demoSnapshot().catalog.models.find(
     (model) => model.model_id === 'denoise_realplksr_1x',
   )!;
-  const taskModel = (modelId: string, task: string, downloadable: boolean): CatalogModel => ({
-    ...structuredClone(shipped),
-    model_id: modelId,
-    name: `Test ${modelId}`,
-    display_name: `Test ${modelId}`,
-    filename: `${modelId}.safetensors`,
-    purposes: [task],
-    fixes: [],
-    size_bytes: 4321,
-    automated_download_allowed: downloadable,
-  });
+  const taskModel = (modelId: string, task: string, downloadable: boolean): CatalogModel => {
+    const { availability: _, ...clone } = structuredClone(shipped);
+    return {
+      ...clone,
+      model_id: modelId,
+      name: `Test ${modelId}`,
+      display_name: `Test ${modelId}`,
+      filename: `${modelId}.safetensors`,
+      purposes: [task],
+      fixes: [],
+      size_bytes: 4321,
+      automated_download_allowed: downloadable,
+    };
+  };
   const extraModels = [
     taskModel('test_cutout_ready', 'test_cutout', true),
     taskModel('test_cutout_download', 'test_cutout', true),

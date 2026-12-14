@@ -1,6 +1,8 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import BenchmarkPanel from './BenchmarkPanel.svelte';
+  import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -22,6 +24,8 @@
     PortableInfo,
     SettingsSection,
     UiSettings,
+    WorkerEnvelope,
+    BenchmarkRender,
   } from './lib/types';
   import { refreshUpdateStatus, updateState } from './lib/updates';
 
@@ -29,18 +33,20 @@
   export let capabilities: CapabilityInfo;
   export let snapshot: AppSnapshot | undefined = undefined;
   export let benchmarkRunning = false;
+  export let benchmarkTile: WorkerEnvelope | undefined = undefined;
+  export let benchmarkRenders: BenchmarkRender[] = [];
   export let benchmarkBusy = false;
   export let benchmarkBlockReason = '';
   export let benchmarkError = '';
+  export let benchmarkDownloadView: BenchmarkDownloadView | undefined = undefined;
   export let onRunBenchmark: () => Promise<void> | void = () => undefined;
   export let onCancelBenchmark: () => Promise<void> | void = () => undefined;
   export let onExportBenchmark: () => Promise<void> | void = () => undefined;
   export let onFetchBenchmarkLeaderboard: () => Promise<api.LeaderboardFetchResponse> = () =>
     api.fetchBenchmarkLeaderboard();
   export let onSubmitBenchmarkLeaderboard: (
-    payload: unknown,
-  ) => Promise<api.LeaderboardSubmitResponse> = (payload) =>
-    api.submitBenchmarkLeaderboard(payload);
+    body: string,
+  ) => Promise<api.LeaderboardSubmitResponse> = (body) => api.submitBenchmarkLeaderboard(body);
   export let engines: EngineManagerSnapshot | undefined = undefined;
   export let updateStatus: api.UpdateStatus | undefined = undefined;
   export let section: SettingsSection = 'general';
@@ -756,9 +762,9 @@
               </p>
             {:else if npuSelected}
               <p class="settings-note">
-                The NPU runs SPAN, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU.
-                LocalSR compiles a model once for the NPU, which can take a minute, and checks once
-                that its result matches the CPU's.
+                The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the
+                CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks
+                once that its result matches the CPU's.
               </p>
             {/if}
           </div>
@@ -895,10 +901,13 @@
           {#if snapshot}
             <BenchmarkPanel
               {snapshot}
+              tileMessage={benchmarkTile}
+              renders={benchmarkRenders}
               running={benchmarkRunning}
               busy={benchmarkBusy}
               blockReason={benchmarkBlockReason}
               error={benchmarkError}
+              downloadView={benchmarkDownloadView}
               onRun={onRunBenchmark}
               onCancel={onCancelBenchmark}
               onExport={onExportBenchmark}
@@ -984,12 +993,12 @@
               >
             </div>
             {#if movingModels}
-              <progress
+              <Progress
                 class="download-progress"
-                max="100"
-                value={modelMoveProgress?.progress ?? 0}
-                aria-label="Moving models"
-              ></progress>
+                gap="var(--space-3)"
+                value={(modelMoveProgress?.progress ?? 0) / 100}
+                label="Moving models"
+              />
             {:else if !modelDirectoryMissing && settings.model_directory}
               <div class="eyebrow-actions">
                 <button

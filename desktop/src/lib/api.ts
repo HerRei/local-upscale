@@ -3,9 +3,11 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { join } from '@tauri-apps/api/path';
 import { demoSnapshot } from './demo';
 import { systemPlatform } from './platform';
+import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AppSnapshot,
   CustomEditModel,
+  EnhanceSettings,
   EngineCatalogEntry,
   EngineDownloadStatus,
   FixKind,
@@ -26,6 +28,13 @@ import type {
   MediaResults,
   TrialEstimate,
   ComparePick,
+  Estimate,
+  ImproveEstimateScope,
+  ModelTimeAnswer,
+  LeaderboardModelSpeed,
+  BenchmarkPlanAnswer,
+  BenchmarkSpeedRow,
+  FolderScan,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -33,14 +42,34 @@ import type { PlanStage } from './plan';
 
 export const isTauri = (): boolean => '__TAURI_INTERNALS__' in window;
 
-export async function bootstrap(): Promise<AppSnapshot> {
-  if (!isTauri()) return demoSnapshot();
-  return invoke<AppSnapshot>('bootstrap');
+/** The host states the window holds by revision; refreshes ask only for what changed. */
+const hostStates = new SnapshotTracker();
+
+async function hostState(since: number): Promise<AppSnapshot> {
+  const changes = await invoke<SnapshotChanges>('get_snapshot_changes', { since });
+  // An answer whose base the window no longer holds: ask for the whole state instead.
+  const state =
+    hostStates.accept(changes) ??
+    hostStates.accept(await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 }));
+  if (!state) throw new Error('The host sent a state the window cannot read.');
+  // A fresh top-level object: the caller may replace parts of it, never the kept state.
+  return { ...state };
 }
 
+export async function bootstrap(): Promise<AppSnapshot> {
+  if (!isTauri()) return demoSnapshot();
+  hostStates.reset();
+  return hostState(0);
+}
+
+/**
+ * The host's current state. Parts and media and job items that did not change since the last
+ * answer keep their objects, so the window can tell by identity what changed. Treat the parts
+ * as read-only: they are shared with the next answer.
+ */
 export async function refreshSnapshot(): Promise<AppSnapshot> {
   if (!isTauri()) return demoSnapshot();
-  return invoke<AppSnapshot>('get_snapshot');
+  return hostState(hostStates.latest);
 }
 
 export async function getCacheSize(): Promise<number> {
@@ -58,18 +87,35 @@ export async function chooseMediaFiles(): Promise<string[]> {
 
 export async function chooseMediaFolder(): Promise<{
   paths: string[];
-  outputDirectory: string;
+  outputDirectory?: string;
+  resultsLeftOut?: number;
 } | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const paths = await invoke<string[]>('scan_media_folder', { path: selection });
-  return { paths, outputDirectory: await join(selection, 'LocalSR Results') };
+  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
+    path: selection,
+    withDetails: true,
+  });
+  // Older hosts answer with the original array and have the original folder behaviour.
+  if (Array.isArray(result))
+    return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  return {
+    paths: result.paths,
+    outputDirectory: result.output_directory,
+    resultsLeftOut: result.results_left_out,
+  };
 }
 
-export async function chooseOutputDirectory(current: string): Promise<string | null> {
+export async function chooseOutputDirectory(
+  current: string,
+  forStart = false,
+): Promise<string | null> {
   if (!isTauri()) return null;
-  return invoke<string | null>('choose_output_directory', { current });
+  return invoke<string | null>(
+    'choose_output_directory',
+    forStart ? { current, forStart: true } : { current },
+  );
 }
 
 export async function chooseModelDirectory(current: string): Promise<string | null> {
@@ -159,6 +205,11 @@ export const dismissUntrustedLaunchRequest = (requestId: string): Promise<void> 
   invoke('dismiss_untrusted_launch_request', { requestId });
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
+/** Gives a photo or video its own Enhance settings, or (`null`) takes them away so it uses the shared ones again. */
+export const setMediaSettings = (
+  mediaId: string,
+  settings: EnhanceSettings | null,
+): Promise<void> => invoke('set_media_settings', { mediaId, settings });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
 /** Looks for the dust and scratches of a photo by itself; the marks are kept apart from the paint. */
 export const findMarks = (mediaId: string, sensitivity: number): Promise<FoundSummary> =>
@@ -355,8 +406,17 @@ export const setRunLowPriority = (enabled: boolean): Promise<void> =>
 
 export const cancelJobs = (keepPartial = false): Promise<void> =>
   invoke('cancel_jobs', { keepPartial });
-export const startBenchmark = (device?: string): Promise<void> =>
-  invoke('start_benchmark', { input: device ? { device } : {} });
+export const startBenchmark = (
+  device?: string,
+  options?: { model_speeds: boolean; kandinsky: boolean },
+): Promise<void> =>
+  invoke('start_benchmark', { input: { ...(device ? { device } : {}), ...options } });
+export const benchmarkPlan = (): Promise<BenchmarkPlanAnswer | null> =>
+  isTauri() ? invoke('benchmark_plan') : Promise.resolve(null);
+export const benchmarkSpeedRows = (): Promise<BenchmarkSpeedRow[]> =>
+  isTauri() ? invoke('speed_rows', { device: null }) : Promise.resolve([]);
+export const forgetSpeeds = (): Promise<void> =>
+  isTauri() ? invoke('forget_speeds') : Promise.resolve();
 export const exportBenchmark = async (): Promise<boolean> => {
   if (!isTauri()) return false;
   const destination = await invoke<string | null>('choose_benchmark_export');
@@ -366,7 +426,7 @@ export const exportBenchmark = async (): Promise<boolean> => {
 };
 
 export interface LeaderboardSubmitResponse {
-  status: 'uploaded' | 'endpoint_not_configured';
+  status: 'uploaded';
   message: string;
   rank?: number | null;
   percentile?: number | null;
@@ -376,7 +436,7 @@ export interface LeaderboardSubmitResponse {
 }
 
 export interface LeaderboardFetchResponse {
-  status: 'ok' | 'endpoint_not_configured';
+  status: 'ok';
   message: string;
   entries: unknown;
   total_runs?: number | null;
@@ -384,28 +444,28 @@ export interface LeaderboardFetchResponse {
   leaderboard_url?: string | null;
 }
 
+/** Whether this build has a leaderboard address at all. Nothing is sent to find out. */
+export const benchmarkLeaderboardConfigured = async (): Promise<boolean> =>
+  isTauri() ? invoke<boolean>('benchmark_leaderboard_configured') : true;
+
+/** Model speeds whose verified checkpoint matches this app's catalog. */
+export const benchmarkShareModelSpeeds = async (
+  completedAtUnix: number,
+): Promise<LeaderboardModelSpeed[]> =>
+  isTauri() ? invoke('benchmark_share_model_speeds', { completedAtUnix }) : [];
+
+/** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */
 export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {
-  if (!isTauri()) {
-    return {
-      status: 'endpoint_not_configured',
-      message: 'Public leaderboard is not live yet. Showing built-in reference baselines.',
-      entries: [],
-    };
-  }
+  if (!isTauri()) throw { code: 'not_configured' };
   return invoke<LeaderboardFetchResponse>('fetch_benchmark_leaderboard');
 };
 
+/** `body` is sent as it is: the text the person saw under "Show the exact data". */
 export const submitBenchmarkLeaderboard = async (
-  payload: unknown,
+  body: string,
 ): Promise<LeaderboardSubmitResponse> => {
-  if (!isTauri()) {
-    return {
-      status: 'endpoint_not_configured',
-      message:
-        "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.",
-    };
-  }
-  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { payload });
+  if (!isTauri()) throw { code: 'not_configured' };
+  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { body });
 };
 /** Suggest FFmpeg executables installed on this computer; LocalSR never bundles one. */
 export async function detectExternalFFmpeg(): Promise<string[]> {
@@ -443,6 +503,11 @@ export async function listenForSecondCopy(
 /** In-app tutorial for loading a custom checkpoint file. */
 export async function openPrivacyPage(): Promise<void> {
   if (isTauri()) await invoke('open_privacy_page');
+}
+
+/** Opens the public board's own page; the host refuses any other address. */
+export async function openLeaderboardPage(url: string): Promise<void> {
+  if (isTauri()) await invoke('open_leaderboard_page', { url });
 }
 
 export async function openCustomModelTutorial(): Promise<void> {
@@ -598,11 +663,18 @@ export const estimateModelTrials = (
 export const estimateStart = (
   mediaIds: string[],
   input: StartBatchInput,
-): Promise<number | null> =>
-  isTauri() ? invoke('estimate_start', { mediaIds, input }) : Promise.resolve(null);
+): Promise<Estimate | number | null> =>
+  isTauri()
+    ? invoke('estimate_start', { mediaIds, input, estimateV1: true })
+    : Promise.resolve(null);
 /** Seconds the edit Start would queue takes, from earlier finished edits; null when unknown. */
-export const estimateEdit = (input: StartEditInput): Promise<number | null> =>
-  isTauri() ? invoke('estimate_edit', { input }) : Promise.resolve(null);
+export const estimateEdit = (input: StartEditInput): Promise<Estimate | number | null> =>
+  isTauri() ? invoke('estimate_edit', { input, estimateV1: true }) : Promise.resolve(null);
+export const modelTimes = (device: string, mediaId?: string): Promise<ModelTimeAnswer[]> =>
+  isTauri() ? invoke('model_times', { device, mediaId: mediaId ?? null }) : Promise.resolve([]);
+export const improveEstimate = (scope: ImproveEstimateScope): Promise<string> =>
+  invoke('improve_estimate', { scope });
+export const cancelImproveEstimate = (): Promise<void> => invoke('cancel_improve_estimate');
 export const cancelJobsForMedia = (mediaId: string, keepPartial = false): Promise<void> =>
   invoke('cancel_jobs_for_media', { mediaId, keepPartial });
 export const probePath = (path: string): Promise<void> => invoke('probe_path', { path });

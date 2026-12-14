@@ -167,16 +167,14 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')).toBeNull();
     const loadingPill = screen.getByRole('status', { name: 'Previewing' });
     expect(loadingPill.textContent?.trim()).toBe('');
-    const progress = container.querySelector(
-      'progress.patch-progress',
-    ) as HTMLProgressElement | null;
+    const progress = container.querySelector('[role="progressbar"].patch-progress');
     expect(progress).toBeTruthy();
-    expect(progress?.hasAttribute('value')).toBe(false);
+    expect(progress?.hasAttribute('aria-valuenow')).toBe(false);
 
     // When ready, the progress bar disappears immediately and the final result image shows.
     await rerender({ patch: donePatch() });
     expect(screen.queryByRole('status', { name: 'Previewing' })).toBeNull();
-    expect(container.querySelector('progress.patch-progress')).toBeNull();
+    expect(container.querySelector('[role="progressbar"].patch-progress')).toBeNull();
     expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
   });
 
@@ -234,11 +232,10 @@ describe('PreviewPatch', () => {
     const frame = screen.getByTestId('patch-frame');
     // Intermediate step 0 is done, but the square must stay on the original until the final step finishes.
     expect(frame.querySelector('img')).toBeNull();
-    const progress = container.querySelector(
-      'progress.patch-progress',
-    ) as HTMLProgressElement | null;
-    expect(progress?.value).toBeCloseTo(1.5);
-    expect(progress?.max).toBe(3);
+    const progress = container.querySelector('[role="progressbar"].patch-progress');
+    // 1.5 of 3 steps.
+    expect(progress?.getAttribute('aria-valuenow')).toBe('50');
+    expect(progress?.querySelector('i')?.getAttribute('style')).toContain('scaleX(0.5)');
 
     // If a later step is missing a model, intermediate steps still do not show.
     const stoppedOnMissing: PatchState = {
@@ -272,7 +269,7 @@ describe('PreviewPatch', () => {
       ],
     };
     await rerender({ plan: multiPlan, patch: finished });
-    expect(container.querySelector('progress.patch-progress')).toBeNull();
+    expect(container.querySelector('[role="progressbar"].patch-progress')).toBeNull();
     expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,FINAL');
   });
 
@@ -281,12 +278,9 @@ describe('PreviewPatch', () => {
     granular.steps[0].done = 2;
     granular.steps[0].total = 4;
     const { container } = renderPatch({ patch: granular });
-    const progress = container.querySelector(
-      'progress.patch-progress',
-    ) as HTMLProgressElement | null;
-    expect(progress).toBeTruthy();
-    expect(progress?.value).toBe(2);
-    expect(progress?.max).toBe(4);
+    const progress = container.querySelector('[role="progressbar"].patch-progress');
+    // 2 of 4 tiles.
+    expect(progress?.getAttribute('aria-valuenow')).toBe('50');
   });
 
   it('shows approximate %, elapsed timer and steady countdown ETA on runs expected to take 8s+', async () => {

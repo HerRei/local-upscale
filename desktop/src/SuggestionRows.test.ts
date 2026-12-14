@@ -83,9 +83,186 @@ function props(autopilot: AutopilotPlan | undefined, settings: Partial<UiSetting
 }
 
 describe('Suggestions in YOUR PHOTO', () => {
+  it('opens Why this plan and remembers it for the next photo', async () => {
+    localStorage.removeItem('localsr.suggest.why.v1');
+    const user = userEvent.setup();
+    const start = props(
+      plan({
+        ...found,
+        explain: [
+          {
+            element: 'upscaler',
+            action: 'set',
+            chosen: 'photo',
+            because: [{ code: 'content_fit', args: { content: 'photo' } }],
+            rejected: [],
+          },
+        ],
+      }),
+    );
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    const toggle = await screen.findByRole('button', { name: /Why this plan/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(localStorage.getItem('localsr.suggest.why.v1')).toBe('true');
+  });
+  it('keeps the old card when explanations and alternatives are absent', async () => {
+    const start = props(plan(found));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByRole('button', { name: 'Use' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Why this plan/ })).toBeNull();
+    expect(screen.queryByText('Instead')).toBeNull();
+  });
+
+  it('restores the disclosure when a new card is mounted', async () => {
+    localStorage.setItem('localsr.suggest.why.v1', 'true');
+    const start = props(
+      plan({
+        ...found,
+        explain: [
+          {
+            element: 'step:faces',
+            action: 'skip',
+            because: [{ code: 'faces_sharp', args: { count: 1 } }],
+            rejected: [],
+          },
+        ],
+      }),
+    );
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(
+      (await screen.findByRole('button', { name: /Why this plan/ })).getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(screen.getByText('Left off: the one face is large and sharp.')).toBeTruthy();
+    localStorage.removeItem('localsr.suggest.why.v1');
+  });
+
+  it('uses the quicker alternative ID and shows Undo after a refreshed main plan', async () => {
+    const user = userEvent.setup();
+    const estimate = (seconds: number) => ({
+      seconds,
+      low: seconds,
+      high: seconds,
+      source: 'probe' as const,
+      measured_at: null,
+      parts: [],
+    });
+    const alternative = {
+      kind: 'quicker',
+      plan_id: 'q1',
+      change: found.change!,
+      estimate: estimate(120),
+      main_estimate: estimate(540),
+      saved_seconds: 420,
+      download_bytes: 0,
+      sets_preset: 'quick',
+      notes: [],
+    };
+    const start = props(plan({ ...found, alternatives: [alternative] }));
+    const view = render(SuggestionRows, { ...start, card: true, previewOffered: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByText(/Quicker · about 2 min instead of 9 min/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Use the quicker plan' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('q1');
+    const applied = props(
+      plan({ ...found, applied: { media_id: 'a', plan_id: 'q1', kind: 'quicker', fields: {} } }),
+    );
+    await view.rerender({ ...applied, card: true });
+    expect(await screen.findByText('Quicker plan in use')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(applied.undo).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['single fix', found.change!],
+    ['multi-field recipe', { ...found.change!, output_scale: 2, content: 'photo' as const }],
+  ])('uses and undoes a %s with the same card wording', async (_kind, change) => {
+    const user = userEvent.setup();
+    const start = props(plan({ ...found, change }));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await user.click(await screen.findByRole('button', { name: 'Use' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(screen.queryByText('Apply recipe')).toBeNull();
+
+    const applied = props(
+      plan({
+        ...found,
+        change,
+        state: 'matches',
+        applied: { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise' } },
+      }),
+    );
+    await view.rerender({ ...applied, card: true });
+    await user.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(applied.undo).toHaveBeenCalledOnce();
+  });
+
+  it('the recipe card uses Use and reports a failed use as a suggestion', async () => {
+    const user = userEvent.setup();
+    const start = props(plan(found));
+    start.use.mockRejectedValue(new Error('failed'));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    await user.click(await screen.findByRole('button', { name: 'Use' }));
+    expect(start.use).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(await screen.findByText('Could not use the suggestion.')).toBeTruthy();
+    expect(screen.queryByText('Apply recipe')).toBeNull();
+  });
+
   it('draws nothing without a plan', () => {
     render(SuggestionRows, props(undefined));
     expect(screen.queryByRole('group', { name: 'Suggestions' })).toBeNull();
+  });
+
+  it('uses the plan estimate without requesting local model speeds', async () => {
+    const start = props(
+      plan({
+        ...found,
+        estimate: {
+          seconds: 180,
+          low: 120,
+          high: 480,
+          source: 'catalog',
+          measured_at: null,
+          parts: [],
+          class_name: 'Apple class',
+        },
+      }),
+    );
+    const loadSpeeds = vi.fn();
+    const view = render(SuggestionRows, { ...start, card: true, loadSpeeds });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    expect(await screen.findByText('adds about 2 to 8 min · rough estimate')).toBeTruthy();
+    expect(loadSpeeds).not.toHaveBeenCalled();
+  });
+
+  it('offers the no-time explanation for an explicit empty host estimate', async () => {
+    const start = props(plan({ ...found, estimate: null }));
+    const view = render(SuggestionRows, { ...start, card: true });
+    (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+      'a',
+    );
+    const line = await screen.findByText('No time yet');
+    expect(line.getAttribute('title')).toContain('LocalSR has not timed this on');
   });
 
   it('Check this photo asks for this photo and changes nothing else', async () => {
@@ -433,7 +610,7 @@ describe('Suggestions in YOUR PHOTO', () => {
   });
 
   describe('Suggest card fallbacks', () => {
-    it('offers a 1-click Switch to Per frame & suggest button when Video AI is selected', async () => {
+    it('offers a 1-click Switch to Per frame & suggest button when Redraw is selected', async () => {
       const user = userEvent.setup();
       const onMakePhotoPreset = vi.fn();
       const start = props(
@@ -448,7 +625,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
         'a',
       );
-      expect(await screen.findByText(/Video AI enhances the whole clip on its own/)).toBeTruthy();
+      expect(await screen.findByText(/Redraw enhances the whole clip on its own/)).toBeTruthy();
       const btn = screen.getByRole('button', { name: 'Switch to Per frame & suggest' });
       await user.click(btn);
       expect(onMakePhotoPreset).toHaveBeenCalledOnce();
@@ -478,6 +655,9 @@ describe('Suggestions in YOUR PHOTO', () => {
       (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
         'a',
       );
+      expect(
+        await screen.findByText("Suggestions need one of LocalSR's models as the upscaler."),
+      ).toBeTruthy();
       await user.click(await screen.findByRole('button', { name: 'Switch to Best & suggest' }));
       expect(onMakePhotoPreset).toHaveBeenCalledOnce();
       expect(screen.getByText(/Checking photo for issues/)).toBeTruthy();

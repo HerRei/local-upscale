@@ -228,6 +228,8 @@ jobs:
       - name: Build the Svelte interface
         working-directory: desktop
         run: npm run build
+      - name: Verify release window build has no devdiag
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
       - name: Check Rust formatting
         if: runner.os == 'Linux'
         working-directory: desktop/src-tauri

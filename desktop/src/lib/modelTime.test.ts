@@ -198,8 +198,8 @@ describe('the words of a time', () => {
     const measured = timeCell({ seconds: 12.4, basis: 'jobs' }, sixteen);
     expect(measured).toEqual({
       text: '≈ 10 s',
-      basis: 'measured here',
-      spoken: 'about 10 seconds for a 1 MP photo, measured here',
+      basis: 'measured',
+      spoken: 'about 10 seconds for a 1 MP photo, measured',
       duration: 'about 10 seconds',
     });
     expect(timeCell({ seconds: 80, basis: 'estimate', anchor: 'real' }, sixteen)).toEqual({
@@ -219,8 +219,8 @@ describe('the words of a time', () => {
     };
     expect(runCell(frame)).toEqual({
       text: '≈ 1.4 s',
-      basis: 'per frame',
-      spoken: 'about 1.4 seconds per frame',
+      basis: 'per frame · measured',
+      spoken: 'about 1.4 seconds per frame, measured',
       duration: 'about 1.4 seconds',
     });
     expect(runJob('video', frame)).toBe('per frame · 480 × 270 to 1080p');
@@ -233,7 +233,7 @@ describe('the words of a time', () => {
       seconds: 240,
       detail: { max_dimension: 768, steps: 40, speed: 'full' },
     };
-    expect(runCell(edit)?.spoken).toBe('about 4 minutes per edit');
+    expect(runCell(edit)?.spoken).toBe('about 4 minutes per edit, measured');
     expect(runJob('edit', edit)).toBe('per edit · 768 px, 40 steps');
   });
 
@@ -274,7 +274,7 @@ describe('the words of a time', () => {
     );
   });
 
-  it('provides cold-start hardware estimates and estimate per frame for video', async () => {
+  it('labels cold-start hardware estimates as rough', async () => {
     const { hardwareBundleEstimate } = await import('./modelTime');
     const m1Pro = {
       device: {
@@ -310,9 +310,9 @@ describe('the words of a time', () => {
     expect(ddcolorEst?.perRun).toBe(true);
 
     const videoEst = hardwareBundleEstimate('video', 'seedvr2_3b_q4', 'mps', 'Apple M1 Pro', m1Pro);
-    expect(videoEst?.cell.basis).toBe('estimate per frame');
+    expect(videoEst?.cell.basis).toBe('per frame · rough estimate');
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
-    expect(videoClassicCell?.basis).toBe('estimate per frame');
+    expect(videoClassicCell?.basis).toBe('per frame · rough estimate');
   });
 });

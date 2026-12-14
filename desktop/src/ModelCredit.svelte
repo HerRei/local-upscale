@@ -14,13 +14,13 @@
 
 <style>
   .model-credit {
-    margin: 4px 0 0;
+    margin: var(--space-2) 0 0;
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     line-height: 1.5;
   }
   button {
-    margin-left: 6px;
+    margin-left: var(--space-3);
     padding: 0;
     border: 0;
     background: transparent;

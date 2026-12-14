@@ -194,6 +194,7 @@ def _random_lines(rng: random.Random, count: int) -> list[bytes]:
         "job_request",
         "video_job_request",
         "benchmark_request",
+        "speed_probe_request",
         "region_request",
         "region_clear",
         "patch_request",

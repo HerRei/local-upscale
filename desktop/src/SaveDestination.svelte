@@ -12,6 +12,6 @@
 </script>
 
 <div class="destination">
-  <SaveToField {outputDirectory} {chooseOutput} {disabled} />
+  <SaveToField {outputDirectory} {chooseOutput} {disabled} {settings} {updateSettings} />
   <NameField {settings} {updateSettings} {mediaId} {disabled} />
 </div>

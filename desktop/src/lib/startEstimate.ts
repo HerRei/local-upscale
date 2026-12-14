@@ -1,6 +1,7 @@
 import { writable, type Readable } from 'svelte/store';
 import { estimateEdit, estimateStart } from './api';
-import type { StartBatchInput, StartEditInput } from './types';
+import { asEstimate } from './timeText';
+import type { Estimate, StartBatchInput, StartEditInput } from './types';
 
 /** What Start would send, and a stamp for what else changes the answer. */
 export interface StartWanted<Input = StartBatchInput> {
@@ -13,7 +14,7 @@ export interface StartWanted<Input = StartBatchInput> {
 export type StartFetcher<Input = StartBatchInput> = (
   mediaIds: string[],
   input: Input,
-) => Promise<number | null>;
+) => Promise<Estimate | number | null>;
 
 /** Long enough that a run of clicks or a slider drag is one call, short enough to feel live. */
 export const ESTIMATE_DELAY_MS = 400;
@@ -29,17 +30,21 @@ export function createStartEstimate<Input = StartBatchInput>(
   delayMs: number = ESTIMATE_DELAY_MS,
 ): {
   seconds: Readable<number | null>;
+  estimate: Readable<Estimate | null>;
   want(wanted: StartWanted<Input> | null): void;
   /** Ends the pending request and ignores any answer still on its way. */
   dispose(): void;
 } {
   const store = writable<number | null>(null);
+  const estimateStore = writable<Estimate | null>(null);
   const seconds: Readable<number | null> = { subscribe: store.subscribe };
   let current: number | null = null;
-  const publish = (value: number | null) => {
-    if (value === current) return;
-    current = value;
-    store.set(value);
+  const publish = (value: Estimate | null) => {
+    estimateStore.set(value);
+    const next = value?.seconds ?? null;
+    if (next === current) return;
+    current = next;
+    store.set(next);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastKey: string | null = null;
@@ -63,7 +68,8 @@ export function createStartEstimate<Input = StartBatchInput>(
       fetchSeconds(wanted.mediaIds, wanted.input).then(
         (value) => {
           if (mine !== generation) return;
-          publish(typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null);
+          const estimate = asEstimate(value);
+          publish(estimate && estimate.seconds > 0 ? estimate : null);
         },
         () => {
           if (mine === generation) publish(null);
@@ -79,7 +85,7 @@ export function createStartEstimate<Input = StartBatchInput>(
     lastKey = null;
   }
 
-  return { seconds, want, dispose };
+  return { seconds, estimate: { subscribe: estimateStore.subscribe }, want, dispose };
 }
 
 /** The estimate of the edits Start would queue, one per photo, answered by the host. */

@@ -57,6 +57,20 @@ def probe(backend: str) -> dict[str, object]:
             raise RuntimeError(f"DirectML artifact lacks its ONNX execution provider: {result}")
         if torch.version.cuda is not None or torch.version.hip is not None:
             raise RuntimeError(f"DirectML artifact must include CPU Torch: {result}")
+    elif normalized == "qnn":
+        import onnx
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
+        result["onnx_version"] = onnx.__version__
+        result["onnxruntime_version"] = ort.__version__
+        result["onnxruntime_module"] = str(Path(ort.__file__).resolve())
+        _check_qnn_plugin(result)
+        result["onnx_providers"] = ort.get_available_providers()
+        if "QNNExecutionProvider" not in result["onnx_providers"] and "qnn_devices" not in result:
+            raise RuntimeError(f"QNN artifact lacks its ONNX execution provider: {result}")
+        if torch.version.cuda is not None or torch.version.hip is not None:
+            raise RuntimeError(f"QNN artifact must include CPU Torch: {result}")
     elif normalized == "mps":
         result["mps_backend_module_present"] = hasattr(torch.backends, "mps")
         if not result["mps_backend_module_present"] or not result["mps_is_built"]:
@@ -97,3 +111,24 @@ def _check_openvino_plugin(result: dict[str, object]) -> None:
         if device.ep_name == EP_NAME
     )
     result["openvino_devices"] = devices
+
+
+def _check_qnn_plugin(result: dict[str, object]) -> None:
+    """Where the build ships the standalone QNN plugin, it must register cleanly."""
+    import importlib.util
+
+    if importlib.util.find_spec("onnxruntime_qnn") is None:
+        return
+    import onnxruntime as ort
+
+    from localsr.core import qnn_devices
+
+    if not qnn_devices.plugin_registered():
+        result["qnn_error"] = qnn_devices.registration_error
+        raise RuntimeError(f"The bundled QNN plugin could not be registered: {result}")
+    devices = sorted(
+        str(device.device.type).rsplit(".", 1)[-1]
+        for device in ort.get_ep_devices()
+        if device.ep_name == qnn_devices.EP_NAME
+    )
+    result["qnn_devices"] = devices

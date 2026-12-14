@@ -68,12 +68,9 @@ describe('finishRows', () => {
     expect(finishRows('video', [], ['text']).map((row) => row.id)).toEqual([]);
   });
 
-  it('carries Labs on Faces and Text only', () => {
+  it('carries Labs on Faces only', () => {
     const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces']);
-    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual([
-      'text',
-      'faces',
-    ]);
+    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual(['faces']);
   });
 
   it('the default entry of each step', () => {
@@ -298,5 +295,17 @@ describe("the Faces row's model", () => {
     expect(textValueTitle({ marks: 0, marked: 1, photos: 3, open: true })).toBe(
       'See the text LocalSR finds on this photo, and correct it. 1 of 3 photos has marks.',
     );
+  });
+
+  it('faceModel skips a coming-soon face model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    const face = faceModel(models);
+    expect(face).toBeDefined();
+    const masked = models.map((model) =>
+      model.model_id === face!.model_id
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(faceModel(masked)).toBeUndefined();
   });
 });

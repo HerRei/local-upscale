@@ -1,0 +1,227 @@
+// Keyboard reachability: Tab order over the whole window, focus indicators, focus return after
+// Escape on popovers, sheets and dialogs. WebKit, 1280x800, both themes for the ring shots.
+import { expect, test, type Page } from '@playwright/test';
+import { emit } from '../../e2e/fake-host';
+import { withOutputs } from '../../e2e/fixtures';
+import { dismissNotice, open, saveJson, shot, themed, SHOTS } from './lib';
+import { join } from 'node:path';
+
+const QUEUE = { ...withOutputs, worker: 'ready' as const, photos: 4 };
+
+async function focusInfo(page: Page) {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body) return null;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    const region =
+      (el.closest('[role="dialog"]') && 'dialog') ||
+      (el.closest('.media-pane') && 'media') ||
+      (el.closest('.main-area') && 'viewer') ||
+      (el.closest('.inspector, .enhance-panel, aside') && 'enhance') ||
+      (el.closest('.status-bar') && 'status') ||
+      (el.closest('.top-notices') && 'notice') ||
+      (el.closest('header') && 'header') ||
+      'other';
+    const label =
+      el.getAttribute('aria-label') ||
+      el.getAttribute('title') ||
+      (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 50) ||
+      (el as HTMLInputElement).value ||
+      '';
+    return {
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') ?? '',
+      cls: typeof el.className === 'string' ? el.className.split(/\s+/).slice(0, 3).join('.') : '',
+      label,
+      region,
+      rect: {
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+      },
+      inViewport:
+        r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && r.width > 0,
+      outline: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`,
+      boxShadow: s.boxShadow,
+      focusVisible: el.matches(':focus-visible'),
+    };
+  });
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`tab order over the queue state, ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    const errors = await open(page, themed(QUEUE, theme));
+    await dismissNotice(page);
+    await page
+      .locator('body')
+      .click({ position: { x: 640, y: 790 } })
+      .catch(() => {});
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const order: unknown[] = [];
+    const seen = new Map<string, number>();
+    for (let i = 1; i <= 200; i++) {
+      await page.keyboard.press('Tab');
+      const info = await focusInfo(page);
+      order.push({ step: i, ...(info ?? { none: true }) });
+      const key = JSON.stringify(info);
+      if (seen.has(key) && i > 5) {
+        order.push({ cycleBackTo: seen.get(key) });
+        break;
+      }
+      seen.set(key, i);
+      if (theme === 'dark' && [1, 2, 4, 6, 8, 12, 16, 20, 26, 32].includes(i))
+        await page.screenshot({
+          path: join(
+            SHOTS,
+            `kb-tab-${String(i).padStart(2, '0')}__${theme}${process.env.U1_BROWSER ? '__' + process.env.U1_BROWSER : ''}.png`,
+          ),
+        });
+    }
+    saveJson(
+      `keyboard-tab-order__${theme}${process.env.U1_BROWSER ? '__' + process.env.U1_BROWSER : ''}`,
+      order,
+    );
+    expect(errors, 'page errors').toEqual([]);
+    expect(order.length, 'tab stops recorded').toBeGreaterThan(5);
+  });
+}
+
+test('Escape and focus return on popovers, sheets and dialogs', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const errors = await open(page, themed(QUEUE, 'dark'));
+  await dismissNotice(page);
+  const results: Record<string, unknown>[] = [];
+  const check = async (name: string, openIt: () => Promise<void>, opener: string) => {
+    try {
+      await openIt();
+      await page.waitForTimeout(250);
+      const before = await focusInfo(page);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+      const after = await focusInfo(page);
+      const stillOpen = await page.evaluate(
+        () => document.querySelectorAll('[role="dialog"], .popover, .sheet, [role="menu"]').length,
+      );
+      results.push({
+        name,
+        focusWhileOpen: before,
+        focusAfterEscape: after,
+        openerExpected: opener,
+        overlaysLeft: stillOpen,
+      });
+    } catch (error) {
+      results.push({ name, error: String(error).slice(0, 300) });
+    }
+  };
+  await check(
+    'Output sheet (Enter on the foot row)',
+    async () => {
+      await page.locator('.foot-output').focus();
+      await page.keyboard.press('Enter');
+    },
+    '.foot-output',
+  );
+  await check(
+    'Advanced settings sheet',
+    async () => {
+      await page.locator('.foot-plan').focus();
+      await page.keyboard.press('Enter');
+    },
+    '.foot-plan',
+  );
+  await check(
+    'Recipes menu',
+    async () => {
+      await page.getByRole('button', { name: 'Recipes', exact: true }).focus();
+      await page.keyboard.press('Enter');
+    },
+    'Recipes button',
+  );
+  await check(
+    'Noise popover',
+    async () => {
+      const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
+      await noise.focus();
+      await page.keyboard.press('Space');
+      const btn = noise.locator('../..').locator('button.fix-value');
+      await btn.focus();
+      await page.keyboard.press('Enter');
+    },
+    'Noise value button',
+  );
+  await check(
+    'Settings dialog (menu event)',
+    async () => {
+      await page.getByRole('button', { name: 'Settings' }).first().focus();
+      await page.keyboard.press('Enter');
+    },
+    'Settings gear',
+  );
+  await check(
+    'Model library (Choose others…)',
+    async () => {
+      await page.getByRole('button', { name: 'Choose others…' }).focus();
+      await page.keyboard.press('Enter');
+      const all = page.getByRole('button', { name: /^All \d+ models/ });
+      if (await all.isVisible().catch(() => false)) {
+        await all.focus();
+        await page.keyboard.press('Enter');
+      }
+    },
+    'Choose others…',
+  );
+  saveJson('keyboard-escape', results);
+  expect(errors, 'page errors').toEqual([]);
+  expect(results, 'every overlay case ran').toHaveLength(6);
+  expect(
+    results.filter((r) => 'error' in r),
+    'overlay cases that could not run',
+  ).toEqual([]);
+});
+
+test('keyboard list navigation and start without the pointer', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const errors = await open(page, themed({ ...QUEUE, startRuns: true }, 'dark'));
+  await dismissNotice(page);
+  const log: Record<string, unknown>[] = [];
+  const firstRow = page.locator('.media-row').first();
+  await firstRow.focus().catch(() => {});
+  log.push({ step: 'focus first row', focus: await focusInfo(page) });
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(200);
+  log.push({
+    step: 'ArrowDown',
+    focus: await focusInfo(page),
+    header: await page
+      .locator('.main-area')
+      .first()
+      .innerText()
+      .then((t) => t.slice(0, 80))
+      .catch(() => ''),
+  });
+  await page.keyboard.press('End');
+  await page.waitForTimeout(200);
+  log.push({ step: 'End', focus: await focusInfo(page) });
+  await shot(page, 'kb-list-end__dark__1280x800');
+  // Count Tab presses from the list to the first enabled start button.
+  let presses = 0;
+  for (; presses < 120; presses++) {
+    const info = await focusInfo(page);
+    if (info && /^(Upscale|Only this one|Download)/.test(info.label) && info.region === 'status')
+      break;
+    if (info && /^(Upscale|Only this one)/.test(info.label)) break;
+    await page.keyboard.press('Tab');
+  }
+  log.push({ step: 'Tabs from list to a start button', presses, focus: await focusInfo(page) });
+  await shot(page, 'kb-start-focused__dark__1280x800');
+  await emit(page, 'native-menu-action', 'file.start').catch(() => {});
+  saveJson('keyboard-list-start', log);
+  expect(errors, 'page errors').toEqual([]);
+  // Whether Tab reaches a start button is a finding of the audit, not a harness failure: later
+  // tasks assert it. Here the run only has to have recorded every step.
+  expect(log, 'steps recorded').toHaveLength(4);
+});
