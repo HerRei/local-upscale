@@ -344,7 +344,9 @@ def test_the_decoder_norms_frame_by_frame_give_the_same_frames():
         with kp.lean_decoder(models.vae.decoder):
             lean = kp.decode_latents(models.vae, latents, 4)
         again = kp.decode_latents(models.vae, latents, 4)
-    torch.testing.assert_close(lean, plain, atol=1e-6, rtol=1e-5)
+    # Frame-by-frame norms sum in a different order: float32 rounding moves single values by ~1e-6
+    # (14 Dec CI on macOS: 1.07e-6 at one of 626,688). A real error is orders of magnitude larger.
+    torch.testing.assert_close(lean, plain, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(again, plain, atol=0, rtol=0)  # the patch is undone
 
 
