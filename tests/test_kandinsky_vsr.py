@@ -915,6 +915,326 @@ def test_worker_keeps_rate_and_frame_count_and_blends_every_seam(tmp_path, monke
         np.testing.assert_array_equal(got, want)
 
 
+# ----- 16 GB decode calibration and OOM step-down ------------------------------------------------
+
+
+@pytest.mark.parametrize("free_gib", [14.5, 15.85])
+@pytest.mark.parametrize(
+    ("in_w", "in_h", "resolution", "scale"),
+    [
+        (320, 180, 360, 2),  # 640x360 x2
+        (456, 256, 512, 2),  # 912x512 x2
+        (228, 128, 512, 4),  # 912x512 x4
+    ],
+)
+def test_16gb_discrete_plan_picker_counts_decode_for_640x360_and_912x512(
+    monkeypatch, free_gib, in_w, in_h, resolution, scale
+):
+    """On a 16 GB discrete GPU, auto must count the KVAE decode (calibrated against the
+    measured 5.06 GiB trained-tile request) and never pick a full-tile resident plan
+    (resident, lean, short) whose decode exceeds the 16 GB budget."""
+    budget = int(free_gib * GIB)
+    # Full-tile resident plans all OOM on 16 GB in KVAE decode.
+    for oom_plan in (plans.RESIDENT, plans.LEAN, plans.SHORT):
+        assert plans.plan_need_bytes(oom_plan, "cuda", scale) > 16 * GIB
+    chosen, need = plans.choose_plan(budget, "cuda", scale)
+    assert chosen is not None
+    assert need <= budget
+    assert chosen.name not in {"resident", "lean", "short"}
+    assert chosen.decode_tile > 0 or chosen.staged
+
+    # Also verify full engine admission (_admit) for the exact resolution and tile grid.
+    _fake_gpu(monkeypatch, "cuda")
+    monkeypatch.setattr(
+        KandinskyVSREngine,
+        "_load",
+        lambda self, plan: SimpleNamespace(
+            device=self.device,
+            dtype=self.dtype,
+            transformer=None,
+            vae=None,
+            upscalers={},
+            tile_sizes=((512, 512), (512, 768), (768, 512)),
+            release=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (budget, "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    engine = KandinskyVSREngine("", "cuda", files=files, model_scale=scale)
+    out_w, out_h = output_size(in_w, in_h, resolution)
+    assert resolution_scale_for(in_w, in_h, out_w, out_h) == scale
+    grid = kp.plan_tile_grid(in_h, in_w, 4 if scale == 4 else 2, engine.models.tile_sizes)
+    extra_px = grid.padded_height * grid.padded_width - grid.tile_height * grid.tile_width
+    encode_extra = max(0, extra_px) * min(engine.plan.vae_segment + 1, 17) * 768
+    engine._admit(scale, 0, encode_extra)
+    assert engine.plan.name not in {"resident", "lean", "short"}
+    total_need = plans.plan_need_bytes(engine.plan, "cuda", scale)
+    if not engine.plan.staged:
+        total_need += encode_extra
+    assert total_need <= budget
+
+
+def test_24gb_discrete_still_picks_resident_and_mps_unchanged():
+    """Resident still fits on 24 GB+ discrete GPUs, and Apple/MPS plans stay unchanged."""
+    assert plans.choose_plan(int(23.5 * GIB), "cuda", 2)[0] is plans.RESIDENT
+    assert plans.choose_plan(int(24.0 * GIB), "cuda", 4)[0] is plans.RESIDENT
+    # Unified memory (MPS) estimates stay calibrated to the 7 GB Mac budget.
+    mps_plan, mps_need = plans.choose_plan(7 * 10**9, "mps", 2)
+    assert mps_plan is plans.MAC_STAGED
+    assert mps_need <= plans.MAC_BUDGET_BYTES
+    assert plans.LADDERS["mps"] == (plans.MAC_STAGED, plans.MAC_SHORT)
+
+
+def test_decode_oom_steps_down_once_keeps_done_frames_and_records_in_log_and_result(
+    tmp_path, monkeypatch, caplog
+):
+    """A single OOM during KVAE decode frees cache, steps down once to the next smaller
+    plan, keeps frames already completed, preserves output dimensions, and records the
+    step-down in the engine, job log and worker VideoJobCompleted result."""
+    import logging
+
+    import localsr.worker.server as server_module
+
+    large = plans.KVSRPlan(
+        "tiny-large", window=9, overlap=4, vae_segment=4, attention_chunk=128,
+        staged=True, decode_tile=0, chunk_windows=1,
+    )  # fmt: skip
+    smaller = plans.KVSRPlan(
+        "tiny-smaller", window=9, overlap=4, vae_segment=4, attention_chunk=128,
+        staged=True, decode_tile=8, chunk_windows=1,
+    )  # fmt: skip
+    monkeypatch.setitem(plans.LADDERS, "cuda", (large, smaller))
+    monkeypatch.setattr(kvsr_engine, "LADDERS", plans.LADDERS)
+
+    free = {"bytes": 10**12}
+    engine, _reads = _staged_engine(monkeypatch, large, free)
+    # Fail once on the second window's decode (after window 0 has already completed).
+    real_decode = kp.decode_window
+    decode_calls: list[tuple[int, int]] = []
+    oom_raised = False
+
+    def flaky_decode(vae, refined, window, device, segment, decode_tile, *, tick):
+        nonlocal oom_raised
+        decode_calls.append((len(decode_calls), decode_tile))
+        if len(decode_calls) == 2 and not oom_raised:
+            oom_raised = True
+            raise torch.OutOfMemoryError("HIP out of memory. Tried to allocate 5.06 GiB")
+        return real_decode(vae, refined, window, device, segment, decode_tile, tick=tick)
+
+    monkeypatch.setattr(kp, "decode_window", flaky_decode)
+    cache_releases = []
+    real_release = kp.release_cached
+
+    def spy_release(device):
+        cache_releases.append(device)
+        real_release(device)
+
+    monkeypatch.setattr(kp, "release_cached", spy_release)
+    monkeypatch.setattr(kvsr_engine, "release_cached", spy_release, raising=False)
+
+    # Run through the worker to verify both job log (LogMessage) and result (VideoJobCompleted.notes).
+    source = tmp_path / "in.mp4"
+    output = tmp_path / "out.mp4"
+    _write_clip(source, _frames(14, 64, 48), 24)
+    monkeypatch.setattr(server_module, "require_video_room", lambda *_a, **_k: None)
+    messages = []
+    monkeypatch.setattr(server_module, "send_message", messages.append)
+
+    class Memory:
+        latest = SimpleNamespace(clip_frames=9, output_width=0, output_height=0)
+
+        def phase(self, _stage):
+            pass
+
+        def configure(self, width, height, clip_frames):
+            self.latest.output_width, self.latest.output_height = width, height
+
+        def sample(self):
+            pass
+
+    worker = SimpleNamespace(
+        cancel_event=threading.Event(),
+        _emit_live_preview=lambda _: None,
+        _keep_partial_for_job=lambda _: False,
+    )
+    with caplog.at_level(logging.WARNING, logger=kvsr_engine.__name__):
+        WorkerServer._run_temporal_video_job_impl(
+            worker,
+            "kvsr-oom-stepdown",
+            {
+                "video_path": str(source),
+                "output_video_path": str(output),
+                "model_kind": "kandinsky_vsr",
+                "video_codec": "vp9",
+                "container": "mp4",
+                "target_resolution": 96,
+                "temporal_window": 14,
+                "temporal_overlap": 4,
+                "preview_enabled": False,
+            },
+            lambda *_a, **_k: engine,
+            Memory(),
+        )
+    # 14 frames with window=9, overlap=4 is 2 windows: window 0 succeeded (dt=0), window 1
+    # failed once (dt=0) and succeeded on retry (dt=8) without re-running window 0.
+    assert [dt for _, dt in decode_calls] == [0, 0, 8]
+    assert engine.plan is smaller
+    assert len(engine.step_downs) == 1
+    assert engine.step_downs[0]["from_plan"] == "tiny-large"
+    assert engine.step_downs[0]["to_plan"] == "tiny-smaller"
+    assert cache_releases
+    probe = probe_video(str(output))
+    assert (probe.width, probe.height) == (128, 96)
+    assert probe.frame_count == 14
+    completed = [m for m in messages if isinstance(m, server_module.VideoJobCompleted)]
+    assert len(completed) == 1
+    assert "tiny-large" in completed[0].notes and "tiny-smaller" in completed[0].notes
+    log_msgs = [m.message for m in messages if isinstance(m, server_module.LogMessage)]
+    assert any("tiny-large" in msg and "tiny-smaller" in msg for msg in log_msgs)
+    assert any("tiny-large" in r.message and "tiny-smaller" in r.message for r in caplog.records)
+
+
+def test_decode_oom_on_smallest_plan_stops_with_clear_error_and_no_retry_loop(monkeypatch):
+    """An OOM on the smallest plan frees cache and stops immediately with a clear
+    user-facing error, without retrying."""
+    smallest = plans.KVSRPlan(
+        "tiny-smallest", window=9, overlap=4, vae_segment=4, attention_chunk=128,
+        staged=True, decode_tile=8, chunk_windows=1,
+    )  # fmt: skip
+    monkeypatch.setitem(plans.LADDERS, "cuda", (smallest,))
+    monkeypatch.setattr(kvsr_engine, "LADDERS", plans.LADDERS)
+
+    free = {"bytes": 10**12}
+    engine, _reads = _staged_engine(monkeypatch, smallest, free)
+    calls = 0
+
+    def always_oom(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise torch.OutOfMemoryError("HIP out of memory. Tried to allocate 5.06 GiB")
+
+    monkeypatch.setattr(kp, "decode_window", always_oom)
+    with pytest.raises(
+        TemporalEngineUnavailable, match=r"smallest.*plan|Kandinsky VSR 2\.0.*memory"
+    ):
+        engine.process_frames(_frames(9, 64, 48), resolution=96)
+    assert calls == 1
+
+
+def test_short_tiled_plan_is_in_cuda_ladder_and_monotonic_at_x2_and_x4():
+    """The discrete ladder includes short-tiled for 16 GB cards and steps down strictly
+    at both 2x and 4x."""
+    cuda_ladder = plans.LADDERS["cuda"]
+    assert plans.SHORT_TILED in cuda_ladder
+    assert plans.SHORT_TILED.decode_tile > 0 and not plans.SHORT_TILED.staged
+    for scale in (2, 4):
+        needs = [plans.plan_need_bytes(plan, "cuda", scale) for plan in cuda_ladder]
+        assert needs == sorted(needs, reverse=True)
+        assert len(set(needs)) == len(needs)
+        picked, need = plans.choose_plan(int(14.5 * GIB), "cuda", scale)
+        assert picked is plans.SHORT_TILED and need <= int(14.5 * GIB)
+    assert plans.OFFLOAD in plans.NAMED_PLANS["cuda"]
+    assert plans.OFFLOAD not in cuda_ladder
+
+
+def test_decode_oom_mid_batch_steps_down_to_smaller_window_and_keeps_completed_frames(monkeypatch):
+    """When OOM hits on window 1 of a multi-window batch inside one process_frames call,
+    stepping down to a plan with a smaller window keeps window 0's frames without re-running
+    it and finishes with exact frame count and output size."""
+    wide = plans.KVSRPlan(
+        "tiny-wide", window=13, overlap=4, vae_segment=4, attention_chunk=128,
+        staged=True, decode_tile=0, chunk_windows=2,
+    )  # fmt: skip
+    narrow = plans.KVSRPlan(
+        "tiny-narrow", window=9, overlap=2, vae_segment=4, attention_chunk=128,
+        staged=True, decode_tile=8, chunk_windows=2,
+    )  # fmt: skip
+    monkeypatch.setitem(plans.LADDERS, "cuda", (wide, narrow))
+    monkeypatch.setattr(kvsr_engine, "LADDERS", plans.LADDERS)
+
+    free = {"bytes": 10**12}
+    engine, _reads = _staged_engine(monkeypatch, wide, free)
+    real_decode = kp.decode_window
+    seen: list[tuple[int, int]] = []
+    tripped = False
+
+    def fail_window_two(vae, refined, window, device, segment, decode_tile, *, tick):
+        nonlocal tripped
+        seen.append((window.count, decode_tile))
+        if len(seen) == 2 and not tripped:
+            tripped = True
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 5.06 GiB")
+        return real_decode(vae, refined, window, device, segment, decode_tile, tick=tick)
+
+    monkeypatch.setattr(kp, "decode_window", fail_window_two)
+    out = engine.process_frames(_frames(22, 64, 48), resolution=96)
+    assert len(out) == 22
+    assert all(frame.shape == (96, 128, 3) for frame in out)
+    assert engine.plan is narrow
+    assert len(engine.step_downs) == 1
+    # Window 0 (13 frames, dt=0) succeeded once and was never re-run; window 1 (13 frames, dt=0)
+    # failed once; the remaining 11 frames ran under narrow (window=9, overlap=2 -> 9 and 4).
+    assert seen == [(13, 0), (13, 0), (9, 8), (4, 8)]
+
+
+def test_staged_host_ram_cache_reuses_weights_when_budget_allows_and_drops_under_cap(monkeypatch):
+    """On discrete staged plans, weights stay cached in host RAM between chunks when the
+    available host RAM budget allows, avoiding disk re-reads; under a tight RAM cap (or on
+    Apple unified memory) weights are released to meta after each stage."""
+    plan = plans.KVSRPlan(
+        "tiny-cache", window=9, overlap=4, vae_segment=4, attention_chunk=128,
+        staged=True, chunk_windows=1,
+    )  # fmt: skip
+    free = {"bytes": 10**12}
+
+    # Case 1: plenty of host RAM -> chunk 1 reads from disk, chunk 2 hits host cache (0 disk reads).
+    monkeypatch.setattr(kp, "_available_host_ram_bytes", lambda: 32 * GIB)
+    engine, reads = _staged_engine(monkeypatch, plan, free)
+    engine.models.host_cache = True
+    frames = _frames(14, 64, 48)
+    cached_out = engine.process_frames(frames, resolution=96)
+    assert reads == ["encoder", "upscaler x2", "transformer", "decoder"]
+    assert engine.models.stage_disk_bytes_read > 0
+    assert engine.models.stage_host_cache_hits == 4
+
+    # Output matches an uncached staged run bit-for-bit.
+    plain_engine, plain_reads = _staged_engine(monkeypatch, plan, free)
+    plain_out = plain_engine.process_frames(frames, resolution=96)
+    assert len(plain_reads) == 8  # 4 stages x 2 chunks
+    for got, want in zip(cached_out, plain_out, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+    # Case 2: tight host RAM cap -> weights are NOT retained in host RAM.
+    monkeypatch.setattr(kp, "_available_host_ram_bytes", lambda: 1 * GIB)
+    tight_engine, tight_reads = _staged_engine(monkeypatch, plan, free)
+    tight_engine.models.host_cache = True
+    tight_engine.process_frames(frames, resolution=96)
+    assert len(tight_reads) == 8
+    assert tight_engine.models.stage_host_cache_hits == 0
+    assert tight_engine.models._cached_stages == {}
+
+    # Case 3: Apple MPS never enables host_cache (unified memory).
+    _fake_gpu(monkeypatch, "mps")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (14 * GIB, "measured"))
+    mps_engine = KandinskyVSREngine(
+        "", "mps", files={role: Path(role) for role in kvsr_engine.ROLES}, plan=plans.MAC_STAGED
+    )
+    assert mps_engine.models.host_cache is False
+
+
+def test_q8_blocks_single_copy_matches_imagesr_unpacker():
+    """The fast single-copy Q8_0 unpacker in Kandinsky VSR matches ImageSR's bit-for-bit."""
+    from localsr.image_models.kandinsky_sr.engine import q8_blocks_to_tensors
+
+    rng = np.random.default_rng(7)
+    raw = rng.integers(0, 256, size=(16 * (64 // 32) * 34,), dtype=np.uint8)
+    raw.setflags(write=False)
+    ref_v, ref_s = q8_blocks_to_tensors(raw, 16, 64)
+    got_v, got_s = kp._q8_blocks_to_tensors(raw, 16, 64)
+    assert torch.equal(got_v, ref_v)
+    assert torch.equal(got_s.view(torch.int16), ref_s.view(torch.int16))
+
+
 # ----- catalog and licences ----------------------------------------------------------------------
 
 REVISION = "5932d05392420b67c1dac144d74212c442f0079e"

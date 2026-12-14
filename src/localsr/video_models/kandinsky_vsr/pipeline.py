@@ -34,7 +34,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from localsr.image_models.kandinsky_sr.engine import Q8Linear, _assign, q8_blocks_to_tensors
+from localsr.image_models.kandinsky_sr.engine import Q8_BLOCK, Q8_BLOCK_BYTES, Q8Linear, _assign
 from localsr.video_models.flashvsr.engine import _axis_feather_weights, compute_axis_starts
 
 GGUF_ARCHITECTURE = "kandinsky-vsr"
@@ -96,6 +96,21 @@ def _check_cancel(cancel_event: threading.Event | None, what: str) -> None:
         raise KVSRCancelled(f"Cancelled while loading {what}.")
 
 
+def _q8_blocks_to_tensors(
+    raw: Any, out_features: int, in_features: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Split GGUF Q8_0 rows into int8 weights and FP16 scales with one contiguous copy."""
+    blocks_per_row = in_features // Q8_BLOCK
+    expected = out_features * blocks_per_row * Q8_BLOCK_BYTES
+    data = np.array(raw, dtype=np.uint8, copy=True)
+    if data.size != expected:
+        raise ValueError("The Q8_0 tensor does not match the transformer layer it fills.")
+    blocks = torch.from_numpy(data).reshape(out_features * blocks_per_row, Q8_BLOCK_BYTES)
+    scales = blocks[:, :2].contiguous().view(torch.float16).reshape(out_features, -1)
+    values = blocks[:, 2:].contiguous().view(torch.int8).reshape(out_features, in_features)
+    return values, scales
+
+
 def _empty_transformer():
     from diffusers.models.transformers.transformer_kandinsky6_sr import (
         Kandinsky6SRTransformer3DModel,
@@ -141,7 +156,7 @@ def load_gguf_transformer(
                 torch.float32 if keeps_fp32(name) else dtype,
             )
             layer.direct = True
-            values, scales = q8_blocks_to_tensors(
+            values, scales = _q8_blocks_to_tensors(
                 entry.data, original.out_features, original.in_features
             )
             layer.qweight = values.to(device)
@@ -504,6 +519,65 @@ def seeded_noise(seed: int, window_start: int) -> NoiseSource:
     return noise
 
 
+HOST_CACHE_HEADROOM_BYTES = 4 * 2**30
+
+
+def _cgroup_available_bytes() -> int | None:
+    """Remaining bytes under a Linux cgroup memory cap, or None when uncapped/non-Linux."""
+    for max_path, cur_path in (
+        (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+        (
+            Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+            Path("/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+        ),
+    ):
+        try:
+            raw_max = max_path.read_text(encoding="utf-8").strip()
+            if not raw_max or raw_max == "max":
+                continue
+            limit = int(raw_max)
+            if limit <= 0 or limit >= 1 << 60:
+                continue
+            current = int(cur_path.read_text(encoding="utf-8").strip())
+            return max(0, limit - current)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _available_host_ram_bytes() -> int:
+    import psutil
+
+    available = int(psutil.virtual_memory().available)
+    cgroup = _cgroup_available_bytes()
+    return min(available, cgroup) if cgroup is not None else available
+
+
+def _module_nbytes(module: nn.Module) -> int:
+    seen: dict[int, int] = {}
+    for tensor in (*module.parameters(), *module.buffers()):
+        if tensor.device.type != "meta":
+            seen[id(tensor)] = tensor.numel() * tensor.element_size()
+    return sum(seen.values())
+
+
+def _pin_module_cpu(module: nn.Module, *, pin: bool) -> None:
+    """Move a staged module to host RAM, pinning its tensors on CUDA/ROCm when allowed."""
+    module.to("cpu")
+    if not pin:
+        return
+    try:
+        for param in module.parameters():
+            if param.device.type == "cpu" and not param.is_pinned():
+                param.data = param.data.pin_memory()
+        for owner in module.modules():
+            for name, buf in list(owner._buffers.items()):
+                if buf is not None and buf.device.type == "cpu" and not buf.is_pinned():
+                    owner._buffers[name] = buf.pin_memory()
+    except RuntimeError:
+        pass
+
+
 @dataclass
 class KVSRModels:
     """The bundle on one device, and where each stage's weights wait between stages.
@@ -513,8 +587,10 @@ class KVSRModels:
       (CUDA and ROCm, whose graphics memory is separate);
     - ``staged``: each stage reads its own weights from the files when it starts and lets
       them go when it ends: the KVAE encoder, then the transformer with the job's latent
-      upscaler, then the KVAE decoder. On an Apple GPU the host memory is the GPU's memory,
-      so this is the plan that keeps only one stage's weights in it.
+      upscaler, then the KVAE decoder. On discrete GPUs with sufficient host RAM
+      (``host_cache``), staged weights are kept in pinned host memory between chunks to
+      avoid re-reading from disk; on Apple GPUs host memory is GPU memory, so weights are
+      always released to meta after each stage.
 
     The latent upscaler of the job's scale is read when first used.
     """
@@ -534,6 +610,11 @@ class KVSRModels:
     attention_chunk: int = 1024
     # The longest side, in latent pixels, the decoder takes at once (0: the whole tile).
     decode_tile: int = 0
+    # Cache staged weights in host RAM (pinned on CUDA/ROCm) when RAM budget allows.
+    host_cache: bool = False
+    stage_disk_bytes_read: int = 0
+    stage_host_cache_hits: int = 0
+    _cached_stages: dict[str, nn.Module] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         from diffusers.schedulers.scheduling_piflow import PiflowScheduler
@@ -571,25 +652,57 @@ class KVSRModels:
                 module.to("cpu")
             release_cached(self.device)
 
+    def _take_staged(self, key: str, loader: Callable[[], nn.Module]) -> nn.Module:
+        """Return a staged module on ``self.device`` from host cache or by reading from disk."""
+        cached = self._cached_stages.get(key) if self.host_cache else None
+        if cached is not None:
+            cached.to(self.device, non_blocking=(self.device.type == "cuda"))
+            self.stage_host_cache_hits += 1
+            return cached
+        module = loader()
+        self.stage_disk_bytes_read += _module_nbytes(module)
+        return module
+
     @contextmanager
-    def _staged(self, *modules: nn.Module) -> Iterator[None]:
-        """Let a staged stage's weights go, even where a caller still names the module."""
+    def _staged(self, *pairs: tuple[str, nn.Module]) -> Iterator[None]:
+        """Park staged weights in host RAM (discrete GPUs with RAM headroom) or drop to meta."""
+        failed = False
         try:
             yield
+        except BaseException:
+            failed = True
+            raise
         finally:
-            for module in modules:
-                module.to(torch.device("meta"))
+            pin = self.device.type == "cuda" and torch.cuda.is_available()
+            for key, module in pairs:
+                keep = False
+                if self.host_cache and not failed:
+                    if key in self._cached_stages:
+                        keep = True
+                    elif _available_host_ram_bytes() >= (
+                        _module_nbytes(module) + HOST_CACHE_HEADROOM_BYTES
+                    ):
+                        keep = True
+                if keep:
+                    _pin_module_cpu(module, pin=pin)
+                    self._cached_stages[key] = module
+                else:
+                    self._cached_stages.pop(key, None)
+                    module.to(torch.device("meta"))
             release_cached(self.device)
 
     @contextmanager
     def encoder_stage(self) -> Iterator[nn.Module]:
         """The KVAE with its encoder on the device."""
         if self.staged:
-            vae = load_vae(
-                self.vae_path, self.device, self.dtype,
-                parts=("encoder",), cancel_event=self.cancel_event,
+            vae = self._take_staged(
+                "encoder",
+                lambda: load_vae(
+                    self.vae_path, self.device, self.dtype,
+                    parts=("encoder",), cancel_event=self.cancel_event,
+                ),
             )  # fmt: skip
-            with self._staged(vae):
+            with self._staged(("encoder", vae)):
                 yield vae
             return
         with self.on_device(self.vae.encoder):
@@ -599,14 +712,27 @@ class KVSRModels:
     def refine_stage(self, scale: int) -> Iterator[tuple[nn.Module, nn.Module]]:
         """The transformer and the ``scale`` latent upscaler on the device."""
         if self.staged:
-            upscaler = load_latent_upscaler(
-                self.upscaler_path, scale, self.device, self.dtype, cancel_event=self.cancel_event
-            )
-            transformer = load_gguf_transformer(
-                self.transformer_path, self.device, self.dtype, cancel_event=self.cancel_event
-            )
+            upscaler_key = f"upscaler:{scale}"
+            for key in [
+                k for k in self._cached_stages if k.startswith("upscaler:") and k != upscaler_key
+            ]:
+                self._cached_stages.pop(key, None)
+            upscaler = self._take_staged(
+                upscaler_key,
+                lambda: load_latent_upscaler(
+                    self.upscaler_path, scale, self.device, self.dtype,
+                    cancel_event=self.cancel_event,
+                ),
+            )  # fmt: skip
+            transformer = self._take_staged(
+                "transformer",
+                lambda: load_gguf_transformer(
+                    self.transformer_path, self.device, self.dtype,
+                    cancel_event=self.cancel_event,
+                ),
+            )  # fmt: skip
             use_sdpa_attention(transformer, self.attention_chunk)
-            with self._staged(transformer, upscaler):
+            with self._staged(("transformer", transformer), (upscaler_key, upscaler)):
                 yield transformer, upscaler
             return
         upscaler = self.upscaler(scale)
@@ -617,17 +743,21 @@ class KVSRModels:
     def decoder_stage(self) -> Iterator[nn.Module]:
         """The KVAE with its decoder on the device."""
         if self.staged:
-            vae = load_vae(
-                self.vae_path, self.device, self.dtype,
-                parts=("decoder",), cancel_event=self.cancel_event,
+            vae = self._take_staged(
+                "decoder",
+                lambda: load_vae(
+                    self.vae_path, self.device, self.dtype,
+                    parts=("decoder",), cancel_event=self.cancel_event,
+                ),
             )  # fmt: skip
-            with self._staged(vae):
+            with self._staged(("decoder", vae)):
                 yield vae
             return
         with self.on_device(self.vae.decoder):
             yield self.vae
 
     def release(self) -> None:
+        self._cached_stages.clear()
         self.upscalers.clear()
         self.transformer = None
         self.vae = None
@@ -1139,9 +1269,10 @@ def run_windows(
     ]
     tick("encoding", 0, len(prepared))
     latents: list[torch.Tensor | list[torch.Tensor] | None] = []
+    restore_taps = not models.staged or models.host_cache
     with (
         models.encoder_stage() as vae,
-        conv3d_by_taps(vae.encoder, device, restore=not models.staged),
+        conv3d_by_taps(vae.encoder, device, restore=restore_taps),
         paced(vae.encoder, device),
     ):
         for index, window in enumerate(prepared):
@@ -1155,7 +1286,7 @@ def run_windows(
     tick("enhancing", 0, 0)
     with (
         models.refine_stage(scale) as (transformer, upscaler),
-        conv3d_by_taps(upscaler, device, restore=not models.staged),
+        conv3d_by_taps(upscaler, device, restore=restore_taps),
         paced(transformer, device),
         paced(upscaler, device),
     ):
@@ -1168,12 +1299,15 @@ def run_windows(
             )  # fmt: skip
             latents[index] = None
         del transformer, upscaler
+    if not models.staged and not models.offload and device.type == "cuda":
+        # Hand unused allocator blocks from refine back before KVAE decode peaks.
+        release_cached(device)
     results: list[np.ndarray | None] = []
     tick("decoding", 0, 0)
     with (
         models.decoder_stage() as vae,
         lean_decoder(vae.decoder),
-        conv3d_by_taps(vae.decoder, device, restore=not models.staged),
+        conv3d_by_taps(vae.decoder, device, restore=restore_taps),
         paced(vae.decoder, device, release=True),
     ):
         for index, window in enumerate(prepared):

@@ -2694,6 +2694,10 @@ class WorkerServer:
         scratch_dir = _video_scratch_directory(data)
         if scratch_dir is not None and hasattr(engine, "temporary_directory"):
             engine.temporary_directory = scratch_dir
+        if hasattr(engine, "log_callback") and engine.log_callback is None:
+            engine.log_callback = lambda message: send_message(
+                LogMessage(level="warning", message=message)
+            )
         memory.configure(
             memory.latest.output_width,
             memory.latest.output_height,
@@ -2931,6 +2935,9 @@ class WorkerServer:
             decode_iter.close()
             preview_encoder.close()
             source_encoder.close()
+            if engine is not None and hasattr(engine, "step_down_note"):
+                if note := engine.step_down_note():
+                    export_notes.append(note)
             if engine is not None and hasattr(engine, "close"):
                 try:
                     engine.close()
