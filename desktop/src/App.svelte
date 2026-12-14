@@ -1119,7 +1119,7 @@
         ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
         : !editSupported
           ? 'This engine cannot edit yet. Update LocalSR.'
-          : !editRuntime
+          : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
             ? 'The editing runtime is missing from this build.'
             : !editModel
               ? 'Choose an editing model.'

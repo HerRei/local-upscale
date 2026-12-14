@@ -1215,6 +1215,14 @@ class CoreMLImageDescriptor:
     def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
         return self.model.whole_frame_shape(height, width, halo)
 
+    def checked_tile_runner(self) -> object | None:
+        """The current fixed-shape runner after it passed its gate and produced a tile."""
+        runtime = self.model
+        state = runtime.states.get(runtime.shape)
+        if state is not None and not state["pending"] and runtime._fallback_parked:
+            return state["runner"]
+        return None
+
     @property
     def fixed_input_shape(self) -> tuple[int, int] | None:
         return self.model.fixed_shape()

@@ -41,6 +41,21 @@ describe('queueMatch', () => {
       queueMatch('p1', [job({ status: 'completed' })], none, 'a', 'upscale', wanted()),
     ).toBeNull();
   });
+  it('stops scanning as soon as it finds a matching open job', () => {
+    let laterReads = 0;
+    const open = [
+      job({ status: 'running' }),
+      {
+        ...job({ id: 'j2' }),
+        get media_id() {
+          laterReads++;
+          return 'p2';
+        },
+      },
+    ];
+    expect(queueMatch('p1', open, none, 'a', 'upscale', wanted())).toBe('running');
+    expect(laterReads).toBe(0);
+  });
   it('matches an edit by its kind and label, never by a cut label', () => {
     const edit = job({ kind: 'edit', label: 'Make the sky warmer' });
     const same = wanted({ label: 'Make the sky warmer' });

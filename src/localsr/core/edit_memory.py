@@ -70,9 +70,31 @@ class EditPlan:
     text_encoder: str = "cpu"
     vae: str = "cpu"
     offload: bool = True
+    # Kandinsky 5.0 I2I Lite runtime flags (all False for native sd-cli GGUF models).
+    vae_tiling: bool = False
+    stream_text_encoder: bool = False
+    stream_dit_blocks: bool = False
+    use_flash_attention: bool = False
 
 
 PLACEMENT_CHOICES = ("auto", "gpu", "cpu")
+KANDINSKY_I2I_RUNTIME = "kandinsky5_i2i"
+
+# Measured on RX 9060 XT 16 GB (gfx1200, torch 2.13.0+rocm7.2, 13 Dec 2026; kbench-findings.md):
+# - Phase 1 (Qwen2.5-VL-7B + CLIP-L): streamed bf16 decoder layers peak at 4.33 GiB VRAM /
+#   3.2 GB host scope; in-process int8 peaks at 11.42 GiB VRAM.
+# - Phase 2 (DiT int8 blocks + FLUX.1-schnell VAE): 7.64 GiB DiT + VAE = 8.13 GiB resident;
+#   1024^2 without VAE tiling peaks at 14.01 GiB alloc / 14.9 GiB reserved (16 GB GPU required);
+#   host scope stays <= 3.3 GB with the pread streaming loader.
+KANDINSKY_I2I_INT8_RESIDENT_BYTES = int(8.13 * GIB)
+KANDINSKY_I2I_HOST_STREAM_BYTES = int(3.3 * GIB)
+KANDINSKY_I2I_PYTORCH_OVERHEAD_BYTES = int(1.5 * GIB)
+KANDINSKY_I2I_MIN_VRAM_GB = 16
+
+
+def is_kandinsky_i2i(model: dict) -> bool:
+    """Whether the bundle runs in the two-phase PyTorch/Diffusers Kandinsky 5.0 I2I worker."""
+    return model.get("runtime") == KANDINSKY_I2I_RUNTIME
 
 
 def runs_on_cpu(model: dict) -> bool:
@@ -159,6 +181,22 @@ def estimate_edit_memory(
     component placed on the GPU, while the host holds components placed on the CPU.
     A bundle with a measured peak on unified memory uses that peak instead.
     """
+    if is_kandinsky_i2i(model):
+        activations = activation_memory(unified, limit)
+        if unified:
+            # Phase 2 dominates unified memory: INT8 DiT + FLUX.1-schnell VAE (8.13 GiB) +
+            # PyTorch/MPS runtime (~1.5 GiB) + working buffers; Phase 1 streams bf16 decoder
+            # layers from disk (~4.3 GiB GPU + ~3.2 GiB host). At 512 px this is ~12.2 GiB,
+            # which exceeds a 16 GB Mac's headroom (~9.2 GiB after reserve) and fits 24 GB+.
+            phase2 = (
+                KANDINSKY_I2I_INT8_RESIDENT_BYTES
+                + KANDINSKY_I2I_PYTORCH_OVERHEAD_BYTES
+                + activations
+            )
+            return int(phase2 * 1.1)
+        # Beside a discrete GPU, the pread streaming loader keeps host RAM <= 3.3 GB across
+        # both phases (never maps the 15.5 GB text encoder or 12 GB DiT into host RAM).
+        return int(KANDINSKY_I2I_HOST_STREAM_BYTES * 1.1)
     sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
     activations = activation_memory(unified, limit)
     conditioning = (
@@ -184,10 +222,13 @@ def unified_peak_bytes(model: dict, addon: dict | None = None) -> int:
 
 def minimum_unified_memory_gb(model: dict) -> int:
     """Smallest Mac memory size (in GiB) whose idle headroom admits a 512 px edit."""
-    diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
-    vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
     needed = estimate_edit_memory(model, True, 512)
-    sampling = diffusion + vae + activation_memory(True, 512)
+    if is_kandinsky_i2i(model):
+        sampling = KANDINSKY_I2I_INT8_RESIDENT_BYTES + activation_memory(True, 512)
+    else:
+        diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
+        vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
+        sampling = diffusion + vae + activation_memory(True, 512)
     for tier in MAC_TIERS:
         if (
             needed + reserve_for(tier * GIB, True) <= 0.70 * tier * GIB
@@ -202,6 +243,8 @@ def minimum_unified_memory_gb(model: dict) -> int:
 
 def minimum_vram_gb(model: dict) -> int:
     """Smallest dedicated GPU memory size (in GiB) that holds the diffusion weights."""
+    if is_kandinsky_i2i(model):
+        return KANDINSKY_I2I_MIN_VRAM_GB
     diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
     for tier in GPU_TIERS:
         if diffusion <= 0.87 * tier * GIB:
@@ -527,6 +570,14 @@ def plan_edit(
         if min_unified is None:
             min_unified = minimum_unified_memory_gb(model)
         if memory.total_ram < min_unified * GIB:
+            if is_kandinsky_i2i(model):
+                peak_gb = estimate_edit_memory(model, True, 512) / GIB
+                raise MemoryError(
+                    f"Kandinsky 5.0 I2I Lite (INT8) needs at least {min_unified} GB of unified "
+                    f"memory (about {peak_gb:.1f} GiB for the INT8 transformer, VAE and working "
+                    f"buffers exceeds a {memory.total_ram // GIB} GB Mac's headroom). "
+                    "Choose a smaller editing model for this Mac."
+                )
             raise MemoryError("Choose a smaller editing model for this Mac.")
         limit = requested_limit
         # An oversized edit in unified memory swaps the whole Mac instead of failing
@@ -538,6 +589,31 @@ def plan_edit(
         elif memory.total_ram < 48 * GIB:
             limit = min(limit, 768)
         activations = activation_memory(True, limit)
+        if is_kandinsky_i2i(model):
+            required = estimate_edit_memory(model, True, limit)
+            process_limit = max(required, int(required * 1.15))
+            budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
+            if memory.free_ram - reserve < required:
+                raise MemoryError(
+                    f"Editing needs about {required / GIB:.1f} GiB available plus "
+                    f"a {reserve / GIB:.1f} GiB reserve for other apps; "
+                    f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
+                    "Close apps or choose a smaller model or edit size, and retry."
+                )
+            return EditPlan(
+                required,
+                reserve,
+                budget,
+                limit,
+                process_limit,
+                text_encoder="gpu",
+                vae="gpu",
+                offload=False,
+                vae_tiling=True,
+                stream_text_encoder=True,
+                stream_dit_blocks=False,
+                use_flash_attention=bool(model.get("use_flash_attention", False)),
+            )
         # The supervisor watches the real numbers while the model runs. Its process limit
         # allows every mapped file to stay resident, which is normal when memory is plentiful.
         process_limit = int(total_bytes * 1.1 + activations)
@@ -595,6 +671,38 @@ def plan_edit(
             min_budget = max(1 * GIB, int(memory.gpu_total * 0.50))
         if budget < min_budget:
             raise MemoryError("Too little VRAM is free. Close GPU apps before editing.")
+
+    if is_kandinsky_i2i(model):
+        limit = ALLOWED_EDIT_DIMENSIONS[-1] if over_minimum else requested_limit
+        required = estimate_edit_memory(model, False, limit, text_encoder="gpu", vae="gpu")
+        if memory.free_ram - reserve < required:
+            raise MemoryError(
+                f"Editing needs about {required / GIB:.1f} GiB available plus "
+                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
+                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
+                "Close apps or choose a smaller model or edit size, and retry."
+            )
+        # Host RSS guard limit: pread streaming holds <= 3.3 GiB on 16 GB cards; allow extra
+        # host room when DiT blocks stream from RAM on an over-minimum override.
+        host_cap = (
+            KANDINSKY_I2I_INT8_RESIDENT_BYTES + required
+            if over_minimum
+            else max(6 * GIB, int(required * 1.6))
+        )
+        return EditPlan(
+            required,
+            reserve,
+            budget,
+            limit,
+            host_cap,
+            text_encoder="gpu",
+            vae="gpu",
+            offload=False,
+            vae_tiling=over_minimum or budget < int(15.0 * GIB),
+            stream_text_encoder=over_minimum or budget < int(13.0 * GIB),
+            stream_dit_blocks=over_minimum,
+            use_flash_attention=bool(model.get("use_flash_attention", False)),
+        )
 
     if over_minimum:
         limit = ALLOWED_EDIT_DIMENSIONS[-1]

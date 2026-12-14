@@ -19,7 +19,7 @@ from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
 from .grain import add_grain_to_frame
 from .hdr import anchor_hdr_detail, tone_map_to_sdr
-from .inference import InferenceEngine, UnstableRestorationError
+from .inference import InferenceEngine, UnstableRestorationError, VideoFixTileCache
 from .sharpen_steps import SHARPENING_STEPS, FrameFilter
 from .stabilise import build_stabilise_stage
 from .steps import PHASES, STEPS_BY_ID, resolved_step_params
@@ -232,6 +232,11 @@ class VideoStepContext:
 
 
 VideoStepHandler = Callable[["VideoFixStage", VideoStepContext], VideoStreamStage]
+_TILE_CACHE_FIX_MODELS = {
+    "fbcnn_color": "FBCNN",
+    "scunet_color_real_psnr": "SCUNet",
+    "denoise_realplksr_1x": "PLKSR",
+}
 
 
 def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage:
@@ -243,6 +248,14 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
         float_options = {"float_output": True} if ctx.float_frames else {}
+        cache_architecture = _TILE_CACHE_FIX_MODELS.get(stage.model_id)
+        cache_options = (
+            {"frame_cache": VideoFixTileCache()}
+            if cache_architecture is not None
+            and cache_architecture == getattr(stage.model_info, "architecture", None)
+            and isinstance(ctx.engine, InferenceEngine)
+            else {}
+        )
         for item in frames:
             if step_ctx.report_tiles:
                 ctx.check_cancelled()
@@ -273,6 +286,7 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
                     **({"tile_callback": tile_cb} if tile_cb is not None else {}),
                     whole_frame=True,
                     **float_options,
+                    **cache_options,
                 )
             except UnstableRestorationError as error:
                 ctx.warn_unstable(step_ctx.stage_index, stage, error)

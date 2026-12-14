@@ -39,6 +39,11 @@ export const EDIT_FAMILIES: { id: string; label: string; summary: string }[] = [
     label: 'FLUX.3 Image Klein',
     summary: '16-step distilled editor · FLUX Kommunity v1.0 (<$5M rev)',
   },
+  {
+    id: 'kandinsky-5-i2i-lite',
+    label: 'Kandinsky 5.0 I2I Lite',
+    summary: '28-step prompted editor (Labs · INT8) · MIT & Apache-2.0',
+  },
 ];
 
 export interface CustomEditFamilySpec {
@@ -440,7 +445,11 @@ export function recommendAnyEditModel(
   // bundle gated behind explicit licence terms (FLUX.3 Image Klein) is never selected as a
   // default.
   const models = available(listed).filter(
-    (model) => !model.kind && !model.alternative_to && !model.terms_acceptance_required,
+    (model) =>
+      !model.kind &&
+      !model.alternative_to &&
+      !model.terms_acceptance_required &&
+      model.support_tier !== 'labs',
   );
   if (device?.id === 'mps') {
     const budget = capabilities.system_ram_total * MAC_DEFAULT_EDIT_SHARE;
@@ -670,6 +679,12 @@ function discretePlacementsForSize(
   addon?: EditModel,
 ): { gpuFits: boolean; vaeOnCpu: boolean; textEncoderOnCpu: boolean } {
   const budget = editDiscreteGpuBudget(device, expert);
+  if (model.runtime === 'kandinsky5_i2i') {
+    const gpuFits =
+      device.total_memory + EDIT_GIB / 4 >= model.min_vram_gb * EDIT_GIB &&
+      budget >= Math.floor(11 * EDIT_GIB);
+    return { gpuFits, vaeOnCpu: false, textEncoderOnCpu: false };
+  }
   const diffusion =
     roleBytes(model.files, 'diffusion') +
     (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
@@ -759,6 +774,11 @@ export function editSystemMemoryNeededForSize(
   }
 
   const reserve = editReserve(totalRam, false);
+  if (model.runtime === 'kandinsky5_i2i') {
+    // Two-phase pread streaming keeps host RAM <= 3.3 GiB beside a 16 GB discrete GPU.
+    const required = Math.floor(3.3 * EDIT_GIB * 1.1);
+    return { required, reserve, totalNeeded: required + reserve };
+  }
   const diffusion = roleBytes(model.files, 'diffusion');
   const addonSize = (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
   const vae = roleBytes(model.files, 'vae');
@@ -1054,7 +1074,13 @@ export function editNeededMemory(
   return { gb: model.min_vram_gb, where: 'gpu' };
 }
 
-export function editRuntimeLabel(device?: DeviceInfo, model?: Pick<EditModel, 'cpu_only'>): string {
+export function editRuntimeLabel(
+  device?: DeviceInfo,
+  model?: Pick<EditModel, 'cpu_only' | 'runtime'>,
+): string {
+  if (model?.runtime === 'kandinsky5_i2i') {
+    return device?.id === 'mps' ? 'PyTorch (Metal)' : 'PyTorch (CUDA or ROCm)';
+  }
   if (model && editRunsOnCpu(model)) return 'CPU';
   return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
 }
