@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
-from typing import Any
-
-import numpy as np
+from typing import TYPE_CHECKING, Any
 
 from localsr.core import kandinsky_sr
 from localsr.core.memory_errors import Refusal
 from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID, CatalogPhotoModel
+
+if TYPE_CHECKING:
+    import numpy as np
 
 FEATURE = "image_vosr"
 MODEL_ID = "vosr_2"
