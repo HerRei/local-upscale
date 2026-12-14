@@ -18,6 +18,11 @@ const GIB = 1024 ** 3;
 
 /** The engine feature that runs photo bundles. */
 export const PHOTO_BUNDLE_FEATURE = 'image_kandinsky_sr';
+const VOSR_FEATURE = 'image_vosr';
+
+function bundleFeature(model: Pick<CatalogVideoModel, 'engine_kind'>): string {
+  return model.engine_kind === 'vosr' ? VOSR_FEATURE : PHOTO_BUNDLE_FEATURE;
+}
 /** Kandinsky ImageSR's creativity: 0 keeps closest to the photo, 8 invents most. */
 export const CREATIVITY_PARAM = 'creativity';
 export const CREATIVITY_MIN = 0;
@@ -27,7 +32,12 @@ export const CREATIVITY_DEFAULT = 4;
 
 type PhotoBundle = Pick<
   CatalogVideoModel,
-  'name' | 'min_unified_memory_gb' | 'min_vram_gb' | 'peak_memory_bytes' | 'gpu_only'
+  | 'name'
+  | 'min_unified_memory_gb'
+  | 'min_vram_gb'
+  | 'peak_memory_bytes'
+  | 'gpu_only'
+  | 'engine_kind'
 >;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'>;
@@ -74,12 +84,36 @@ export function photoModelUnavailable(
   const name = model.name.split(' — ')[0];
   if (!engine)
     return { reason: `${name} is unavailable until the engine has started.`, tag: 'Unavailable' };
-  if (!engine.features.includes(PHOTO_BUNDLE_FEATURE))
+  if (!engine.features.includes(bundleFeature(model)))
     return {
       reason: `This installation cannot run ${name}. Update LocalSR or choose another model.`,
       tag: 'Unavailable',
     };
   const installed = Math.round(capabilities.system_ram_total / GIB);
+  if (model.engine_kind === 'vosr') {
+    if (deviceId === 'mps' && model.min_unified_memory_gb === 0)
+      return {
+        reason: 'VOSR 2.0 requires NVIDIA or AMD graphics.',
+        tag: 'Unavailable on Mac',
+      };
+    if (deviceId === 'cpu')
+      return {
+        reason: 'VOSR 2.0 is too slow on the CPU. Choose an NVIDIA or AMD graphics device.',
+        tag: 'Not on the CPU',
+      };
+    if (!/^cuda(?::\d+)?$/.test(deviceId) && deviceId !== 'mps')
+      return {
+        reason: 'VOSR 2.0 requires NVIDIA or AMD graphics.',
+        tag: 'Not on this device',
+      };
+    const gpu = capabilities.devices.find((device) => device.id === deviceId);
+    const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
+    if (memory > 0 && memory < 6 && installed > 0 && installed < 8)
+      return {
+        reason: 'VOSR 2.0 needs 8 GB of system memory to offload weights on this GPU.',
+        tag: 'Needs 8 GB RAM',
+      };
+  }
   if (deviceId === 'mps') {
     const needed = model.min_unified_memory_gb;
     return installed > 0 && installed < needed
@@ -139,7 +173,10 @@ export function creativityNote(primaryParams: Record<string, number> | undefined
 /** What a photo bundle needs on `deviceId`: `needs 10 GB of GPU memory`, `needs 16 GB of
  * memory` on a Mac, `not on the CPU`, `not on this device` elsewhere. */
 export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
-  if (deviceId === 'mps') return `needs ${model.min_unified_memory_gb} GB of memory`;
+  if (deviceId === 'mps')
+    return model.min_unified_memory_gb
+      ? `needs ${model.min_unified_memory_gb} GB of memory`
+      : 'unavailable on Mac';
   if (/^cuda(?::\d+)?$/.test(deviceId)) return `needs ${model.min_vram_gb} GB of GPU memory`;
   return deviceId === 'cpu' && model.gpu_only ? 'not on the CPU' : 'not on this device';
 }
@@ -147,7 +184,10 @@ export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
 /** The need on `deviceId` as the library's Needs line prints it: `10 GB GPU memory`,
  * `16 GB memory`, `Not on the CPU`. */
 export function photoModelRequirement(model: PhotoBundle, deviceId: string): string {
-  if (deviceId === 'mps') return `${model.min_unified_memory_gb} GB memory`;
+  if (deviceId === 'mps')
+    return model.min_unified_memory_gb
+      ? `${model.min_unified_memory_gb} GB memory`
+      : 'Unavailable on Mac';
   if (/^cuda(?::\d+)?$/.test(deviceId)) return `${model.min_vram_gb} GB GPU memory`;
   return deviceId === 'cpu' && model.gpu_only ? 'Not on the CPU' : 'Not on this device';
 }
@@ -168,8 +208,11 @@ export function listedPhotoModels(
   task: TaskKind | '',
   features: readonly string[],
 ): CatalogVideoModel[] {
-  if (!features.includes(PHOTO_BUNDLE_FEATURE)) return [];
-  return task === 'upscale' || task === 'denoise' ? available(catalog.photo_models ?? []) : [];
+  if (task !== 'upscale' && task !== 'denoise') return [];
+  return available(catalog.photo_models ?? []).filter(
+    (model) =>
+      features.includes(bundleFeature(model)) && (task === 'upscale' || model.scales?.includes(1)),
+  );
 }
 
 /** Whether the upscale step of a job with these settings is a photo bundle run at the same
@@ -183,7 +226,7 @@ export function enhancesAtSameSize(
     settings.output_scale === 1 &&
     Boolean(
       available(catalog.photo_models ?? []).some(
-        (model) => model.model_id === settings.selected_model_id,
+        (model) => model.model_id === settings.selected_model_id && model.scales?.includes(1),
       ),
     )
   );

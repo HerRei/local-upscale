@@ -175,3 +175,26 @@ describe('Kandinsky ImageSR names', () => {
     ).toBe(false);
   });
 });
+
+describe('VOSR 2.0', () => {
+  const vosr = catalog.photo_models!.find((model) => model.model_id === 'vosr_2')!;
+  const features = ['image_vosr'];
+
+  it('offers the Labs bundle for photo enlargement with its own engine feature', () => {
+    expect(listedPhotoModels(catalog, 'upscale', features)).toEqual([vosr]);
+    expect(listedPhotoModels(catalog, 'denoise', features)).toEqual([]);
+    expect(listedPhotoModels(catalog, 'video', features)).toEqual([]);
+    expect(vosr.parameters ?? []).toEqual([]);
+    expect(photoModelLicences(vosr)).toBe('Apache-2.0');
+  });
+
+  it('admits an 8 GB GPU and explains the host memory needed to offload on 4 GB', () => {
+    const gpus = [device('cuda:0', 8), device('cuda:1', 4)];
+    expect(
+      photoModelUnavailable(vosr, { features }, capabilities(16, gpus), 'cuda:0'),
+    ).toBeUndefined();
+    expect(photoModelUnavailable(vosr, { features }, capabilities(7, gpus), 'cuda:1')?.tag).toBe(
+      'Needs 8 GB RAM',
+    );
+  });
+});

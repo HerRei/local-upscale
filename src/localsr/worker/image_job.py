@@ -21,7 +21,7 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, raw_denoise, repair
+from localsr.core import kandinsky_sr, raw_denoise, repair, vosr_sr
 from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
@@ -1693,6 +1693,8 @@ def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
         from localsr.image_models.kandinsky_sr import factor_for
 
         return factor_for(primary.kind, requested_scale(data))
+    if primary is not None and vosr_sr.photo_model(primary.model_id) is not None:
+        return vosr_sr.factor_for(primary.kind, requested_scale(data))
     model = CATALOG_BY_ID.get(primary.model_id) if primary else None
     return model.native_scale if model else int(data.get("output_scale") or 1)
 
@@ -2567,10 +2569,13 @@ class ImageJobRunner:
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         assert pipeline.primary_index is not None
         progress.start(pipeline.primary_index, primary)
-        if kandinsky_sr.photo_model(primary.model_id) is not None:
-            return self._kandinsky_primary(image, pipeline, data, progress, resources, kept_writer)
-        if kandinsky_sr.CREATIVITY_PARAM in primary.params:
+        is_kandinsky = kandinsky_sr.photo_model(primary.model_id) is not None
+        if not is_kandinsky and kandinsky_sr.CREATIVITY_PARAM in primary.params:
             raise PipelineStageError(primary, "Creativity applies to Kandinsky ImageSR only.")
+        if is_kandinsky or vosr_sr.photo_model(primary.model_id) is not None:
+            return self._photo_bundle_primary(
+                image, pipeline, data, progress, resources, kept_writer
+            )
         self._log("Loading primary model...")
         info = self._inspect(primary.model_path, primary)
         if int(data.get("output_scale") or 1) > info.scale:
@@ -2632,7 +2637,7 @@ class ImageJobRunner:
         else:
             writer.get_array()[:] = blended
 
-    def _kandinsky_primary(
+    def _photo_bundle_primary(
         self,
         image: dict[str, Any],
         pipeline: ImagePipeline,
@@ -2641,30 +2646,35 @@ class ImageJobRunner:
         resources: ExitStack,
         kept_writer: list[OutputWriter | None] | None,
     ) -> tuple[OutputWriter, NormalizedModelInfo]:
-        """Kandinsky ImageSR 2.0 (Labs) as the main model: checked, admitted for the device,
-        loaded once and run in its own 1024 px tiles straight into the output."""
+        """Run a verified generative photo bundle with its own tile grid."""
         from localsr.image_models.kandinsky_sr import TILE_SIZE, factor_for
 
         primary = pipeline.primary
         assert primary is not None and pipeline.primary_index is not None
-        model = kandinsky_sr.photo_model(primary.model_id)
+        model = kandinsky_sr.photo_model(primary.model_id) or vosr_sr.photo_model(primary.model_id)
         assert model is not None
+        is_vosr = model.engine_kind == "vosr"
+        tile_size = 512 if is_vosr else TILE_SIZE
         status = self.engine.status_callback
+        device = str(data["device"])
         try:
-            factor = factor_for(primary.kind, requested_scale(data))
-            creativity = kandinsky_sr.creativity_of(primary.params)
+            factor = (vosr_sr.factor_for if is_vosr else factor_for)(
+                primary.kind, requested_scale(data)
+            )
+            creativity = None if is_vosr else kandinsky_sr.creativity_of(primary.params)
             directory = kandinsky_sr.verify_bundle(
                 model, primary.model_path, cancel_event=self.cancel_event, status=status
             )
-            loaded = self.engine.loaded_entry(str(directory))
-            if loaded is not None and pipeline.preprocess_stages:
-                kandinsky_sr.empty_device_cache(str(data["device"]))
-            admission = kandinsky_sr.admit(
-                model,
-                str(data["device"]),
-                str(data.get("precision") or "auto"),
-                loaded_on=loaded[1] if loaded is not None else None,
-            )
+            if not is_vosr:
+                loaded = self.engine.loaded_entry(str(directory))
+                if loaded is not None and pipeline.preprocess_stages:
+                    kandinsky_sr.empty_device_cache(device)
+                admission = kandinsky_sr.admit(
+                    model,
+                    device,
+                    str(data.get("precision") or "auto"),
+                    loaded_on=loaded[1] if loaded is not None else None,
+                )
         except InterruptedError:
             raise
         except Exception as error:  # noqa: BLE001
@@ -2676,7 +2686,16 @@ class ImageJobRunner:
             self.save_pipeline.wait_if_large(width * factor * height * factor, bit_depth)
         require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
         info = NormalizedModelInfo(
-            "Kandinsky ImageSR", factor, 3, 3, True, False, 1, 1, model.model_id, []
+            "VOSR 2.0" if is_vosr else "Kandinsky ImageSR",
+            factor,
+            3,
+            3,
+            True,
+            False,
+            1,
+            1,
+            model.model_id,
+            [],
         )
         output_width, output_height = width * factor, height * factor
         writer = OutputWriter(
@@ -2688,41 +2707,68 @@ class ImageJobRunner:
 
         def started(index: int, total: int) -> None:
             progress.tile(
-                "started", None, None, index, total, output_width, output_height, TILE_SIZE
+                "started", None, None, index, total, output_width, output_height, tile_size
             )
 
         def done(box: Any, pixels: np.ndarray, index: int, total: int) -> None:
             progress.tile(
-                "completed", box, pixels, index, total, output_width, output_height, TILE_SIZE
+                "completed", box, pixels, index, total, output_width, output_height, tile_size
             )
-            progress.update(index, total, TILE_SIZE)
+            progress.update(index, total, tile_size)
 
         started_at = time.monotonic()
         try:
             self._log(f"Loading {kandinsky_sr.shown_name(model)}...")
-            network = kandinsky_sr.load(
-                self.engine,
-                model,
-                directory,
-                admission,
-                cancel_event=self.cancel_event,
-                status=status,
-                log=self._log,
-            )
-            self._check_cancelled()
-            progress.tile_work_scale = kandinsky_sr.tile_work_scale(
-                height, width, factor, network.tile_size
-            )
-            _, total = kandinsky_sr.run_into(
-                network,
-                tensor,
-                factor,
-                creativity,
-                writer.mmap,
-                on_tile_started=started,
-                on_tile_done=done,
-                cancel_event=self.cancel_event,
-            )
+            if is_vosr:
+                network = vosr_sr.load(
+                    self.engine,
+                    model,
+                    directory,
+                    device,
+                    output_height,
+                    output_width,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                    log=self._log,
+                )
+                self._check_cancelled()
+                total = vosr_sr.run_into(
+                    network,
+                    tensor,
+                    factor,
+                    writer.mmap,
+                    on_tile_started=started,
+                    on_tile_done=done,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                )
+                dtype_name = str(network.dtype).removeprefix("torch.")
+                progress.work_finished()
+            else:
+                network = kandinsky_sr.load(
+                    self.engine,
+                    model,
+                    directory,
+                    admission,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                    log=self._log,
+                )
+                self._check_cancelled()
+                progress.tile_work_scale = kandinsky_sr.tile_work_scale(
+                    height, width, factor, network.tile_size
+                )
+                _, total = kandinsky_sr.run_into(
+                    network,
+                    tensor,
+                    factor,
+                    creativity,
+                    writer.mmap,
+                    on_tile_started=started,
+                    on_tile_done=done,
+                    cancel_event=self.cancel_event,
+                )
+                dtype_name = admission.dtype_name
         except InterruptedError as stop:
             finished = list(getattr(stop, "finished", []))
             if finished and self.keep_partial is not None and self.keep_partial():
@@ -2735,17 +2781,22 @@ class ImageJobRunner:
             writer.cleanup()
             if is_out_of_memory(error):
                 self.engine.release_model(str(directory))
-                message = kandinsky_sr.out_of_memory_message(model, str(data["device"]))
+                message = (
+                    "VOSR 2.0 ran out of graphics memory. Close other programs using the GPU "
+                    "or choose a smaller output."
+                    if is_vosr
+                    else kandinsky_sr.out_of_memory_message(model, device)
+                )
                 raise PipelineStageError(primary, message) from error
             raise PipelineStageError(primary, str(error)) from error
         writer.mmap.flush()
         self._register_writer(resources, writer, kept_writer)
         if getattr(network, "vae_tiled", False):
             self.engine.add_note(kandinsky_sr.VAE_TILES_NOTE)
+        creativity_note = f", creativity {creativity}," if creativity is not None else ""
         self._log(
-            f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}, creativity "
-            f"{creativity}, in {admission.dtype_name} on {data['device']} "
-            f"({time.monotonic() - started_at:.1f} s)."
+            f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}{creativity_note} "
+            f"in {dtype_name} on {device} ({time.monotonic() - started_at:.1f} s)."
         )
         progress.complete(pipeline.primary_index, primary)
         return writer, info

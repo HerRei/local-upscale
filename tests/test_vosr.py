@@ -1,0 +1,318 @@
+"""Tests for the native VOSR photo bundle. No checkpoints are downloaded."""
+
+from pathlib import Path
+
+import pytest
+
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID, ModelDetail
+from localsr.worker.server import _engine_features
+
+MODEL_ID = "vosr_2"
+GIB = 1024**3
+ROOT = Path(__file__).resolve().parents[1]
+REVISION = "f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
+FILES = {
+    "transformer": (5576385424, "bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71"),
+    "vae": (178418892, "1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa"),
+    "encoder": (1217586395, "d5383ea8f4877b2472eb973e0fd72d557c7da5d3611bd527ceeb1d7162cbf428"),
+}
+
+
+def test_catalog_pins_all_three_licensed_components():
+    model = PHOTO_CATALOG_BY_ID.get(MODEL_ID)
+    assert model is not None
+    assert model.engine_kind == "vosr"
+    assert model.name.endswith(" — Labs")
+    assert model.detail is ModelDetail.GENERATIVE and model.scales == (2, 4)
+    assert model.gpu_only and model.min_vram_gb == 4
+    assert {f.role: (f.size_bytes, f.sha256) for f in model.files} == FILES
+    assert all(f"/resolve/{REVISION}/" in f.download_url for f in model.files)
+    assert {part.part: part.license_name for part in model.licenses} == dict.fromkeys(
+        FILES, "Apache-2.0"
+    )
+    for notice in ("THIRD_PARTY_NOTICES.md", "docs/model-licenses.md"):
+        content = (ROOT / notice).read_text()
+        assert REVISION in content
+        assert all(digest in content for _, digest in FILES.values())
+
+
+def test_worker_advertises_vosr():
+    assert "image_vosr" in _engine_features()
+
+
+def test_admission_chooses_resident_or_offload_and_names_refusals():
+    from localsr.core.vosr_sr import VosrRefused, choose_plan
+
+    assert not choose_plan("cuda:0", 6 * GIB, 10 * GIB).offload
+    assert choose_plan("cuda:0", 4 * GIB, 10 * GIB).offload
+    with pytest.raises(VosrRefused, match="free graphics memory"):
+        choose_plan("cuda:0", 2 * GIB, 10 * GIB)
+    with pytest.raises(VosrRefused, match="available system memory"):
+        choose_plan("cuda:0", 4 * GIB, 7 * GIB)
+    with pytest.raises(VosrRefused, match="too slow on the CPU"):
+        choose_plan("cpu", None, 32 * GIB)
+
+
+def test_dit_tile_size_is_capped():
+    from localsr.image_models.vosr.tiling import latent_tiles
+
+    plan = latent_tiles(128, 128, 1024)
+    assert plan.edge == 64
+    assert plan.overlap == 8
+    assert plan.tops == plan.lefts == (0, 56, 64)
+
+
+def test_streamed_safetensors_matches_reference(tmp_path):
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    from localsr.image_models.vosr.weights import load_safetensors
+
+    original = torch.nn.Sequential(torch.nn.Linear(8, 12), torch.nn.Linear(12, 3))
+    path = tmp_path / "small.safetensors"
+    save_file(original.state_dict(), str(path))
+    expected = load_file(str(path))
+    with torch.device("meta"):
+        loaded = torch.nn.Sequential(torch.nn.Linear(8, 12), torch.nn.Linear(12, 3))
+    load_safetensors(loaded, path, torch.device("cpu"), torch.bfloat16)
+    for name, value in loaded.state_dict().items():
+        assert value.dtype == torch.bfloat16
+        assert torch.equal(value, expected[name].bfloat16())
+
+
+def test_gaussian_tiles_match_upstream_latent_blend():
+    import torch
+
+    from localsr.image_models.vosr.tiling import latent_tiles, tiled_map
+
+    whole = torch.arange(16 * 32, dtype=torch.float32).reshape(1, 1, 16, 32)
+    plan = latent_tiles(16, 32, 128)
+    y = torch.arange(16, dtype=torch.float32)
+    weights = torch.exp(-(((y - 7.5) / 16) ** 2) / 0.02)
+    gaussian = weights[:, None] * weights[None, :]
+    expected = torch.zeros_like(whole)
+    count = torch.zeros_like(whole)
+
+    def prediction(top, left):
+        return whole[:, :, top : top + 16, left : left + 16] + (1 + left)
+
+    # VOSR's tiled_latent_inference uses its own Gaussian contribution and divides once,
+    # after traversing every tile. The predictions deliberately disagree in the overlap.
+    for left in (0, 8, 16):
+        expected[:, :, :, left : left + 16] += prediction(0, left) * gaussian
+        count[:, :, :, left : left + 16] += gaussian
+    assert torch.equal(tiled_map(plan, 1, whole.shape, whole.device, prediction), expected / count)
+
+
+def tiny_vosr(vae_tile: int = 32):
+    import torch
+
+    from localsr.image_models.vosr.dino import DinoVisionTransformer
+    from localsr.image_models.vosr.dit import LightningDiT
+    from localsr.image_models.vosr.engine import Vosr
+    from localsr.image_models.vosr.vae import QwenVAE
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(18)
+        dit = LightningDiT(dim=16, heads=2, depth=1, vision_dim=16, channels=2, train_side=2)
+        dino = DinoVisionTransformer(img_size=28, embed_dim=16, depth=1, num_heads=2)
+        vae = QwenVAE(base=4, channels=2, blocks=1)
+    return Vosr(
+        dit,
+        dino,
+        vae,
+        torch.device("cpu"),
+        torch.float32,
+        vae_tile=vae_tile,
+        vision_size=28,
+        mean=(0, 0),
+        std=(1, 1),
+    ).eval()
+
+
+@pytest.fixture
+def photo():
+    import torch
+
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        yield torch.rand(3, 19, 28, generator=torch.Generator().manual_seed(12))
+    finally:
+        torch.set_num_threads(previous)
+
+
+def test_tiny_pipeline_is_deterministic_with_vae_mode_pinned(photo):
+    from hashlib import sha256
+
+    pipeline = tiny_vosr(vae_tile=32)
+    digests = []
+    for _ in range(2):
+        state = []
+        pixels, grid = pipeline.run(
+            photo, 2, seed=42, on_step=lambda *part, state=state: state.append(part)
+        )
+        assert pixels.shape == (3, 38, 56) and grid.count > 1
+        digests.append(sha256(pixels.numpy().tobytes()).hexdigest())
+        assert ("Decoding the photo", 0, 15) in state
+    assert digests[0] == digests[1]
+
+
+def test_cancel_during_dit(photo):
+    import threading
+
+    cancel = threading.Event()
+    pipeline = tiny_vosr(vae_tile=32)
+
+    def on_step(phase, done, total):
+        if phase == "Upscaling with VOSR":
+            cancel.set()
+
+    with pytest.raises(InterruptedError, match="Cancelled during VOSR inference"):
+        pipeline.run(photo, 2, cancel_event=cancel, on_step=on_step)
+
+
+def test_run_configures_rocm_through_shared_helper(monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+
+    import torch
+
+    from localsr.core import kandinsky_sr, rocm_env, vosr_sr
+    from localsr.image_models.vosr import engine
+
+    devices = []
+    monkeypatch.setattr(
+        rocm_env,
+        "configure_rocm_env_for_device",
+        lambda kind, index, *, torch_module: devices.append((kind, index, torch_module)),
+    )
+    monkeypatch.setattr(torch.version, "hip", "6.4")
+    monkeypatch.setattr(rocm_env, "rocm_gfx_arch", lambda *a, **kw: "gfx906")
+    monkeypatch.setattr(rocm_env, "rocm_sdpa_kernel_name", lambda *a, **kw: "rocm-math (gfx906)")
+    monkeypatch.setenv("TORCHDYNAMO_DISABLE", "0")
+    monkeypatch.delenv("TORCHDYNAMO_DISABLE")
+    monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda *a, **kw: (6 * GIB, "test GPU"))
+    loaded = []
+
+    def load_bundle(paths, device, dtype, **settings):
+        loaded.append((device, dtype, settings["math_sdpa"]))
+        return object()
+
+    monkeypatch.setattr(engine, "load_bundle", load_bundle)
+    cache = SimpleNamespace(
+        release_gpu_memory_limit=lambda device: None,
+        loaded_entry=lambda key: None,
+        keep_loaded=lambda *entry: None,
+    )
+    vosr_sr.load(cache, PHOTO_CATALOG_BY_ID[MODEL_ID], tmp_path, "cuda:1", 512, 512)
+    assert loaded == [(torch.device("cuda:1"), torch.float16, True)]
+    assert devices == [("cuda", 1, torch)]
+    assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
+
+
+def test_worker_job_resolves_vosr_and_emits_preview_tiles(tmp_path, monkeypatch, photo):
+    from PIL import Image
+    from test_kandinsky_sr import job_data, make_runner
+
+    from localsr.core import kandinsky_sr, vosr_sr
+    from localsr.protocol.messages import JobCompleted, TileUpdate
+    from localsr.worker.image_batch import batch_settings
+    from localsr.worker.request_validation import validate_image_job
+
+    pipeline = tiny_vosr(vae_tile=32)
+    source = tmp_path / "input.png"
+    Image.fromarray(photo.mul(255).byte().permute(1, 2, 0).numpy()).save(source)
+    data = job_data(tmp_path, source, scale=4, model_id=MODEL_ID)
+    runner, messages, _ = make_runner(monkeypatch, tmp_path, pipeline)
+    monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **kw: Path(supplied))
+    monkeypatch.setattr(vosr_sr, "load", lambda *a, **kw: pipeline)
+    validate_image_job(data)
+    assert batch_settings({**data, "device": "mps"}) is None
+    runner.run("vosr", data)
+
+    assert any(isinstance(message, JobCompleted) for message in messages)
+    with Image.open(data["output_path"]) as result:
+        assert result.size == (112, 76)
+    tiles = [
+        message
+        for message in messages
+        if isinstance(message, TileUpdate) and message.phase == "completed"
+    ]
+    assert [m.completed_tiles for m in tiles] == list(range(1, tiles[0].total_tiles + 1))
+
+
+def test_streaming_loader_stays_below_raw_checkpoint_rss(tmp_path):
+    import json
+    import os
+    import struct
+    import subprocess
+    import sys
+
+    count, edge = 8, 2048
+    bytes_per_tensor = edge * edge * 4
+    header = {
+        f"{i}.weight": {
+            "dtype": "F32",
+            "shape": [edge, edge],
+            "data_offsets": [i * bytes_per_tensor, (i + 1) * bytes_per_tensor],
+        }
+        for i in range(count)
+    }
+    raw = json.dumps(header).encode()
+    raw = raw.ljust(-(-len(raw) // 8) * 8)
+    path = tmp_path / "rss.safetensors"
+    with path.open("wb") as file:
+        file.write(struct.pack("<Q", len(raw)))
+        file.write(raw)
+        file.truncate(file.tell() + count * bytes_per_tensor)
+    program = """
+import resource, sys
+from pathlib import Path
+import localsr, torch
+from localsr.image_models.vosr.weights import load_safetensors
+assert Path(localsr.__file__).resolve().is_relative_to(Path.cwd() / 'src')
+torch.set_num_threads(1)
+def rss():
+    n = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return n if sys.platform == 'darwin' else n * 1024
+with torch.device('meta'):
+    network = torch.nn.Sequential(*(torch.nn.Linear(2048, 2048, bias=False) for _ in range(8)))
+before = rss()
+load_safetensors(network, Path(sys.argv[1]), torch.device('cpu'), torch.bfloat16)
+print(rss() - before)
+"""
+    if sys.platform == "win32":
+        # Windows reports the peak working set through psutil rather than resource.
+        program = program.replace("import resource, sys", "import psutil, sys").replace(
+            "    n = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+            "    return n if sys.platform == 'darwin' else n * 1024",
+            "    return psutil.Process().memory_info().peak_wset",
+        )
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(path)],
+        cwd=ROOT,
+        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=45,
+    )
+    assert int(result.stdout) < 112 * 1024**2
+
+
+def test_release_architectures_match_the_tensor_counts_in_the_pinned_headers():
+    import torch
+
+    from localsr.image_models.vosr.dino import DinoVisionTransformer
+    from localsr.image_models.vosr.dit import LightningDiT
+    from localsr.image_models.vosr.vae import QwenVAE
+
+    with torch.device("meta"):
+        dit = LightningDiT()
+        vae = QwenVAE()
+        encoder = DinoVisionTransformer()
+    assert sum(t.numel() for t in dit.state_dict().values()) == (5576385424 - 86672) // 4
+    assert sum(t.numel() for t in vae.state_dict().values()) == (178418892 - 20480) // 4
+    assert len(encoder.blocks) == 18
+    assert encoder.pos_embed.shape == (1, 1370, 1024)

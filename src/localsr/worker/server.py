@@ -29,6 +29,7 @@ from localsr.core.model_catalog import (
     DEFAULT_AUDIO_MODEL_ID,
     DEFAULT_INTERPOLATION_MODEL_ID,
     INTERPOLATION_CATALOG_BY_ID,
+    PHOTO_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     ModelStore,
     coming_soon_error_message,
@@ -398,6 +399,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
     if kandinsky_issue() is None:
         features.append(KANDINSKY_FEATURE)
+    import localsr.core.vosr_sr as vosr_sr
+
+    if vosr_sr.runtime_issue() is None:
+        features.append(vosr_sr.FEATURE)
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
@@ -3289,10 +3294,10 @@ class WorkerServer:
             output_scale=data.get("output_scale"),
             media="video",
         )
-        from localsr.core.kandinsky_sr import photo_model, shown_name
+        from localsr.core.kandinsky_sr import shown_name
 
         for stage in pipeline.stages:
-            if (bundle := photo_model(stage.model_id)) is not None:
+            if (bundle := PHOTO_CATALOG_BY_ID.get(stage.model_id)) is not None:
                 raise ValueError(f"{shown_name(bundle)} runs on photos only.")
             if stage.mask_path:
                 raise ValueError(f"Video stage {stage.step_id!r} does not support masks.")
@@ -3711,6 +3716,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",
+    "localsr.core.vosr_sr",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -3737,6 +3743,7 @@ MODEL_IMPORTS = (
     "localsr.core.diagnosis",
     "localsr.core.diagnosis_measures",
     "localsr.image_models.kandinsky_sr",
+    "localsr.image_models.vosr.engine",
     "safetensors",
 )
 

@@ -3600,14 +3600,12 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             if painted_area && !has(STEP_AREAS_ENGINE_FEATURE) {
                 return Some(STEP_AREAS_UNSUPPORTED);
             }
-            let bundle = lock(&state.catalog).ok().is_some_and(|catalog| {
-                stages.iter().any(|stage| {
-                    stage["model_id"]
-                        .as_str()
-                        .is_some_and(|id| crate::catalog::photo_model(&catalog, id).is_some())
-                })
-            });
-            (bundle && !has(PHOTO_BUNDLE_FEATURE)).then_some(PHOTO_BUNDLE_UNSUPPORTED)
+            let catalog = lock(&state.catalog).ok()?;
+            stages.iter().find_map(|stage| {
+                let bundle = crate::catalog::photo_model(&catalog, stage["model_id"].as_str()?)?;
+                let (feature, message) = photo_bundle_feature(bundle);
+                (!has(feature)).then_some(message)
+            })
         }
         _ => None,
     }
@@ -9259,16 +9257,28 @@ fn keep_declared_primary_params(
     }
 }
 
+fn photo_bundle_feature(model: &crate::types::CatalogVideoModel) -> (&'static str, &'static str) {
+    if model.engine_kind == "vosr" {
+        (
+            "image_vosr",
+            "This engine cannot run VOSR 2.0. Update LocalSR or choose another model.",
+        )
+    } else {
+        (PHOTO_BUNDLE_FEATURE, PHOTO_BUNDLE_UNSUPPORTED)
+    }
+}
+
 /// A photo bundle runs only on an engine that lists its feature.
 fn validate_photo_bundle_engine(
     catalog: &crate::types::CatalogManifest,
     input: &StartBatchInput,
     engine: Option<&crate::types::EngineInfo>,
 ) -> AppResult<()> {
-    if crate::catalog::photo_model(catalog, &input.model_id).is_some()
-        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == PHOTO_BUNDLE_FEATURE))
-    {
-        return Err(AppError::Validation(PHOTO_BUNDLE_UNSUPPORTED.into()));
+    if let Some(model) = crate::catalog::photo_model(catalog, &input.model_id) {
+        let (feature, message) = photo_bundle_feature(model);
+        if !engine.is_some_and(|engine| engine.features.iter().any(|f| f == feature)) {
+            return Err(AppError::Validation(message.into()));
+        }
     }
     Ok(())
 }

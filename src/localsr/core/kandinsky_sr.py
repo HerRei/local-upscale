@@ -59,7 +59,8 @@ class KandinskyRefused(Refusal, ValueError):
 
 def photo_model(model_id: str) -> CatalogPhotoModel | None:
     """The catalog's Kandinsky ImageSR variant named ``model_id``, or None."""
-    return PHOTO_CATALOG_BY_ID.get(model_id)
+    model = PHOTO_CATALOG_BY_ID.get(model_id)
+    return model if model is not None and model.engine_kind == "kandinsky_sr" else None
 
 
 def shown_name(model: CatalogPhotoModel) -> str:
@@ -498,7 +499,7 @@ def verify_bundle(
     if directory != expected:
         raise ValueError(f"The {shown_name(model)} path does not match the trusted catalog.")
     if not _bounded(
-        "Checking the Kandinsky ImageSR files",
+        f"Checking the {shown_name(model)} files",
         CHECK_SECONDS,
         lambda: store.is_bundle_installed(model),
         cancel_event,

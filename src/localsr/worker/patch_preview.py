@@ -29,7 +29,7 @@ import localsr.core.steps as step_registry
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import is_video_input
 from localsr.core.image_io import ImageManager
-from localsr.core.kandinsky_sr import photo_model
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
 from localsr.core.output_writer import default_work_directory
 from localsr.core.pipeline import ImagePipeline, PipelineStage, resolve_image_pipeline
 from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_noise
@@ -872,8 +872,8 @@ class PatchRunner:
             result, reused = self._dereflect(chip, working, geometry, job, source)
             done = self._finish(result, scale, geometry, time.monotonic() - started_at)
             return replace(done, reused=reused)
-        # A bundle (Kandinsky ImageSR) is no single checkpoint; the job's runner checks it.
-        bundle = photo_model(chip.model_id) is not None
+        # The main model's runner verifies the bundle before loading it.
+        bundle = chip.model_id in PHOTO_CATALOG_BY_ID
         info = (
             self.model_adapter.inspect(chip.model_path) if chip.model_path and not bundle else None
         )
@@ -958,7 +958,7 @@ class PatchRunner:
             model_prefix = any(
                 stage is pipeline.primary
                 or bool(stage.model_path)
-                or photo_model(stage.model_id) is not None
+                or stage.model_id in PHOTO_CATALOG_BY_ID
                 for stage in before
             )
             key = (

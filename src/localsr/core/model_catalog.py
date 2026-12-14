@@ -2548,6 +2548,28 @@ _KANDINSKY_LICENSES = (
 )
 _GIB = 1024**3
 
+_VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
+_VOSR_LICENSES = (
+    ComponentLicense(
+        "transformer",
+        "Apache-2.0",
+        "Rongyuan Wu and the VOSR authors",
+        "https://github.com/cswry/VOSR/blob/516f292b99cf23c76fdc33351e86dc4f97711fe8/LICENSE",
+    ),
+    ComponentLicense(
+        "vae",
+        "Apache-2.0",
+        "Qwen-Image Team, Wan Team and The HuggingFace Team",
+        "https://huggingface.co/Qwen/Qwen-Image",
+    ),
+    ComponentLicense(
+        "encoder",
+        "Apache-2.0",
+        "Meta Platforms, Inc. and affiliates",
+        "https://github.com/facebookresearch/dinov2/blob/main/LICENSE",
+    ),
+)
+
 PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     CatalogPhotoModel(
         model_id="kandinsky_imagesr_2_q8",
@@ -2650,6 +2672,60 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         peak_memory_bytes=int(15.0 * _GIB),
         peak_vram_bytes=int(11.5 * _GIB),
         licenses=_KANDINSKY_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="vosr_2",
+        detail=ModelDetail.GENERATIVE,
+        name="VOSR 2.0 — Labs",
+        description=(
+            "Generative upscaling that keeps faces and text closer to the original than the "
+            "other generative models. It can soften smooth skies and invent lettering on maps "
+            "and dense diagrams. It keeps sensor noise."
+        ),
+        summary="Generative upscaling for photos",
+        family="vosr_2",
+        engine_kind="vosr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="ema_model.safetensors",
+                size_bytes=5_576_385_424,
+                sha256="bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71",
+                download_url=f"{_VOSR_BASE}/VOSR2/checkpoints/ema_model.safetensors?download=true",
+            ),
+            ModelFile(
+                role="vae",
+                filename="diffusion_pytorch_model.safetensors",
+                size_bytes=178_418_892,
+                sha256="1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa",
+                download_url=(
+                    f"{_VOSR_BASE}/Qwen-Image-vae-2d/diffusion_pytorch_model.safetensors?download=true"
+                ),
+            ),
+            ModelFile(
+                role="encoder",
+                filename="dinov2_vitl14_pretrain.pth",
+                size_bytes=1_217_586_395,
+                sha256="d5383ea8f4877b2472eb973e0fd72d557c7da5d3611bd527ceeb1d7162cbf428",
+                download_url=(
+                    f"{_VOSR_BASE}/torch_cache/checkpoints/dinov2_vitl14_pretrain.pth?download=true"
+                ),
+            ),
+        ),
+        license_name="Apache-2.0",
+        author="Rongyuan Wu and the VOSR authors",
+        source_url="https://github.com/cswry/VOSR",
+        min_unified_memory_gb=0,
+        min_vram_gb=4,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(2, 4),
+        gpu_only=True,
+        peak_memory_bytes=8 * _GIB,
+        peak_vram_bytes=int(5.35 * _GIB),
+        licenses=_VOSR_LICENSES,
     ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}

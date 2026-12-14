@@ -483,6 +483,21 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   0 to 8); never a fix or a preset choice. Its training data is not described in the release and
   was not checked.
 
+### VOSR 2.0 (`vosr_2`) · Labs
+
+The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)
+at revision `f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3`. Sizes and SHA-256 digests are from that revision's Hugging Face LFS metadata.
+
+| Component and source | Licence and holder | File and size | SHA-256 |
+| --- | --- | --- | --- |
+| [VOSR 2.0 1.4B](https://github.com/cswry/VOSR/tree/516f292b99cf23c76fdc33351e86dc4f97711fe8) | Apache-2.0, Rongyuan Wu and the VOSR authors | `VOSR2/checkpoints/ema_model.safetensors`, 5,576,385,424 bytes | `bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71` |
+| [Qwen-Image 2D VAE](https://github.com/cswry/VOSR/blob/516f292b99cf23c76fdc33351e86dc4f97711fe8/models/qwenimage_vae2d.py) | Apache-2.0, Qwen-Image Team, Wan Team and The HuggingFace Team | `Qwen-Image-vae-2d/diffusion_pytorch_model.safetensors`, 178,418,892 bytes | `1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa` |
+| [DINOv2 ViT-L/14](https://github.com/facebookresearch/dinov2) | Apache-2.0, Meta Platforms, Inc. and affiliates | `torch_cache/checkpoints/dinov2_vitl14_pretrain.pth`, 1,217,586,395 bytes | `d5383ea8f4877b2472eb973e0fd72d557c7da5d3611bd527ceeb1d7162cbf428` |
+
+LocalSR adapts the VOSR inference code and its Qwen-Image 2D VAE from the VOSR code revision linked above.
+The DINOv2 inference layers also draw on [ComfyUI-VOSR2](https://github.com/ylchen333/ComfyUI-VOSR2/tree/6a21810b3f4f1a0ffc477c55330db0ac03c671f0)
+by the ComfyUI-VOSR2 contributors (Apache-2.0). LocalSR builds all three components locally with PyTorch and keeps the first 18 DINOv2 blocks. The Apache-2.0 licence text is in `src/localsr/image_models/vosr/LICENSE`.
+
 ### Kandinsky VSR 2.0 (`kandinsky_vsr_2_q8`) · Labs
 
 - Source: [kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF)
