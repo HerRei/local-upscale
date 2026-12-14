@@ -17,11 +17,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
-
-import numpy as np
+from typing import TYPE_CHECKING, Any
 
 from localsr.core.disk_space import DiskFullError
+
+if TYPE_CHECKING:
+    import numpy as np
 from localsr.core.memory_errors import Refusal
 from localsr.core.model_catalog import (
     PHOTO_CATALOG_BY_ID,
@@ -712,6 +713,7 @@ def tile_work_scale(
 def _store_rows(target: np.ndarray, top: int, pixels: Any) -> None:
     """Write finished rows (3, n, W float 0..1) into an 8- or 16-bit output, rounded as every
     LocalSR output is."""
+    import numpy as np
     import torch
 
     rows = pixels.clamp(0.0, 1.0)

@@ -12,6 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 DEFERRED_MODULES = (
+    "PIL",
+    "urllib.request",
+    "http.client",
+    "ssl",
     "spandrel",
     "cv2",
     "av",
@@ -34,7 +38,8 @@ def _worker_env() -> dict[str, str]:
 def test_importing_worker_server_defers_heavy_modules():
     code = (
         "import json, sys\n"
-        "import localsr.worker.server\n"
+        "from localsr.worker.server import WorkerServer\n"
+        "WorkerServer()\n"
         f"targets = {DEFERRED_MODULES!r}\n"
         "loaded = [m for m in targets if m in sys.modules or any(k.startswith(m + '.') for k in sys.modules)]\n"
         "print(json.dumps(loaded))\n"
@@ -57,6 +62,8 @@ def test_importing_worker_server_defers_heavy_modules():
 # window waits for the engine).
 HANDSHAKE_DEFERRED_MODULES = (
     "torch",
+    "numpy",
+    "PIL",
     "av",
     "cv2",
     "spandrel",
@@ -94,6 +101,45 @@ def test_answering_the_handshake_defers_heavy_modules():
     assert reports[0]["features"] == reports[1]["features"] > 0
     assert set(reports[0]["loaded"]) <= {"av"}
     assert reports[1]["loaded"] == [], f"The handshake imported: {reports[1]['loaded']}"
+
+
+CAPABILITIES_DEFERRED_MODULES = (
+    "av",
+    "cv2",
+    "tifffile",
+    "PIL",
+    "spandrel",
+    "coremltools",
+    "rawpy",
+    "mlx",
+    "localsr.core.image_sequence",
+    "localsr.core.image_io_16bit",
+)
+
+
+def test_capabilities_report_defers_media_and_vision_modules():
+    """Answering capabilities_request inspects devices and codec helpers without loading
+    PyAV, OpenCV, Pillow, tifffile, or image-sequence readers."""
+    code = (
+        "import json, sys\n"
+        "from localsr.core.hardware import get_capability_report\n"
+        "report = get_capability_report()\n"
+        f"targets = {CAPABILITIES_DEFERRED_MODULES!r}\n"
+        "loaded = [m for m in targets if m in sys.modules or any(k.startswith(m + '.') for k in sys.modules)]\n"
+        "print(json.dumps({'loaded': loaded, 'devices': len(report['devices'])}))\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_worker_env(),
+        timeout=60,
+        check=True,
+    )
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert result["devices"] >= 1
+    assert result["loaded"] == [], f"capabilities_request imported: {result['loaded']}"
 
 
 def test_the_handshake_lists_match_the_feature_and_engine_checks():

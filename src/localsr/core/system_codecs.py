@@ -28,15 +28,15 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-
-import av
-import numpy as np
+from typing import TYPE_CHECKING
 
 from .child_processes import start as start_child
 from .external_ffmpeg import ExternalFFmpegError
 from .media_codecs import MOV_CODECS, encode_spec, stream_decodable
 from .pixel_budget import require_pixel_budget
-from .video_normalization import square_pixel_width
+
+if TYPE_CHECKING:
+    import av
 
 ENVIRONMENT_VARIABLE = "LOCALSR_MEDIA_HELPER"
 HELPER_NAME = "localsr-media"
@@ -174,6 +174,8 @@ def _fill_plane(plane, data: bytes, row_bytes: int, rows: int) -> None:
     if plane.line_size == row_bytes and plane.buffer_size == row_bytes * rows:
         plane.update(data)
         return
+    import numpy as np
+
     padded = np.zeros(plane.buffer_size, dtype=np.uint8)
     view = padded[: plane.line_size * rows].reshape(rows, plane.line_size)
     view[:, :row_bytes] = np.frombuffer(data, dtype=np.uint8).reshape(rows, row_bytes)
@@ -183,12 +185,16 @@ def _fill_plane(plane, data: bytes, row_bytes: int, rows: int) -> None:
 def _tight_plane(plane, row_bytes: int, rows: int) -> bytes:
     if plane.line_size == row_bytes:
         return bytes(plane)[: row_bytes * rows]
+    import numpy as np
+
     view = np.frombuffer(plane, dtype=np.uint8)[: plane.line_size * rows]
     return view.reshape(rows, plane.line_size)[:, :row_bytes].tobytes()
 
 
 def frame_from_payload(payload: bytes, width: int, height: int, pixel_format: str) -> av.VideoFrame:
     """Rebuild a PyAV frame from the helper's tightly packed planes."""
+    import av
+
     geometry = _plane_geometry(width, height, pixel_format)
     expected = sum(row_bytes * rows for row_bytes, rows in geometry)
     if len(payload) != expected:
@@ -215,6 +221,9 @@ def rotate_planar(frame: av.VideoFrame, turns: int, flipped: bool) -> av.VideoFr
     """Apply a right-angle rotation and optional mirror to a planar YUV frame."""
     if not turns and not flipped:
         return frame
+    import av
+    import numpy as np
+
     dtype = np.uint16 if frame.format.name.endswith("10le") else np.uint8
     planes = []
     for plane in frame.planes:
@@ -269,7 +278,10 @@ class _Pictures:
     orientation, with the source's colour tags and timestamps."""
 
     def __init__(self, header: dict) -> None:
+        import numpy as np
+
         from .video_io import display_turns
+        from .video_normalization import square_pixel_width
 
         self.width, self.height = int(header["width"]), int(header["height"])
         self.aspect = _aspect_ratio(header)
@@ -349,6 +361,8 @@ class _IntermediateAudio:
     """FLAC audio of the lossless intermediate, muxed in step with the video."""
 
     def __init__(self, container, audio: dict) -> None:
+        import av
+
         self.container = container
         self.source = av.open(str(audio["path"]), options={"protocol_whitelist": "file"})
         source_stream = self.source.streams.audio[0]
@@ -662,6 +676,8 @@ class SystemCodecs:
         is included unless ``frames`` is set; ``audio`` overrides that.
         """
         if video:
+            from .video_normalization import square_pixel_width
+
             track = self.probe(path).get("video") or {}
             raw_w, raw_h = int(track.get("width") or 0), int(track.get("height") or 0)
             require_pixel_budget(raw_w, raw_h)
@@ -691,6 +707,8 @@ class SystemCodecs:
                     soundtracks = [first_audio] if first_audio else []
                 else:
                     soundtracks = [item for item in raw_tracks if item]
+                import av
+
                 count = 0
                 with av.open(str(destination), "w", format="matroska") as container:
                     video_writer = (
@@ -834,6 +852,8 @@ class SystemCodecs:
                     arguments += ["--content-light", light.hex()]
             for wav in wavs:
                 arguments += ["--audio", str(wav)]
+            import av
+
             process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
             with (
                 av.open(str(source), options={"protocol_whitelist": "file"}) as master,
@@ -970,6 +990,8 @@ class SystemCodecs:
                         ):
                             header["sar"] = [int(sar[0]), int(sar[1])]
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
+                    import av
+
                     pts = int(round((frame.timestamp - origin) * timescale))
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
                     dst_matrix = {
@@ -1046,6 +1068,8 @@ class SystemCodecs:
     ) -> list[Path]:
         """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
         the video's start."""
+        import av
+
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             indices = [
                 stream.index
@@ -1082,6 +1106,8 @@ class SystemCodecs:
         video_start: Fraction,
         cancel_event: threading.Event | None,
     ) -> Path | None:
+        import av
+
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             audio = master.streams[stream_index]
             channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2

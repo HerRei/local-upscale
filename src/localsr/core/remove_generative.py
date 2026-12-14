@@ -23,11 +23,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-
-import numpy as np
-from PIL import Image
+from typing import TYPE_CHECKING
 
 from localsr.core.edit_memory import GIB, MAC_TIERS, EditMemory, EditPlan, reserve_for
+
+if TYPE_CHECKING:
+    import numpy as np
 
 TASK = "remove"
 # A neutral description of what should be there instead; the hole tells the model where.
@@ -239,6 +240,9 @@ def feature_available() -> bool:
 
 def write_inputs(window: np.ndarray, hole: np.ndarray, size, window_in: Path, mask_in: Path):
     """The window reduced to ``size`` as 8-bit RGB and the hole as a white-on-black mask."""
+    import numpy as np
+    from PIL import Image
+
     from localsr.core.remove_objects import resize
 
     width, height = size
@@ -252,6 +256,9 @@ def write_inputs(window: np.ndarray, hole: np.ndarray, size, window_in: Path, ma
 
 
 def read_output(path: Path, size: tuple[int, int]) -> np.ndarray:
+    import numpy as np
+    from PIL import Image
+
     if not path.is_file():
         raise RuntimeError("The editing runtime returned no picture for a window.")
     with Image.open(path, formats=("PNG",)) as image:

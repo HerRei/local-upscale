@@ -12,8 +12,6 @@ import warnings
 from collections import OrderedDict
 from dataclasses import replace
 
-from PIL import Image, ImageCms, ImageOps
-
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
 from localsr.protocol.messages import PreviewFailed, PreviewReady
 
@@ -28,6 +26,8 @@ def open_result_image(path):
         from localsr.core.image_io import open_dng_result
 
         return open_dng_result(path)
+    from PIL import Image
+
     return Image.open(path, formats=PILLOW_INPUT_FORMATS)
 
 
@@ -40,6 +40,7 @@ def expand_keyed_png(opened, path):
             # Pillow narrows RGB to 8 bits before comparing a 16-bit tRNS
             # key, and clips wide grey. Decode the key at its native depth.
             import numpy as np
+            from PIL import Image
 
             from localsr.core.image_io_16bit import read_png_16
 
@@ -67,6 +68,8 @@ def wide_grey_parameters(image):
 
 def orient_for_display(image, path):
     """Orient a picture, including Pillow's wide-TIFF axis-swap edge case."""
+    from PIL import Image, ImageOps
+
     orientation = int(image.getexif().get(274, 1) or 1)
     if image.format == "TIFF" and image.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
         import numpy as np
@@ -87,6 +90,7 @@ def display_wide_grey(image, bits=16, miniswhite=False, peak=None):
     if image.mode not in ("I", "I;16", "I;16L", "I;16B", "I;16N", "F"):
         return image
     import numpy as np
+    from PIL import Image
 
     pixels = np.asarray(image)
     peak = float(pixels.max()) if peak is None else peak
@@ -111,6 +115,8 @@ def display_wide_grey(image, bits=16, miniswhite=False, peak=None):
 
 def _render_dng_preview(path, maximum):
     """A preview of a saved DNG: LibRaw develops it (its own thumbnail is 256 pixels wide)."""
+    from PIL import Image
+
     from localsr.core.image_io import open_dng_result
 
     pixels, width, height = open_dng_result(path, max_dimension=maximum)
@@ -129,6 +135,8 @@ def _render_dng_preview(path, maximum):
 
 
 def render_result_preview(data):
+    from PIL import Image, ImageOps
+
     path = str(data.get("image_path", ""))
     try:
         maximum = max(64, min(2048, int(data.get("max_dimension", 1600))))
@@ -178,6 +186,8 @@ def _preview_message(image, path, width, height):
         alpha = with_alpha.getchannel("A")
         image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
     if profile:
+        from PIL import ImageCms
+
         try:
             source_img = image.convert("RGB") if image.mode == "P" else image
             image = ImageCms.profileToProfile(
@@ -229,6 +239,8 @@ def picture_preview(picture, path, maximum, icc_profile=None):
     """The preview render_result_preview makes of a lossless 8-bit export, made from the
     picture (RGB or RGBA, upright) the export is written from: a Pillow picture or a
     PlanesPicture. The picture is not changed."""
+    from PIL import Image
+
     maximum = max(64, min(2048, int(maximum)))
     width, height = picture.size
     size = thumbnail_size(width, height, maximum)
@@ -279,6 +291,8 @@ def _render_large_result(data):
 
 def large_result_main():
     """Codec-only child for completed exports, never for source image imports."""
+    from PIL import Image
+
     # This setting belongs only to this short-lived process. The worker retains
     # Pillow's default checks and receives only a JPEG of at most 2048×2048.
     Image.MAX_IMAGE_PIXELS = None

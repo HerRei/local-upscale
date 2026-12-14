@@ -22,7 +22,6 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Mapping, MutableMapping
-from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -292,6 +291,8 @@ def _is_rocm_torch_installed() -> bool:
         if torch_module is None:
             return False
         return bool(getattr(getattr(torch_module, "version", None), "hip", None))
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         torch_ver = version("torch")
     except PackageNotFoundError:

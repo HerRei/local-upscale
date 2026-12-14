@@ -7,15 +7,15 @@ import re
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import BinaryIO
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, BinaryIO
 
 from localsr.core.disk_space import available_bytes
+
+if TYPE_CHECKING:
+    import urllib.request
 
 logger = logging.getLogger(__name__)
 
@@ -2855,11 +2855,18 @@ class ModelDownloadCancelled(ModelDownloadError):
     pass
 
 
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlparse(newurl).scheme != "https":
-            raise ModelDownloadError("Model download redirect left HTTPS.")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+def _HttpsOnlyRedirectHandler():
+    """Build an HTTPS-only redirect handler on first download, keeping urllib off startup."""
+    import urllib.request
+    from urllib.parse import urlparse
+
+    class _Handler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urlparse(newurl).scheme != "https":
+                raise ModelDownloadError("Model download redirect left HTTPS.")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _Handler()
 
 
 def _valid_content_range(value: str | None, offset: int, expected_size: int) -> bool:
@@ -2892,7 +2899,10 @@ def _raise_for_storage_os_error(error: OSError) -> None:
         raise ModelDownloadError("The model folder is unavailable.") from error
 
 
-def _open_download(request: urllib.request.Request, timeout: float) -> BinaryIO:
+def _open_download(request: "urllib.request.Request", timeout: float) -> BinaryIO:
+    import urllib.request
+    from urllib.parse import urlparse
+
     if urlparse(request.full_url).scheme != "https":
         raise ModelDownloadError("Model downloads require HTTPS.")
     opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
@@ -2980,6 +2990,9 @@ def download_model(
             response.fp.raw._sock.settimeout(min(15.0, remaining))
         except AttributeError:
             pass
+
+    import urllib.error
+    import urllib.request
 
     attempts = 0
     last_error: Exception | None = None

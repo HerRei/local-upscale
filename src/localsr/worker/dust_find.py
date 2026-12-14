@@ -9,12 +9,12 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
-from localsr.core import dust_detect
 from localsr.protocol.messages import DustFindFailed, DustFound
+
+if TYPE_CHECKING:
+    import numpy as np
 
 # A search is stopped with a `cancel_request` whose job id is this prefix and its request id.
 JOB_PREFIX = "dust:"
@@ -30,6 +30,8 @@ def photo_pixels(path: str) -> np.ndarray:
 def find_marks(
     data: dict[str, Any], *, check_cancelled: Callable[[], None] = lambda: None
 ) -> DustFound:
+    from localsr.core import dust_detect
+
     started = time.monotonic()
     pixels = photo_pixels(data["image_path"])
     check_cancelled()

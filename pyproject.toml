@@ -57,7 +57,6 @@ video = [
     "diffusers>=0.38.0,<0.44",
     "rotary-embedding-torch>=0.5.3",
     "einops",
-    "psutil",
     "tqdm",
     "gguf",
     # FlashVSR (Labs) on Apple silicon: the MLX port runs the model on Metal.
@@ -66,7 +65,7 @@ video = [
     # onnxruntime-directml under another name, and its release check would fail.
     "onnxruntime>=1.24",
 ]
-package = ["pyinstaller>=6.21.0,<7", "pillow>=10.0.0"]
+package = ["pyinstaller>=6.21.0,<7"]
 # scripts/make_macos_dmg.py: the drag-to-Applications disk image.
 macos-release = ["dmgbuild>=1.6.7,<2"]
 face = [
