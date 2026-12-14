@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 # BT.2100-3 Table 5: HLG OETF constants (b and c as in Note 5c).
 HLG_A = 0.17883277
@@ -79,17 +80,23 @@ METHOD_C_XYZ_TO_RGB = np.array(
 )
 
 
-def pq_inverse_eotf(nits: torch.Tensor) -> torch.Tensor:
+def pq_inverse_eotf(nits: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     """BT.2100-3 Table 4, EOTF^-1: display light in cd/m2 to the PQ signal E' in [0, 1]."""
-    power = (nits / 10000.0).clamp(0.0, 1.0) ** PQ_M1
-    return ((PQ_C1 + PQ_C2 * power) / (1 + PQ_C3 * power)) ** PQ_M2
+    power = nits.div_(10000.0) if inplace else nits.div(10000.0)
+    power.clamp_(0.0, 1.0).pow_(PQ_M1)
+    denom = power.mul(PQ_C3).add_(1.0)
+    power.mul_(PQ_C2).add_(PQ_C1).div_(denom).pow_(PQ_M2)
+    del denom
+    return power
 
 
-def hlg_oetf(scene: torch.Tensor) -> torch.Tensor:
+def hlg_oetf(scene: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     """BT.2100-3 Table 5, HLG OETF: normalised scene light E in [0, 1] to E'."""
-    e = scene.clamp(0.0, 1.0)
-    high = HLG_A * torch.log((12 * e - HLG_B).clamp_min(1e-12)) + HLG_C
-    return torch.where(e <= 1 / 12, torch.sqrt(3 * e), high)
+    e = scene.clamp_(0.0, 1.0) if inplace else scene.clamp(0.0, 1.0)
+    high = e.mul(12.0).sub_(HLG_B).clamp_min_(1e-12).log_().mul_(HLG_A).add_(HLG_C)
+    low_mask = e <= 1 / 12
+    low = e.mul_(3.0).sqrt_() if inplace else e.mul(3.0).sqrt_()
+    return torch.where(low_mask, low, high)
 
 
 def hlg_inverse_oetf(signal: float) -> float:
@@ -99,23 +106,30 @@ def hlg_inverse_oetf(signal: float) -> float:
     return (math.exp((signal - HLG_C) / HLG_A) + HLG_B) / 12
 
 
-def hlg_inverse_eotf(display: torch.Tensor, peak: float = REFERENCE_PEAK) -> torch.Tensor:
+def hlg_inverse_eotf(
+    display: torch.Tensor,
+    peak: float = REFERENCE_PEAK,
+    *,
+    inplace: bool = False,
+    weights: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Display light RGB in cd/m2 (last axis) to the HLG signal for a ``peak`` display.
 
     BT.2100-3 Note 5i inverts the OOTF with alpha = ``peak`` and the black level at 0; the
     HLG OETF then gives E'. The system gamma follows Note 5f (1.2 at 1 000 cd/m2).
     """
     gamma = 1.2 + 0.42 * math.log10(peak / 1000.0)
-    light = display.clamp_min(0.0)
-    weights = torch.tensor(BT2020_LUMINANCE, dtype=light.dtype, device=light.device)
+    light = display.clamp_min_(0.0) if inplace else display.clamp_min(0.0)
+    if weights is None:
+        weights = torch.tensor(BT2020_LUMINANCE, dtype=light.dtype, device=light.device)
     luminance = light @ weights
     # Rs = (Yd / alpha)^((1 - gamma) / gamma) * Rd / alpha; a black pixel stays black.
-    scale = torch.where(
-        luminance > 0,
-        (luminance.clamp_min(1e-30) / peak) ** ((1 - gamma) / gamma) / peak,
-        torch.zeros_like(luminance),
-    )
-    return hlg_oetf(light * scale[..., None])
+    scale = luminance.clamp_min(1e-30).div_(peak).pow_((1 - gamma) / gamma).div_(peak)
+    scale = torch.where(luminance > 0, scale, 0.0)
+    del luminance
+    light.mul_(scale[..., None])
+    del scale
+    return hlg_oetf(light, inplace=True)
 
 
 @dataclass(frozen=True)
@@ -140,7 +154,7 @@ class MethodCCurve:
 
     def inverse(self, y_sdr: torch.Tensor) -> torch.Tensor:
         """The inverse of eq. (5) (§ 6.2): SDR luminance to HDR luminance."""
-        expanded = self.inflection * (torch.exp((y_sdr - self.k4) / self.k2) + self.k3)
+        expanded = y_sdr.sub(self.k4).div_(self.k2).exp_().add_(self.k3).mul_(self.inflection)
         return torch.where(y_sdr < self.k1 * self.inflection, y_sdr / self.k1, expanded)
 
 
@@ -351,9 +365,10 @@ def hdr_metadata_from_frame(frame) -> HdrMetadata | None:
     )
 
 
-# Pixels processed per row chunk in ``SdrToHdr.__call__``: caps peak intermediate tensor
-# allocations (float32/int64 on host and MPS) to ~25 MB instead of ~1.7 GB at 4K.
-SDR_TO_HDR_CHUNK_PIXELS = 524_288
+# Pixels processed per row chunk in ``SdrToHdr.__call__``: 4 Mi px splits 4K frames into
+# two chunks (and 8K into eight), keeping intermediate allocations bounded while staying
+# within ~1.5 % of unchunked 4K MPS speed (0.5M-2M chunks cost +11 % to +21 %).
+SDR_TO_HDR_CHUNK_PIXELS = 4_194_304
 
 
 @dataclass
@@ -383,6 +398,8 @@ class SdrToHdr:
         # BT.1886 display light of the 256 8-bit levels.
         levels = torch.arange(256, dtype=torch.float64) / 255.0
         self._levels = (levels**2.4 * SDR_WHITE).to(dtype=dtype, device=self._device)
+        self._levels_emb = self._levels.unsqueeze(-1)
+        self._bt2020_luma = torch.tensor(BT2020_LUMINANCE, dtype=dtype, device=self._device)
 
     @property
     def hdr_format(self) -> str:
@@ -397,23 +414,43 @@ class SdrToHdr:
         """HDR display light in cd/m2 (BT.2020 RGB) of one HxWx3 SDR frame."""
         pixels = torch.from_numpy(np.ascontiguousarray(rgb)).to(self._device)
         if rgb.dtype == np.uint8:
-            light = self._levels[pixels.long()]
+            # F.embedding accepts int32 indices directly, avoiding an int64 index copy
+            # that doubles temporary memory and trips MPS's 10 MiB large-heap threshold.
+            idx = pixels.to(torch.int32)
+            del pixels
+            light = F.embedding(idx, self._levels_emb).squeeze(-1)
+            del idx
         else:
             scale = 65535.0 if rgb.dtype == np.uint16 else 1.0
-            light = (pixels.float() / scale).clamp(0.0, 1.0) ** 2.4 * SDR_WHITE
+            if self._device.type == "cpu" and rgb.dtype == np.float32:
+                # On CPU, from_numpy().to("cpu") aliases rgb; copy before in-place ops.
+                light = pixels.clone()
+            else:
+                light = pixels.float()
+            del pixels
+            if scale != 1.0:
+                light.div_(scale)
+            light.clamp_(0.0, 1.0).pow_(2.4).mul_(SDR_WHITE)
         # BT.2446-1 § 6.2 with alpha = 0: the crosstalk matrices of eqs. (2) and (14) are
         # the identity. That is the Report's exact inverse of its tone mapping without the
         # desaturation, and none is needed, as no channel can pass the peak: each channel
         # is scaled by the luminance ratio, which is largest at white. Yxy keeps x and y,
         # so eqs. (3), (4), (11)-(13) reduce to scaling XYZ by that ratio.
         xyz = light @ self._to_xyz
+        del light
         y_sdr = xyz[..., 1]
+        y_hdr = self.curve.inverse(y_sdr)
         ratio = torch.where(
             y_sdr > 0,
-            self.curve.inverse(y_sdr) / y_sdr.clamp_min(1e-30),
-            torch.full_like(y_sdr, 1 / self.curve.k1),
+            y_hdr.div_(y_sdr.clamp_min(1e-30)),
+            1.0 / self.curve.k1,
         )
-        return ((xyz * ratio[..., None]) @ self._to_rgb).clamp_min(0.0)
+        del y_hdr
+        xyz.mul_(ratio[..., None])
+        del ratio
+        out = xyz @ self._to_rgb
+        del xyz
+        return out.clamp_min_(0.0)
 
     @torch.inference_mode()
     def __call__(self, rgb: np.ndarray) -> np.ndarray:
@@ -423,11 +460,18 @@ class SdrToHdr:
         chunk_rows = max(1, SDR_TO_HDR_CHUNK_PIXELS // max(1, width))
         if chunk_rows >= height:
             light = self.display_light(rgb)
-            self.content_light.add(light.amax(dim=-1))
-            signal = pq_inverse_eotf(light) if self.transfer == "pq" else hlg_inverse_eotf(light)
+            brightest = light.amax(dim=-1)
+            self.content_light.add(brightest)
+            del brightest
+            signal = (
+                pq_inverse_eotf(light, inplace=True)
+                if self.transfer == "pq"
+                else hlg_inverse_eotf(light, inplace=True, weights=self._bt2020_luma)
+            )
             return signal.clamp_(0.0, 1.0).cpu().numpy()
 
         out = np.empty((height, width, 3), dtype=np.float32)
+        out_tensor = torch.from_numpy(out)
         frame_max: torch.Tensor | None = None
         frame_sum: torch.Tensor | None = None
         for row in range(0, height, chunk_rows):
@@ -436,11 +480,16 @@ class SdrToHdr:
             brightest = light.amax(dim=-1)
             chunk_max = brightest.max()
             chunk_sum = brightest.float().sum()
+            del brightest
             frame_max = chunk_max if frame_max is None else torch.maximum(frame_max, chunk_max)
             frame_sum = chunk_sum if frame_sum is None else frame_sum + chunk_sum
-            signal = pq_inverse_eotf(light) if self.transfer == "pq" else hlg_inverse_eotf(light)
-            out[row:end] = signal.clamp_(0.0, 1.0).cpu().numpy()
-            del light, brightest, signal
+            signal = (
+                pq_inverse_eotf(light, inplace=True)
+                if self.transfer == "pq"
+                else hlg_inverse_eotf(light, inplace=True, weights=self._bt2020_luma)
+            )
+            out_tensor[row:end].copy_(signal.clamp_(0.0, 1.0))
+            del light, signal
         assert frame_max is not None and frame_sum is not None
         self.content_light.max_cll = max(self.content_light.max_cll, float(frame_max))
         self.content_light.max_fall = max(

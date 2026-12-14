@@ -8,7 +8,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from localsr.core.sdr_to_hdr import SdrToHdr, hlg_inverse_eotf, pq_inverse_eotf
+from localsr.core.sdr_to_hdr import (
+    SDR_TO_HDR_CHUNK_PIXELS,
+    SdrToHdr,
+    hlg_inverse_eotf,
+    pq_inverse_eotf,
+)
 from localsr.core.temporal_denoise import _DenoiseWorkspace, temporal_denoise_frames
 from localsr.core.video_chain import (
     StreamFrame,
@@ -162,7 +167,7 @@ def test_sdr_to_hdr_streams_in_row_chunks_with_identical_output(monkeypatch, tra
     """SdrToHdr.__call__ must chunk large frames to cap peak tensor size while matching
     the full-frame calculation."""
     rng = np.random.default_rng(42)
-    h, w = 1024, 1280  # 1,310,720 pixels (> 1,048,576 chunk threshold)
+    h, w = 2048, 2304  # 4,718,592 pixels (> 4,194,304 chunk threshold)
     raw_u8 = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
     frame = raw_u8 if dtype == np.uint8 else (raw_u8.astype(np.float32) / 255.0)
 
@@ -279,3 +284,96 @@ def test_decode_timed_frames_does_not_leak_pyav_side_data_cycles(tmp_path):
     finally:
         gc.enable()
         gc.collect()
+
+
+def test_sdr_to_hdr_chunk_pixels_splits_4k_without_overchunking():
+    """SDR_TO_HDR_CHUNK_PIXELS must be large enough to avoid 0.5M-2M over-chunking
+    overhead at 4K while still splitting 4K frames into at least two chunks."""
+    assert SDR_TO_HDR_CHUNK_PIXELS >= 4_194_304, (
+        f"SDR_TO_HDR_CHUNK_PIXELS={SDR_TO_HDR_CHUNK_PIXELS} over-chunks 4K frames"
+    )
+    chunk_rows_4k = max(1, SDR_TO_HDR_CHUNK_PIXELS // 3840)
+    assert chunk_rows_4k < 2160, (
+        f"SDR_TO_HDR_CHUNK_PIXELS={SDR_TO_HDR_CHUNK_PIXELS} does not split 4K frames"
+    )
+
+
+@pytest.mark.parametrize("transfer", ["pq", "hlg"])
+def test_sdr_to_hdr_avoids_int64_index_tensor_and_excess_allocations(transfer):
+    """SdrToHdr must avoid int64 pixel index promotion (which doubles index memory and
+    triggers MPS's 1 GiB heap) and compute display light and transfer curves in place."""
+    import torch
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    h, w = 64, 96
+    pixel_count = h * w
+    rng = np.random.default_rng(11)
+    frame_u8 = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    conv = SdrToHdr(transfer, strength=0.5, device="cpu")
+
+    int64_pixel_tensors = 0
+    full_3ch_f32_allocs = 0
+
+    class _AllocTracker(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            nonlocal int64_pixel_tensors, full_3ch_f32_allocs
+            input_ptrs: set[int] = set()
+
+            def _collect_ptrs(obj) -> None:
+                if isinstance(obj, torch.Tensor):
+                    input_ptrs.add(obj.data_ptr())
+                elif isinstance(obj, (tuple, list)):
+                    for item in obj:
+                        _collect_ptrs(item)
+
+            _collect_ptrs(args)
+            if kwargs:
+                _collect_ptrs(list(kwargs.values()))
+            out = func(*args, **(kwargs or {}))
+            base = func.name().split(".")[0]
+            if (
+                isinstance(out, torch.Tensor)
+                and not base.endswith("_")
+                and out.data_ptr() not in input_ptrs
+            ):
+                if out.dtype == torch.int64 and out.numel() >= pixel_count:
+                    int64_pixel_tensors += 1
+                if out.dtype == torch.float32 and out.numel() >= pixel_count * 3:
+                    full_3ch_f32_allocs += 1
+            return out
+
+    with _AllocTracker():
+        out = conv(frame_u8)
+
+    assert out.shape == frame_u8.shape and out.dtype == np.float32
+    assert int64_pixel_tensors == 0, (
+        f"SdrToHdr({transfer}) allocated {int64_pixel_tensors} pixel-sized int64 tensor(s)"
+    )
+    assert full_3ch_f32_allocs <= 6, (
+        f"SdrToHdr({transfer}) allocated {full_3ch_f32_allocs} full 3-channel float32 tensors "
+        "(expected <= 6 with in-place display_light and transfer)"
+    )
+
+
+@pytest.mark.parametrize("transfer", ["pq", "hlg"])
+def test_sdr_to_hdr_preserves_caller_float32_input_and_matches_reference(transfer):
+    """In-place optimization in SdrToHdr must not mutate a caller's CPU float32 array
+    and must keep exact 10-bit parity with the reference transfer equations."""
+    rng = np.random.default_rng(19)
+    frame_f32 = rng.random((64, 96, 3), dtype=np.float32)
+    snapshot = frame_f32.copy()
+
+    conv = SdrToHdr(transfer, strength=0.5, device="cpu")
+    out = conv(frame_f32)
+    np.testing.assert_array_equal(frame_f32, snapshot)
+
+    ref_light = conv.display_light(snapshot)
+    ref_sig = (
+        (pq_inverse_eotf(ref_light) if transfer == "pq" else hlg_inverse_eotf(ref_light))
+        .clamp(0.0, 1.0)
+        .numpy()
+    )
+    np.testing.assert_allclose(out, ref_sig, atol=1e-6, rtol=0)
+    ref_10 = np.rint(ref_sig * 1023.0).astype(np.int32)
+    out_10 = np.rint(out * 1023.0).astype(np.int32)
+    assert int(np.max(np.abs(out_10 - ref_10))) == 0
