@@ -463,6 +463,8 @@ export function hardwareBundleEstimate(
     baseSeconds = (id.includes('q8') ? 95 : 65) * mult;
   } else if (id.includes('flux3_image_klein')) {
     baseSeconds = (id.includes('q8') ? 190 : 140) * mult;
+  } else if (id.includes('kandinsky_5_i2i')) {
+    baseSeconds = 530 * mult;
   } else if (id.includes('qwen')) {
     const quantMult = id.includes('q8')
       ? 1.35

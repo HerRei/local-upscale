@@ -179,7 +179,11 @@ pub(crate) fn start_edit_checked(
         edit_allow_over_minimum,
         lock(&state.engine)?.as_ref(),
     )?;
-    let runtime = edit_runtime(state, &input.runtime_path)?;
+    let runtime = if model.runtime.as_deref() == Some("kandinsky5_i2i") {
+        PathBuf::from("kandinsky5_i2i")
+    } else {
+        edit_runtime(state, &input.runtime_path)?
+    };
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
     let (launch_bindings, launch_media_paths) =

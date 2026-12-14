@@ -130,6 +130,15 @@ pub const LIGHTNING_SPEED: &str = "lightning";
 /// for one step (Reflections' WindowSeat sizes), never a model to edit with.
 pub const STEP_MODEL_KIND: &str = "step_model";
 
+/// Per-component licence attribution for multi-component edit bundles (Kandinsky 5.0 I2I Lite).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct EditComponentLicense {
+    pub part: String,
+    pub license_name: String,
+    pub holder: String,
+    pub url: String,
+}
+
 /// A catalog entry: an editing bundle, or (with a `kind`) a speed add-on of a family.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditModel {
@@ -146,6 +155,21 @@ pub struct EditModel {
     pub name: String,
     pub family: String,
     pub quantization: String,
+    /// Optional runtime identifier (e.g. `kandinsky5_i2i`); absent means native `sd-cli`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// Optional validation tier (`supported` or `labs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_tier: Option<String>,
+    /// Optional faster step preset (e.g. 20 steps for Kandinsky 5.0 I2I Lite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_steps: Option<u32>,
+    /// ROCm AOTriton flash attention flag (default false: deterministic math SDPA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_flash_attention: Option<bool>,
+    /// Per-component licences for multi-component bundles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licenses: Vec<EditComponentLicense>,
     /// The library's name for this size where the quantization does not give one (`Small`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_name: Option<String>,
@@ -666,6 +690,11 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         name: "Your edit model".into(),
         family: spec.id.into(),
         quantization: "Custom".into(),
+        runtime: None,
+        support_tier: None,
+        fast_steps: None,
+        use_flash_attention: None,
+        licenses: Vec::new(),
         variant_name: None,
         alternative_to: None,
         files,
@@ -1407,14 +1436,14 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
-        assert_eq!(entries.len(), 16);
+        assert_eq!(entries.len(), 17);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
             .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
         assert_eq!(step_models.len(), 3);
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
-        assert_eq!(models.len(), 12);
+        assert_eq!(models.len(), 13);
         let [addon] = addons.as_slice() else {
             panic!("one speed add-on")
         };
@@ -1427,10 +1456,15 @@ mod tests {
         assert_eq!(addon.commercial_use_allowed, Some(true));
         assert!(addon.automated_download_allowed && !addon.terms_acceptance_required);
         for model in models {
-            // Qwen and Mage-Flow bundles carry a vision projector; FLUX.2/FLUX.3 klein edit without one.
+            // Qwen and Mage-Flow carry a vision projector; FLUX.2/FLUX.3 klein edit without one;
+            // Kandinsky 5.0 I2I Lite pins its DiT, 4 Qwen2.5-VL shards + tokenizer, CLIP + tokenizer,
+            // and the Apache-2.0 FLUX.1-schnell VAE (11 files).
             assert_eq!(
                 model.files.len(),
-                if model.family.starts_with("flux2") || model.family == "flux-3-image-klein" {
+                if model.family == "kandinsky-5-i2i-lite" {
+                    11
+                } else if model.family.starts_with("flux2") || model.family == "flux-3-image-klein"
+                {
                     3
                 } else {
                     4
@@ -1455,7 +1489,10 @@ mod tests {
                 }
             } else {
                 // Default built-in bundles stay 100% open-licensed without terms gates.
-                assert!(matches!(model.license_name.as_str(), "Apache-2.0" | "MIT"));
+                assert!(matches!(
+                    model.license_name.as_str(),
+                    "Apache-2.0" | "MIT" | "MIT AND Apache-2.0"
+                ));
                 assert_eq!(model.commercial_use_allowed, Some(true));
                 assert_eq!(model.attribution_required, model.license_name != "MIT");
                 assert!(!model.terms_acceptance_required);
