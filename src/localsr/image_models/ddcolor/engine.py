@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torch.nn.utils.spectral_norm import SpectralNorm, remove_spectral_norm
 
 from .model import DDColor
 
@@ -187,6 +188,18 @@ def infer_ddcolor_config(
     )
 
 
+def _bake_spectral_norms(model: torch.nn.Module) -> None:
+    """Fold spectral_norm hooks into plain weights using the loaded u/v buffers."""
+    for module in model.modules():
+        hook_names = [
+            hook.name
+            for hook in module._forward_pre_hooks.values()
+            if isinstance(hook, SpectralNorm)
+        ]
+        for name in hook_names:
+            remove_spectral_norm(module, name=name)
+
+
 def load_ddcolor_descriptor(
     checkpoint_or_state: Mapping[str, Any],
     *,
@@ -213,6 +226,7 @@ def load_ddcolor_descriptor(
         dim_feedforward=config.dim_feedforward,
     )
     model.load_state_dict(state_dict, strict=True)
+    _bake_spectral_norms(model)
     model.eval()
     return DDColorDescriptor(model, config)
 
