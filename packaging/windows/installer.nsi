@@ -91,6 +91,7 @@ Var UninstallCleanupFailed
 Var ResolvedHklmUninstaller
 Var UninstallRootHandle
 Var UninstallSelfLocked
+Var UninstallLaunchPostExitCleanup
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -374,7 +375,7 @@ Function ${UN}DirsHaveSameIdentity
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  StrCpy $0 $R1
+  StrCpy $1 $R1
   Pop $R1
   Pop $R0
   Pop $9
@@ -385,8 +386,8 @@ Function ${UN}DirsHaveSameIdentity
   Pop $4
   Pop $3
   Pop $2
-  Pop $1
-  Exch $0
+  Pop $0
+  Exch $1
 FunctionEnd
 !macroend
 !insertmacro DEFINE_DIRS_HAVE_SAME_IDENTITY ""
@@ -1760,16 +1761,30 @@ Function un.DeleteRelativeInRoot
         ${Else}
           ; A read-only leaf refuses FileDispositionInfo: clear the flag through the same
           ; handle first (FileBasicInfo, zero times keep the timestamps; NORMAL if nothing
-          ; else is left). If that fails, the delete below fails closed as before.
+          ; else is left), but only when a file has a single hard link (nNumberOfLinks == 1)
+          ; so clearing read-only never mutates a hard-linked twin outside the install folder.
           IntOp $R5 $R6 & 0x0001
           ${If} $R5 <> 0
-            IntOp $R5 $R6 ^ 0x0001
-            ${If} $R5 = 0
-              StrCpy $R5 0x0080
+            StrCpy $R0 0
+            ${If} $2 == "1"
+              StrCpy $R0 1
+            ${Else}
+              System::Call '*(i,i,i,i,i,i,i,i,i,i,i,i,i) p .R4'
+              System::Call 'kernel32::GetFileInformationByHandle(p r9, p R4) i .R5'
+              ${If} $R5 <> 0
+                System::Call '*$R4(i,i,i,i,i,i,i,i,i,i,i .R0,i,i)'
+              ${EndIf}
+              System::Free $R4
             ${EndIf}
-            System::Call '*(l 0, l 0, l 0, l 0, i R5, i 0) p .R4'
-            System::Call 'kernel32::SetFileInformationByHandle(p r9, i 0, p R4, i 40) i .R0'
-            System::Free $R4
+            ${If} $R0 = 1
+              IntOp $R5 $R6 ^ 0x0001
+              ${If} $R5 = 0
+                StrCpy $R5 0x0080
+              ${EndIf}
+              System::Call '*(l 0, l 0, l 0, l 0, i R5, i 0) p .R4'
+              System::Call 'kernel32::SetFileInformationByHandle(p r9, i 0, p R4, i 40) i .R0'
+              System::Free $R4
+            ${EndIf}
           ${EndIf}
           System::Call '*(&i1 1) p .R4'
           System::Call 'kernel32::SetFileInformationByHandle(p r9, i 4, p R4, i 1) i .R0 ?e'
@@ -2221,8 +2236,28 @@ Function PageLeaveReinstall
 
     ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
 
-    ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $R2 "0"
+    ${If} $0 = 0
+      StrCpy $R2 "1"
+    ${ElseIf} $WixMode = 0
+    ${AndIf} $InstallMode == "CurrentUser"
+    ${AndIf} $0 = 4
+      ; Exit 4 means the CurrentUser uninstaller already removed the app and registry entry,
+      ; only skipping some per-user cache/app-data entries (already reported to the user).
+      StrCpy $R2 "1"
+    ${EndIf}
+
+    StrCpy $R3 "0"
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $R3 "1"
+    ${ElseIf} $WixMode = 0
+    ${AndIf} $4 != ""
+    ${AndIf} ${FileExists} "$4\${MAINBINARYNAME}.exe"
+      StrCpy $R3 "1"
+    ${EndIf}
+
+    ${If} $R2 != "1"
+    ${OrIf} $R3 == "1"
       ; User cancelled wix uninstaller? return to select un/reinstall page
       ${If} $WixMode = 1
       ${AndIf} $0 = 1602
@@ -2243,12 +2278,66 @@ Function PageLeaveReinstall
     ; and the install directory, clean them up here once the uninstall succeeded
     ${If} $WixMode = 0
     ${AndIf} $4 != ""
+      StrCpy $R3 "0"
       ${If} $InstallMode == "AllUsers"
       ${AndIf} $ResolvedHklmUninstaller != ""
-        Delete "$ResolvedHklmUninstaller"
+      ${AndIf} ${FileExists} "$ResolvedHklmUninstaller"
+        StrCpy $R4 0
+        ${DoWhile} $R4 < 5
+          ClearErrors
+          Delete "$ResolvedHklmUninstaller"
+          ${IfNot} ${Errors}
+          ${AndIfNot} ${FileExists} "$ResolvedHklmUninstaller"
+            ${ExitDo}
+          ${EndIf}
+          Sleep 150
+          IntOp $R4 $R4 + 1
+        ${Loop}
+        ${If} ${Errors}
+        ${OrIf} ${FileExists} "$ResolvedHklmUninstaller"
+          StrCpy $R3 "1"
+        ${EndIf}
       ${EndIf}
-      Delete "$4\uninstall.exe"
+      ${If} ${FileExists} "$4\uninstall.exe"
+        StrCpy $R4 0
+        ${DoWhile} $R4 < 5
+          ClearErrors
+          Delete "$4\uninstall.exe"
+          ${IfNot} ${Errors}
+          ${AndIfNot} ${FileExists} "$4\uninstall.exe"
+            ${ExitDo}
+          ${EndIf}
+          Sleep 150
+          IntOp $R4 $R4 + 1
+        ${Loop}
+        ${If} ${Errors}
+        ${OrIf} ${FileExists} "$4\uninstall.exe"
+          StrCpy $R3 "1"
+        ${EndIf}
+      ${EndIf}
+      ${If} $R3 == "1"
+        ; Fail closed instead of proceeding into WriteUninstaller when the old uninstaller
+        ; could not be removed (for example, locked by an antivirus scanner).
+        ${If} $PassiveMode = 1
+          !insertmacro FailWith "$(unableToUninstall)"
+        ${Else}
+          MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+          Abort
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
       RMDir "$4"
+      ${If} ${Errors}
+        ${DirState} "$4" $R4
+        ${If} $R4 = 0
+          ${If} $PassiveMode = 1
+            !insertmacro FailWith "$(unableToUninstall)"
+          ${Else}
+            MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+            Abort
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
   reinst_done:
 FunctionEnd
@@ -3407,6 +3496,7 @@ Section Uninstall
   StrCpy $UninstallCleanupFailed 0
   StrCpy $UninstallRootHandle 0
   StrCpy $UninstallSelfLocked 0
+  StrCpy $UninstallLaunchPostExitCleanup 0
 
   ${If} $InstallMode == "AllUsers"
   ${OrIf} $UninstallerElevated <> 0
@@ -3670,11 +3760,15 @@ Section Uninstall
         ; NSIS keeps its own running image open without FILE_SHARE_DELETE, so an uninstaller
         ; running in place (`_?=`) can neither delete nor rename itself. A caller that ran it
         ; in place (the installer's update and reinstall path, a script) deletes uninstall.exe
-        ; and the folder once it has exited. The /ELEVATED worker that Settings starts has no
-        ; such caller: it leaves uninstall.exe and the folder, and the next install into that
-        ; folder overwrites them. Queueing them for deletion at the next restart would instead
-        ; delete the NEW uninstall.exe of a reinstall made before that restart, and leave a
-        ; registration that no uninstall or reinstall can resolve.
+        ; and the folder once it has exited. For the /ELEVATED worker that Settings starts,
+        ; un.onUninstSuccess launches a short-lived post-exit cleanup helper that waits for
+        ; this worker PID to exit and deletes uninstall.exe and the empty folder without
+        ; queueing anything in PendingFileRenameOperations (which would delete a reinstall's
+        ; new uninstall.exe).
+        ${If} $ElevatedRelaunch = 1
+        ${AndIf} $UpdateMode <> 1
+          StrCpy $UninstallLaunchPostExitCleanup 1
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${Else}
@@ -3866,6 +3960,79 @@ Section Uninstall
     SetAutoClose true
   ${EndIf}
 SectionEnd
+
+; Launch a detached, short-lived PowerShell helper that waits for this elevated uninstaller
+; PID to exit, verifies that no reinstall has re-registered HKLM or recreated the main binary
+; and that neither target is a reparse point, then deletes uninstall.exe and removes $INSTDIR
+; if empty. Paths and PID travel through environment variables so no path text is ever
+; interpolated into the command string. Never writes PendingFileRenameOperations.
+Function un.LaunchPostExitSelfCleanup
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  System::Call 'kernel32::GetCurrentProcessId() i .r0'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_PID", w r0) i .r1'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_DIR", w "$INSTDIR") i .r2'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_MAIN", w "${MAINBINARYNAME}.exe") i .r3'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_KEY", w "${UNINSTKEY}") i .r4'
+  ${If} $1 <> 0
+  ${AndIf} $2 <> 0
+  ${AndIf} $3 <> 0
+  ${AndIf} $4 <> 0
+    ${If} ${RunningX64}
+    ${AndIf} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+      StrCpy $8 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    ${Else}
+      StrCpy $8 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+    ${EndIf}
+    ${If} ${FileExists} "$8"
+      ; 32-bit STARTUPINFOW (68 bytes) and PROCESS_INFORMATION (16 bytes)
+      System::Call '*(i 68, p 0, p 0, p 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, &i2 0, &i2 0, p 0, p 0, p 0, p 0) p .r5'
+      System::Call '*(p 0, p 0, i 0, i 0) p .r6'
+      StrCpy $7 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p=[int]$$env:LOCALSR_UNINST_PID;$$d=$$env:LOCALSR_UNINST_DIR;$$m=$$env:LOCALSR_UNINST_MAIN;$$k=$\'HKLM:\$\'+$$env:LOCALSR_UNINST_KEY;if(!$$d){exit};try{$$x=Get-Process -Id $$p -EA Stop;$$null=$$x.WaitForExit(15000)}catch{};$$e=Join-Path $$d $\'uninstall.exe$\';for($$i=0;$$i -lt 20;$$i++){if((Test-Path -LiteralPath $$k) -or (Test-Path -LiteralPath (Join-Path $$d $$m))){exit};if(!(Test-Path -LiteralPath $$e)){break};try{$$f=[IO.File]::GetAttributes($$e);if(($$f -band 1024) -ne 0){exit};[IO.File]::Delete($$e);break}catch{Start-Sleep -Milliseconds 150}};if((Test-Path -LiteralPath $$k) -or (Test-Path -LiteralPath (Join-Path $$d $$m))){exit};try{$$a=[IO.File]::GetAttributes($$d);if(($$a -band 1024) -eq 0){[IO.Directory]::Delete($$d,$$false)}}catch{}"'
+      ; CREATE_NO_WINDOW = 0x08000000; working directory = $SYSDIR (never $INSTDIR or $TEMP)
+      System::Call 'kernel32::CreateProcessW(w r8, w r7, p 0, p 0, i 0, i 0x08000000, p 0, w "$SYSDIR", p r5, p r6) i .r9'
+      ${If} $9 <> 0
+        System::Call '*$6(p .r8, p .r9)'
+        ${If} $9 != 0
+          System::Call 'kernel32::CloseHandle(p r9)'
+        ${EndIf}
+        ${If} $8 != 0
+          System::Call 'kernel32::CloseHandle(p r8)'
+        ${EndIf}
+      ${EndIf}
+      System::Free $6
+      System::Free $5
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_KEY", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_MAIN", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_DIR", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "LOCALSR_UNINST_PID", p 0)'
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function un.onUninstSuccess
+  ${If} $UninstallLaunchPostExitCleanup = 1
+    Call un.LaunchPostExitSelfCleanup
+  ${EndIf}
+FunctionEnd
 
 !if "${INSTALLMODE}" != "both"
 Function RestorePreviousInstallLocation

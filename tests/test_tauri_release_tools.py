@@ -800,7 +800,19 @@ def mac_feed(
     return mac, json.loads(feed_path.read_text())
 
 
+def _valid_previous_engine_files(folder: Path) -> Path:
+    latest = load_script("upgrade_check").OLDER_RELEASES[-1].removeprefix("v")
+    path = folder / "previous-engine-files.txt"
+    path.write_text(
+        f"# earlier releases\n# Releases: {latest}\nlocalsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def verify_feed(feed_path: Path, folders: list[Path], **options) -> None:
+    if "previous_engine_files" not in options:
+        options["previous_engine_files"] = _valid_previous_engine_files(feed_path.parent)
     verify_prepared.verify_feed(
         feed_path,
         COMMIT,
@@ -1152,6 +1164,7 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     feed_path, folders = feed_with_every_target(tmp_path)
     key = tmp_path / "test.pub"
     key.write_text(TEST_KEY.public_key + "\n")
+    prev_list = _valid_previous_engine_files(tmp_path)
     command = [
         sys.executable,
         str(ROOT / "scripts/verify_prepared_release.py"),
@@ -1161,6 +1174,8 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
         COMMIT,
         "--public-key",
         str(key),
+        "--previous-engine-files",
+        str(prev_list),
         *[argument for folder in folders for argument in ("--files", str(folder))],
         "--version",
         "1.2.3-beta",
@@ -1171,6 +1186,13 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0
+    # CLI must also fail when previous-engine-files.txt misses the last published release.
+    stale_list = tmp_path / "stale-previous-engine-files.txt"
+    stale_list.write_text("# earlier\n# Releases: 0.6.4-beta\nlocalsr-engine-id.txt\n")
+    stale_cmd = [str(stale_list) if arg == str(prev_list) else arg for arg in command]
+    stale_result = subprocess.run(stale_cmd, capture_output=True, text=True, check=False)
+    assert stale_result.returncode != 0
+    assert "stale-previous-engine-files.txt" in stale_result.stderr
 
 
 @pytest.mark.parametrize("failure", ["duplicate", "case-collision", "crc", "trailer"])
@@ -2631,3 +2653,90 @@ def test_mac_release_script_preflight_snapshot_thinning_and_trap() -> None:
     assert "tmutil thinlocalsnapshots" in script
     assert "45" in script and "48" in script
     assert "--from" in script and "thin_snapshots" in script
+
+
+def test_verify_prepared_release_rejects_missing_last_published_version(tmp_path: Path) -> None:
+    feed_path, folders = feed_with_every_target(tmp_path)
+    missing_list = tmp_path / "previous-engine-files.txt"
+    missing_list.write_text(
+        "# Files earlier Windows releases placed in the engine folder.\n"
+        "# Releases: 0.6.4-beta, 0.7.0-beta\n"
+        "localsr-engine-id.txt\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="previous-engine-files.txt"):
+        verify_prepared.verify_feed(
+            feed_path,
+            COMMIT,
+            files=folders,
+            release_version="1.2.3-beta",
+            public_key=TEST_KEY.public_key,
+            previous_engine_files=missing_list,
+        )
+
+
+def test_windows_cuda_upgrade_check_uses_d_drive_and_prunes_cargo_target_between_tags() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '--work "D:\\lsr-upgrade\\upgrade-check"' in workflow
+    assert '--cargo-target "D:\\lsr-upgrade\\cargo-old"' in workflow
+    assert "--prune-cargo-target" in workflow
+
+    upgrade = load_script("upgrade_check")
+    source = (ROOT / "scripts/upgrade_check.py").read_text(encoding="utf-8")
+    assert "--prune-cargo-target" in source
+    assert hasattr(upgrade, "_prune_old_cargo_target")
+
+
+def test_previous_engine_files_add_records_release_version_and_passes_gate(tmp_path: Path) -> None:
+    prev_mod = load_script("previous_engine_files")
+    list_file = tmp_path / "previous-engine-files.txt"
+    doc = tmp_path / "LocalSR-v0.7.4-beta-Windows-CPU-x86_64.engine-files.json"
+    doc.write_text(
+        json.dumps(
+            {
+                "version": "0.7.4-beta",
+                "files": [{"path": "localsr-worker.exe", "size": 1, "sha256": "0" * 64}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/previous_engine_files.py"),
+            "add",
+            "--list",
+            str(list_file),
+            str(doc),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "0.7.4-beta" in prev_mod.read_releases(list_file)
+    assert "localsr-worker.exe" in prev_mod.read_list(list_file)
+    verify_prepared.check_previous_engine_files(
+        "0.8.0-beta", list_path=list_file, older_releases=("v0.7.3-beta", "v0.7.4-beta")
+    )
+    with pytest.raises(ValueError, match="0.7.5-beta"):
+        verify_prepared.check_previous_engine_files(
+            "0.8.0-beta", list_path=list_file, older_releases=("v0.7.4-beta", "v0.7.5-beta")
+        )
+
+
+def test_upgrade_check_prune_removes_debug_and_keeps_release(tmp_path: Path) -> None:
+    upgrade = load_script("upgrade_check")
+    debug_bin = tmp_path / "debug" / "deps" / "old.pdb"
+    release_bin = tmp_path / "release" / "engine-chunks"
+    debug_bin.parent.mkdir(parents=True)
+    release_bin.parent.mkdir(parents=True)
+    debug_bin.write_bytes(b"pdb")
+    release_bin.write_bytes(b"bin")
+
+    upgrade._prune_old_cargo_target(tmp_path)
+
+    assert not (tmp_path / "debug").exists()
+    assert release_bin.is_file()

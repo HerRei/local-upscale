@@ -36,6 +36,13 @@ from prepare_engine_payload import (
     inspect_payload,
     legacy_update_manifest,
 )
+from previous_engine_files import (
+    LIST_PATH as PREVIOUS_ENGINE_FILES_PATH,
+)
+from previous_engine_files import (
+    normalize_release_version,
+    read_releases,
+)
 from release_targets import (
     UPDATE_ARCH,
     engine_id,
@@ -200,9 +207,62 @@ def expected_assets(output: Path) -> dict[str, tuple[Path, str]]:
     return result
 
 
-def verify(output: Path, manifest_path: Path, commit: str) -> None:
+def _semver_key(text: str) -> tuple:
+    core, _, pre = normalize_release_version(text).partition("-")
+    return (*(int(part) for part in core.split(".")), 0 if pre else 1, pre)
+
+
+def _published_releases() -> tuple[str, ...]:
+    from upgrade_check import OLDER_RELEASES
+
+    return OLDER_RELEASES
+
+
+def last_published_release(
+    release_version: str, older_releases: Iterable[str] | None = None
+) -> str | None:
+    """The latest published release version strictly older than `release_version`, or None."""
+    target_key = _semver_key(release_version)
+    candidates = _published_releases() if older_releases is None else tuple(older_releases)
+    older = [normalize_release_version(tag) for tag in candidates if _semver_key(tag) < target_key]
+    return max(older, key=_semver_key) if older else None
+
+
+def check_previous_engine_files(
+    release_version: str,
+    *,
+    list_path: Path | None = None,
+    older_releases: Iterable[str] | None = None,
+) -> None:
+    """Fail release verification when the last published release is missing from
+    `packaging/windows/previous-engine-files.txt`."""
+    expected = last_published_release(release_version, older_releases)
+    if expected is None:
+        return
+    target_path = PREVIOUS_ENGINE_FILES_PATH if list_path is None else list_path
+    if not target_path.is_file():
+        raise ValueError(
+            f"missing {target_path.name}; add the last published release {expected} "
+            "with scripts/previous_engine_files.py add"
+        )
+    recorded = read_releases(target_path)
+    if expected not in recorded:
+        raise ValueError(
+            f"{target_path.name} is missing the last published release {expected} "
+            "(run scripts/previous_engine_files.py add)"
+        )
+
+
+def verify(
+    output: Path,
+    manifest_path: Path,
+    commit: str,
+    *,
+    previous_engine_files: Path | None = None,
+) -> None:
     manifest = json.loads(manifest_path.read_text())
     validate_manifest(manifest)
+    check_previous_engine_files(manifest["version"], list_path=previous_engine_files)
     index = json.loads((output / "release-index.json").read_text())
     wanted = {target["id"] for target in manifest["artifacts"]}
     if (
@@ -652,6 +712,7 @@ def verify_feed(
     release_version: str | None = None,
     public_key: str | None = None,
     host: str | None = None,
+    previous_engine_files: Path | None = None,
 ) -> None:
     """Check that the feed serves every edition its own complete, signed update.
 
@@ -659,6 +720,7 @@ def verify_feed(
     that is named; never under whatever prefix the feed happens to use.
     """
     release_version = release_version or version()
+    check_previous_engine_files(release_version, list_path=previous_engine_files)
     public_key = public_key or PUBLIC_KEY.read_text(encoding="utf-8").strip()
     local = _LocalFiles(files)
     feed = json.loads(feed_path.read_text(encoding="utf-8"))
@@ -910,6 +972,12 @@ def main() -> int:
         "--host", help="Download URL prefix of the feed (default: the GitHub release)"
     )
     parser.add_argument("--public-key", type=Path, help="Updater public key (default: production)")
+    parser.add_argument(
+        "--previous-engine-files",
+        type=Path,
+        default=PREVIOUS_ENGINE_FILES_PATH,
+        help="Path to packaging/windows/previous-engine-files.txt",
+    )
     args = parser.parse_args()
     if args.feed:
         if not args.files:
@@ -921,12 +989,18 @@ def main() -> int:
             release_version=args.version,
             public_key=args.public_key.read_text().strip() if args.public_key else None,
             host=args.host,
+            previous_engine_files=args.previous_engine_files,
         )
         print(f"Verified {len(feed_targets())} update targets and their signatures in {args.feed}")
     if args.output or args.manifest:
         if not (args.output and args.manifest):
             parser.error("checking a prepared release needs the output folder and --manifest")
-        verify(args.output, args.manifest, args.commit)
+        verify(
+            args.output,
+            args.manifest,
+            args.commit,
+            previous_engine_files=args.previous_engine_files,
+        )
     elif not args.feed:
         parser.error("give a prepared release output with --manifest, or --feed")
     return 0

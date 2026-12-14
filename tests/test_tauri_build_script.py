@@ -891,7 +891,7 @@ def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_c
     assert "NSIS_HOOK_PREINSTALL" in payload
     assert "ResolveEngineManagedFlag" in payload
     assert "legacyUpdateArgsTruncated" in payload
-    assert "un.RemoveDirNoReparse" in payload
+    assert "un.RemoveDirNoReparse" not in payload
     assert "RMDir /r" not in payload
 
 
@@ -910,6 +910,7 @@ def test_every_package_carries_the_licence_its_exceptions_and_the_notices(
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    _write_engine_history(tmp_path, [])
     monkeypatch.setattr(build.sys, "platform", "win32")
     payload = tmp_path / "engine-payload.json"
     payload.write_text("{}", encoding="utf-8")
@@ -917,8 +918,10 @@ def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
     build.write_bundle_overlay(payload=payload)
 
     bundle = json.loads(config.read_text(encoding="utf-8"))["bundle"]
-    assert bundle["windows"]["nsis"]["installerHooks"] == str(
-        build.ROOT / "packaging/windows/engine-payload.nsh"
+    hooks = Path(bundle["windows"]["nsis"]["installerHooks"])
+    assert hooks == tmp_path / "windows-installer-hooks.nsh"
+    assert f'!include "{build.ROOT / "packaging/windows/engine-payload.nsh"}"' in hooks.read_text(
+        encoding="utf-8-sig"
     )
     assert bundle["resources"][payload.as_posix()] == "engine-payload.json"
 
@@ -1143,3 +1146,128 @@ def test_appimage_zsync_update_info_is_only_enabled_for_cpu_variant(
     assert "zsyncmake" in workflow
     assert "assets/*.AppImage.zsync" in workflow
     assert 'if [ "${{ matrix.backend }}" = CPU ]' in workflow
+
+
+def _simulate_nsis_stack_ops(lines: list[str], regs: dict[str, str], stack: list[str]) -> None:
+    """Run NSIS Push/Pop/Exch/StrCpy lines on a top-at-end stack."""
+    for raw in lines:
+        line = raw.split(";", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        op = parts[0]
+        if op == "Push":
+            arg = parts[1]
+            stack.append(regs[arg] if arg.startswith("$") else arg.strip('"'))
+        elif op == "Pop":
+            regs[parts[1]] = stack.pop()
+        elif op == "Exch":
+            if len(parts) == 1:
+                stack[-1], stack[-2] = stack[-2], stack[-1]
+            elif parts[1].startswith("$"):
+                reg = parts[1]
+                stack[-1], regs[reg] = regs[reg], stack[-1]
+            else:
+                idx = int(parts[1])
+                stack[-1], stack[-1 - idx] = stack[-1 - idx], stack[-1]
+        elif op == "StrCpy":
+            dst, src = parts[1], parts[2]
+            regs[dst] = regs[src] if src.startswith("$") else src.strip('"')
+
+
+def test_nsis_dirs_have_same_identity_preserves_caller_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function ${UN}DirsHaveSameIdentity")
+    body = template[start : template.index("FunctionEnd", start)].splitlines()[1:]
+    prologue: list[str] = []
+    for line in body:
+        if line.strip().startswith("${If}"):
+            break
+        prologue.append(line)
+    epilogue_start = next(
+        i for i, line in enumerate(body) if line.strip().startswith("StrCpy $") and "$R1" in line
+    )
+    epilogue = body[epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(10)} | {"$R0": "orig_R0", "$R1": "orig_R1"}
+    stack = ["sentinel", "pathA", "pathB"]
+    _simulate_nsis_stack_ops(prologue, regs, stack)
+    assert regs["$0"] == "pathA"
+    assert regs["$1"] == "pathB"
+    regs["$R1"] = "1"
+    _simulate_nsis_stack_ops(epilogue, regs, stack)
+
+    assert stack == ["sentinel", "1"]
+    assert regs["$0"] == "orig_0"
+    assert regs["$1"] == "orig_1"
+    for idx in range(2, 10):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+    assert regs["$R0"] == "orig_R0"
+    assert regs["$R1"] == "orig_R1"
+
+
+def test_nsis_reinstall_handles_current_user_exit_4_and_checks_uninstall_cleanup() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function PageLeaveReinstall")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert '$InstallMode == "CurrentUser"' in body
+    assert "$0 = 4" in body
+    after_uninstall = body.split("once the uninstall succeeded", 1)[1]
+    assert "ClearErrors" in after_uninstall
+    assert 'Delete "$4\\uninstall.exe"' in after_uninstall
+    assert "${Errors}" in after_uninstall
+    assert '${DirState} "$4"' in after_uninstall
+
+
+def test_nsis_read_only_clear_checks_hard_link_count_first() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function un.DeleteRelativeInRoot")
+    body = template[start : template.index("FunctionEnd", start)]
+    link_query = body.index("GetFileInformationByHandle(p r9,")
+    clear_ro = body.index("SetFileInformationByHandle(p r9, i 0, p R4, i 40)")
+    assert link_query < clear_ro
+    assert "${If} $R0 = 1" in body[link_query:clear_ro]
+
+
+def test_nsis_elevated_settings_uninstall_launches_post_exit_cleanup_without_reboot_queue() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert "Function un.onUninstSuccess" in template
+    assert "Function un.LaunchPostExitSelfCleanup" in template
+    helper_start = template.index("Function un.LaunchPostExitSelfCleanup")
+    helper_body = template[helper_start : template.index("FunctionEnd", helper_start)]
+    assert "CreateProcessW" in helper_body
+    assert "GetCurrentProcessId" in helper_body
+    assert "LOCALSR_UNINST_PID" in helper_body
+    assert "LOCALSR_UNINST_DIR" in helper_body
+    assert "WaitForExit" in helper_body
+    assert "MoveFileExW" not in helper_body
+    # No MoveFileExW reboot queue for uninstall.exe itself.
+    assert 'MoveFileExW(w "$INSTDIR\\uninstall.exe"' not in template
+
+
+def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
+    monkeypatch, tmp_path: Path
+) -> None:
+    hook = (ROOT / "packaging/windows/engine-payload.nsh").read_text(encoding="utf-8")
+    assert "un.RemoveDirNoReparse" not in hook
+
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "win32")
+    for name in ("localsr-worker.exe", "_internal/cudart64_12.dll"):
+        (tmp_path / "engine" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "engine" / name).write_bytes(b"cuda")
+    _write_engine_history(tmp_path, ["_internal/old_cuda.dll"])
+    payload = tmp_path / "engine-payload.json"
+    payload.write_text("{}", encoding="utf-8")
+
+    build.write_bundle_overlay(payload=payload)
+
+    hooks = Path(json.loads(config.read_text())["bundle"]["windows"]["nsis"]["installerHooks"])
+    text = hooks.read_text(encoding="utf-8-sig")
+    assert f'!include "{tmp_path / "packaging" / "windows" / "engine-payload.nsh"}"' in text
+    assert "!macro LOCALSR_PREVIOUS_ENGINE_ENTRIES" in text
+    assert 'Push "engine\\localsr-worker.exe"' in text
+    assert 'Push "engine\\localsr-engine-id.txt"' in text
+    assert 'Push "engine\\_internal\\cudart64_12.dll"' in text
+    assert 'Push "engine\\_internal\\old_cuda.dll"' in text
+    assert 'Push "engine"' in text

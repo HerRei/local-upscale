@@ -40,12 +40,6 @@ Var LocalSREngineManaged
   ${EndIf}
 !macroend
 
-!macro NSIS_HOOK_PREUNINSTALL
-  ; Never follow junctions or directory symlinks while removing the bundled engine.
-  Push "$INSTDIR\engine"
-  Call un.RemoveDirNoReparse
-  Pop $R0
-  ${If} $R0 != "1"
-    StrCpy $UninstallCleanupFailed 1
-  ${EndIf}
-!macroend
+; CUDA engine uninstall uses the generated release list (LOCALSR_PREVIOUS_ENGINE_ENTRIES
+; in build_tauri_preview.py) through pinned handles in Section Uninstall instead of
+; removing $INSTDIR\engine wholesale, so user files inside engine\ are preserved.
