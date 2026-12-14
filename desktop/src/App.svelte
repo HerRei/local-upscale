@@ -104,7 +104,7 @@
   import SetupScreen from './SetupScreen.svelte';
   import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { crashTitle, redactDiagnostics, reportUrl } from './lib/report';
+  import { createCrashReports } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -574,115 +574,30 @@
     trackedStepStates = nextStates;
   }
   let diagnostics = '';
-  let reportOpen = false;
-  let reportDiagnostics = '';
-  let reportLoading = false;
-  let reportIncludeDiagnostics = true;
-  let reportHappened = '';
-  let reportMessage = '';
-  let crashReports: api.StoredCrashReport[] = [];
-  let crashNotice = false;
-  let reviewedCrash: api.StoredCrashReport | null = null;
-
-  async function showReport(): Promise<void> {
-    if (modalTitle) closeModal();
-    reviewedCrash = null;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = '';
-    reportMessage = '';
-    reportDiagnostics = '';
-    reportLoading = true;
-    try {
-      reportDiagnostics = redactDiagnostics(await api.diagnosticSummary());
-    } catch (error) {
-      reportDiagnostics = '';
-      reportMessage = String(error);
-    } finally {
-      reportLoading = false;
-    }
-  }
-  async function refreshCrashReports(): Promise<void> {
-    crashReports = await api.listCrashReports();
-  }
-  function closeReport(): void {
-    reportOpen = false;
-    reviewedCrash = null;
-  }
-  function reviewCrash(): void {
-    const crash = crashReports[0];
-    if (!crash) return;
-    if (modalTitle) closeModal();
-    crashNotice = false;
-    reviewedCrash = crash;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = crashTitle(crash);
-    reportDiagnostics = redactDiagnostics(JSON.stringify(crash.report, null, 2));
-    reportMessage = '';
-    reportLoading = false;
-  }
-  async function discardCrash(): Promise<void> {
-    const crash = crashReports[0];
-    if (!crash) return;
-    try {
-      await api.deleteCrashReport(crash.id);
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete report', String(error));
-    }
-  }
-  async function removeAllCrashes(): Promise<void> {
-    try {
-      await api.deleteAllCrashReports();
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete reports', String(error));
-    }
-  }
-  async function openReport(): Promise<void> {
-    try {
-      let platform = '';
-      try {
-        const parsed = JSON.parse(reportDiagnostics);
-        const value = parsed.platform ?? parsed.os;
-        platform =
-          value === 'macos'
-            ? 'macOS'
-            : value === 'windows'
-              ? 'Windows'
-              : value === 'linux'
-                ? 'Linux'
-                : '';
-      } catch {
-        /* No diagnostic platform available. */
-      }
-      const title = reviewedCrash
-        ? reportHappened.startsWith('Crash:')
-          ? reportHappened
-          : crashTitle(reviewedCrash)
-        : '';
-      let body = reportIncludeDiagnostics ? reportDiagnostics : '';
-      let url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      if (url.length > 7000 && body) {
-        await navigator.clipboard.writeText(body);
-        body = 'Diagnostics were copied to your clipboard; paste them here.';
-        reportMessage = body;
-        url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      }
-      await api.openBugReport(url);
-      if (reviewedCrash) {
-        await api.deleteCrashReport(reviewedCrash.id);
-        await refreshCrashReports();
-        reviewedCrash = null;
-        reportOpen = false;
-      }
-    } catch (error) {
-      reportMessage = String(error);
-    }
-  }
+  const {
+    crashReports,
+    crashNotice,
+    reportOpen,
+    reportLoading,
+    reportMessage,
+    reportDiagnostics,
+    reportIncludeDiagnostics,
+    reportHappened,
+    reviewedCrash,
+    showReport,
+    refreshCrashReports,
+    closeReport,
+    reviewCrash,
+    discardCrash,
+    removeAllCrashes,
+    openReport,
+  } = createCrashReports({
+    api,
+    showModal,
+    closeModal: () => {
+      if (modalTitle) closeModal();
+    },
+  });
   let setupAppearance: UiSettings['appearance'] = 'dark';
   let setupColourBlind = false;
   let setupContrast: NonNullable<UiSettings['contrast']> = 'system';
@@ -3105,7 +3020,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice = crashReports.length > 0;
+          crashNotice.set($crashReports.length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
@@ -3288,7 +3203,7 @@
       // from it, as it is.
       if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
-        crashNotice = false;
+        crashNotice.set(false);
       }
       if (modalKind === 'performance') {
         void refreshCrashReports();
@@ -8170,7 +8085,7 @@
     if (
       (modalTitle ||
         stopPrompt ||
-        reportOpen ||
+        $reportOpen ||
         settings.privacy_choice_made === false ||
         libraryOpen ||
         recipesLibraryOpen ||
@@ -9937,24 +9852,24 @@
   />
 {/if}
 
-{#if crashNotice && settings.crash_reports && !reportOpen && !booting && settings.privacy_choice_made !== false}
+{#if $crashNotice && settings.crash_reports && !$reportOpen && !booting && settings.privacy_choice_made !== false}
   <CrashNotice
-    onClose={() => (crashNotice = false)}
+    onClose={() => crashNotice.set(false)}
     onDiscard={discardCrash}
     onReview={reviewCrash}
   />
 {/if}
 
-{#if reportOpen}
+{#if $reportOpen}
   <ReportDialog
-    {reportDiagnostics}
-    {reportLoading}
-    {reportMessage}
-    {reviewedCrash}
-    bind:reportIncludeDiagnostics
-    bind:reportHappened
+    reportDiagnostics={$reportDiagnostics}
+    reportLoading={$reportLoading}
+    reportMessage={$reportMessage}
+    reviewedCrash={$reviewedCrash}
+    bind:reportIncludeDiagnostics={$reportIncludeDiagnostics}
+    bind:reportHappened={$reportHappened}
     onClose={closeReport}
-    onOpenReport={openReport}
+    onOpenReport={() => openReport(snapshot.app_version)}
   />
 {/if}
 
@@ -10043,7 +9958,7 @@
           {downloadMap}
           {activeDevice}
           {shownEta}
-          {crashReports}
+          crashReports={$crashReports}
           {benchmarkScores}
           {benchmarkSetup}
           {benchmarkDownloadId}
