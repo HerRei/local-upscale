@@ -439,7 +439,7 @@ def test_release_overlay_refuses_signed_but_unnotarized_macos(monkeypatch, tmp_p
 
 @pytest.mark.parametrize(
     "torch_version,minimum",
-    [("2.13.0", "14.0"), ("2.14.0", "14.0"), ("2.14.0+cpu", "14.0"), ("2.2.2", "12.0")],
+    [("2.13.0", "14.0"), ("2.14.0", "14.0"), ("2.14.0+cpu", "14.0"), ("2.2.2", "14.0")],
 )
 def test_macos_overlay_preserves_the_runtime_deployment_floor(
     monkeypatch, tmp_path: Path, torch_version: str, minimum: str

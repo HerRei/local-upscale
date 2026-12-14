@@ -17,6 +17,37 @@ IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
 mkdir -p "$OUT"
+cleanup() {
+  rm -rf "$OUT/upgrade-check"
+}
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+
+thin_snapshots() {
+  if command -v tmutil >/dev/null 2>&1; then
+    local mount_point
+    mount_point=$(df -P "$PWD" | awk 'NR==2 {print $NF}')
+    tmutil thinlocalsnapshots "${mount_point:-/}" 21474836480 4 >/dev/null 2>&1 \
+      || tmutil thinlocalsnapshots / 21474836480 4 >/dev/null 2>&1 \
+      || true
+  fi
+}
+
+free_gb() {
+  python3 -c 'import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free // (1024 ** 3))' "$1"
+}
+
+require_free_gb() {
+  local min_gb="$1" phase="$2"
+  local avail_gb
+  avail_gb=$(free_gb "$PWD")
+  if (( avail_gb < min_gb )); then
+    echo "not enough free disk space before $phase: ${avail_gb} GiB free, need at least ${min_gb} GiB" >&2
+    exit 1
+  fi
+}
+
 APP_NAME="LocalSR.app"
 # Public downloads come from GitHub Releases.
 HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
@@ -24,6 +55,15 @@ step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
 # The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
 test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+thin_snapshots
+if [[ "${LOCALSR_PLATFORM_SIGNING:-0}" == "1" ]]; then
+  require_free_gb 48 "macOS release and platform signing"
+else
+  require_free_gb "${LOCALSR_MIN_FREE_GB:-45}" "macOS release and update checks"
+  if (( $(free_gb "$PWD") < 48 )); then
+    echo "note: less than 48 GiB free; platform signing needs ~48 GiB without lean fetch" >&2
+  fi
+fi
 # The source bundle is the last step but its inputs are built much earlier, so check
 # them now rather than after half an hour of building, signing and notarizing.
 for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/opencv/corresponding-source \
@@ -170,9 +210,16 @@ done
 # own updaters, built from their tags, must accept this engine package, and this host must
 # start the engine they install. It works on links in its own folder, with a disposable key.
 step "updates from older releases with their own update code"
-python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
-  --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
-  --version "$VERSION" --work "$OUT/upgrade-check" --cargo-target build/upgrade-check-target
+thin_snapshots
+require_free_gb 25 "update checks"
+UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.OLDER_RELEASES))')
+for tag in $UPGRADE_TAGS; do
+  thin_snapshots
+  python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
+    --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
+    --from "$tag" --version "$VERSION" --work "$OUT/upgrade-check" \
+    --cargo-target build/upgrade-check-target
+done
 rm -rf "$OUT/upgrade-check"
 
 step "corresponding source and notices"
