@@ -168,49 +168,26 @@
     startRepairStage,
     withStepStage,
   } from './lib/stepRows';
-  import {
-    answerSearch,
-    DEFAULT_SENSITIVITY,
-    failSearch,
-    idleSearches,
-    searchOf,
-    startSearch,
-  } from './lib/foundMarks';
+  import { searchOf } from './lib/foundMarks';
   import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
+  import { textSearchState, textSensitivityOf } from './lib/textLines';
   import {
-    answerTextSearch,
-    DEFAULT_TEXT_SENSITIVITY,
-    emptyTextLines,
-    failTextSearch,
-    keptTextLines,
-    startTextSearch,
-    textSearchState,
-    textSensitivityOf,
-  } from './lib/textLines';
-  import {
-    fillBlock,
     paintedSteps,
     REMOVE_STEP,
     removeMethodOf,
     REPAIR_STEP,
     type MediaFacts,
-    type RemoveMethod,
   } from './lib/fixRows';
   import {
-    commit,
-    defaultBrushSize,
     EDIT_MASK_STEP,
-    emptyHistory,
-    lastPaintCentre,
     paintBounds,
     paintKey,
     paintMarks,
     stepMarks,
     targetStep,
     type AreaFacts,
-    type PaintHistory,
-    type PaintTarget,
   } from './lib/maskPaint';
+  import { createPaintSession } from './lib/paintSession';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
   import {
     frameRange,
@@ -293,7 +270,6 @@
     EditModel,
     EngineDownloadStatus,
     FixKind,
-    FoundMark,
     FixStageSelection,
     IntegrationStatus,
     JobRecord,
@@ -6965,19 +6941,80 @@
     if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
   }
 
-  // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
-  // of the window, not a setting. Each photo keeps its strokes and undo history for every target
-  // here for the session; the host keeps the strokes, sent 300 ms after each change and on Done.
-  const PAINT_SAVE_DELAY = 300;
-  const NO_PAINT = emptyHistory();
-  /** The target being painted; null when nothing is. One target is painted at a time. */
-  let paintTarget: PaintTarget | null = null;
-  $: paintingRepair = paintTarget !== null;
-  let paintingId = '';
-  let paintHistories: Record<string, PaintHistory> = {};
-  let paintBrush = 0;
-  let paintBrushes: Record<string, number> = {};
-  const paintSaves = new Map<string, ReturnType<typeof setTimeout>>();
+  const {
+    noPaint: NO_PAINT,
+    editMaskTarget,
+    paintTarget,
+    paintHistories,
+    paintBrush,
+    lastEditMaskMediaId,
+    editMaskHover,
+    editMaskLinger,
+    editMaskLingerTimer,
+    searches,
+    findSensitivity,
+    answeredSearches,
+    textLines,
+    foundMask,
+    foundBoxes,
+    foundMaskKey,
+    cropGuide,
+    resetEditMask,
+    showEditMask,
+    removeFillBlocked,
+    chooseRemoveMethod,
+    previewRemoval,
+    paintRepair,
+    paintRemove,
+    paintText,
+    paintArea,
+    clearArea,
+    loadPaint,
+    followPaintedPhoto,
+    paintChanged,
+    setPaintSize,
+    ensureTextLines,
+    setTextSensitivity,
+    findMarksOpen,
+    setFindSensitivity,
+    loadFoundMask,
+    stopFind,
+    clearFound,
+    savePaints,
+    endPainting,
+    showCropGuide,
+    seeFixOnPhoto,
+  } = createPaintSession({
+    read: () => ({
+      snapshot,
+      settings,
+      selectedImage,
+      settingsLocked,
+      paintClosedHere,
+      editMaskOpen,
+      editMasked,
+      repairOpen: repairFacts.open,
+      removeEntry,
+      removeGan,
+      removeGenerativeInstalled,
+      openPaint,
+      removePreviewBlocked,
+      textEntry,
+      textOffered,
+      textSensitivity,
+      mainTab,
+      previewPane,
+      patchOn,
+    }),
+    refresh,
+    showModal,
+    updateSettings,
+    onMainTab: (tab) => (mainTab = tab),
+    onPage: (next) => (page = next),
+    onPatchOpener: (step) => (patchOpener = step),
+  });
+
+  $: paintingRepair = $paintTarget !== null;
   $: repairTicked = (settings.step_stages ?? []).some(
     (selection) => selection.step === REPAIR_STEP,
   );
@@ -6989,12 +7026,11 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
-  const editMaskTarget: PaintTarget = { kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' };
   $: editMaskOpen = Boolean(
     selectedImage && settings.task === 'edit' && snapshot.engine?.features.includes('edit_mask'),
   );
   $: editMaskHistory = selectedImage
-    ? paintHistories[paintKey(editMaskTarget, selectedImage.id)]
+    ? $paintHistories[paintKey(editMaskTarget, selectedImage.id)]
     : undefined;
   $: editMaskStrokes = editMaskHistory ? editMaskHistory.strokes : [];
   $: editMasked = Boolean(
@@ -7014,54 +7050,35 @@
   $: if (editMaskOpen && selectedImage && (selectedImage.step_areas?.edit ?? 0) > 0) {
     void loadPaint(editMaskTarget, selectedImage.id);
   }
-  let editMaskHover = false;
-  let editMaskLinger = false;
-  let editMaskLingerTimer: ReturnType<typeof setTimeout> | undefined;
-  let suppressEditMaskFocus = false;
-  let lastEditMaskMediaId = '';
   $: if (
-    (selectedImage?.id ?? '') !== lastEditMaskMediaId ||
+    (selectedImage?.id ?? '') !== $lastEditMaskMediaId ||
     settings.task !== 'edit' ||
     !editMasked
   ) {
-    lastEditMaskMediaId = selectedImage?.id ?? '';
-    editMaskHover = false;
-    if (settings.task !== 'edit' || !editMasked) {
-      editMaskLinger = false;
-      clearTimeout(editMaskLingerTimer);
-    }
-  }
-  function flashEditMask(): void {
-    clearTimeout(editMaskLingerTimer);
-    editMaskLinger = true;
-    editMaskLingerTimer = setTimeout(() => {
-      editMaskLinger = false;
-    }, 900);
-  }
-  function showEditMask(on: boolean): void {
-    if (on) {
-      if (suppressEditMaskFocus) return;
-      editMaskHover = true;
-      if (selectedImage?.step_areas?.edit) void loadPaint(editMaskTarget, selectedImage.id);
-    } else {
-      editMaskHover = false;
-    }
+    resetEditMask(
+      selectedImage?.id ?? '',
+      settings.task === 'edit' && editMasked,
+      $editMaskLingerTimer,
+    );
   }
   $: peekEditMask = Boolean(
-    settings.task === 'edit' && !paintingRepair && editMasked && (editMaskHover || editMaskLinger),
+    settings.task === 'edit' &&
+    !paintingRepair &&
+    editMasked &&
+    ($editMaskHover || $editMaskLinger),
   );
   $: openPaint =
-    selectedImage && paintTarget
-      ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
+    selectedImage && $paintTarget
+      ? ($paintHistories[paintKey($paintTarget, selectedImage.id)] ?? NO_PAINT)
       : NO_PAINT;
   // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
   $: paintTicked =
-    paintTarget !== null &&
-    ((targetStep(paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
+    $paintTarget !== null &&
+    ((targetStep($paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
       (settings.step_stages ?? []).some(
-        (selection) => selection.step === targetStep(paintTarget!),
+        (selection) => selection.step === targetStep($paintTarget!),
       ) ||
-      settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
+      settings.fix_stages.some((selection) => selection.fix === targetStep($paintTarget!)));
   // The area of a step: the host feature, an open photo and the strokes of each painted area.
   let areaFacts: AreaFacts;
   $: areaFacts = {
@@ -7088,21 +7105,6 @@
   $: removeGenerativeInstalled = (snapshot.edit.step_models ?? []).some(
     (model) => model.kind === 'step_model' && model.task === 'remove' && model.installed,
   );
-  function removeFillBlocked(method: RemoveMethod): string {
-    return fillBlock(method, {
-      features: snapshot.engine?.features ?? [],
-      ganModel: removeGan,
-      generativeInstalled: removeGenerativeInstalled,
-    });
-  }
-  function chooseRemoveMethod(method: RemoveMethod): void {
-    updateSettings({
-      step_stages: withStepStage(settings.step_stages, REMOVE_STEP, {
-        step: REMOVE_STEP,
-        params: { ...removeEntry?.params, remove_method: method },
-      }),
-    });
-  }
   $: removePreviewOffered = Boolean(
     snapshot.engine?.features.includes('patch_preview') &&
     snapshot.engine?.features.includes('patch_remove'),
@@ -7113,145 +7115,25 @@
       ? 'Paint over something first.'
       : '';
 
-  async function previewRemoval(): Promise<void> {
-    const photo = selectedImage;
-    const centre = lastPaintCentre(openPaint.strokes);
-    if (!photo || !centre || removePreviewBlocked) return;
-    await savePaint({ kind: 'remove' }, photo.id);
-    await endPainting(false);
-    await tick();
-    previewPane?.showPatchStep(REMOVE_STEP, centre);
-  }
   // The viewer shows the running job's result as it arrives: its photo takes no paint until the
   // job is done. Every other photo does (EQ-1).
   $: paintClosedHere = Boolean(
     snapshot.runtime.active_job_id && selectedImage && selectedImage.id === activeJobMediaId,
   );
   $: if (
-    paintTarget &&
+    $paintTarget &&
     (!paintTicked ||
       settingsLocked ||
       paintClosedHere ||
-      (targetStep(paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
+      (targetStep($paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
   ) {
     void endPainting(false);
   }
-  $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
+  $: if ($paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
 
-  /**
-   * Opens painting a target on the open photo, with its strokes from the host. Choosing another
-   * target while one is open keeps the first one's paint and ends it.
-   */
-  async function paint(target: PaintTarget): Promise<void> {
-    const photo = selectedImage;
-    const allowed = targetStep(target) === EDIT_MASK_STEP ? editMaskOpen : repairFacts.open;
-    if (!photo || settingsLocked || paintClosedHere || !allowed) return;
-    if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
-    const step = targetStep(target);
-    if (!paintBrushes[step]) {
-      paintBrushes = { ...paintBrushes, [step]: defaultBrushSize(target, photo) };
-    }
-    paintBrush = paintBrushes[step];
-    paintingId = photo.id;
-    paintTarget = target;
-    page = 'preview';
-    await loadPaint(target, photo.id);
-    if (target.kind === 'text') void ensureTextLines(photo.id, textSensitivity);
-  }
-
-  async function paintRepair(): Promise<void> {
-    await paint({ kind: 'repair' });
-  }
-
-  async function paintRemove(): Promise<void> {
-    await paint({ kind: 'remove' });
-  }
-
-  async function paintText(): Promise<void> {
-    await paint({ kind: 'text' });
-  }
-
-  async function paintArea(step: string, label: string): Promise<void> {
-    await paint({ kind: 'area', step, label });
-  }
-
-  /** The open photo's area of a step goes: its strokes are an empty list, which undo can bring back. */
-  async function clearArea(step: string): Promise<void> {
-    const photo = selectedImage;
-    if (!photo || settingsLocked) return;
-    const target: PaintTarget = { kind: 'area', step, label: '' };
-    const key = paintKey(target, photo.id);
-    const history = paintHistories[key];
-    if (history) {
-      paintHistories = { ...paintHistories, [key]: commit(history, []) };
-      paintTargets.set(key, { target, id: photo.id });
-      await savePaint(target, photo.id);
-      return;
-    }
-    try {
-      await api.setStepStrokes(photo.id, step, []);
-      await refresh();
-    } catch (error) {
-      showModal('Could not keep the marks', String(error));
-    }
-  }
-
-  async function loadPaint(target: PaintTarget, id: string): Promise<void> {
-    const key = paintKey(target, id);
-    if (paintHistories[key]) return;
-    try {
-      const strokes = await api.getStepStrokes(id, targetStep(target));
-      if (!paintHistories[key])
-        paintHistories = { ...paintHistories, [key]: emptyHistory(strokes) };
-    } catch (error) {
-      void endPainting(false);
-      showModal('Could not open the marks', String(error));
-    }
-  }
-
-  /** Another photo keeps painting on with its own paint; a removed photo or a video ends it. */
-  function followPaintedPhoto(id: string, media: readonly MediaItem[]): void {
-    if (id === paintingId) return;
-    const previous = paintingId;
-    if (!id || !media.some((item) => item.id === previous)) {
-      void endPainting(false);
-      return;
-    }
-    if (paintTarget && paintSaves.has(paintKey(paintTarget, previous))) {
-      void savePaint(paintTarget, previous);
-    }
-    paintingId = id;
-    if (paintTarget) void loadPaint(paintTarget, id);
-    if (paintTarget?.kind === 'text') void ensureTextLines(id, textSensitivity);
-  }
-
-  function paintChanged(history: PaintHistory): void {
-    const id = selectedImage?.id;
-    if (!id || !paintTarget) return;
-    const key = paintKey(paintTarget, id);
-    // Until the host's strokes are in, a change would replace them.
-    if (!paintHistories[key]) return;
-    const target = paintTarget;
-    paintHistories = { ...paintHistories, [key]: history };
-    clearTimeout(paintSaves.get(key));
-    paintSaves.set(
-      key,
-      setTimeout(() => void savePaint(target, id), PAINT_SAVE_DELAY),
-    );
-    paintTargets.set(key, { target, id });
-  }
-
-  // Find marks (`dust_find`). The search of a photo is the window's state per photo for the
-  // session; paint made while it runs is sent after its answer.
-  let searches = idleSearches();
-  let findSensitivity = DEFAULT_SENSITIVITY;
-  let answeredSearches = new Set<string>();
-  const heldSaves = new Set<string>();
   $: findOffered = Boolean(snapshot.engine?.features.includes('dust_find'));
-  $: openSearch = selectedImage ? searchOf(searches, selectedImage.id) : searchOf(searches, '');
+  $: openSearch = selectedImage ? searchOf($searches, selectedImage.id) : searchOf($searches, '');
 
-  // Found lines of text (`text_detect`): kept in memory per photo and sensitivity for the session.
-  let textLines = emptyTextLines();
   $: textEntry = (settings.step_stages ?? []).find((selection) => selection.step === TEXT_STEP);
   $: textSensitivity = textSensitivityOf(textEntry);
   $: textOffered = Boolean(
@@ -7259,196 +7141,17 @@
     snapshot.engine?.features.includes(TEXT_DETECT_FEATURE),
   );
   $: openTextSearch = selectedImage
-    ? textSearchState(textLines, selectedImage.id, textSensitivity)
+    ? textSearchState($textLines, selectedImage.id, textSensitivity)
     : ({ status: 'idle' } as const);
   $: openTextLines = openTextSearch.status === 'found' ? openTextSearch.result.lines : [];
 
-  async function ensureTextLines(id: string, sensitivity: number, force = false): Promise<void> {
-    if (!id || !textOffered) return;
-    if (!force && keptTextLines(textLines, id, sensitivity)) return;
-    if (textSearchState(textLines, id, sensitivity).status === 'searching') return;
-    textLines = startTextSearch(textLines, id, sensitivity);
-    try {
-      const answer = await api.textDetect(id, sensitivity);
-      textLines = answerTextSearch(textLines, id, sensitivity, answer);
-    } catch (error) {
-      textLines = failTextSearch(textLines, id, sensitivity, String(error));
-    }
-  }
-
-  function setTextSensitivity(value: number): void {
-    const entry = textEntry ?? { step: TEXT_STEP };
-    const params = { ...entry.params };
-    if (Math.abs(value - DEFAULT_TEXT_SENSITIVITY) <= 0.005) {
-      delete params.text_sensitivity;
-    } else {
-      params.text_sensitivity = value;
-    }
-    updateSettings({
-      step_stages: withStepStage(settings.step_stages, TEXT_STEP, {
-        step: TEXT_STEP,
-        ...(Object.keys(params).length > 0 ? { params } : {}),
-      }),
-    });
-    if (paintTarget?.kind === 'text' && selectedImage) {
-      void ensureTextLines(selectedImage.id, value);
-    }
-  }
-
-  async function findMarksOpen(): Promise<void> {
-    const photo = selectedImage;
-    if (!photo || searchOf(searches, photo.id).status === 'searching') return;
-    const id = photo.id;
-    searches = startSearch(searches, id);
-    try {
-      const answer = await api.findMarks(id, findSensitivity);
-      searches = answerSearch(searches, id, answer);
-      answeredSearches = new Set(answeredSearches).add(id);
-      await refresh();
-    } catch (error) {
-      searches = failSearch(searches, id, String(error).replace(/^Error: /, ''));
-    }
-    // What was painted while it looked goes to the host now.
-    const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
-    for (const key of waiting) {
-      heldSaves.delete(key);
-      const entry = paintTargets.get(key);
-      if (entry) void savePaint(entry.target, entry.id);
-    }
-  }
-
   // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
   // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
-  let foundMask = '';
-  let foundBoxes: FoundMark[] = [];
-  let foundMaskKey = '';
   $: foundKey =
-    paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
+    $paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
       ? `${selectedImage.id}:${selectedImage.repair_rev ?? 0}`
       : '';
-  $: if (foundKey !== foundMaskKey) void loadFoundMask(foundKey);
-
-  async function loadFoundMask(key: string): Promise<void> {
-    foundMaskKey = key;
-    if (!key) {
-      foundMask = '';
-      foundBoxes = [];
-      return;
-    }
-    try {
-      const id = key.slice(0, key.lastIndexOf(':'));
-      const [picture, boxes] = await Promise.all([api.getFoundMask(id), api.getFoundMarks(id)]);
-      // A late answer for another photo or revision is dropped.
-      if (key === foundMaskKey) {
-        foundMask = picture ?? '';
-        foundBoxes = boxes;
-      }
-    } catch (error) {
-      if (key === foundMaskKey) {
-        foundMask = '';
-        foundBoxes = [];
-      }
-      showModal('Could not show the found marks', String(error));
-    }
-  }
-
-  async function stopFind(): Promise<void> {
-    try {
-      await api.cancelFindMarks();
-    } catch (error) {
-      showModal('Could not stop the search', String(error));
-    }
-  }
-
-  async function clearFound(): Promise<void> {
-    const photo = selectedImage;
-    if (!photo) return;
-    try {
-      await api.clearFoundMarks(photo.id);
-      await refresh();
-    } catch (error) {
-      showModal('Could not take the marks off', String(error));
-    }
-  }
-
-  async function savePaint(target: PaintTarget, id: string): Promise<void> {
-    const key = paintKey(target, id);
-    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
-    if (searchOf(searches, id).status === 'searching') {
-      clearTimeout(paintSaves.get(key));
-      paintSaves.delete(key);
-      heldSaves.add(key);
-      paintTargets.set(key, { target, id });
-      return;
-    }
-    clearTimeout(paintSaves.get(key));
-    paintSaves.delete(key);
-    paintTargets.delete(key);
-    const history = paintHistories[key];
-    // A photo taken out of the queue took its paint with it.
-    if (!history || !snapshot.media.some((media) => media.id === id)) return;
-    try {
-      await api.setStepStrokes(id, targetStep(target), history.strokes);
-      await refresh();
-    } catch (error) {
-      showModal('Could not keep the marks', String(error));
-    }
-  }
-
-  /** Every paint waiting to be sent, whichever target it belongs to. */
-  const paintTargets = new Map<string, { target: PaintTarget; id: string }>();
-
-  async function savePaints(): Promise<void> {
-    await Promise.all(
-      [...paintSaves.keys()].map((key) => {
-        const waiting = paintTargets.get(key);
-        return waiting ? savePaint(waiting.target, waiting.id) : undefined;
-      }),
-    );
-  }
-
-  async function endPainting(focusValue: boolean): Promise<void> {
-    if (!paintTarget) return;
-    const ended = targetStep(paintTarget);
-    paintTarget = null;
-    paintingId = '';
-    const saved = savePaints();
-    if (ended === EDIT_MASK_STEP && editMasked) {
-      flashEditMask();
-    }
-    if (focusValue) {
-      await tick();
-      const focusTarget =
-        document.querySelector<HTMLElement>(`.composer-tool[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`);
-      if (ended === EDIT_MASK_STEP) {
-        suppressEditMaskFocus = true;
-        focusTarget?.focus();
-        suppressEditMaskFocus = false;
-      } else {
-        focusTarget?.focus();
-      }
-    }
-    await saved;
-  }
-
-  let cropGuide: number | null = null;
-
-  function showCropGuide(fraction: number | null): void {
-    cropGuide = fraction;
-  }
-
-  async function seeFixOnPhoto(fix: PatchStepId): Promise<void> {
-    if (mainTab === 'compare') {
-      mainTab = 'preview';
-      await tick();
-    }
-    page = 'preview';
-    previewPane?.showPatchStep(fix);
-    // Only a preview that opened remembers the row (a refused one leaves nothing behind).
-    if (patchOn) patchOpener = fix;
-  }
+  $: if (foundKey !== $foundMaskKey) void loadFoundMask(foundKey);
 
   let pickingStartFolder = false;
   /** Undefined means no picker is needed; null means the action was cancelled. */
@@ -9027,7 +8730,7 @@
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
     paintEditMask: () => {
-      if (paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP) {
+      if ($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP) {
         void endPainting(true);
       } else {
         void paintArea(EDIT_MASK_STEP, 'Edit');
@@ -9153,7 +8856,7 @@
     textFacts,
     areaFacts,
     editMasked,
-    editMaskPainting: Boolean(paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP),
+    editMaskPainting: Boolean($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP),
     editMaskBounds,
     editSeveral: queueSelection.length > 1,
     editReferences,
@@ -9389,30 +9092,27 @@
             !(selectedMedia.kind === 'video' && videoChoice.pinned),
           )}
           {videoEngineBusy}
-          {cropGuide}
+          cropGuide={$cropGuide}
           painting={paintingRepair}
-          paintTarget={paintTarget ?? { kind: 'repair' }}
+          paintTarget={$paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
           peekMask={peekEditMask}
           peekStrokes={editMaskStrokes}
           editMaskStrokes={editMasked ? editMaskStrokes : []}
-          paintSize={paintBrush}
+          paintSize={$paintBrush}
           onPaint={paintChanged}
-          onPaintSize={(size) => {
-            paintBrush = size;
-            if (paintTarget) paintBrushes = { ...paintBrushes, [targetStep(paintTarget)]: size };
-          }}
+          onPaintSize={setPaintSize}
           onPaintDone={() => void endPainting(true)}
           {findOffered}
-          found={foundMask}
-          foundMarks={foundBoxes}
+          found={$foundMask}
+          foundMarks={$foundBoxes}
           findFound={selectedImage?.repair_found ?? 0}
           findStatus={openSearch.status}
           findMany={openSearch.many}
           findMessage={openSearch.message}
-          findSearched={selectedImage ? answeredSearches.has(selectedImage.id) : false}
-          {findSensitivity}
-          onFindSensitivity={(value) => (findSensitivity = value)}
+          findSearched={selectedImage ? $answeredSearches.has(selectedImage.id) : false}
+          findSensitivity={$findSensitivity}
+          onFindSensitivity={setFindSensitivity}
           onFind={() => void findMarksOpen()}
           onStopFind={() => void stopFind()}
           onClearFound={() => void clearFound()}
