@@ -634,6 +634,8 @@ def test_only_the_load_that_asks_for_the_step_runs_it(tmp_path, monkeypatch):
 
 
 def test_the_step_reads_the_bytes_the_job_checked_not_the_path_again(tmp_path, monkeypatch):
+    from localsr.core.output_publish import file_identity_of_open_file
+
     path = tmp_path.resolve() / "scene.dng"
     write_dng(path, scene())
     seen: list[bytes | None] = []
@@ -642,13 +644,95 @@ def test_the_step_reads_the_bytes_the_job_checked_not_the_path_again(tmp_path, m
         seen.append(source_bytes)
         return np.full((48, 64, 3), 50, dtype=np.uint8)
 
+    with open(path, "rb") as handle:
+        expected_id = file_identity_of_open_file(handle)
+
     monkeypatch.setattr(raw_denoise, "develop", develop)
     ImageManager().load(
         str(path),
         raw_denoise=request(),
-        expected_source_file_identity={"dev": path.stat().st_dev, "ino": path.stat().st_ino},
+        expected_source_file_identity=expected_id,
     )
     assert seen == [path.read_bytes()]
+
+
+def test_the_step_verifies_source_file_identity_on_windows_handle_path(tmp_path, monkeypatch):
+    """Exercise the Windows volume_serial/file_index identity path without needing a Windows host."""
+    import os
+    import sys
+    from types import SimpleNamespace
+
+    from localsr.core import output_publish
+
+    volume_serial = 0x1234ABCD
+    file_index = (0x0000_0007 << 32) | 0x0000_0042
+    fake_info = SimpleNamespace(
+        dwFileAttributes=0x80,
+        nNumberOfLinks=1,
+        dwVolumeSerialNumber=volume_serial,
+        nFileIndexHigh=file_index >> 32,
+        nFileIndexLow=file_index & 0xFFFF_FFFF,
+    )
+    opened_paths: dict[int, Path] = {}
+    next_handle = 100
+
+    class _WinOS:
+        name = "nt"
+        O_BINARY = 0
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    class _FakeKernel32:
+        def CloseHandle(self, _handle):
+            return 1
+
+    fake_msvcrt = SimpleNamespace(
+        get_osfhandle=lambda fd: fd,
+        open_osfhandle=lambda handle_val, _flags: os.open(opened_paths[handle_val], os.O_RDONLY),
+    )
+
+    def fake_open_verified_windows_dir(directory, expected=None, label="Output directory"):
+        return SimpleNamespace(value=1, directory=directory), {
+            "volume_serial": volume_serial,
+            "file_index": 1,
+        }
+
+    def fake_nt_create_relative(parent_handle, leaf, *_args):
+        nonlocal next_handle
+        next_handle += 1
+        opened_paths[next_handle] = Path(parent_handle.directory) / leaf
+        return 0, SimpleNamespace(value=next_handle)
+
+    monkeypatch.setattr(output_publish, "os", _WinOS())
+    monkeypatch.setattr(output_publish.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    monkeypatch.setattr(
+        output_publish,
+        "_win_nt_helpers",
+        lambda: (None, _FakeKernel32(), None, None, None, None, None),
+    )
+    monkeypatch.setattr(
+        output_publish, "_open_verified_windows_dir", fake_open_verified_windows_dir
+    )
+    monkeypatch.setattr(output_publish, "_win_nt_create_relative", fake_nt_create_relative)
+    monkeypatch.setattr(output_publish, "_win_file_info", lambda *_args: fake_info)
+
+    test_the_step_reads_the_bytes_the_job_checked_not_the_path_again(tmp_path, monkeypatch)
+
+    path = tmp_path.resolve() / "scene.dng"
+    with open(path, "rb") as handle:
+        win_id = output_publish.file_identity_of_open_file(handle)
+    assert win_id == {"volume_serial": volume_serial, "file_index": file_index}
+    with pytest.raises(PermissionError, match="changed"):
+        ImageManager().load(
+            str(path),
+            raw_denoise=request(),
+            expected_source_file_identity={
+                "volume_serial": volume_serial,
+                "file_index": file_index + 1,
+            },
+        )
 
 
 def test_the_preview_patch_skips_the_step_and_says_when_it_shows():

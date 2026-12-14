@@ -257,9 +257,10 @@ def analysis_budget(device: torch.device, safe_memory: bool) -> int:
     Totals, not what is free at the moment: the job and the preview patch of a photo then choose
     the same analysis size, so the patch shows what the job saves.
     """
+    from localsr.core.hardware import mps_usable
     from localsr.core.inference import gpu_memory_headroom, mps_memory_fraction
 
-    if device.type == "mps" and hasattr(torch.mps, "recommended_max_memory"):
+    if device.type == "mps" and mps_usable() and hasattr(torch.mps, "recommended_max_memory"):
         return int(torch.mps.recommended_max_memory() * mps_memory_fraction(safe_memory))
     if device.type in {"cuda", "xpu"}:
         try:
@@ -291,8 +292,10 @@ def free_device_memory(device: torch.device) -> None:
     """Give the allocator's cached blocks back, before the analysis is tried again."""
     import gc
 
+    from localsr.core.hardware import mps_usable
+
     gc.collect()
-    if device.type == "mps":
+    if device.type == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif device.type == "cuda":
         torch.cuda.empty_cache()

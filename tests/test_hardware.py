@@ -44,6 +44,7 @@ def test_mps_and_cpu_capabilities_always_describe_shared_memory(monkeypatch):
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 6 * gib))
     monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(
@@ -498,6 +499,7 @@ def test_macos_memory_readings_mean_what_the_system_tools_say():
 def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(hardware.torch.mps, "current_allocated_memory", lambda: 1 * gib)
     monkeypatch.setattr(hardware.torch.mps, "driver_allocated_memory", lambda: 2 * gib)

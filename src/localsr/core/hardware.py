@@ -264,7 +264,20 @@ def _recommended_tiles(free_memory: int) -> list[int]:
     return [64, 128, 192, 256, 320, 384, 512]
 
 
+def mps_usable() -> bool:
+    """Whether PyTorch's Apple Metal backend is built into this binary and usable here."""
+    mps = getattr(torch.backends, "mps", None)
+    if mps is None:
+        return False
+    is_built = getattr(mps, "is_built", None)
+    is_available = getattr(mps, "is_available", None)
+    return bool(callable(is_built) and is_built() and callable(is_available) and is_available())
+
+
 def _mps_memory(total_ram: int, available_ram: int) -> tuple[int, int]:
+    if not mps_usable():
+        recommended = int(total_ram * 0.75)
+        return recommended, max(0, min(recommended, int(available_ram * 0.85)))
     recommended_max_memory = getattr(torch.mps, "recommended_max_memory", None)
     driver_allocated_memory = getattr(torch.mps, "driver_allocated_memory", None)
     recommended = (
@@ -390,7 +403,7 @@ def get_memory_snapshot(device_id: str) -> dict:
     mps_driver_allocated = 0
     mps_recommended_max = 0
 
-    if device_id == "mps" and torch.backends.mps.is_available():
+    if device_id == "mps" and mps_usable():
         device_total, device_free = _mps_memory(total_ram, available_ram)
         current_allocated = getattr(torch.mps, "current_allocated_memory", None)
         driver_allocated = getattr(torch.mps, "driver_allocated_memory", None)
@@ -473,7 +486,7 @@ def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
 
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+    if mps_usable():
         recommended, free = _mps_memory(total_ram, available_ram)
         devices.append(
             {

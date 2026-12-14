@@ -348,6 +348,10 @@ class _PeakMemorySampler:
                     return int(stats(device).get("allocated_bytes.all.peak", 0))
                 return None
             if device.type == "mps":
+                from .hardware import mps_usable
+
+                if not mps_usable():
+                    return None
                 current = getattr(torch.mps, "driver_allocated_memory", None)
                 return int(current()) if callable(current) else None
         except (RuntimeError, ValueError):
