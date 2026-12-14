@@ -17,7 +17,7 @@ import gc
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,15 @@ from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
 from PIL import Image
 
 from localsr.core.kandinsky_sr import empty_device_cache
+from localsr.core.rocm_env import (
+    ROCM_AOTRITON_ENV,
+    arch_in_aotriton_set,
+    configure_rocm_env_for_device,
+    discover_torch_aotriton_arches,
+    rocm_gfx_arch,
+    rocm_sdpa_kernel_name,
+    should_use_rocm_flash_attention,
+)
 
 from .pread_loader import (
     Q8_BLOCK,
@@ -95,71 +104,187 @@ SCHEDULER_CONFIG: dict[str, Any] = {
     "shift": 5.0,
 }
 
-# ROCm AOTriton image families shipped in torch/lib/aotriton.images/ (kbench-findings.md).
-# gfx906 (Radeon VII) is NOT in this list and stays on deterministic math SDPA.
-SUPPORTED_AOTRITON_ARCH_PREFIXES: tuple[str, ...] = (
-    "gfx110",
-    "gfx115",
-    "gfx120",
-    "gfx90a",
-    "gfx942",
-    "gfx950",
-)
+# Measured FLUX.1-schnell AutoencoderKL untiled decode transient at 1024x1024 on RX 9060 XT
+# (Notes/080-work/queue/43-ki2i/kbench-findings.md: +5.88 GiB above resident weights), plus a
+# small headroom margin so borderline allocator fragmentation tiles cleanly.
+VAE_DECODE_UNTILED_1024_BYTES = int(6.2 * 1024**3)
+VAE_DECODE_MIN_ESTIMATE_BYTES = int(0.5 * 1024**3)
 
 
 def rocm_arch_supports_aotriton(arch_name: str) -> bool:
-    """Whether a ROCm ``gcnArchName`` belongs to a family with AOTriton flash kernels."""
-    base = arch_name.strip().lower().split(":", 1)[0]
-    if not base:
-        return False
-    return any(base.startswith(prefix) for prefix in SUPPORTED_AOTRITON_ARCH_PREFIXES)
+    """Whether a ROCm ``gcnArchName`` belongs to a family with AOTriton flash kernels.
+
+    Delegates to lane 56's ``localsr.core.rocm_env.arch_in_aotriton_set`` (single arch rule).
+    """
+    return arch_in_aotriton_set(arch_name)
 
 
-def _is_rocm_device(device: torch.device) -> bool:
-    return device.type == "cuda" and bool(getattr(torch.version, "hip", None))
+def _device_backend(device: torch.device, *, torch_module: Any = None) -> str:
+    mod = torch if torch_module is None else torch_module
+    if device.type == "cuda":
+        return "rocm" if getattr(getattr(mod, "version", None), "hip", None) else "cuda"
+    return device.type
 
 
-def _rocm_flash_available(device: torch.device) -> bool:
-    if not _is_rocm_device(device):
+def resolve_i2i_flash_attention(
+    device: torch.device,
+    *,
+    use_flash_attention: bool | None = None,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+    supported_arches: Iterable[str] | None = None,
+) -> bool:
+    """Whether ROCm AOTriton flash attention should be active for Kandinsky I2I.
+
+    Reuses lane 56's ``rocm_env.should_use_rocm_flash_attention`` so there is one arch rule
+    across LocalSR: ROCm AOTriton arches default to flash; ``gfx906``, CUDA, MPS, DirectML,
+    XPU and CPU default to math; an explicit user ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL``
+    value wins in both directions on ROCm; ``use_flash_attention=False`` explicitly pins math.
+    """
+    if use_flash_attention is False:
         return False
-    images_dir = Path(torch.__file__).resolve().parent / "lib" / "aotriton.images"
-    if not images_dir.is_dir():
+    mod = torch if torch_module is None else torch_module
+    backend = _device_backend(device, torch_module=mod)
+    if backend != "rocm":
         return False
-    try:
-        index = device.index if device.index is not None else torch.cuda.current_device()
-        props = torch.cuda.get_device_properties(index)
-        arch = str(getattr(props, "gcnArchName", "") or "")
-    except RuntimeError:
-        return False
-    return rocm_arch_supports_aotriton(arch)
+    target_env = os.environ if env is None else env
+    user_value = target_env.get(ROCM_AOTRITON_ENV)
+    arch = rocm_gfx_arch(device.index, torch_module=mod)
+    supported = (
+        tuple(supported_arches)
+        if supported_arches is not None
+        else discover_torch_aotriton_arches(torch_module=mod)
+    )
+    return should_use_rocm_flash_attention(
+        arch,
+        backend,
+        user_value,
+        supported_arches=supported,
+    )
 
 
 @contextlib.contextmanager
-def sdpa_attention_context(device: torch.device, *, use_flash_attention: bool) -> Iterator[bool]:
+def sdpa_attention_context(
+    device: torch.device,
+    *,
+    use_flash_attention: bool | None = None,
+    env: MutableMapping[str, str] | None = None,
+    torch_module: Any = None,
+    supported_arches: Iterable[str] | None = None,
+) -> Iterator[bool]:
     """Select SDPA backend on ROCm; no-op on CUDA, MPS and CPU.
 
     Yields whether ROCm AOTriton flash attention is active for this scope.
-    By default (``use_flash_attention=False``), ROCm uses deterministic math SDPA.
+    By default (``use_flash_attention=None``), follows lane 56's ROCm AOTriton rule
+    (flash on AOTriton arches, math on ``gfx906`` and unsupported arches, user env wins).
     """
-    if not _is_rocm_device(device):
+    mod = torch if torch_module is None else torch_module
+    if _device_backend(device, torch_module=mod) != "rocm":
         yield False
         return
-    if use_flash_attention and _rocm_flash_available(device):
-        previous = os.environ.get("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL")
-        os.environ["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = "1"
+    target_env = os.environ if env is None else env
+    want_flash = resolve_i2i_flash_attention(
+        device,
+        use_flash_attention=use_flash_attention,
+        env=target_env,
+        torch_module=mod,
+        supported_arches=supported_arches,
+    )
+    if want_flash:
+        previous = target_env.get(ROCM_AOTRITON_ENV)
+        if previous is None:
+            target_env[ROCM_AOTRITON_ENV] = "1"
         try:
             yield True
         finally:
             if previous is None:
-                os.environ.pop("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", None)
-            else:
-                os.environ["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = previous
+                target_env.pop(ROCM_AOTRITON_ENV, None)
         return
-    # Deterministic math SDPA on ROCm (default per coordinator decision, or unsupported arch).
+    # Deterministic math SDPA on ROCm (non-AOTriton arch, user env=0, explicit math, or fallback).
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     with sdpa_kernel(SDPBackend.MATH):
         yield False
+
+
+def estimate_vae_decode_bytes(width: int, height: int) -> int:
+    """Estimated transient device memory needed for an untiled FLUX VAE decode."""
+    pixels = max(1, int(width)) * max(1, int(height))
+    scaled = int(VAE_DECODE_UNTILED_1024_BYTES * (pixels / float(1024 * 1024)))
+    return max(VAE_DECODE_MIN_ESTIMATE_BYTES, scaled)
+
+
+def _cuda_memory_stats(device: torch.device) -> dict[str, int | None]:
+    """Read live CUDA/ROCm allocator counters (allocated, reserved, driver free/total)."""
+    stats: dict[str, int | None] = {
+        "allocated_bytes": None,
+        "reserved_bytes": None,
+        "free_bytes": None,
+        "total_bytes": None,
+    }
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return stats
+    try:
+        stats["allocated_bytes"] = int(torch.cuda.memory_allocated(device))
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+    try:
+        stats["reserved_bytes"] = int(torch.cuda.memory_reserved(device))
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+    try:
+        free_b, total_b = torch.cuda.mem_get_info(device)
+        stats["free_bytes"] = int(free_b)
+        stats["total_bytes"] = int(total_b)
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+    return stats
+
+
+def _cuda_peak_memory_stats(device: torch.device) -> tuple[int | None, int | None]:
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return None, None
+    peak_alloc: int | None = None
+    peak_res: int | None = None
+    try:
+        peak_alloc = int(torch.cuda.max_memory_allocated(device))
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+    try:
+        peak_res = int(torch.cuda.max_memory_reserved(device))
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+    return peak_alloc, peak_res
+
+
+def _reset_cuda_peak_memory_stats(device: torch.device) -> None:
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return
+    try:
+        torch.cuda.reset_peak_memory_stats(device)
+    except (RuntimeError, AssertionError, AttributeError, TypeError):
+        pass
+
+
+def should_tile_vae_after_release(
+    device: torch.device,
+    width: int,
+    height: int,
+    *,
+    forced_tiling: bool = False,
+    free_bytes: int | None = None,
+) -> bool:
+    """Decide VAE tiling from post-release free VRAM (never from allocated+reserved)."""
+    if forced_tiling:
+        return True
+    if free_bytes is None:
+        if device.type != "cuda" or not torch.cuda.is_available():
+            return False
+        try:
+            free_bytes = int(torch.cuda.mem_get_info(device)[0])
+        except (RuntimeError, AssertionError, AttributeError, TypeError):
+            return False
+    return free_bytes < estimate_vae_decode_bytes(width, height)
 
 
 def _choose_compute_dtype(device: torch.device) -> torch.dtype:
@@ -345,7 +470,7 @@ def run_two_phase_edit(
     stream_text_encoder: bool = False,
     stream_dit_blocks: bool = False,
     vae_tiling: bool = False,
-    use_flash_attention: bool = False,
+    use_flash_attention: bool | None = None,
     cancel_event: threading.Event | None = None,
     on_log: Callable[[str], None] | None = None,
     on_empty_cache: Callable[[str], None] | None = None,
@@ -360,148 +485,233 @@ def run_two_phase_edit(
     compute_dtype = _choose_compute_dtype(torch_device)
     started = time.monotonic()
 
-    with Image.open(image_path) as src:
-        source_image = src.convert("RGB")
-
-    # ------------------------------------------------------------------
-    # Phase 1: Qwen2.5-VL + CLIP-L text encoders -> CPU embeddings -> free
-    # ------------------------------------------------------------------
-    if cancel_event is not None and cancel_event.is_set():
-        raise InterruptedError("Editing cancelled.")
-    t_p1 = time.monotonic()
-    qwen_shards = [Path(p) for p in files["text_encoder_shards"]]
-    embeds = encode_prompts_phase1(
-        image=source_image,
-        prompt=prompt,
-        negative_prompt=negative_prompt,
-        guidance_scale=cfg_scale,
-        qwen_shards=qwen_shards,
-        qwen_vocab=Path(files["qwen_vocab"]),
-        qwen_merges=Path(files["qwen_merges"]),
-        clip_path=Path(files["clip_text_encoder"]),
-        clip_vocab=Path(files["clip_vocab"]),
-        clip_merges=Path(files["clip_merges"]),
-        device=torch_device,
-        compute_dtype=compute_dtype,
-        stream_text_encoder=stream_text_encoder,
-        qwen_config=qwen_config,
-        clip_config=clip_config,
+    # Resolve ROCm flash attention via lane 56's rule before touching env so user values win.
+    flash_enabled = resolve_i2i_flash_attention(
+        torch_device, use_flash_attention=use_flash_attention
     )
-    phase1_seconds = time.monotonic() - t_p1
-    gc.collect()
-    _flush_cache(device, "after_text_encoders", on_empty_cache)
-    log("loading tensors completed")
-    log("get_learned_condition completed")
+    flash_fallback_reason: str | None = None
+    added_rocm_env: dict[str, str] = {}
+    if _device_backend(torch_device) == "rocm":
+        added_rocm_env = configure_rocm_env_for_device(torch_device.type, torch_device.index)
+        arch = rocm_gfx_arch(torch_device.index, torch_module=torch)
+        if flash_enabled:
+            attention_kernel = f"rocm-aotriton-flash ({arch})" if arch else "rocm-aotriton-flash"
+        else:
+            attention_kernel = rocm_sdpa_kernel_name(
+                torch_device.type,
+                torch_device.index,
+                env={ROCM_AOTRITON_ENV: "0"},
+                torch_module=torch,
+            )
+    else:
+        attention_kernel = rocm_sdpa_kernel_name(
+            torch_device.type, torch_device.index, torch_module=torch
+        )
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise InterruptedError("Editing cancelled.")
+    _reset_cuda_peak_memory_stats(torch_device)
 
-    # ------------------------------------------------------------------
-    # Phase 2: INT8 DiT + FLUX.1-schnell VAE -> denoise -> empty_cache -> decode
-    # ------------------------------------------------------------------
-    t_load2 = time.monotonic()
-    vae = load_flux_vae(
-        Path(files["vae"]),
-        device=torch_device,
-        dtype=compute_dtype,
-        tiling=vae_tiling,
-        config=vae_config,
-    )
-    # Encode source image to conditioning latents (Kandinsky5I2IPipeline.prepare_latents).
-    generator = torch.Generator(device="cpu").manual_seed(int(seed))
-    image_tensor = _preprocess_vae_image(source_image, width, height).to(
-        device=torch_device, dtype=compute_dtype
-    )
-    latent_dist = vae.encode(image_tensor).latent_dist
-    noise_sample = torch.randn(
-        latent_dist.mean.shape, generator=generator, device="cpu", dtype=latent_dist.mean.dtype
-    ).to(torch_device)
-    image_latents = latent_dist.mean + latent_dist.std * noise_sample
-    del image_tensor, latent_dist, noise_sample
-    image_latents = image_latents.unsqueeze(2) * float(vae.config.scaling_factor)
-    image_latents = image_latents.permute(0, 2, 3, 4, 1).to(compute_dtype)
-    log("encode_first_stage completed")
+    source_image: Image.Image | None = None
+    embeds: dict[str, Any] | None = None
+    vae: Any = None
+    transformer: Any = None
+    image_tensor: Any = None
+    latent_dist: Any = None
+    noise_sample: Any = None
+    image_latents: Any = None
+    noise_latents: Any = None
+    latents: Any = None
+    prompt_qwen: Any = None
+    prompt_clip: Any = None
+    prompt_cu: Any = None
+    neg_qwen: Any = None
+    neg_clip: Any = None
+    neg_cu: Any = None
+    visual_rope_pos: Any = None
+    text_rope_pos: Any = None
+    neg_text_rope_pos: Any = None
+    scheduler: Any = None
+    timesteps: Any = None
+    t: Any = None
+    timestep: Any = None
+    pred_velocity: Any = None
+    final_latents: Any = None
+    decoded: Any = None
+    cleaned_up = False
 
-    transformer = load_kandinsky_dit(
-        Path(files["diffusion"]),
-        device=torch_device,
-        compute_dtype=compute_dtype,
-        quantize_int8=quantize_dit_int8,
-        stream_blocks=stream_dit_blocks,
-        config=dit_config,
-        cancel_event=cancel_event,
-    )
-    phase2_load_seconds = time.monotonic() - t_load2
+    def _run_sdpa_op(fn: Callable[[], Any]) -> Any:
+        nonlocal flash_enabled, flash_fallback_reason, attention_kernel
+        fallback_reason: str | None = None
+        with sdpa_attention_context(
+            torch_device, use_flash_attention=True if flash_enabled else False
+        ) as using_flash:
+            try:
+                return fn()
+            except (RuntimeError, NotImplementedError) as error:
+                if not using_flash or _is_oom(error):
+                    raise
+                fallback_reason = f"{type(error).__name__}: {error}"
+        # Outside the except block so error/__traceback__ frames do not pin GPU tensors.
+        flash_enabled = False
+        flash_fallback_reason = fallback_reason
+        attention_kernel = rocm_sdpa_kernel_name(
+            torch_device.type, torch_device.index, force_math=True, torch_module=torch
+        )
+        log(
+            f"ROCm flash attention kernel failed ({fallback_reason}); "
+            "falling back to math SDPA for this job."
+        )
+        gc.collect()
+        _flush_cache(device, "flash_fallback", on_empty_cache)
+        with sdpa_attention_context(torch_device, use_flash_attention=False):
+            return fn()
 
-    num_channels = int(transformer.config.in_visual_dim)
-    vae_scale = 8
-    latent_h = height // vae_scale
-    latent_w = width // vae_scale
-    patch_h, patch_w = int(transformer.config.patch_size[1]), int(transformer.config.patch_size[2])
+    try:
+        with Image.open(image_path) as src:
+            source_image = src.convert("RGB")
 
-    noise_latents = torch.randn(
-        (1, 1, latent_h, latent_w, num_channels),
-        generator=generator,
-        device="cpu",
-        dtype=compute_dtype,
-    ).to(torch_device)
-    latents = torch.cat(
-        [noise_latents, image_latents, torch.ones_like(noise_latents[..., :1])], dim=-1
-    )
-    del noise_latents, image_latents
-
-    prompt_qwen = embeds["prompt_embeds_qwen"].to(device=torch_device, dtype=compute_dtype)
-    prompt_clip = embeds["prompt_embeds_clip"].to(device=torch_device, dtype=compute_dtype)
-    prompt_cu = embeds["prompt_cu_seqlens"]
-    do_cfg = cfg_scale > 1.0 and embeds["negative_prompt_embeds_qwen"] is not None
-    neg_qwen = (
-        embeds["negative_prompt_embeds_qwen"].to(device=torch_device, dtype=compute_dtype)
-        if do_cfg
-        else None
-    )
-    neg_clip = (
-        embeds["negative_prompt_embeds_clip"].to(device=torch_device, dtype=compute_dtype)
-        if do_cfg
-        else None
-    )
-    neg_cu = embeds["negative_prompt_cu_seqlens"] if do_cfg else None
-    del embeds
-
-    scheduler = FlowMatchEulerDiscreteScheduler(**SCHEDULER_CONFIG)
-    scheduler.set_timesteps(int(steps), device=torch_device)
-    timesteps = scheduler.timesteps
-
-    visual_rope_pos = [
-        torch.arange(1, device=torch_device),
-        torch.arange(latent_h // patch_h, device=torch_device),
-        torch.arange(latent_w // patch_w, device=torch_device),
-    ]
-    text_rope_pos = torch.arange(int(prompt_cu.diff().max().item()), device=torch_device)
-    neg_text_rope_pos = (
-        torch.arange(int(neg_cu.diff().max().item()), device=torch_device)
-        if neg_cu is not None
-        else None
-    )
-
-    flash_enabled = bool(use_flash_attention)
-    step_times: list[float] = []
-    log("sampling started:")
-    t_sample = time.monotonic()
-
-    for idx, t in enumerate(timesteps):
+        # ------------------------------------------------------------------
+        # Phase 1: Qwen2.5-VL + CLIP-L text encoders -> CPU embeddings -> free
+        # ------------------------------------------------------------------
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Editing cancelled.")
-        t_step = time.monotonic()
-        timestep = t.unsqueeze(0)
+        t_p1 = time.monotonic()
+        qwen_shards = [Path(p) for p in files["text_encoder_shards"]]
+        embeds = encode_prompts_phase1(
+            image=source_image,
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            guidance_scale=cfg_scale,
+            qwen_shards=qwen_shards,
+            qwen_vocab=Path(files["qwen_vocab"]),
+            qwen_merges=Path(files["qwen_merges"]),
+            clip_path=Path(files["clip_text_encoder"]),
+            clip_vocab=Path(files["clip_vocab"]),
+            clip_merges=Path(files["clip_merges"]),
+            device=torch_device,
+            compute_dtype=compute_dtype,
+            stream_text_encoder=stream_text_encoder,
+            qwen_config=qwen_config,
+            clip_config=clip_config,
+        )
+        phase1_seconds = time.monotonic() - t_p1
+        gc.collect()
+        _flush_cache(device, "after_text_encoders", on_empty_cache)
+        log("loading tensors completed")
+        log("get_learned_condition completed")
 
-        with sdpa_attention_context(torch_device, use_flash_attention=flash_enabled) as using_flash:
-            try:
-                pred_velocity = _predict_velocity(
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Editing cancelled.")
+
+        # ------------------------------------------------------------------
+        # Phase 2: INT8 DiT + FLUX.1-schnell VAE -> denoise -> release -> decode
+        # ------------------------------------------------------------------
+        log(f"Kandinsky I2I attention kernel: {attention_kernel}")
+        t_load2 = time.monotonic()
+        vae = load_flux_vae(
+            Path(files["vae"]),
+            device=torch_device,
+            dtype=compute_dtype,
+            tiling=bool(vae_tiling),
+            config=vae_config,
+        )
+        # Encode source image to conditioning latents (Kandinsky5I2IPipeline.prepare_latents).
+        generator = torch.Generator(device="cpu").manual_seed(int(seed))
+        image_tensor = _preprocess_vae_image(source_image, width, height).to(
+            device=torch_device, dtype=compute_dtype
+        )
+        latent_dist = _run_sdpa_op(lambda: vae.encode(image_tensor).latent_dist)
+        noise_sample = torch.randn(
+            latent_dist.mean.shape, generator=generator, device="cpu", dtype=latent_dist.mean.dtype
+        ).to(torch_device)
+        image_latents = latent_dist.mean + latent_dist.std * noise_sample
+        image_tensor = latent_dist = noise_sample = None
+        image_latents = image_latents.unsqueeze(2) * float(vae.config.scaling_factor)
+        image_latents = image_latents.permute(0, 2, 3, 4, 1).to(compute_dtype)
+        gc.collect()
+        _flush_cache(device, "after_vae_encode", on_empty_cache)
+        log("encode_first_stage completed")
+
+        transformer = load_kandinsky_dit(
+            Path(files["diffusion"]),
+            device=torch_device,
+            compute_dtype=compute_dtype,
+            quantize_int8=quantize_dit_int8,
+            stream_blocks=stream_dit_blocks,
+            config=dit_config,
+            cancel_event=cancel_event,
+        )
+        phase2_load_seconds = time.monotonic() - t_load2
+
+        num_channels = int(transformer.config.in_visual_dim)
+        vae_scale = 8
+        latent_h = height // vae_scale
+        latent_w = width // vae_scale
+        patch_h, patch_w = (
+            int(transformer.config.patch_size[1]),
+            int(transformer.config.patch_size[2]),
+        )
+
+        noise_latents = torch.randn(
+            (1, 1, latent_h, latent_w, num_channels),
+            generator=generator,
+            device="cpu",
+            dtype=compute_dtype,
+        ).to(torch_device)
+        latents = torch.cat(
+            [noise_latents, image_latents, torch.ones_like(noise_latents[..., :1])], dim=-1
+        )
+        noise_latents = image_latents = None
+
+        prompt_qwen = embeds["prompt_embeds_qwen"].to(device=torch_device, dtype=compute_dtype)
+        prompt_clip = embeds["prompt_embeds_clip"].to(device=torch_device, dtype=compute_dtype)
+        prompt_cu = embeds["prompt_cu_seqlens"]
+        do_cfg = cfg_scale > 1.0 and embeds["negative_prompt_embeds_qwen"] is not None
+        neg_qwen = (
+            embeds["negative_prompt_embeds_qwen"].to(device=torch_device, dtype=compute_dtype)
+            if do_cfg
+            else None
+        )
+        neg_clip = (
+            embeds["negative_prompt_embeds_clip"].to(device=torch_device, dtype=compute_dtype)
+            if do_cfg
+            else None
+        )
+        neg_cu = embeds["negative_prompt_cu_seqlens"] if do_cfg else None
+        embeds = None
+
+        scheduler = FlowMatchEulerDiscreteScheduler(**SCHEDULER_CONFIG)
+        scheduler.set_timesteps(int(steps), device=torch_device)
+        timesteps = scheduler.timesteps
+
+        visual_rope_pos = [
+            torch.arange(1, device=torch_device),
+            torch.arange(latent_h // patch_h, device=torch_device),
+            torch.arange(latent_w // patch_w, device=torch_device),
+        ]
+        text_rope_pos = torch.arange(int(prompt_cu.diff().max().item()), device=torch_device)
+        neg_text_rope_pos = (
+            torch.arange(int(neg_cu.diff().max().item()), device=torch_device)
+            if neg_cu is not None
+            else None
+        )
+
+        step_times: list[float] = []
+        log("sampling started:")
+        t_sample = time.monotonic()
+
+        for idx, t in enumerate(timesteps):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Editing cancelled.")
+            t_step = time.monotonic()
+            timestep = t.unsqueeze(0)
+
+            pred_velocity = _run_sdpa_op(
+                lambda ts=timestep: _predict_velocity(
                     transformer,
                     latents,
                     prompt_qwen,
                     prompt_clip,
-                    timestep,
+                    ts,
                     visual_rope_pos,
                     text_rope_pos,
                     compute_dtype,
@@ -511,73 +721,108 @@ def run_two_phase_edit(
                     neg_clip=neg_clip,
                     neg_text_rope_pos=neg_text_rope_pos,
                 )
-            except RuntimeError as error:
-                if using_flash and not _is_oom(error):
-                    # Fall back to deterministic math SDPA on any AOTriton kernel failure.
-                    flash_enabled = False
-                    os.environ.pop("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", None)
-                    log("ROCm flash attention kernel failed; falling back to math SDPA.")
-                    with sdpa_attention_context(torch_device, use_flash_attention=False):
-                        pred_velocity = _predict_velocity(
-                            transformer,
-                            latents,
-                            prompt_qwen,
-                            prompt_clip,
-                            timestep,
-                            visual_rope_pos,
-                            text_rope_pos,
-                            compute_dtype,
-                            do_cfg=do_cfg,
-                            cfg_scale=cfg_scale,
-                            neg_qwen=neg_qwen,
-                            neg_clip=neg_clip,
-                            neg_text_rope_pos=neg_text_rope_pos,
-                        )
-                else:
-                    raise
+            )
 
-        latents[:, :, :, :, :num_channels] = scheduler.step(
-            pred_velocity, t, latents[:, :, :, :, :num_channels], return_dict=False
-        )[0]
-        dt = max(1e-4, time.monotonic() - t_step)
-        step_times.append(dt)
-        log(f"| {idx + 1}/{len(timesteps)} - {dt:.2f}s/it")
+            latents[:, :, :, :, :num_channels] = scheduler.step(
+                pred_velocity, t, latents[:, :, :, :, :num_channels], return_dict=False
+            )[0]
+            pred_velocity = None
+            dt = max(1e-4, time.monotonic() - t_step)
+            step_times.append(dt)
+            log(f"| {idx + 1}/{len(timesteps)} - {dt:.2f}s/it")
 
-    sampling_seconds = time.monotonic() - t_sample
-    log("sampling completed")
+        sampling_seconds = time.monotonic() - t_sample
+        log("sampling completed")
 
-    # Free transformer and conditioning tensors + flush device cache BEFORE VAE decode
-    # (prevents OOM on fragmented allocators; coordinator decision).
-    final_latents = latents[:, :, :, :, :num_channels].permute(0, 4, 1, 2, 3).reshape(
-        1, num_channels, latent_h, latent_w
-    ).to(vae.dtype) / float(vae.config.scaling_factor)
-    del transformer, latents, prompt_qwen, prompt_clip, neg_qwen, neg_clip
-    gc.collect()
-    _flush_cache(device, "before_vae_decode", on_empty_cache)
+        # Release transformer, all per-edit tensors (latents, embeddings, RoPE/scheduler buffers),
+        # collect cycles, and flush PyTorch's caching allocator BEFORE deciding VAE tiling or
+        # running VAE decode (ROCm AOTriton flash keeps ~1-2.2 GiB reserved-but-unused VRAM).
+        final_latents = (
+            latents[:, :, :, :, :num_channels]
+            .permute(0, 4, 1, 2, 3)
+            .reshape(1, num_channels, latent_h, latent_w)
+            .to(vae.dtype)
+            / float(vae.config.scaling_factor)
+        ).contiguous()
+        transformer = None
+        latents = None
+        prompt_qwen = prompt_clip = prompt_cu = None
+        neg_qwen = neg_clip = neg_cu = None
+        visual_rope_pos = text_rope_pos = neg_text_rope_pos = None
+        scheduler = timesteps = t = timestep = pred_velocity = None
+        gc.collect()
+        _flush_cache(device, "before_vae_decode", on_empty_cache)
 
-    try:
-        decoded = vae.decode(final_latents).sample
-    except RuntimeError as error:
-        if _is_oom(error) and not vae_tiling:
-            log("VAE decode ran out of memory; enabling VAE tiling and retrying.")
-            _flush_cache(device, "vae_decode_oom_retry", on_empty_cache)
+        before_vae_stats = _cuda_memory_stats(torch_device)
+        vae_tiled = bool(vae_tiling) or should_tile_vae_after_release(
+            torch_device,
+            width,
+            height,
+            forced_tiling=bool(vae_tiling),
+            free_bytes=before_vae_stats["free_bytes"],
+        )
+        if vae_tiled and not getattr(vae, "use_tiling", False):
             vae.enable_tiling()
-            decoded = vae.decode(final_latents).sample
-        else:
-            raise
+            if not vae_tiling:
+                log("Enabling VAE tiling based on free VRAM after memory release.")
 
-    out_image = _postprocess_vae_image(decoded)
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-    out_image.save(output_path, format="PNG")
-    out_image.close()
-    del decoded, final_latents, vae
-    log("decode_first_stage completed")
+        try:
+            decoded = _run_sdpa_op(lambda: vae.decode(final_latents).sample)
+        except RuntimeError as error:
+            if _is_oom(error) and not vae_tiled:
+                log("VAE decode ran out of memory; enabling VAE tiling and retrying.")
+                gc.collect()
+                _flush_cache(device, "vae_decode_oom_retry", on_empty_cache)
+                vae.enable_tiling()
+                vae_tiled = True
+                decoded = _run_sdpa_op(lambda: vae.decode(final_latents).sample)
+            else:
+                raise
 
-    return {
-        "total_seconds": time.monotonic() - started,
-        "phase1_seconds": phase1_seconds,
-        "phase2_load_seconds": phase2_load_seconds,
-        "sampling_seconds": sampling_seconds,
-        "median_step_seconds": float(np.median(step_times)) if step_times else 0.0,
-        "used_flash_attention": flash_enabled and _rocm_flash_available(torch_device),
-    }
+        out_image = _postprocess_vae_image(decoded)
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        out_image.save(output_path, format="PNG")
+        out_image.close()
+
+        peak_vram_bytes, peak_reserved_vram_bytes = _cuda_peak_memory_stats(torch_device)
+        decoded = final_latents = vae = None
+        gc.collect()
+        _flush_cache(device, "after_edit", on_empty_cache)
+        after_stats = _cuda_memory_stats(torch_device)
+        cleaned_up = True
+        log("decode_first_stage completed")
+
+        return {
+            "total_seconds": time.monotonic() - started,
+            "phase1_seconds": phase1_seconds,
+            "phase2_load_seconds": phase2_load_seconds,
+            "sampling_seconds": sampling_seconds,
+            "median_step_seconds": float(np.median(step_times)) if step_times else 0.0,
+            "used_flash_attention": bool(flash_enabled),
+            "attention_kernel": attention_kernel,
+            "flash_fallback_reason": flash_fallback_reason,
+            "vae_tiled": bool(vae_tiled),
+            "peak_vram_bytes": peak_vram_bytes,
+            "peak_reserved_vram_bytes": peak_reserved_vram_bytes,
+            "memory_allocated_before_vae_bytes": before_vae_stats["allocated_bytes"],
+            "memory_reserved_before_vae_bytes": before_vae_stats["reserved_bytes"],
+            "memory_free_before_vae_bytes": before_vae_stats["free_bytes"],
+            "memory_allocated_after_bytes": after_stats["allocated_bytes"],
+            "memory_reserved_after_bytes": after_stats["reserved_bytes"],
+        }
+    finally:
+        if source_image is not None:
+            source_image.close()
+        if not cleaned_up:
+            embeds = None
+            vae = transformer = None
+            image_tensor = latent_dist = noise_sample = image_latents = noise_latents = None
+            latents = final_latents = decoded = None
+            prompt_qwen = prompt_clip = prompt_cu = None
+            neg_qwen = neg_clip = neg_cu = None
+            visual_rope_pos = text_rope_pos = neg_text_rope_pos = None
+            scheduler = timesteps = t = timestep = pred_velocity = None
+            gc.collect()
+            _flush_cache(device, "after_edit", on_empty_cache)
+        if ROCM_AOTRITON_ENV in added_rocm_env:
+            os.environ.pop(ROCM_AOTRITON_ENV, None)

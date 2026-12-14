@@ -779,7 +779,7 @@ def main():
             "default_steps": 28,
             "fast_steps": 20,
             "cfg_scale": 3.5,
-            "use_flash_attention": False,
+            "use_flash_attention": True,
             "author": (
                 "Kandinsky Lab; Qwen (Qwen2.5-VL-7B); OpenAI (CLIP ViT-L/14); "
                 "Black Forest Labs (FLUX.1-schnell VAE)"

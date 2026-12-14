@@ -612,7 +612,7 @@ def plan_edit(
                 vae_tiling=True,
                 stream_text_encoder=True,
                 stream_dit_blocks=False,
-                use_flash_attention=bool(model.get("use_flash_attention", False)),
+                use_flash_attention=False,
             )
         # The supervisor watches the real numbers while the model runs. Its process limit
         # allows every mapped file to stay resident, which is normal when memory is plentiful.
@@ -698,10 +698,10 @@ def plan_edit(
             text_encoder="gpu",
             vae="gpu",
             offload=False,
-            vae_tiling=over_minimum or budget < int(15.0 * GIB),
+            vae_tiling=over_minimum,
             stream_text_encoder=over_minimum or budget < int(13.0 * GIB),
             stream_dit_blocks=over_minimum,
-            use_flash_attention=bool(model.get("use_flash_attention", False)),
+            use_flash_attention=bool(model.get("use_flash_attention", True)),
         )
 
     if over_minimum:

@@ -46,8 +46,8 @@ def test_catalog_has_kandinsky_int8_only_labs_with_28_default_and_20_fast_steps(
     assert entry["default_steps"] == 28
     assert entry["fast_steps"] == 20
     assert entry["cfg_scale"] == pytest.approx(3.5)
-    # Coordinator decision: math SDPA by default; flash switchable via one catalog/plan flag.
-    assert entry["use_flash_attention"] is False
+    # Coordinator decision (43b): flash attention default on ROCm AOTriton GPUs, switchable via flag.
+    assert entry["use_flash_attention"] is True
     assert entry["max_references"] == 0
     assert entry["automated_download_allowed"] is True
     assert entry["commercial_use_allowed"] is True
@@ -160,7 +160,8 @@ def test_kandinsky_admitted_on_16gb_discrete_gpu_and_refused_on_12gb():
     assert plan.text_encoder == "gpu"
     assert plan.vae == "gpu"
     assert plan.offload is False
-    assert plan.use_flash_attention is False
+    assert plan.use_flash_attention is True
+    assert plan.vae_tiling is False
     assert plan.required_ram <= 4 * GIB
 
     # 12 GB discrete GPU is refused by default (DiT int8 needs 16 GB card).
@@ -168,10 +169,10 @@ def test_kandinsky_admitted_on_16gb_discrete_gpu_and_refused_on_12gb():
     with pytest.raises(MemoryError, match="smaller"):
         plan_edit(entry, gpu_12, 1024)
 
-    # Single catalog flag toggles flash attention in the plan.
-    flash_entry = {**entry, "use_flash_attention": True}
-    flash_plan = plan_edit(flash_entry, gpu_16, 1024)
-    assert flash_plan.use_flash_attention is True
+    # Single catalog flag toggles flash attention off in the plan.
+    math_entry = {**entry, "use_flash_attention": False}
+    math_plan = plan_edit(math_entry, gpu_16, 1024)
+    assert math_plan.use_flash_attention is False
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +244,8 @@ def test_kandinsky_edit_job_invokes_disposable_child_under_edit_guard_without_sd
     assert spec["steps"] == 20
     assert spec["cfg_scale"] == pytest.approx(3.5)
     assert spec["seed"] == 1137
-    assert spec["use_flash_attention"] is False
+    assert spec["use_flash_attention"] is True
+    assert spec["vae_tiling"] is False
     assert spec["device"] == "cuda:0"
 
 
@@ -510,7 +512,7 @@ def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path):
 
     progress_lines: list[str] = []
     empty_cache_calls: list[str] = []
-    run_two_phase_edit(
+    result_info = run_two_phase_edit(
         image_path=src,
         output_path=out,
         prompt="add snow",
@@ -542,12 +544,15 @@ def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path):
         vae_config=vae_cfg,
     )
     assert out.is_file()
+    assert result_info["vae_tiled"] is False
+    assert result_info["used_flash_attention"] is False
     with Image.open(out) as result:
         assert result.size == (64, 64)
         assert result.mode == "RGB"
-    # Verify two-phase cache flush and pre-VAE-decode cache flush ran.
+    # Verify two-phase cache flush, pre-VAE-decode cache flush, and end-of-edit flush ran.
     assert "after_text_encoders" in empty_cache_calls
     assert "before_vae_decode" in empty_cache_calls
+    assert "after_edit" in empty_cache_calls
     joined = "\n".join(progress_lines)
     assert "sampling started:" in joined
     assert "sampling completed" in joined

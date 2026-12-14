@@ -1233,13 +1233,26 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     cfg_scale=addon["cfg_scale"] if addon else None,
                     extra_references=extra_references,
                 )
+
+            def _on_runtime_line(line: str) -> None:
+                tracker.feed(line)
+                if kandinsky_i2i and line.startswith(
+                    (
+                        "Kandinsky I2I attention kernel:",
+                        "ROCm flash attention kernel failed",
+                        "Enabling VAE tiling",
+                        "kandinsky_i2i_result:",
+                    )
+                ):
+                    emit(LogMessage(level="info", message=line))
+
             run_guarded(
                 command,
                 plan,
                 initial,
                 work,
                 cancel,
-                on_line=tracker.feed,
+                on_line=_on_runtime_line,
                 on_wait=lambda: report(force=True),
                 log=lambda message: emit(LogMessage(level="warning", message=message)),
             )

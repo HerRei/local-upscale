@@ -7,7 +7,12 @@ streaming safetensors loader, with no ``transformers`` or ``accelerate`` depende
 
 from __future__ import annotations
 
-from .engine import rocm_arch_supports_aotriton, run_two_phase_edit
+from .engine import (
+    resolve_i2i_flash_attention,
+    rocm_arch_supports_aotriton,
+    run_two_phase_edit,
+    should_tile_vae_after_release,
+)
 from .pread_loader import (
     PreadSafetensorsReader,
     Q8Linear,
@@ -19,7 +24,9 @@ __all__ = [
     "PreadSafetensorsReader",
     "Q8Linear",
     "quantize_linear_q8",
+    "resolve_i2i_flash_attention",
     "rocm_arch_supports_aotriton",
     "run_two_phase_edit",
     "should_quantize_dit_linear",
+    "should_tile_vae_after_release",
 ]

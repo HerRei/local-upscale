@@ -173,6 +173,36 @@ def should_enable_rocm_aotriton(
     return arch_in_aotriton_set(arch, supported_arches)
 
 
+_FALSY_ENV_VALUES: frozenset[str] = frozenset({"", "0", "false", "no", "off"})
+
+
+def should_use_rocm_flash_attention(
+    arch: str | None,
+    backend: str,
+    user_value: str | None = None,
+    *,
+    supported_arches: Iterable[str] | None = None,
+) -> bool:
+    """Pure decision: whether ROCm AOTriton flash attention should be active.
+
+    Delegates the default to ``should_enable_rocm_aotriton`` (ROCm AOTriton arches -> True;
+    ``gfx906``, unsupported ROCm arches, CUDA, MPS, DirectML, XPU and CPU -> False).
+    On ROCm, an explicit user value for ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`` wins in
+    both directions (``"0"``/``""`` forces math on an AOTriton arch; ``"1"`` enables flash
+    even when the default is math). Non-ROCm backends always return ``False``.
+    """
+    if backend.strip().lower() != "rocm":
+        return False
+    if user_value is not None:
+        return user_value.strip().lower() not in _FALSY_ENV_VALUES
+    return should_enable_rocm_aotriton(
+        arch,
+        "rocm",
+        None,
+        supported_arches=supported_arches,
+    )
+
+
 def rocm_env_decisions(
     arch: str | None,
     backend: str,

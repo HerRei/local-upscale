@@ -467,7 +467,7 @@ describe('Edit helpers', () => {
     expect(kandinsky.support_tier).toBe('labs');
     expect(kandinsky.default_steps).toBe(28);
     expect(kandinsky.fast_steps).toBe(20);
-    expect(kandinsky.use_flash_attention).toBe(false);
+    expect(kandinsky.use_flash_attention).toBe(true);
     expect(editFitFor(kandinsky, caps(16), gpu('mps', 16))).toBe('too_heavy');
     expect(editFitFor(kandinsky, caps(24), gpu('mps', 24))).toBe('runs');
     expect(editFitFor(kandinsky, caps(16), gpu('cuda:0', 16))).toBe('runs');
