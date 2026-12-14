@@ -11,14 +11,20 @@
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { DownloadRun } from './lib/downloadSummary';
-  import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
+  import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
   import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
-  import { buildRecipe, picksOfRecipe, recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import {
+    buildRecipe,
+    picksOfRecipe,
+    qualitySlot,
+    recipeMatches,
+    recipeSettingsPatch,
+  } from './lib/recipes';
   import { normalizedSettingsPatch } from './lib/settingsMigration';
-  import { autoStartVerdict, type AutoStartVerdict } from './lib/launchIntents';
+  import { createLaunchIntentsController } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
   import { duplicateName, recordUse, togglePin } from './lib/recipeList';
@@ -104,7 +110,7 @@
   import SetupScreen from './SetupScreen.svelte';
   import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { crashTitle, redactDiagnostics, reportUrl } from './lib/report';
+  import { createCrashReports } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -112,12 +118,11 @@
   import ModelLibrary from './ModelLibrary.svelte';
   import RecipesLibrary from './RecipesLibrary.svelte';
   import {
+    editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
     editDimensions,
     editExpert,
     editFitFor,
-    editHardwareLabel,
-    editNeededMemory,
     editModelFits,
     editModelOverMinimum,
     editRunsQuick,
@@ -127,6 +132,7 @@
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
+    isEditModelId,
     recommendAnyEditModel,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
@@ -212,14 +218,8 @@
     type PaintTarget,
   } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
-  import {
-    frameRange,
-    sectionEstimate,
-    sectionPhase,
-    splitSections,
-    type FrameRange,
-    type SectionRange,
-  } from './lib/videoSection';
+  import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
+  import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
     changedPicks,
@@ -275,7 +275,7 @@
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
-  import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
+  import { carriesOn, strongestPlace, suggestedEntries, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
@@ -294,11 +294,9 @@
     EngineDownloadStatus,
     FixKind,
     FoundMark,
-    FixStageSelection,
     IntegrationStatus,
     JobRecord,
     JobStep,
-    LaunchIntent,
     MediaItem,
     MediaResults,
     ModelDownloadStatus,
@@ -581,115 +579,30 @@
     trackedStepStates = nextStates;
   }
   let diagnostics = '';
-  let reportOpen = false;
-  let reportDiagnostics = '';
-  let reportLoading = false;
-  let reportIncludeDiagnostics = true;
-  let reportHappened = '';
-  let reportMessage = '';
-  let crashReports: api.StoredCrashReport[] = [];
-  let crashNotice = false;
-  let reviewedCrash: api.StoredCrashReport | null = null;
-
-  async function showReport(): Promise<void> {
-    if (modalTitle) closeModal();
-    reviewedCrash = null;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = '';
-    reportMessage = '';
-    reportDiagnostics = '';
-    reportLoading = true;
-    try {
-      reportDiagnostics = redactDiagnostics(await api.diagnosticSummary());
-    } catch (error) {
-      reportDiagnostics = '';
-      reportMessage = String(error);
-    } finally {
-      reportLoading = false;
-    }
-  }
-  async function refreshCrashReports(): Promise<void> {
-    crashReports = await api.listCrashReports();
-  }
-  function closeReport(): void {
-    reportOpen = false;
-    reviewedCrash = null;
-  }
-  function reviewCrash(): void {
-    const crash = crashReports[0];
-    if (!crash) return;
-    if (modalTitle) closeModal();
-    crashNotice = false;
-    reviewedCrash = crash;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = crashTitle(crash);
-    reportDiagnostics = redactDiagnostics(JSON.stringify(crash.report, null, 2));
-    reportMessage = '';
-    reportLoading = false;
-  }
-  async function discardCrash(): Promise<void> {
-    const crash = crashReports[0];
-    if (!crash) return;
-    try {
-      await api.deleteCrashReport(crash.id);
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete report', String(error));
-    }
-  }
-  async function removeAllCrashes(): Promise<void> {
-    try {
-      await api.deleteAllCrashReports();
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete reports', String(error));
-    }
-  }
-  async function openReport(): Promise<void> {
-    try {
-      let platform = '';
-      try {
-        const parsed = JSON.parse(reportDiagnostics);
-        const value = parsed.platform ?? parsed.os;
-        platform =
-          value === 'macos'
-            ? 'macOS'
-            : value === 'windows'
-              ? 'Windows'
-              : value === 'linux'
-                ? 'Linux'
-                : '';
-      } catch {
-        /* No diagnostic platform available. */
-      }
-      const title = reviewedCrash
-        ? reportHappened.startsWith('Crash:')
-          ? reportHappened
-          : crashTitle(reviewedCrash)
-        : '';
-      let body = reportIncludeDiagnostics ? reportDiagnostics : '';
-      let url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      if (url.length > 7000 && body) {
-        await navigator.clipboard.writeText(body);
-        body = 'Diagnostics were copied to your clipboard; paste them here.';
-        reportMessage = body;
-        url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      }
-      await api.openBugReport(url);
-      if (reviewedCrash) {
-        await api.deleteCrashReport(reviewedCrash.id);
-        await refreshCrashReports();
-        reviewedCrash = null;
-        reportOpen = false;
-      }
-    } catch (error) {
-      reportMessage = String(error);
-    }
-  }
+  const {
+    crashReports,
+    crashNotice,
+    reportOpen,
+    reportLoading,
+    reportMessage,
+    reportDiagnostics,
+    reportIncludeDiagnostics,
+    reportHappened,
+    reviewedCrash,
+    showReport,
+    refreshCrashReports,
+    closeReport,
+    reviewCrash,
+    discardCrash,
+    removeAllCrashes,
+    openReport,
+  } = createCrashReports({
+    api,
+    showModal,
+    closeModal: () => {
+      if (modalTitle) closeModal();
+    },
+  });
   let setupAppearance: UiSettings['appearance'] = 'dark';
   let setupColourBlind = false;
   let setupContrast: NonNullable<UiSettings['contrast']> = 'system';
@@ -848,22 +761,8 @@
   let stateRefresh: ReturnType<typeof setTimeout> | undefined;
   let runtimePulseTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingRuntimePulses: WorkerEnvelope[] = [];
-  let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingAutoStartIds: string[] = [];
-  let stagedAutoStartIds: string[] = [];
-  // Requests from request files (`LaunchIntent.launch_id`) start one by one, each with its own
-  // media, settings, and edit prompt so one request never runs with another's choices and only
-  // its own start uses the output folders it asked for.
-  type PendingRequest = {
-    mediaIds: string[];
-    launchId: string;
-    settings: UiSettings;
-    editPrompt: string;
-  };
-  let pendingRequests: PendingRequest[] = [];
   let startingRequest = false;
   let handlingLaunchIntents = false;
-  let queuedLaunchIntake = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
   let livePreviewWarning = '';
@@ -1125,26 +1024,19 @@
                     (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
                   ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
                   : '';
-  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
-  function editNeedsText(model: EditModel, device: DeviceInfo): string {
-    const need = editNeededMemory(model, device, snapshot.capabilities, editExpertState);
-    if (need.where === 'unified') return `${need.gb} GB of unified memory`;
-    return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
-  }
   function editBlockMemoryMessage(
     model: EditModel,
     device: DeviceInfo,
     sysState?: ReturnType<typeof editSystemMemoryState>,
   ): string {
-    const pickLine = editModels.some((candidate) =>
-      editModelFits(candidate, snapshot.capabilities, device),
-    )
-      ? 'Choose a smaller model.'
-      : 'No listed model fits this computer yet.';
-    if (sysState?.minimumExceedsTotal) {
-      return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
-    }
-    return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
+    return editBlockMemoryText({
+      model,
+      device,
+      capabilities: snapshot.capabilities,
+      editModels,
+      expert: editExpertState,
+      sysState,
+    });
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
@@ -3119,7 +3011,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice = crashReports.length > 0;
+          crashNotice.set($crashReports.length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
@@ -3205,7 +3097,7 @@
       if (stateRefresh) clearTimeout(stateRefresh);
       if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
-      if (autoStartTimer) clearTimeout(autoStartTimer);
+      launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
@@ -3302,7 +3194,7 @@
       // from it, as it is.
       if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
-        crashNotice = false;
+        crashNotice.set(false);
       }
       if (modalKind === 'performance') {
         void refreshCrashReports();
@@ -3756,27 +3648,6 @@
   }
 
   /**
-   * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
-   * 4.3): a later tick or Quality changes the other rows but not this one.
-   */
-  function suggestionHolds(selection: FixStageSelection): boolean {
-    const applied = snapshot.runtime.autopilot?.applied;
-    const photo = snapshot.media.find((media) => media.selected);
-    if (!applied || !photo || applied.media_id !== photo.id) return false;
-    if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
-      return true;
-    }
-    const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
-    return fixes.some(
-      (entry) =>
-        entry &&
-        typeof entry === 'object' &&
-        (entry as Record<string, unknown>).fix === selection.fix &&
-        (entry as Record<string, unknown>).model_id === selection.model_id,
-    );
-  }
-
-  /**
    * Resolve the plan for the active recipe from the catalog. Reads
    * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
    * can chain it after a task or content change within the same tick.
@@ -3788,8 +3659,7 @@
     const current = { ...snapshot.settings, ...patch };
     const task = current.task;
     if (!task || task === 'edit') return;
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const quality = qualitySlot(current.quality);
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
@@ -3802,6 +3672,8 @@
       !isRestoring &&
       current.selected_video_model_id !== 'frame_by_frame' &&
       Boolean(options.keepVideoEngine);
+    const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+    const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
     // Quick and Best choose every fix model again; a job set up by hand keeps each one
     // that still fixes its problem.
     const chosen = new Set<Exclude<FixKind, 'faces'>>();
@@ -3820,7 +3692,7 @@
       )
         return { ...selection, model_id: picked.model_id };
       // What Use wrote for this photo (a suggestion's model) stays until the row changes or Undo.
-      if (suggestionHolds(selection)) return selection;
+      if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
       chosen.add(selection.fix);
       return {
         ...selection,
@@ -5114,6 +4986,12 @@
   let engineVerifiedBackend = '';
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
 
+  function clearEngineError(): void {
+    engineError = '';
+    engineErrorBackend = '';
+    engineErrorAction = '';
+  }
+
   function handleEngineStatus(status: EngineDownloadStatus): void {
     if (!snapshot.engines) return;
     snapshot = {
@@ -5128,13 +5006,9 @@
       engineErrorBackend = status.backend;
       engineErrorAction = 'download';
     } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
+      clearEngineError();
     } else if (status.stage === 'installed') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
+      clearEngineError();
       void refresh();
     }
   }
@@ -5142,9 +5016,7 @@
   async function refreshEngineCatalogList(): Promise<void> {
     if (engineRefreshingCatalog) return;
     engineRefreshingCatalog = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     try {
       const catalog = await api.refreshEngineCatalog();
       if (snapshot.engines) {
@@ -5166,9 +5038,7 @@
   }
 
   async function openEngineManager(): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     engineDialogOpen = true;
     if (
@@ -5180,10 +5050,14 @@
     }
   }
 
+  function closeEngineManager(): void {
+    engineDialogOpen = false;
+    clearEngineError();
+    engineVerifiedBackend = '';
+  }
+
   async function downloadEngine(backend: string): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     try {
       await api.installEngine(backend);
       await refresh();
@@ -5208,9 +5082,7 @@
   async function activateEngine(backend: string): Promise<void> {
     if (engineActionBusy) return;
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.useEngine(backend);
@@ -5228,9 +5100,7 @@
     if (engineActionBusy) return;
     const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.verifyEngine(id);
@@ -5250,9 +5120,7 @@
     if (engineActionBusy) return;
     const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
     engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     engineVerifiedBackend = '';
     try {
       await api.removeEngine(id);
@@ -5268,9 +5136,7 @@
 
   async function importEngineFromFile(): Promise<void> {
     if (engineActionBusy) return;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
+    clearEngineError();
     let path: string | null = null;
     try {
       path = await api.chooseEngineManifest();
@@ -5449,8 +5315,7 @@
 
   function useVideoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = chooseVideoBundleForPreset(
       availableVideoBundlesForDevice(),
       presetKind,
@@ -5468,8 +5333,7 @@
   /** Kandinsky ImageSR for this job: an upscale model of a photo, Same size included. */
   function usePhotoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = choosePhotoBundleForPreset(
       availablePhotoBundlesForDevice(),
       presetKind,
@@ -5490,8 +5354,7 @@
   /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
   function setUpscaleMethod(method: 'faithful' | 'generative', preserveSize = false): void {
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
-    const targetQuality: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const targetQuality = qualitySlot(activeQuality);
     if (method === 'generative') {
       if (settings.task === 'video') {
         const bundle = chooseVideoBundleForPreset(
@@ -5620,8 +5483,10 @@
         kind,
         presetDevice,
       );
+      const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+      const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
       const fix_stages = settings.fix_stages.map((selection) => {
-        if (suggestionHolds(selection)) return selection;
+        if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
         return {
           ...selection,
           model_id:
@@ -5766,23 +5631,8 @@
     }
   }
 
-  function findDownloadModel(
-    modelId: string,
-  ): CatalogModel | CatalogVideoModel | EditModel | undefined {
-    return (
-      snapshot.catalog.models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.photo_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.models.find((item) => item.model_id === modelId) ??
-      snapshot.edit.addons?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.step_models?.find((item) => item.model_id === modelId)
-    );
-  }
-
   async function retryDownload(modelId: string): Promise<void> {
-    const target = findDownloadModel(modelId);
+    const target = findDownloadModel(snapshot, modelId);
     if (!target || !target.automated_download_allowed) return;
     await runDownload(target, downloadAcceptedTerms[modelId] ?? Boolean(termsAccepted[modelId]));
   }
@@ -5919,96 +5769,9 @@
   // and the Compare tab end it.
   let sectionOn = false;
   let sectionRanges: Record<string, SectionRange> = {};
-  $: sectionOffered =
-    settings.task === 'video' &&
-    selectedMedia?.kind === 'video' &&
-    selectedMedia.probe_status === 'ready' &&
-    (selectedMedia.frame_count ?? 0) > 0 &&
-    (selectedMedia.fps ?? 0) > 0;
-  // The run of the preview: one job of this video with a frame range. While it runs or waits the
-  // bar stays; any other job ends the preview.
-  type SectionRun = {
-    mediaId: string;
-    jobId: string;
-    frames: FrameRange;
-    key: string;
-    failure: string;
-    /** The ids of the jobs there were before it started: its own is the first new one of its video. */
-    before: string[];
-    /** Stop was pressed: the job winds down and nothing of it shows. */
-    stopped?: boolean;
-  };
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
-  let sectionClip: { mediaId: string; jobId: string; key: string; offset: number } | null = null;
-  $: sectionJob = sectionRun?.jobId
-    ? snapshot.jobs.find((job) => job.id === sectionRun?.jobId)
-    : undefined;
-  $: sectionClipRow =
-    sectionRun && sectionJob?.status === 'completed'
-      ? (sectionClips[sectionRun.mediaId] ?? []).find(
-          (row) => row.job_id === sectionRun?.jobId && row.available,
-        )
-      : undefined;
-  // The clips are listed once the job is done: until they are, the run is still finishing.
-  $: sectionAwaitsClip = Boolean(
-    sectionRun &&
-    sectionJob?.status === 'completed' &&
-    !sectionClipRow &&
-    bulkLoadedKey !== desiredBulkKey,
-  );
-  $: sectionRunning = Boolean(
-    sectionRun &&
-    !sectionRun.stopped &&
-    !sectionRun.failure &&
-    !sectionClipRow &&
-    (sectionAwaitsClip ||
-      !sectionJob ||
-      ['queued', 'starting', 'running', 'cancelling'].includes(sectionJob.status)),
-  );
-  // Another job than the preview's own: it runs, waits, or is being started.
-  $: otherJobBusy = (() => {
-    const own = (job: { id: string; media_id: string }): boolean =>
-      Boolean(
-        sectionRun &&
-        sectionRun.mediaId === job.media_id &&
-        (!sectionRun.jobId || sectionRun.jobId === job.id),
-      );
-    const active = snapshot.runtime.active_job_id;
-    const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
-    // The host reports the running job before the list of jobs has its row: while the preview is
-    // still being started, that job is its own.
-    const startingOwn = Boolean(sectionRun && !sectionRun.jobId);
-    return Boolean(
-      (active && !(activeJob ? own(activeJob) : startingOwn)) ||
-      snapshot.jobs.some(
-        (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
-      ) ||
-      (startingJob && !sectionRun),
-    );
-  })();
-  // The row of the preview's own job may reach the list after the start has answered.
-  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
-    const run = sectionRun;
-    const own = snapshot.jobs.find(
-      (job) => job.media_id === run.mediaId && !run.before.includes(job.id),
-    );
-    if (own) sectionRun = { ...run, jobId: own.id };
-  }
-  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
-    sectionClip = {
-      mediaId: sectionRun.mediaId,
-      jobId: sectionClipRow.job_id,
-      key: sectionRun.key,
-      offset: sectionRun.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
-    };
-  }
-  $: sectionFailure = sectionRun?.stopped
-    ? ''
-    : sectionRun?.failure ||
-      (sectionJob && ['failed', 'cancelled', 'interrupted'].includes(sectionJob.status)
-        ? sectionJob.error || 'The preview did not finish.'
-        : '');
+  let sectionClip: SectionClip | null = null;
   /** What the plan and the range say now: a clip made from anything else is out of date. */
   function sectionKeyFor(media: MediaItem, range: SectionRange, current: UiSettings): string {
     return JSON.stringify([
@@ -6016,119 +5779,88 @@
       range,
     ]);
   }
-  $: sectionKeyNow =
-    sectionOn &&
-    sectionClip &&
-    selectedMedia?.id === sectionClip.mediaId &&
-    settings.task &&
-    sectionRanges[selectedMedia.id]
-      ? sectionKeyFor(selectedMedia, sectionRanges[selectedMedia.id], settings)
-      : '';
-  $: sectionOpenClip =
-    sectionClip && selectedMedia?.id === sectionClip.mediaId ? sectionClip : null;
-  $: sectionRangeNow = selectedMedia ? sectionRanges[selectedMedia.id] : undefined;
-  $: sectionState = sectionPhase({
-    emptyReason: hasNothingToRun ? nothingToRunReason : '',
-    running: sectionRunning,
-    frame:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? (snapshot.runtime.frames_processed ?? 0)
-        : 0,
-    frames:
-      (snapshot.runtime.active_job_id === sectionRun?.jobId ? snapshot.runtime.total_frames : 0) ||
-      (sectionRun ? sectionRun.frames.end_frame - sectionRun.frames.start_frame : 0),
-    secondsLeft:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? snapshot.runtime.estimated_remaining_seconds
-        : null,
-    failure: sectionFailure,
-    clip: Boolean(sectionOpenClip),
-    stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
-    download: canPrepare && downloads.bytes > 0 ? formatBytes(downloads.bytes) : '',
-    estimate:
-      sectionRangeNow && selectedMedia
-        ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
-        : null,
-  });
-
-  async function startSection(): Promise<void> {
-    const media = selectedMedia;
-    if (
-      !media ||
-      media.kind !== 'video' ||
-      !settings.task ||
-      startingJob ||
-      sectionRunning ||
-      preparing
-    )
-      return;
-    const range = sectionRanges[media.id];
-    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
-    if (!range || !frames) return;
-    const task = settings.task;
-    // Models that are not downloaded yet come first, as they do for Start.
-    if (canPrepare) {
-      const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
-      if (!(await downloadModels(targets, 'preview'))) return;
+  const sectionPreview = createSectionPreview({
+    getSnapshot: () => snapshot,
+    getSettings: () => settings,
+    getSelectedMedia: () => selectedMedia,
+    getStartingJob: () => startingJob,
+    setStartingJob: (value) => (startingJob = value),
+    getPreparing: () => preparing,
+    getCanPrepare: () => canPrepare,
+    getDownloads: () => downloads,
+    getShown: () => sectionOn,
+    getRanges: () => sectionRanges,
+    getRun: () => sectionRun,
+    setRun: (next) => (sectionRun = next),
+    getClip: () => sectionClip,
+    setClip: (next) => (sectionClip = next),
+    getSectionRunning: () => sectionRunning,
+    sectionKeyFor,
+    makeStartInput,
+    downloadModels,
+    waitForPlan: async () => {
       await tick();
       await planClient.settled();
       await tick();
-      // Another file, task or job meanwhile: the click is not for this any more.
-      if (!sectionOn || selectedMedia?.id !== media.id || settings.task !== task) return;
-    }
-    const before = new Set(snapshot.jobs.map((job) => job.id));
-    sectionRun = {
-      mediaId: media.id,
-      jobId: '',
-      frames,
-      key: sectionKeyFor(media, range, settings),
-      failure: '',
-      before: [...before],
-    };
-    startingJob = true;
-    try {
-      measurementAnnouncement.set('');
-      const input = makeStartInput([media.id], task, false, frames);
-      await api.startJobs(input);
-      keepBenchmarkModelsUsed([
-        input.model_id,
-        input.video_model_id,
-        ...input.fix_stages.map((stage) => stage.model_id),
-        ...(input.step_stages ?? []).map((stage) => stage.model_id),
-      ]);
-      await refresh();
-      const job = snapshot.jobs.find(
-        (entry) => entry.media_id === media.id && !before.has(entry.id),
-      );
-      if (sectionRun && job) sectionRun = { ...sectionRun, jobId: job.id };
-    } catch (error) {
-      // The host's own sentence, as it is.
-      if (sectionRun)
-        sectionRun = { ...sectionRun, failure: String(error).replace(/^Error: /, '') };
-    } finally {
-      startingJob = false;
-    }
+    },
+    keepBenchmarkModelsUsed,
+    refresh,
+    showModal,
+  });
+  $: sectionOffered = sectionPreview.isOffered(selectedMedia, settings);
+  $: sectionJob = sectionPreview.jobFor(sectionRun, snapshot);
+  $: sectionClipRow = sectionPreview.clipRowFor(sectionRun, sectionJob, sectionClips);
+  $: sectionAwaitsClip = sectionPreview.awaitsClip(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    bulkLoadedKey,
+    desiredBulkKey,
+  );
+  $: sectionRunning = sectionPreview.isRunning(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    sectionAwaitsClip,
+  );
+  $: otherJobBusy = sectionPreview.isOtherJobBusy(sectionRun, snapshot, startingJob);
+  // The row of the preview's own job may reach the list after the start has answered.
+  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
+    const next = sectionPreview.resolveJobId(sectionRun, snapshot);
+    if (next) sectionRun = next;
   }
+  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
+    sectionClip = sectionPreview.clipFromRow(sectionRun, sectionClipRow, selectedMedia);
+  }
+  $: sectionFailure = sectionPreview.failureFor(sectionRun, sectionJob);
+  $: sectionKeyNow = sectionPreview.keyNow(
+    sectionOn,
+    sectionClip,
+    selectedMedia,
+    sectionRanges,
+    settings,
+  );
+  $: sectionOpenClip = sectionPreview.openClipFor(sectionClip, selectedMedia);
+  $: sectionRangeNow = sectionPreview.rangeFor(sectionRanges, selectedMedia);
+  $: sectionState = sectionPreview.stateFor({
+    hasNothingToRun,
+    nothingToRunReason,
+    sectionRunning,
+    snapshot,
+    sectionRun,
+    sectionFailure,
+    sectionOpenClip,
+    sectionKeyNow,
+    canPrepare,
+    downloads,
+    sectionRangeNow,
+    selectedMedia,
+    startSeconds: $startSeconds,
+  });
 
-  async function stopSection(): Promise<void> {
-    const media = sectionRun?.mediaId;
-    // The job winds down; until it has, it is still the preview's own.
-    if (sectionRun) sectionRun = { ...sectionRun, stopped: true };
-    if (!media) return;
-    try {
-      await api.cancelJobsForMedia(media);
-    } catch (error) {
-      showModal('Could not stop the preview', String(error));
-    }
-  }
-
-  // The preview ends: a run that still goes on stops with it, a clip is forgotten.
-  function endSection(): void {
-    if (!sectionRun && !sectionClip) return;
-    if (sectionRunning) void stopSection();
-    sectionRun = null;
-    sectionClip = null;
-  }
+  const startSection = (): Promise<void> => sectionPreview.start();
+  const stopSection = (): Promise<void> => sectionPreview.stop();
+  const endSection = (): void => sectionPreview.end();
   $: if (!sectionOn) endSection();
   $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
     sectionOn = false;
@@ -6146,7 +5878,7 @@
   $: patchMissingStepId =
     patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
   $: patchMissingModel =
-    patchMissingStepId && snapshot ? findDownloadModel(patchMissingStepId) : undefined;
+    patchMissingStepId && snapshot ? findDownloadModel(snapshot, patchMissingStepId) : undefined;
   $: patchMissingTarget =
     (patchMissingModel &&
     !patchMissingModel.installed &&
@@ -6962,7 +6694,7 @@
     if (!target) return;
     patchForceNext = true;
     await runDownload(target);
-    if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
+    if (!findDownloadModel(snapshot, target.model_id)?.installed) patchForceNext = false;
   }
 
   // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
@@ -7670,17 +7402,9 @@
     libraryOpen = false;
   }
 
-  function isEditModelId(modelId: string): boolean {
-    return [
-      ...snapshot.edit.models,
-      ...(snapshot.edit.addons ?? []),
-      ...(snapshot.edit.step_models ?? []),
-    ].some((model) => model.model_id === modelId);
-  }
-
   function openAnyLicense(modelId: string, part?: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId)
+      isEditModelId(modelId, snapshot.edit)
         ? api.openEditLink(modelId, 'license')
         : part === undefined
           ? api.openModelLicense(modelId)
@@ -7690,7 +7414,9 @@
 
   function openAnySource(modelId: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId) ? api.openEditLink(modelId, 'source') : api.openModelSource(modelId),
+      isEditModelId(modelId, snapshot.edit)
+        ? api.openEditLink(modelId, 'source')
+        : api.openModelSource(modelId),
     );
   }
 
@@ -7884,31 +7610,6 @@
     }
   }
 
-  /** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
-  function buildEditRecipe(id: string, name: string): Recipe {
-    return {
-      id,
-      name,
-      task: 'edit',
-      // Read only by LocalSR 0.6 and earlier, which apply and save them when the recipe is
-      // chosen there: a new install's values, with FP32 as they know no `auto`. The host stores
-      // these whatever is sent.
-      model_id: '',
-      output_scale: 4,
-      tile_size: 256,
-      halo: 32,
-      precision: 'fp32',
-      safe_memory: false,
-      output_format: 'png',
-      edit_prompt: editPrompt.trim(),
-      edit_model_id: settings.edit_model_id,
-      ...(editSpeedNow ? { edit_speed: editSpeedNow } : {}),
-      edit_steps: settings.edit_steps,
-      edit_max_dimension: settings.edit_max_dimension,
-      edit_seed: settings.edit_seed,
-    };
-  }
-
   function buildCurrentRecipe(id: string, name: string): Recipe | undefined {
     return buildRecipe({
       id,
@@ -7922,7 +7623,8 @@
       activeQuality,
       noRestoreModel,
       chosenPhotoModel,
-      buildEditRecipe,
+      editPrompt,
+      editSpeedNow,
     });
   }
 
@@ -8068,280 +7770,61 @@
     }
   }
 
-  async function consumeLaunchIntents(): Promise<void> {
-    if (!api.isTauri()) return;
-    if (handlingLaunchIntents || startingRequest) {
-      queuedLaunchIntake = true;
-      return;
-    }
-    handlingLaunchIntents = true;
-    try {
-      while (!startingRequest) {
-        queuedLaunchIntake = false;
-        const intents = await api.takeLaunchIntents();
-        if (!intents.length) break;
-        // Each request on its own: one that fails does not drop the others.
-        for (const intent of intents) {
-          try {
-            await applyLaunchIntent(intent);
-          } catch (error) {
-            showModal('Could not open requested media', errorMessageText(error));
-          }
-        }
-      }
-    } catch (error) {
-      showModal('Could not open requested media', errorMessageText(error));
-    } finally {
-      handlingLaunchIntents = false;
-      if (queuedLaunchIntake && !startingRequest) {
-        queuedLaunchIntake = false;
-        void consumeLaunchIntents();
-      } else if (pendingRequests.length || pendingAutoStartIds.length) {
-        void maybeAutoStart();
-      }
-    }
-  }
-
-  async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
-    if (intent.refused) {
-      showModal('Request not taken', intent.refused);
-      return;
-    }
-    if (intent.untrusted_run_file) {
-      const requestId = intent.untrusted_request_id;
-      if (!requestId || !intent.files.length) {
-        showModal(
-          'Request file opened',
-          'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
-        );
-        return;
-      }
-      showModal(
-        'Add photos from external request file?',
-        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read all ${intent.files.length} path${intent.files.length === 1 ? '' : 's'} listed below:`,
-      );
-      modalDetails = [...intent.files];
-      modalConfirm = {
-        label: intent.files.length === 1 ? 'Add photo' : 'Add photos',
-        primary: true,
-        cancel: () => {
-          void api.dismissUntrustedLaunchRequest(requestId).catch(() => {});
-        },
-        run: async () => {
-          try {
-            const approvedIds = await api.approveUntrustedLaunchRequest(requestId);
-            mainTab = 'preview';
-            page = 'preview';
-            await refresh();
-            if (approvedIds.length) {
-              try {
-                // The square keeps the photo it shows.
-                if (!patchOn) {
-                  await api.selectMedia(approvedIds[0]);
-                  await refresh();
-                }
-              } catch {
-                // The photos were added; the list shows them.
-              }
-              if (!workLocked) ensureTaskMatchesSelection();
-            } else {
-              showModal(
-                'No photos were added',
-                'None of the paths in this request file were eligible local photo files.',
-              );
-            }
-          } catch (error) {
-            showModal('Could not add photos from request file', String(error));
-          }
-        },
-      };
-      return;
-    }
-    const previousIds = new Set(snapshot.media.map((media) => media.id));
-    // The host names the items it added or found for the request's files: their paths in the
-    // list are canonical and need not be spelled as the request spelled them.
-    let addedIds: string[] = [];
-    if (intent.files.length) {
-      // A signed request file's files go through the host's photos-only, launch-bound path.
-      addedIds = intent.from_request_file
-        ? await api.addRequestMedia(intent.files, intent.launch_id ?? undefined)
-        : await api.addMedia(intent.files, false);
-      mainTab = 'preview';
-      page = 'preview';
-      await refresh();
-    }
-    const added = snapshot.media.filter((media) => !previousIds.has(media.id));
-    const requested = intent.files.length
-      ? snapshot.media.filter((media) => addedIds.includes(media.id))
-      : added;
-    // A photo that is only opened stays in the list while a square is open: the square keeps the
-    // photo it shows. A launch that starts its files has them run, which ends the square anyway.
-    if (requested.length && !(patchOn && !intent.auto_start)) {
-      await api.selectMedia(requested[0].id);
-      await refresh();
-    }
-
-    // Native/file-manager launches must reconcile persisted task state even
-    // when the caller did not provide a preset. Otherwise a newly opened
-    // photo could leave the disabled Video card selected (and vice versa).
-    if (!workLocked || intent.preset || intent.recipe) {
-      ensureTaskMatchesSelection();
-      await tick();
-      if (intent.preset) applyPreset(intent.preset);
-      if (intent.recipe) {
-        const requested = snapshot.recipes.find(
-          (recipe) => recipe.name.toLocaleLowerCase() === intent.recipe?.toLocaleLowerCase(),
-        );
-        if (!requested) {
-          showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
-          // A request file's own start is dropped; other requests keep theirs.
-          if (!intent.launch_id) continueWithoutAutoStart();
-          return;
-        }
-        applyRecipe(requested);
-      }
-      await api.saveSettings(snapshot.settings);
-    }
-
-    if (!intent.auto_start) return;
-    // A request whose files could not be added starts nothing, never what is selected now.
-    const candidates = intent.files.length
-      ? requested
-      : settings.batch_mode
-        ? runnableMedia
-        : selectedMedia
-          ? [selectedMedia]
-          : [];
-    if (!candidates.length) {
-      showModal('Nothing to start', 'The launch request did not contain compatible media.');
-      return;
-    }
-    if (new Set(candidates.map((media) => media.kind)).size > 1) {
-      showModal(
-        'Mixed media needs two runs',
-        'Images and videos use different tasks. They were added safely; choose one media type and start it from LocalSR.',
-      );
-      return;
-    }
-    if (candidates.length > 1 && !workLocked) {
-      updateSettings({ batch_mode: true });
-      await tick();
-      await api.saveSettings(snapshot.settings);
-    }
-    if (intent.launch_id) {
-      pendingRequests = [
-        ...pendingRequests,
-        {
-          mediaIds: candidates.map((media) => media.id),
-          launchId: intent.launch_id,
-          settings: structuredClone(snapshot.settings),
-          editPrompt,
-        },
-      ];
-      void maybeAutoStart();
-      return;
-    }
-    stagedAutoStartIds = Array.from(
-      new Set([...stagedAutoStartIds, ...candidates.map((media) => media.id)]),
-    );
-    if (stagedAutoStartIds.length > 1 && !settings.batch_mode) {
-      updateSettings({ batch_mode: true });
-    }
-    if (autoStartTimer) clearTimeout(autoStartTimer);
-    // File managers may forward a multi-selection as several rapid launches.
-    // Debouncing collects them into one native queue transaction.
-    autoStartTimer = setTimeout(() => {
-      autoStartTimer = undefined;
-      pendingAutoStartIds = [...new Set([...pendingAutoStartIds, ...stagedAutoStartIds])];
-      stagedAutoStartIds = [];
-      void maybeAutoStart();
-    }, 300);
-  }
-
-  function checkAutoStart(ids: string[]): AutoStartVerdict {
-    const { verdict, notice } = autoStartVerdict({
-      ids,
+  const launchIntents = createLaunchIntentsController({
+    getContext: () => ({
       snapshot,
-      task: settings.task,
+      settings,
+      editPrompt,
+      patchOn,
+      workLocked,
+      runnableMedia,
+      selectedMedia,
+      movingModels,
+      startingJob,
       ffmpegNotice: Boolean(ffmpegNotice),
       modelReady,
       hdrModelCompatible,
       fixesReady,
       interpolationReady,
       stepsReady,
-    });
-    if (notice) showModal(notice.title, notice.message);
-    return verdict;
+    }),
+    showModal: (title, message) => showModal(title, message),
+    setModalDetails: (details) => {
+      modalDetails = details;
+    },
+    setModalConfirm: (confirm) => {
+      modalConfirm = confirm;
+    },
+    setMainTab: (tab) => {
+      mainTab = tab;
+    },
+    setPage: (nextPage) => {
+      page = nextPage;
+    },
+    setEditPrompt: (value) => {
+      editPrompt = value;
+    },
+    setHandlingLaunchIntents: (value) => {
+      handlingLaunchIntents = value;
+    },
+    setStartingRequest: (value) => {
+      startingRequest = value;
+    },
+    refresh,
+    ensureTaskMatchesSelection,
+    applyPreset: (kind) => applyPreset(kind),
+    applyRecipe,
+    updateSettings,
+    start: (mediaIds, launchIds, editPromptOverride, expectedSettings) =>
+      start(mediaIds, launchIds, editPromptOverride, expectedSettings),
+  });
+
+  function consumeLaunchIntents(): Promise<void> {
+    return launchIntents.consumeLaunchIntents();
   }
 
-  async function maybeAutoStart(): Promise<void> {
-    await tick();
-    if (movingModels || handlingLaunchIntents || startingRequest) return;
-    if (pendingAutoStartIds.length) {
-      const verdict = checkAutoStart(pendingAutoStartIds);
-      if (verdict === 'drop') pendingAutoStartIds = [];
-      if (verdict !== 'ready') return;
-      const mediaIds = [...pendingAutoStartIds];
-      pendingAutoStartIds = [];
-      await start(mediaIds);
-      return;
-    }
-    if (!pendingRequests.length) return;
-    // Lock settings and incoming launch intake for the entire restore -> verdict -> start
-    // transition so no concurrent launch or UI edit can swap settings mid-start.
-    const request = pendingRequests[0];
-    const busyWithOtherWork =
-      startingJob ||
-      movingModels ||
-      Boolean(snapshot.runtime.active_job_id) ||
-      snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
-    if (
-      JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings) &&
-      busyWithOtherWork
-    ) {
-      return;
-    }
-    startingRequest = true;
-    let shouldReenterAutoStart = false;
-    try {
-      let restored = false;
-      if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
-        updateSettings(request.settings);
-        restored = true;
-      }
-      if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
-        editPrompt = request.editPrompt;
-        restored = true;
-      }
-      if (restored) await tick();
-      const verdict = checkAutoStart(request.mediaIds);
-      if (verdict === 'wait') return;
-      pendingRequests = pendingRequests.slice(1);
-      shouldReenterAutoStart = true;
-      if (verdict === 'ready') {
-        await start(
-          request.mediaIds,
-          [request.launchId],
-          request.settings.task === 'edit' ? request.editPrompt : undefined,
-          request.settings,
-        );
-      }
-    } finally {
-      startingRequest = false;
-      if (queuedLaunchIntake) {
-        queuedLaunchIntake = false;
-        void consumeLaunchIntents();
-      } else if (shouldReenterAutoStart) {
-        void maybeAutoStart();
-        void consumeLaunchIntents();
-      }
-    }
-  }
-
-  function continueWithoutAutoStart(): void {
-    pendingAutoStartIds = [];
-    stagedAutoStartIds = [];
-    if (autoStartTimer) clearTimeout(autoStartTimer);
+  function maybeAutoStart(): Promise<void> {
+    return launchIntents.maybeAutoStart();
   }
 
   async function handleNativeMenuAction(action: string): Promise<void> {
@@ -8349,7 +7832,7 @@
     if (
       (modalTitle ||
         stopPrompt ||
-        reportOpen ||
+        $reportOpen ||
         settings.privacy_choice_made === false ||
         libraryOpen ||
         recipesLibraryOpen ||
@@ -9856,24 +9339,24 @@
   />
 {/if}
 
-{#if crashNotice && settings.crash_reports && !reportOpen && !booting && settings.privacy_choice_made !== false}
+{#if $crashNotice && settings.crash_reports && !$reportOpen && !booting && settings.privacy_choice_made !== false}
   <CrashNotice
-    onClose={() => (crashNotice = false)}
+    onClose={() => crashNotice.set(false)}
     onDiscard={discardCrash}
     onReview={reviewCrash}
   />
 {/if}
 
-{#if reportOpen}
+{#if $reportOpen}
   <ReportDialog
-    {reportDiagnostics}
-    {reportLoading}
-    {reportMessage}
-    {reviewedCrash}
-    bind:reportIncludeDiagnostics
-    bind:reportHappened
+    reportDiagnostics={$reportDiagnostics}
+    reportLoading={$reportLoading}
+    reportMessage={$reportMessage}
+    reviewedCrash={$reviewedCrash}
+    bind:reportIncludeDiagnostics={$reportIncludeDiagnostics}
+    bind:reportHappened={$reportHappened}
     onClose={closeReport}
-    onOpenReport={openReport}
+    onOpenReport={() => openReport(snapshot.app_version)}
   />
 {/if}
 
@@ -9887,13 +9370,7 @@
     errorBackend={engineErrorBackend}
     errorAction={engineErrorAction}
     verifiedBackend={engineVerifiedBackend}
-    onClose={() => {
-      engineDialogOpen = false;
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
-      engineVerifiedBackend = '';
-    }}
+    onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
     onCancelDownload={() => void cancelEngineDownload()}
@@ -9962,7 +9439,7 @@
           {downloadMap}
           {activeDevice}
           {shownEta}
-          {crashReports}
+          crashReports={$crashReports}
           {benchmarkScores}
           {benchmarkSetup}
           {benchmarkDownloadId}

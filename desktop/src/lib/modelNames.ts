@@ -1,6 +1,6 @@
 import { editAddonName, editFamilyLabel, editVariantName } from './editing';
 import { displayName } from './plan';
-import type { AppSnapshot } from './types';
+import type { AppSnapshot, CatalogModel, CatalogVideoModel, EditModel } from './types';
 import { videoModelShortName } from './videoEngines';
 
 export function modelDisplayName(
@@ -59,4 +59,21 @@ export function modelDownloadSize(
     ...(snapshot.edit.step_models ?? []),
   ].find((item) => item.model_id === modelId);
   return multi?.total_size_bytes ?? 0;
+}
+
+/** Find a downloadable model across catalog and edit lists in lookup order. */
+export function findDownloadModel(
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>,
+  modelId: string,
+): CatalogModel | CatalogVideoModel | EditModel | undefined {
+  return (
+    snapshot.catalog.models.find((item) => item.model_id === modelId) ??
+    snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
+    snapshot.catalog.photo_models?.find((item) => item.model_id === modelId) ??
+    snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
+    snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
+    snapshot.edit.models.find((item) => item.model_id === modelId) ??
+    snapshot.edit.addons?.find((item) => item.model_id === modelId) ??
+    snapshot.edit.step_models?.find((item) => item.model_id === modelId)
+  );
 }

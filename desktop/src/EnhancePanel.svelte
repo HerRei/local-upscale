@@ -126,8 +126,8 @@
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
   export let termsAccepted: Record<string, boolean>;
-  export let inspectorScroll: HTMLDivElement | undefined = undefined;
-  export let failureNote: HTMLElement | undefined = undefined;
+  let inspectorScroll: HTMLDivElement | undefined = undefined;
+  let failureNote: HTMLElement | undefined = undefined;
 
   const lockedTitle = 'Finish or cancel the run to change settings.';
   let suggestionRows: SuggestionRows | undefined;
