@@ -1,31 +1,53 @@
-"""ROCm MIOpen environment safeguards for gfx906 (AMD Radeon VII / Vega 20).
+"""ROCm environment configuration for AOTriton flash attention and MIOpen safeguards.
 
-On ROCm 7.2 / PyTorch 2.13, MIOpen's GEMM convolution path segfaults on gfx906
-during 1x1 convolutions on 1x1 feature maps (NAFNet's channel attention in SIDD,
-GoPro, REDS and LocalSR Faces). Setting ``MIOPEN_DEBUG_CONV_GEMM=0`` before
-torch/MIOpen initialises avoids the crash while matching CPU output within +-1
-level. Other ROCm architectures (gfx11xx, gfx12xx, ...), CUDA, MPS and any
-value the user already set are left untouched.
+Three worker environment defaults are managed on AMD ROCm (Linux / HIP builds only;
+never on CUDA, MPS, DirectML, XPU or CPU, and an explicit user setting always wins):
 
-Standard library only so worker startup can run this before ``torch`` is
-imported.
+- ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1``: enables AOTriton flash/memory-efficient
+  SDPA on ROCm architectures shipped by the torch wheel's ``torch/lib/aotriton.images/``
+  (3.6x faster Kandinsky ImageSR tiles on RX 9060 XT gfx1200; never on gfx906).
+- ``MIOPEN_FIND_MODE=FAST``: skips multi-minute first-run MIOpen kernel benchmarking on
+  unseen convolution shapes (524 s -> 1.2-1.4 s on gfx1200 with unchanged steady state).
+- ``MIOPEN_DEBUG_CONV_GEMM=0``: set ONLY on ``gfx906`` (AMD Radeon VII / Vega 20), where
+  MIOpen's GEMM convolution path segfaults on 1x1 convolutions on 1x1 feature maps
+  (NAFNet, LocalSR Faces, BiRefNet).
+
+Standard library only so worker startup can run this before ``torch`` is imported.
 """
 
 from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 MIOPEN_GEMM_ENV = "MIOPEN_DEBUG_CONV_GEMM"
+MIOPEN_FIND_MODE_ENV = "MIOPEN_FIND_MODE"
+ROCM_AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 GFX906_ARCH = "gfx906"
 _DEFAULT_KFD_ROOT = Path("/sys/class/kfd")
 _DEFAULT_PLATFORM: str | None = None
+
+# Fallback when torch/lib/aotriton.images/ is not exposed by the installed build.
+# Measured from ROCm 7.2 torch 2.13.0+rocm7.2 wheel's torch/lib/aotriton.images/
+# (Notes/080-work/queue/40-kvsr/kbench-findings.md, "ImageSR ROCm speed"):
+# amd-gfx110x, gfx115x, gfx120x, gfx90a, gfx942, gfx950. gfx906 (Radeon VII) is absent.
+DEFAULT_AOTRITON_ARCHES: tuple[str, ...] = (
+    "gfx110x",
+    "gfx115x",
+    "gfx120x",
+    "gfx90a",
+    "gfx942",
+    "gfx950",
+)
+
+_AOTRITON_ARCH_RE = re.compile(r"^gfx[0-9a-fx]+$")
 
 
 def normalize_rocm_arch(raw: str | None) -> str | None:
@@ -62,6 +84,138 @@ def parse_hsa_override_gfx_version(raw: str | None) -> str | None:
     if major <= 0 or not (0 <= minor < 16) or not (0 <= stepping < 16):
         return None
     return f"gfx{major}{minor:x}{stepping:x}"
+
+
+def discover_torch_aotriton_arches(
+    *,
+    torch_lib_dir: Path | None = None,
+    torch_module: Any = None,
+) -> tuple[str, ...] | None:
+    """Read supported AOTriton ``gfx*`` patterns from ``torch/lib/aotriton.images/`` without
+    importing ``torch``, or return ``None`` when the directory is not present."""
+    candidates: list[Path] = []
+    if torch_lib_dir is not None:
+        if torch_lib_dir.name == "aotriton.images":
+            candidates.append(torch_lib_dir)
+        else:
+            candidates.append(torch_lib_dir / "aotriton.images")
+    else:
+        mod = torch_module if torch_module is not None else sys.modules.get("torch")
+        mod_file = getattr(mod, "__file__", None) if mod is not None else None
+        if mod_file:
+            candidates.append(Path(mod_file).parent / "lib" / "aotriton.images")
+        else:
+            spec = find_spec("torch")
+            locations = spec.submodule_search_locations if spec is not None else None
+            for location in locations or ():
+                candidates.append(Path(location) / "lib" / "aotriton.images")
+
+    for images_dir in candidates:
+        if not images_dir.is_dir():
+            continue
+        found: set[str] = set()
+        try:
+            for entry in images_dir.iterdir():
+                name = entry.name.lower()
+                if not name.startswith(("amd-gfx", "gfx")):
+                    continue
+                stem = name.removeprefix("amd-").partition(".")[0]
+                if _AOTRITON_ARCH_RE.fullmatch(stem):
+                    found.add(stem)
+        except OSError:
+            continue
+        if found:
+            return tuple(sorted(found))
+    return None
+
+
+def arch_in_aotriton_set(
+    arch: str | None,
+    supported: Iterable[str] | None = None,
+) -> bool:
+    """Whether ``arch`` matches a pattern in the AOTriton arch set (never ``gfx906``)."""
+    norm = normalize_rocm_arch(arch)
+    if norm is None or norm == GFX906_ARCH:
+        return False
+    patterns = DEFAULT_AOTRITON_ARCHES if supported is None else supported
+    for raw_pattern in patterns:
+        pattern = str(raw_pattern).strip().lower()
+        if not pattern:
+            continue
+        if pattern == norm:
+            return True
+        if (
+            pattern.endswith("x")
+            and len(norm) == len(pattern)
+            and norm[:-1] == pattern[:-1]
+            and norm[-1] in "0123456789abcdef"
+        ):
+            return True
+    return False
+
+
+def should_enable_rocm_aotriton(
+    arch: str | None,
+    backend: str,
+    user_value: str | None = None,
+    *,
+    supported_arches: Iterable[str] | None = None,
+) -> bool:
+    """Pure decision: whether to set ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1``.
+
+    True only when ``backend`` is ROCm, ``user_value`` is ``None`` (unset by the user),
+    and ``arch`` is in the AOTriton set (never ``gfx906``, CUDA, MPS, DirectML, XPU or CPU).
+    """
+    if user_value is not None:
+        return False
+    if backend.strip().lower() != "rocm":
+        return False
+    return arch_in_aotriton_set(arch, supported_arches)
+
+
+def rocm_env_decisions(
+    arch: str | None,
+    backend: str,
+    user_env: Mapping[str, str] | None = None,
+    *,
+    supported_aotriton_arches: Iterable[str] | None = None,
+) -> dict[str, str]:
+    """Pure decision for worker ROCm env defaults from ``(arch, backend, user_env)``.
+
+    Returns only variables that should be set (never overwriting an existing key in
+    ``user_env``, even if its value is empty). Non-ROCm backends always return ``{}``.
+    """
+    if backend.strip().lower() != "rocm":
+        return {}
+    existing = {} if user_env is None else user_env
+    updates: dict[str, str] = {}
+    if MIOPEN_FIND_MODE_ENV not in existing:
+        updates[MIOPEN_FIND_MODE_ENV] = "FAST"
+    norm_arch = normalize_rocm_arch(arch)
+    if norm_arch == GFX906_ARCH and MIOPEN_GEMM_ENV not in existing:
+        updates[MIOPEN_GEMM_ENV] = "0"
+    if should_enable_rocm_aotriton(
+        norm_arch,
+        "rocm",
+        existing.get(ROCM_AOTRITON_ENV),
+        supported_arches=supported_aotriton_arches,
+    ):
+        updates[ROCM_AOTRITON_ENV] = "1"
+    return updates
+
+
+def _resolve_aotriton_arches(
+    *,
+    supported_aotriton_arches: Iterable[str] | None = None,
+    torch_lib_dir: Path | None = None,
+    torch_module: Any = None,
+) -> tuple[str, ...]:
+    if supported_aotriton_arches is not None:
+        return tuple(supported_aotriton_arches)
+    discovered = discover_torch_aotriton_arches(
+        torch_lib_dir=torch_lib_dir, torch_module=torch_module
+    )
+    return discovered if discovered is not None else DEFAULT_AOTRITON_ARCHES
 
 
 def _torch_version_file_has_hip() -> bool:
@@ -227,6 +381,38 @@ def rocm_gfx_arch(device_index: int | None = None, *, torch_module: Any = None) 
     return normalize_rocm_arch(getattr(properties, "gcnArchName", ""))
 
 
+def _visible_rocm_arches(
+    *,
+    env: Mapping[str, str],
+    kfd_root: Path | None = None,
+    platform: str | None = None,
+    torch_module: Any = None,
+    rocm_installed: bool | None = None,
+) -> list[str | None] | None:
+    mod = torch_module if torch_module is not None else sys.modules.get("torch")
+    if mod is not None and kfd_root is None and rocm_installed is None:
+        if not getattr(getattr(mod, "version", None), "hip", None):
+            return None
+        try:
+            if not mod.cuda.is_available():
+                return None
+            count = int(mod.cuda.device_count())
+        except (RuntimeError, AssertionError, AttributeError):
+            return None
+        if count <= 0:
+            return None
+        return [rocm_gfx_arch(i, torch_module=mod) for i in range(count)]
+
+    effective_platform = platform or _DEFAULT_PLATFORM or sys.platform
+    if effective_platform != "linux":
+        return None
+    is_rocm = _is_rocm_torch_installed() if rocm_installed is None else rocm_installed
+    if not is_rocm:
+        return None
+    arches = kfd_visible_rocm_arches(kfd_root=kfd_root, env=env)
+    return list(arches) if arches is not None else None
+
+
 def configure_rocm_miopen_for_device(
     device_type: str,
     device_index: int | None = None,
@@ -268,33 +454,149 @@ def configure_rocm_miopen_env(
     target_env = os.environ if env is None else env
     if MIOPEN_GEMM_ENV in target_env:
         return False
-
-    mod = torch_module if torch_module is not None else sys.modules.get("torch")
-    if mod is not None and kfd_root is None and rocm_installed is None:
-        if not getattr(getattr(mod, "version", None), "hip", None):
-            return False
-        try:
-            if not mod.cuda.is_available():
-                return False
-            count = int(mod.cuda.device_count())
-        except (RuntimeError, AssertionError, AttributeError):
-            return False
-        if count <= 0:
-            return False
-        arches = [rocm_gfx_arch(i, torch_module=mod) for i in range(count)]
-        if all(arch == GFX906_ARCH for arch in arches):
-            target_env[MIOPEN_GEMM_ENV] = "0"
-            return True
-        return False
-
-    effective_platform = platform or _DEFAULT_PLATFORM or sys.platform
-    if effective_platform != "linux":
-        return False
-    is_rocm = _is_rocm_torch_installed() if rocm_installed is None else rocm_installed
-    if not is_rocm:
-        return False
-    arches = kfd_visible_rocm_arches(kfd_root=kfd_root, env=target_env)
-    if arches and set(arches) == {GFX906_ARCH}:
+    arches = _visible_rocm_arches(
+        env=target_env,
+        kfd_root=kfd_root,
+        platform=platform,
+        torch_module=torch_module,
+        rocm_installed=rocm_installed,
+    )
+    if arches and all(arch == GFX906_ARCH for arch in arches):
         target_env[MIOPEN_GEMM_ENV] = "0"
         return True
     return False
+
+
+def configure_rocm_env(
+    *,
+    env: MutableMapping[str, str] | None = None,
+    kfd_root: Path | None = None,
+    platform: str | None = None,
+    torch_module: Any = None,
+    rocm_installed: bool | None = None,
+    supported_aotriton_arches: Iterable[str] | None = None,
+    torch_lib_dir: Path | None = None,
+) -> dict[str, str]:
+    """Configure ROCm worker env vars before ``torch`` / MIOpen / AOTriton initialise.
+
+    Sets (when unset by the user, on ROCm builds with visible AMD GPUs):
+    - ``MIOPEN_FIND_MODE=FAST`` on ROCm;
+    - ``MIOPEN_DEBUG_CONV_GEMM=0`` when all visible GPUs are ``gfx906``;
+    - ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`` when all visible GPUs are in torch's
+      AOTriton arch set (never ``gfx906``).
+
+    On mixed-arch hosts (e.g. gfx1200 + gfx906 both visible), arch-specific flags stay unset
+    at startup and are decided per target device in ``configure_rocm_env_for_device``.
+    Returns the mapping of variables newly set.
+    """
+    target_env = os.environ if env is None else env
+    updates: dict[str, str] = {}
+    if configure_rocm_miopen_env(
+        env=target_env,
+        kfd_root=kfd_root,
+        platform=platform,
+        torch_module=torch_module,
+        rocm_installed=rocm_installed,
+    ):
+        updates[MIOPEN_GEMM_ENV] = "0"
+
+    arches = _visible_rocm_arches(
+        env=target_env,
+        kfd_root=kfd_root,
+        platform=platform,
+        torch_module=torch_module,
+        rocm_installed=rocm_installed,
+    )
+    if not arches:
+        return updates
+
+    if MIOPEN_FIND_MODE_ENV not in target_env:
+        target_env[MIOPEN_FIND_MODE_ENV] = "FAST"
+        updates[MIOPEN_FIND_MODE_ENV] = "FAST"
+
+    supported = _resolve_aotriton_arches(
+        supported_aotriton_arches=supported_aotriton_arches,
+        torch_lib_dir=torch_lib_dir,
+        torch_module=torch_module,
+    )
+    if ROCM_AOTRITON_ENV not in target_env and all(
+        arch_in_aotriton_set(arch, supported) for arch in arches
+    ):
+        target_env[ROCM_AOTRITON_ENV] = "1"
+        updates[ROCM_AOTRITON_ENV] = "1"
+
+    return updates
+
+
+def configure_rocm_env_for_device(
+    device_type: str,
+    device_index: int | None = None,
+    *,
+    env: MutableMapping[str, str] | None = None,
+    torch_module: Any = None,
+    supported_aotriton_arches: Iterable[str] | None = None,
+    torch_lib_dir: Path | None = None,
+) -> dict[str, str]:
+    """Configure ROCm env vars for a resolved torch device.
+
+    Returns the mapping of newly set variables; leaves non-ROCm backends and any explicit
+    user setting untouched.
+    """
+    target_env = os.environ if env is None else env
+    if device_type != "cuda":
+        return {}
+    mod = torch_module if torch_module is not None else sys.modules.get("torch")
+    if mod is None or not getattr(getattr(mod, "version", None), "hip", None):
+        return {}
+    updates: dict[str, str] = {}
+    if configure_rocm_miopen_for_device(
+        device_type, device_index, env=target_env, torch_module=mod
+    ):
+        updates[MIOPEN_GEMM_ENV] = "0"
+    arch = rocm_gfx_arch(device_index, torch_module=mod)
+    supported = _resolve_aotriton_arches(
+        supported_aotriton_arches=supported_aotriton_arches,
+        torch_lib_dir=torch_lib_dir,
+        torch_module=mod,
+    )
+    decisions = rocm_env_decisions(
+        arch,
+        "rocm",
+        target_env,
+        supported_aotriton_arches=supported,
+    )
+    for key, val in decisions.items():
+        target_env[key] = val
+        updates[key] = val
+    return updates
+
+
+def rocm_sdpa_kernel_name(
+    device_type: str,
+    device_index: int | None = None,
+    *,
+    force_math: bool = False,
+    uses_mlx: bool = False,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+    supported_aotriton_arches: Iterable[str] | None = None,
+) -> str:
+    """Describe the SDPA attention kernel active for ``device_type``/``device_index``."""
+    if uses_mlx:
+        return "mlx"
+    if force_math:
+        return "math (fallback)"
+    if device_type != "cuda":
+        return f"{device_type}-sdpa"
+    mod = torch_module if torch_module is not None else sys.modules.get("torch")
+    if mod is None or not getattr(getattr(mod, "version", None), "hip", None):
+        return "cuda-sdpa"
+    target_env = os.environ if env is None else env
+    arch = rocm_gfx_arch(device_index, torch_module=mod)
+    supported = _resolve_aotriton_arches(
+        supported_aotriton_arches=supported_aotriton_arches, torch_module=mod
+    )
+    exp_val = target_env.get(ROCM_AOTRITON_ENV, "0")
+    if arch_in_aotriton_set(arch, supported) and exp_val not in ("", "0"):
+        return f"rocm-aotriton-flash ({arch})"
+    return f"rocm-math ({arch})" if arch else "rocm-math"

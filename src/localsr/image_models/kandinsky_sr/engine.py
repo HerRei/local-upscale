@@ -218,7 +218,11 @@ def q8_blocks_to_tensors(raw: Any, out_features: int, in_features: int):
     return torch.from_numpy(values.copy()), torch.from_numpy(scales.copy())
 
 
-def _assign(model: nn.Module, name: str, tensor: torch.Tensor) -> None:
+def _assign(
+    model: nn.Module, name: str, tensor: torch.Tensor, *, dtype: torch.dtype | None = None
+) -> None:
+    if dtype is not None and tensor.dtype != dtype:
+        tensor = tensor.to(dtype=dtype)
     owner_name, _, attribute = name.rpartition(".")
     owner = model.get_submodule(owner_name) if owner_name else model
     if attribute in owner._parameters:
@@ -267,25 +271,37 @@ def load_safetensors_transformer(
     config: TransformerConfig | None = None,
     cancel_event: threading.Event | None = None,
 ) -> KandinskyImageSRBakedTransformer:
-    """The BF16 release transformer, each tensor moved to ``device`` as it is read."""
-    from safetensors import safe_open
+    """The BF16 release transformer, streamed via pread into one reused host buffer and
+    materialised on ``device`` with explicit ``dtype=`` per tensor."""
+    from .safetensors_pread import iter_safetensors_pread, read_safetensors_header
 
     model = _empty_transformer(config or TransformerConfig())
     expected = _expected_shapes(model)
+    entries = read_safetensors_header(path)
+    unknown = sorted({entry.name for entry in entries} - set(expected))
+    if unknown:
+        raise ValueError(f"The transformer file has an unknown tensor {unknown[0]!r}.")
+    for entry in entries:
+        if entry.shape != expected[entry.name]:
+            raise ValueError(f"The transformer tensor {entry.name!r} has the wrong shape.")
+
     loaded: set[str] = set()
-    with safe_open(str(path), framework="pt", device="cpu") as handle:
-        names = list(handle.keys())
-        unknown = sorted(set(names) - set(expected))
-        if unknown:
-            raise ValueError(f"The transformer file has an unknown tensor {unknown[0]!r}.")
-        for name in names:
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Cancelled while loading Kandinsky ImageSR.")
-            tensor = handle.get_tensor(name)
-            if tuple(tensor.shape) != expected[name]:
-                raise ValueError(f"The transformer tensor {name!r} has the wrong shape.")
-            _assign(model, name, tensor.to(device=device, dtype=_stored_dtype(name, compute_dtype)))
+    try:
+        for name, tensor in iter_safetensors_pread(path, cancel_event=cancel_event):
+            target_dtype = _stored_dtype(name, compute_dtype)
+            if device.type == "cpu":
+                materialised = tensor.to(device=device, dtype=target_dtype, copy=True)
+            else:
+                moved = tensor.to(device=device)
+                materialised = (
+                    moved if moved.dtype == target_dtype else moved.to(dtype=target_dtype)
+                )
+                del moved
+            _assign(model, name, materialised, dtype=target_dtype)
+            del tensor, materialised
             loaded.add(name)
+    except InterruptedError as error:
+        raise InterruptedError("Cancelled while loading Kandinsky ImageSR.") from error
     return _finish_transformer(model, loaded, device)
 
 
@@ -452,10 +468,29 @@ def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.M
 
 
 def _release_cached(device: torch.device) -> None:
-    """Hand the allocator's cached blocks back between the phases of a tile on Apple GPUs, so
-    the VAE's and the transformer's peaks do not stack (MPS keeps freed blocks otherwise)."""
+    """Hand the allocator's cached blocks back between tile phases so the VAE's and the
+    transformer's peaks do not stack (MPS keeps freed blocks, and ROCm AOTriton flash
+    attention retains 1-2 GiB of reserved-but-unused VRAM before VAE decode)."""
     if device.type == "mps":
         torch.mps.empty_cache()
+    elif device.type == "cuda" and torch.cuda.is_available():
+        if device.index is None:
+            torch.cuda.empty_cache()
+        else:
+            with torch.cuda.device(device.index):
+                torch.cuda.empty_cache()
+
+
+def _flash_sdpa_enabled() -> bool:
+    return bool(
+        torch.backends.cuda.flash_sdp_enabled() or torch.backends.cuda.mem_efficient_sdp_enabled()
+    )
+
+
+def _sdpa_math_only():
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    return sdpa_kernel(SDPBackend.MATH)
 
 
 def _is_out_of_memory(error: BaseException) -> bool:
@@ -548,6 +583,9 @@ class KandinskyImageSR(nn.Module):
         self.low_memory = None
         self.uses_mlx = False
         self._torch_fallback: Callable[[KandinskyImageSR], None] | None = None
+        # Set after a flash/mem-efficient SDPA kernel failure so the rest of the job stays on math.
+        self.force_math_sdpa = False
+        self._sdpa_kernel_logged = False
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
         vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
@@ -601,8 +639,25 @@ class KandinskyImageSR(nn.Module):
             self._torch_fallback = None
             return self.transformer(latent, index)
 
-    def infer_tile(self, pixels: torch.Tensor, timestep: float, index: torch.Tensor):
-        """One output tile from ``pixels`` (1, 3, tile, tile) on the CPU, at ``timestep``."""
+    def sdpa_kernel_name(self) -> str:
+        """Human-readable label of the attention kernel currently active for this pipeline."""
+        from localsr.core.rocm_env import rocm_sdpa_kernel_name
+
+        return rocm_sdpa_kernel_name(
+            self.device.type,
+            getattr(self.device, "index", None),
+            force_math=self.force_math_sdpa,
+            uses_mlx=self.uses_mlx,
+            torch_module=torch,
+        )
+
+    def _log_sdpa_kernel_once(self) -> None:
+        if self._sdpa_kernel_logged:
+            return
+        self._sdpa_kernel_logged = True
+        logger.info("Kandinsky ImageSR attention kernel: %s", self.sdpa_kernel_name())
+
+    def _run_tile(self, pixels: torch.Tensor, timestep: float, index: torch.Tensor):
         lq = self._vae_pass(lambda: self._encode(pixels))
         _release_cached(self.device)
         latent = lq.permute(0, 2, 3, 1).unsqueeze(1)
@@ -614,6 +669,27 @@ class KandinskyImageSR(nn.Module):
         decoded = self._vae_pass(lambda: self._decode(corrected))
         _release_cached(self.device)
         return decoded
+
+    def infer_tile(self, pixels: torch.Tensor, timestep: float, index: torch.Tensor):
+        """One output tile from ``pixels`` (1, 3, tile, tile) on the CPU, at ``timestep``."""
+        self._log_sdpa_kernel_once()
+        if self.force_math_sdpa:
+            with _sdpa_math_only():
+                return self._run_tile(pixels, timestep, index)
+        try:
+            return self._run_tile(pixels, timestep, index)
+        except (RuntimeError, NotImplementedError) as error:
+            if self.uses_mlx or _is_out_of_memory(error) or not _flash_sdpa_enabled():
+                raise
+            _release_cached(self.device)
+            with _sdpa_math_only():
+                result = self._run_tile(pixels, timestep, index)
+            self.force_math_sdpa = True
+            logger.warning(
+                "Kandinsky ImageSR attention kernel failed (%s); falling back to math SDPA for the rest of the job.",
+                error,
+            )
+            return result
 
     @torch.no_grad()
     def run(

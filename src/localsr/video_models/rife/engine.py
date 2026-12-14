@@ -25,7 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from localsr.core.memory_errors import is_device_out_of_memory
-from localsr.core.rocm_env import configure_rocm_miopen_for_device
+from localsr.core.rocm_env import configure_rocm_env_for_device
 
 from .ifnet import IFNet
 
@@ -86,7 +86,7 @@ class RifeSynthesizer:
         self.memory_relief: Callable[[], bool] | None = None
         self._relieve_each_pair = False
         self.device = torch_device_for(device_str)
-        configure_rocm_miopen_for_device(
+        configure_rocm_env_for_device(
             self.device.type, getattr(self.device, "index", None), torch_module=torch
         )
         if self.device.type == "cpu" and not device_str.startswith("cpu") and status_callback:

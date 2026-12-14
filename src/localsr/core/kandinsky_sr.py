@@ -562,8 +562,15 @@ def load(
     load that replaces it in the cache. Where the resident plan fits, the bundle loads exactly
     as before the plans existed. ``memory_budget`` (bytes) caps the device's reading, so tests
     can stand in for a smaller GPU; ``log`` gets the plan and why."""
+    import torch
+
+    from localsr.core.rocm_env import configure_rocm_env_for_device
     from localsr.image_models.kandinsky_sr.engine import load_bundle, load_mlx_bundle
     from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
+    configure_rocm_env_for_device(
+        admission.device.type, getattr(admission.device, "index", None), torch_module=torch
+    )
 
     release_limit = getattr(engine, "release_gpu_memory_limit", None)
     if callable(release_limit):
@@ -656,6 +663,8 @@ def load(
     engine.keep_loaded(
         key, pipeline, admission.device, admission.compute_dtype, admission.backend_id
     )
+    if log is not None and admission.device.type == "cuda" and getattr(torch.version, "hip", None):
+        log(f"{shown_name(model)} attention kernel: {pipeline.sdpa_kernel_name()}.")
     return pipeline
 
 

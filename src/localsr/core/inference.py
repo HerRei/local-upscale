@@ -20,7 +20,7 @@ from . import cpu_threads
 from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
 from .output_writer import OutputWriter
-from .rocm_env import configure_rocm_miopen_for_device, rocm_gfx_arch
+from .rocm_env import configure_rocm_env_for_device, rocm_gfx_arch
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
 from .tiling import TileCoordinates, generate_tiles, make_tile
 
@@ -1380,7 +1380,7 @@ class InferenceEngine:
         device = (
             torch.device("cpu") if onnx_route is not None else _resolve_torch_device(device_str)
         )
-        configure_rocm_miopen_for_device(
+        configure_rocm_env_for_device(
             device.type, getattr(device, "index", None), torch_module=torch
         )
         coreml_units: tuple[str, ...] = ()
