@@ -898,3 +898,85 @@ def test_colour_without_upscale_and_batch_fallback_emit_opaque_colourised_previe
                 mean_lab_chroma(rgb_to_lab(np.asarray(decoded, dtype=np.float32) / 255.0)[:, :, 1:])
                 > 10.0
             )
+
+
+def test_load_ddcolor_descriptor_bakes_spectral_norms_matching_eval():
+    from torch.nn.utils.spectral_norm import SpectralNorm
+
+    def _make_inferred_small_ddcolor() -> DDColor:
+        # hidden_dim=16 with nheads=8 matches infer_ddcolor_config's math.gcd(16, 8) rule.
+        return DDColor(
+            encoder_name="convnext-t",
+            decoder_name="MultiScaleColorDecoder",
+            num_input_channels=3,
+            input_size=(64, 64),
+            nf=32,
+            num_output_channels=2,
+            last_norm="Spectral",
+            do_normalize=False,
+            num_queries=8,
+            num_scales=3,
+            dec_layers=2,
+            depths=(1, 1, 1, 1),
+            dims=(16, 32, 64, 128),
+            hidden_dim=16,
+            nheads=8,
+            dim_feedforward=32,
+        )
+
+    torch.manual_seed(123)
+    raw_model = _make_inferred_small_ddcolor()
+    unbaked_sn_names = [
+        name for name, _ in raw_model.named_parameters() if name.endswith("weight_orig")
+    ]
+    assert len(unbaked_sn_names) > 0
+
+    # Run one train-mode pass so u/v reflect a realistic (yet unconverged) checkpoint state.
+    raw_model.train()
+    with torch.no_grad():
+        _ = raw_model(torch.rand(1, 3, 64, 64, dtype=torch.float32))
+
+    state_dict = {key: tensor.clone() for key, tensor in raw_model.state_dict().items()}
+
+    # Evaluate an unbaked reference model with spectral_norm active in eval mode
+    # (no extra power iterations; uses stored u/v buffers as loaded).
+    ref_model = _make_inferred_small_ddcolor()
+    ref_model.load_state_dict(state_dict, strict=True)
+    ref_model.eval()
+    x = torch.rand(1, 3, 64, 64, dtype=torch.float32)
+    with torch.no_grad():
+        expected_out = ref_model(x)
+
+    # Inference load must bake spectral_norm into plain weights without running power iterations.
+    descriptor = load_ddcolor_descriptor(state_dict, input_size=(64, 64))
+    assert not any(name.endswith("weight_orig") for name, _ in descriptor.model.named_parameters())
+    assert not any(name.endswith(("_u", "_v")) for name, _ in descriptor.model.named_buffers())
+    assert not any(
+        isinstance(hook, SpectralNorm)
+        for module in descriptor.model.modules()
+        for hook in module._forward_pre_hooks.values()
+    )
+
+    with torch.no_grad():
+        baked_out = descriptor(x)
+
+    max_abs_diff = float((baked_out - expected_out).abs().max().item())
+    assert max_abs_diff <= 1e-5
+
+    # Baked weights must equal what eval-mode spectral_norm computed from the loaded u/v.
+    ref_modules = dict(ref_model.named_modules())
+    for module_name, baked_module in descriptor.model.named_modules():
+        if f"{module_name}.weight_orig" in state_dict:
+            ref_module = ref_modules[module_name]
+            torch.testing.assert_close(baked_module.weight, ref_module.weight, atol=1e-6, rtol=1e-6)
+
+    # Running a train-mode forward updates u/v via power iteration and changes the eval output.
+    train_model = _make_inferred_small_ddcolor()
+    train_model.load_state_dict(state_dict, strict=True)
+    train_model.train()
+    with torch.no_grad():
+        _ = train_model(x)
+    train_model.eval()
+    with torch.no_grad():
+        perturbed_out = train_model(x)
+    assert float((perturbed_out - expected_out).abs().max().item()) > 1e-5
