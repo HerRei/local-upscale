@@ -95,3 +95,43 @@ Run an interleaved (`ABAB...`) A/B comparison across two worktrees or git refs:
 ```
 
 `ab.py` automatically wraps each individual A/B subprocess run in `with-gpu.sh` (override with `--gpu-wrapper` or disable with `--no-gpu-wrapper`), refuses to compare runs with mismatched devices or input fingerprints, compares output pixels (`identical`, `max |diff|`, differing pixel share, PSNR), and writes JSON and Markdown summaries under `<cache>/ab-results/`.
+
+## Desktop window responsiveness
+
+The opt-in browser benchmark imports the desktop Playwright configuration and uses
+the e2e fake Tauri host and fixtures. It runs 12 interactions five times each, in one
+headless Chromium worker at 1440 × 900. It needs the installed desktop npm dependencies
+and Playwright Chromium. It launches neither the app nor an engine and needs no weights.
+
+From the checkout root, with at least 20% free memory on the shared Mac:
+
+```bash
+memory_pressure | tail -1
+(cd desktop && LOCALSR_WINDOW_PERF_OUT=/absolute/path/to/window-before \
+  ../../Notes/070-work/with-gpu.sh node_modules/.bin/playwright test \
+  --config perf/window/playwright.config.ts)
+.venv/bin/python scripts/perf/window.py /absolute/path/to/window-before
+```
+
+Rerun into a different output directory after a change. Pass both directories to
+`window.py` to check that the machine, Chromium version, viewport and fixture fingerprint
+match and print the before/after and PNG SHA-256 table. Use `--grep` with Playwright to
+re-measure an individual interaction. These timings are for local comparisons.
+
+Each run writes a gzip-compressed Chromium trace, a screenshot after the interaction,
+and `measurement.json`. The summary ranks interactions by the median of the five run
+medians. Its p95 interpolates across the five run medians. With a drag or a scroll each run
+uses the median of its measured input events. It reports the first renderer paint or
+compositor draw after each input timestamp in that rendering opportunity. When there
+is no such trace event, it uses the task immediately after the next animation frame as a
+rendering-opportunity estimate and reports how many inputs had a trace paint. This
+measures the browser frame, independently of display scanout.
+
+A long task spends over 50 ms on the renderer main thread within the measured window.
+Heap values are used JS heap near
+the start and end with normal garbage collection. V8 CPU profile samples are attributed
+to leaf frames and mapped through Vite's source maps. Job idle reports renderer main
+thread busy time as a percentage of the observation window, with 50 progress events
+spaced by the host's 100 ms throttle. It also reports renderer process CPU when
+Chromium exposes it. Fake-host code runs in the same renderer thread as the app.
+The engine and Rust timings have their own scenarios earlier in this guide.
