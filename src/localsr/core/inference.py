@@ -1339,6 +1339,22 @@ class InferenceEngine:
         if message not in self.notes:
             self.notes.append(message)
 
+    def _record_tile_fallback(
+        self, from_tile: int, to_tile: int, device: torch.device, error: BaseException
+    ) -> None:
+        detail = (str(error).strip().splitlines() or [""])[0][:200]
+        logging.getLogger(__name__).warning(
+            "Tile size fell back from %d to %d on %s after memory error: %s",
+            from_tile,
+            to_tile,
+            device,
+            detail,
+        )
+        note = f"Tile size reduced from {from_tile} to {to_tile} after running out of memory."
+        self.add_note(note)
+        if self.status_callback is not None:
+            self.status_callback(note)
+
     def take_notes(self) -> list[str]:
         notes, self.notes = self.notes, []
         return notes
@@ -2536,11 +2552,13 @@ class InferenceEngine:
                             self._drop_prepared_backends(self._active_path)
                         self._cleared_after_out_of_memory(device)
 
+                        was_whole_on_gpu = whole_on_gpu
                         if whole_on_gpu:
                             # Remembered: later frames of this size go straight to tiles.
                             self._whole_frames_too_large.add((self._active_path, h, w))
                             whole_on_gpu = False
                             current_tile_size = tile_size * 2
+                        previous_tile_size = current_tile_size
                         current_tile_size = current_tile_size // 2
                         if current_tile_size < min_tile_size:
                             self.release_model(memory_pressure=True)
@@ -2548,6 +2566,10 @@ class InferenceEngine:
                                 "Out of memory. Reduced tile size to minimum and still failed.",
                                 device_type=device.type,
                             ) from e
+                        if not was_whole_on_gpu and current_tile_size < previous_tile_size:
+                            self._record_tile_fallback(
+                                previous_tile_size, current_tile_size, device, e
+                            )
 
                         if tile_callback is not None:
                             tile_callback(
@@ -2840,6 +2862,7 @@ class InferenceEngine:
                             self._drop_prepared_backends(self._active_path)
                         self._cleared_after_out_of_memory(device)
 
+                        previous_tile_size = current_tile_size
                         current_tile_size = current_tile_size // 2
                         if current_tile_size < min_tile_size:
                             writer.cleanup()
@@ -2848,6 +2871,10 @@ class InferenceEngine:
                                 "Out of memory. Reduced tile size to minimum and still failed.",
                                 device_type=device.type,
                             ) from e
+                        if current_tile_size < previous_tile_size:
+                            self._record_tile_fallback(
+                                previous_tile_size, current_tile_size, device, e
+                            )
 
                         if tile_callback is not None:
                             tile_callback(

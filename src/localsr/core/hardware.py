@@ -529,11 +529,12 @@ def get_capability_report() -> dict:
             if integrated:
                 # The device reports its BIOS carve-out; it really uses shared memory.
                 total, free = total_ram, max(int(free), available_ram // 2)
+            raw_name = _resolve_rocm_device_name(properties) if is_rocm else properties.name
             devices.append(
                 {
                     "id": f"cuda:{index}",
                     "type": backend_type,
-                    "name": f"{properties.name} ({backend_name})",
+                    "name": f"{raw_name} ({backend_name})",
                     "total_memory": int(total),
                     "free_memory": int(free),
                     "supports_fp16": (major, minor) >= (5, 3),
@@ -601,6 +602,107 @@ def get_capability_report() -> dict:
 _GPU_TYPES = {"mps", "cuda", "rocm", "xpu", "directml", "openvino"}
 _LINUX_VENDORS = {"0x10de": "CUDA", "0x1002": "ROCm", "0x8086": "intel-driver"}
 _DRM_ROOT = Path("/sys/class/drm")
+_PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
+_AMDGPU_IDS = Path("/usr/share/libdrm/amdgpu.ids")
+_OS_RELEASE = Path("/etc/os-release")
+_GENERIC_ROCM_NAME = "AMD Radeon Graphics"
+_PCI_BDF_RE = re.compile(r"^(?:([0-9a-f]{4}):)?([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])$")
+
+
+def _pci_device_dir(properties: Any) -> Path | None:
+    """Sysfs PCI directory for ``properties`` (handles int or BDF-string ``pci_bus_id``)."""
+    raw_bus = getattr(properties, "pci_bus_id", None)
+    if raw_bus is None:
+        return None
+    if isinstance(raw_bus, str):
+        match = _PCI_BDF_RE.fullmatch(raw_bus.strip().lower())
+        if match is None:
+            return None
+        domain, bus, dev, func = match.groups()
+        candidate = _PCI_DEVICES_ROOT / f"{domain or '0000'}:{bus}:{dev}.{func}"
+        return candidate if candidate.is_dir() else None
+    if isinstance(raw_bus, int):
+        domain = int(getattr(properties, "pci_domain_id", 0) or 0)
+        dev = int(getattr(properties, "pci_device_id", 0) or 0)
+        prefix = f"{domain:04x}:{raw_bus:02x}:{dev:02x}"
+        primary = _PCI_DEVICES_ROOT / f"{prefix}.0"
+        if primary.is_dir():
+            return primary
+        try:
+            for match_path in sorted(_PCI_DEVICES_ROOT.glob(f"{prefix}.*")):
+                if match_path.is_dir():
+                    return match_path
+        except OSError:
+            return None
+    return None
+
+
+def _lookup_amdgpu_id(device_id: int, revision_id: int) -> str | None:
+    """Resolve ``(device_id, revision_id)`` against libdrm's ``amdgpu.ids`` table."""
+    try:
+        lines = _AMDGPU_IDS.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "," not in line:
+            continue
+        parts = line.split(",", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            entry_dev = int(parts[0].strip(), 16)
+            entry_rev = int(parts[1].strip(), 16)
+        except ValueError:
+            continue
+        if entry_dev == device_id and entry_rev == revision_id:
+            name = parts[2].strip()
+            if name:
+                return name
+    return None
+
+
+def _resolve_rocm_device_name(properties: Any) -> str:
+    """When ROCm torch reports the generic 'AMD Radeon Graphics' (its bundled libdrm only
+    checks /opt/amdgpu), look up the card's PCI device/revision in /usr/share/libdrm/amdgpu.ids."""
+    name = str(getattr(properties, "name", "") or "")
+    if name.strip() != _GENERIC_ROCM_NAME or not sys.platform.startswith("linux"):
+        return name
+    try:
+        pci_dir = _pci_device_dir(properties)
+        if pci_dir is None:
+            return name
+        vendor_path = pci_dir / "vendor"
+        if vendor_path.is_file():
+            vendor = vendor_path.read_text(encoding="utf-8").strip().lower()
+            if vendor != "0x1002":
+                return name
+        device_hex = (pci_dir / "device").read_text(encoding="utf-8").strip()
+        revision_hex = (pci_dir / "revision").read_text(encoding="utf-8").strip()
+        resolved = _lookup_amdgpu_id(int(device_hex, 16), int(revision_hex, 16))
+        return resolved or name
+    except (OSError, ValueError):
+        return name
+
+
+def _linux_distro() -> str | None:
+    """Identify the Linux distribution family from ``/etc/os-release``."""
+    try:
+        lines = _OS_RELEASE.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None
+    fields: dict[str, str] = {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        fields[key.strip()] = value.strip().strip('"').strip("'").lower()
+    distro_id = fields.get("ID", "")
+    id_like = set(fields.get("ID_LIKE", "").split())
+    if distro_id == "fedora" or "fedora" in id_like:
+        return "fedora"
+    return distro_id or None
 
 
 def _gpu_suggestion(devices: list[dict]) -> dict | None:
@@ -658,7 +760,12 @@ def _npu_hint() -> dict | None:
 
         for device in npu_devices():
             if not npu_compiler_present(device):
-                return {"name": device["name"], "missing": "compiler"}
+                hint: dict[str, Any] = {"name": device["name"], "missing": "compiler"}
+                if sys.platform.startswith("linux"):
+                    distro = _linux_distro()
+                    if distro is not None:
+                        hint["distro"] = distro
+                return hint
     except Exception:  # noqa: BLE001 - a hint must never break the capability report
         logger.debug("NPU hint failed", exc_info=True)
     return None

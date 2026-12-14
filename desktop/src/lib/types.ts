@@ -448,7 +448,7 @@ export interface CapabilityInfo {
   media?: MediaCapabilities | null;
   gpu_suggestion?: { name: string; download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver' } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
-  npu_hint?: { name: string; missing: 'compiler' } | null;
+  npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
 }
 
 export interface EngineInfo {
