@@ -2446,3 +2446,55 @@ def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
         pack_path.write_bytes(bytes(data))
         with pytest.raises(ValueError, match="macOS app chunks"):
             verify_feed(feed_path, [downloads, mac])
+
+
+def test_sign_timestamp_retry_schedule_uses_long_backoffs(monkeypatch, tmp_path: Path) -> None:
+    signer = load_script("sign_macos_keychain")
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+
+    def fake_run(command: list[str], **_kwargs):
+        calls.append(command)
+        raise subprocess.CalledProcessError(
+            1, command, stderr="The timestamp service is not available"
+        )
+
+    monkeypatch.setattr(signer.subprocess, "run", fake_run)
+    monkeypatch.setattr(signer.time, "sleep", sleeps.append)
+
+    with pytest.raises(RuntimeError, match="timestamp service is not available"):
+        signer.sign(tmp_path / "app", "Developer ID Application: Test")
+
+    assert len(calls) == 5
+    assert sleeps == [10, 30, 60, 90]
+
+    calls.clear()
+    sleeps.clear()
+
+    def fake_non_timestamp(command: list[str], **_kwargs):
+        calls.append(command)
+        raise subprocess.CalledProcessError(1, command, stderr="no identity found")
+
+    monkeypatch.setattr(signer.subprocess, "run", fake_non_timestamp)
+    with pytest.raises(RuntimeError, match="no identity found"):
+        signer.sign(tmp_path / "app", "Developer ID Application: Test")
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_macos_base_config_sets_minimum_system_version_14() -> None:
+    config = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+    assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
+
+
+def test_mac_release_script_preflight_snapshot_thinning_and_trap() -> None:
+    script_path = ROOT / "scripts/release_macos_beta.sh"
+    syntax = subprocess.run(
+        ["bash", "-n", str(script_path)], capture_output=True, text=True, check=False
+    )
+    assert syntax.returncode == 0, syntax.stderr
+    script = script_path.read_text(encoding="utf-8")
+    assert "trap " in script and "upgrade-check" in script
+    assert "tmutil thinlocalsnapshots" in script
+    assert "45" in script and "48" in script
+    assert "--from" in script and "thin_snapshots" in script

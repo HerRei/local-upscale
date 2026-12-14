@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+TIMESTAMP_RETRY_DELAYS = (10, 30, 60, 90)
 MACHO = {
     bytes.fromhex(value)
     for value in (
@@ -38,13 +39,14 @@ def sign(path: Path, identity: str, *, worker: bool = False) -> None:
     if worker:
         command += ["--entitlements", str(ROOT / "packaging/macos/worker-entitlements.plist")]
     command.append(str(path))
-    for attempt in range(3):
+    total_attempts = len(TIMESTAMP_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
         try:
             run(command)
             return
         except subprocess.CalledProcessError as error:
             message = error.stderr or ""
-            if attempt == 2 or not any(
+            if attempt == total_attempts - 1 or not any(
                 word in message.lower()
                 for word in (
                     "timestamp service",
@@ -55,7 +57,13 @@ def sign(path: Path, identity: str, *, worker: bool = False) -> None:
                 )
             ):
                 raise RuntimeError(f"Signing failed for {path.name}: {message.strip()}") from None
-            time.sleep(2 * (attempt + 1))
+            delay = TIMESTAMP_RETRY_DELAYS[attempt]
+            print(
+                f"Timestamp service error signing {path.name}; retrying in {delay}s "
+                f"(retry {attempt + 1}/{len(TIMESTAMP_RETRY_DELAYS)})",
+                flush=True,
+            )
+            time.sleep(delay)
 
 
 def main() -> None:
