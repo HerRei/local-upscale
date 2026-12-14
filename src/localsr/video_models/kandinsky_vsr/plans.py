@@ -78,12 +78,17 @@ class KVSRPlan:
 RESIDENT = KVSRPlan("resident", window=33, overlap=8, vae_segment=16, attention_chunk=4096)
 LEAN = KVSRPlan("lean", window=33, overlap=8, vae_segment=8, attention_chunk=1024)
 SHORT = KVSRPlan("short", window=17, overlap=4, vae_segment=4, attention_chunk=1024)
+SHORT_TILED = KVSRPlan(
+    "short-tiled", window=17, overlap=4, vae_segment=4, attention_chunk=1024, decode_tile=16
+)
+# Kept as an explicit plan for benchmarking; on 16 GB discrete GPUs its full-tile decode
+# peaks near 15 GiB reserved, runs ~2.7x slower than staged and exceeds a 9 GiB host cap at x4.
 OFFLOAD = KVSRPlan(
     "offload", window=17, overlap=4, vae_segment=4, attention_chunk=1024, offload=True
 )
 STAGED = KVSRPlan(
     "staged", window=17, overlap=4, vae_segment=4, attention_chunk=1024,
-    staged=True, decode_tile=24, chunk_windows=3,
+    staged=True, decode_tile=20, chunk_windows=3,
 )  # fmt: skip
 STAGED_SMALL = KVSRPlan(
     "staged-small", window=9, overlap=4, vae_segment=4, attention_chunk=512,
@@ -100,8 +105,12 @@ MAC_SHORT = KVSRPlan(
 )  # fmt: skip
 
 LADDERS: dict[str, tuple[KVSRPlan, ...]] = {
-    "cuda": (RESIDENT, LEAN, SHORT, OFFLOAD, STAGED, STAGED_SMALL),
+    "cuda": (RESIDENT, LEAN, SHORT, SHORT_TILED, STAGED, STAGED_SMALL),
     "mps": (MAC_STAGED, MAC_SHORT),
+}
+NAMED_PLANS: dict[str, tuple[KVSRPlan, ...]] = {
+    "cuda": (*LADDERS["cuda"], OFFLOAD),
+    "mps": LADDERS["mps"],
 }
 
 # Weights as they sit in device memory: the Q8_0 transformer (int8 values, FP16 scales, the
@@ -119,6 +128,13 @@ UPSCALER_BYTES: dict[int, int] = {2: 1_525_521_536, 4: 2_887_720_064}
 ENCODE_WORKSPACE = 1_900_000_000
 REFINE_WORKSPACE = 1_600_000_000
 DECODE_WORKSPACE = 4_800_000_000
+# Measured on a 16 GB RX 9060 XT (99a1k-kb_0l/0m/0n): decoding a full trained tile
+# (32x48 latent = 512x768 output) asks for an extra 5.06 GiB working-set buffer on top of
+# the live decode tensors (resident/lean/short all OOM'd requesting +5.06 GiB; offload peaked
+# at 13.14 GiB alloc / 14.99 GiB reserved; staged decode_tile=24 peaked at 10.75 GiB alloc;
+# staged-small decode_tile=16 peaked at 6.35 GiB alloc).
+DECODE_TILE_ALLOC = int(5.06 * _GIB)
+DECODE_TILE_REF = 27
 # The isolated 16-latent-pixel decode peaked at 6.386 GB. A combined process keeps
 # more Metal allocations alive between stages, so its plans use smaller tiles.
 MAC_DECODER_WORKSPACE = 3_000_000_000
@@ -144,8 +160,9 @@ def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int
         # remains substantial even with small pieces.
         decode = MAC_DECODER_WORKSPACE * (0.85 + 0.15 * ((piece or 48) / 16) ** 2)
     else:
-        decode = DECODE_WORKSPACE * max(0.25, min(1, ((piece or 48) / 40) ** 2))
-        decode *= 0.75 + 0.25 * segment_frames / 5
+        area = max(0.25, min(1.0, ((piece or 48) / DECODE_TILE_REF) ** 2))
+        decode = DECODE_WORKSPACE * area * (0.75 + 0.25 * segment_frames / 5)
+        decode += DECODE_TILE_ALLOC * area
     tensors = {
         "encode": int(ENCODE_WORKSPACE * (0.7 + 0.3 * segment_frames / 5)),
         "refine": int(REFINE_WORKSPACE * (0.6 + 0.4 * latent_frames / 5))
@@ -195,6 +212,43 @@ def choose_plan(
         if free_bytes >= need and (device_kind != "mps" or need <= MAC_BUDGET_BYTES):
             return plan, need
     return None, need
+
+
+def next_smaller_plan(
+    plan: KVSRPlan,
+    device_kind: str,
+    scale: float,
+    *,
+    allow_storage_change: bool = True,
+    ladder: tuple[KVSRPlan, ...] | None = None,
+) -> KVSRPlan | None:
+    """The next smaller plan on ``device_kind`` after ``plan``, or None when ``plan`` is
+    already the smallest executable plan."""
+    steps = ladder or LADDERS[device_kind]
+    if plan in steps:
+        candidates = steps[steps.index(plan) + 1 :]
+    else:
+        current = plan_need_bytes(plan, device_kind, scale)
+        candidates = tuple(
+            step for step in steps if plan_need_bytes(step, device_kind, scale) < current
+        )
+    for candidate in candidates:
+        if allow_storage_change or (candidate.staged, candidate.offload) == (
+            plan.staged,
+            plan.offload,
+        ):
+            return candidate
+    return None
+
+
+def oom_exhausted(plan: KVSRPlan, device_kind: str) -> str:
+    memory = "graphics memory" if device_kind == "cuda" else "memory"
+    pieces = f", decoder pieces of {plan.decode_tile} latent px" if plan.decode_tile else ""
+    return (
+        f"Kandinsky VSR 2.0 ran out of {memory} even on its smallest memory plan "
+        f"({plan.name}, windows of {plan.window} frames{pieces}). Close other programs that "
+        "use the GPU, choose a smaller output size, or choose another video model."
+    )
 
 
 def refusal(free_bytes: int, need_bytes: int, device_kind: str, where: str, scale: float) -> str:

@@ -319,11 +319,12 @@ def main() -> int:
 
     device = resolve_device(args.device)
     ladder = plans.LADDERS[device.type]
+    named = plans.NAMED_PLANS[device.type]
     plan = None
     if args.plan != "auto":
-        plan = next((p for p in ladder if p.name == args.plan), None)
+        plan = next((p for p in named if p.name == args.plan), None)
         if plan is None:
-            parser.error(f"Unknown plan {args.plan!r}; choose from {[p.name for p in ladder]}.")
+            parser.error(f"Unknown plan {args.plan!r}; choose from {[p.name for p in named]}.")
     overrides = {
         key: value
         for key, value in (
@@ -366,6 +367,9 @@ def main() -> int:
         "resolution_scale": model_scale,
         "plan": asdict(chosen),
         "plan_text": chosen.describe(),
+        "step_downs": list(engine.step_downs),
+        "stage_disk_bytes_read": engine.models.stage_disk_bytes_read,
+        "stage_host_cache_hits": engine.models.stage_host_cache_hits,
         "windows": [
             {"start": w.start, "frames": w.frames, "padded": w.padded}
             for w in plan_windows(len(frames), chosen.window, chosen.overlap)

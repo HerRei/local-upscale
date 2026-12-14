@@ -7,6 +7,7 @@ rate and timing. Size selects the model scale and the final resize dimensions.
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -16,6 +17,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from localsr.core.memory_errors import is_out_of_memory
 from localsr.core.video_engines import TemporalEngineUnavailable
 from localsr.video_models.flashvsr.engine import _to_output
 
@@ -26,6 +28,7 @@ from .pipeline import (
     load_vae,
     output_geometry,
     plan_tile_grid,
+    release_cached,
     run_windows,
     seeded_noise,
     use_sdpa_attention,
@@ -40,10 +43,14 @@ from .plans import (
     UPSCALER_BYTES,
     KVSRPlan,
     choose_plan,
+    next_smaller_plan,
+    oom_exhausted,
     plan_need_bytes,
     refusal,
 )
-from .windows import blend_windows, crossfade_context, plan_windows
+from .windows import crossfade_context, plan_windows
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_ID = "kandinsky_vsr_2_q8"
 ROLES = ("transformer", "vae", "latent_upscaler")
@@ -177,6 +184,7 @@ class KandinskyVSREngine:
         model_scale: float = 2,
         free_bytes: int | None = None,
         cancel_event: threading.Event | None = None,
+        log_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.device = resolve_device(device)
         self.dtype = compute_dtype(self.device, precision)
@@ -188,6 +196,8 @@ class KandinskyVSREngine:
         # otherwise every admission measures it.
         self._free_bytes = free_bytes
         self._cancel_event = cancel_event
+        self.log_callback = log_callback
+        self.step_downs: list[dict[str, object]] = []
         self._previous_cap: float | None = None
         self.models = None
         free, where = self._free()
@@ -217,6 +227,8 @@ class KandinskyVSREngine:
         engine.paths = None
         engine._free_bytes = None
         engine._cancel_event = models.cancel_event
+        engine.log_callback = None
+        engine.step_downs = []
         engine._previous_cap = None
         engine._tail = []
         engine.temporary_directory = None
@@ -240,7 +252,8 @@ class KandinskyVSREngine:
         if plan.staged:
             return KVSRModels(
                 transformer=None, vae=None, device=self.device, dtype=self.dtype,
-                cancel_event=self._cancel_event, staged=True, **files,
+                cancel_event=self._cancel_event, staged=True,
+                host_cache=(self.device.type == "cuda"), **files,
             )  # fmt: skip
         host = torch.device("cpu") if plan.offload else self.device
         transformer = load_gguf_transformer(
@@ -339,6 +352,54 @@ class KandinskyVSREngine:
         size = (max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2))
         return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
 
+    def step_down_note(self) -> str:
+        """User-facing summary of any OOM memory-plan step-downs during this job."""
+        if not self.step_downs:
+            return ""
+        chain = [str(self.step_downs[0]["from_plan"])]
+        chain.extend(str(entry["to_plan"]) for entry in self.step_downs)
+        return (
+            f"Kandinsky VSR 2.0 stepped down its memory plan ({' -> '.join(chain)}) "
+            "to fit available graphics memory."
+        )
+
+    def _step_down(self, scale: float, *, frame_start: int, error: BaseException) -> bool:
+        """Free cached device memory and move to the next smaller plan after an OOM."""
+        release_cached(self.device)
+        next_plan = next_smaller_plan(
+            self.plan,
+            self.kind,
+            scale,
+            allow_storage_change=self.paths is not None,
+            ladder=LADDERS[self.kind],
+        )
+        if next_plan is None:
+            return False
+        previous = self.plan
+        models = self.models
+        if (next_plan.staged, next_plan.offload) != (previous.staged, previous.offload):
+            models.release()
+            models = self._load(next_plan)
+        self._attach(models, next_plan)
+        self.step_downs.append(
+            {
+                "from_plan": previous.name,
+                "to_plan": next_plan.name,
+                "from_decode_tile": previous.decode_tile,
+                "to_decode_tile": next_plan.decode_tile,
+                "frame_start": frame_start,
+                "reason": "out_of_memory",
+            }
+        )
+        message = (
+            f"Kandinsky VSR 2.0 ran out of graphics memory on plan {previous.name}; "
+            f"stepping down to {next_plan.name} and retrying from frame {frame_start}."
+        )
+        logger.warning("%s (%s)", message, error)
+        if self.log_callback is not None:
+            self.log_callback(message)
+        return True
+
     def close(self) -> None:
         models = getattr(self, "models", None)
         if models is not None:
@@ -433,33 +494,72 @@ class KandinskyVSREngine:
             )  # fmt: skip
 
         report("preparing_clip", 0, 0)
-        windows = plan_windows(len(frames), self.plan.window, self.plan.overlap)
-        decoded: dict[int, list[np.ndarray]] = {}
-        blended = blend_windows(len(frames), windows, lambda window: decoded.pop(window.start))
         outputs: list[np.ndarray] = []
+        pending_tail: list[np.ndarray] = []
+        pos = 0
+        total_frames = len(frames)
 
-        def consume(index: int, result: np.ndarray) -> None:
-            # Blend each window as soon as it is decoded; only overlaps wait for the next.
-            window = windows[index]
-            decoded[window.start] = [_to_output(f, final_width, final_height) for f in result]
-            until = windows[index + 1].start if index + 1 < len(windows) else len(frames)
-            while len(outputs) < until:
-                outputs.append(next(blended))
+        while pos < total_frames:
+            if len(pending_tail) > self.plan.overlap:
+                extra = len(pending_tail) - self.plan.overlap
+                outputs.extend(pending_tail[:extra])
+                pending_tail = pending_tail[extra:]
+                pos += extra
+                if pos >= total_frames:
+                    break
+            if pos + len(pending_tail) >= total_frames:
+                outputs.extend(pending_tail[: total_frames - pos])
+                pending_tail = []
+                pos = total_frames
+                break
 
-        batch_size = self.plan.chunk_windows
-        for offset in range(0, len(windows), batch_size):
-            batch = windows[offset : offset + batch_size]
-            run_windows(
-                self.models,
-                [np.stack(frames[window.start : window.stop]) for window in batch],
-                scale,
-                padded_frames=[window.padded for window in batch],
-                noises=[seeded_noise(seed, window.start) for window in batch],
-                report=report,
-                tile_report=tile,
-                check=check,
-                consume=lambda index, result, offset=offset: consume(offset + index, result),
-            )
+            rel_windows = plan_windows(total_frames - pos, self.plan.window, self.plan.overlap)
+            batch = rel_windows[: self.plan.chunk_windows]
+            batch_base = pos
+            plan_overlap = self.plan.overlap
+
+            def consume(
+                index: int,
+                result: np.ndarray,
+                *,
+                _batch=batch,
+                _base=batch_base,
+                _overlap=plan_overlap,
+            ) -> None:
+                nonlocal pos, pending_tail
+                window = _batch[index]
+                converted = [_to_output(f, final_width, final_height) for f in result]
+                if pending_tail:
+                    shared = len(pending_tail)
+                    converted[:shared] = crossfade_context(pending_tail, converted[:shared])
+                abs_stop = _base + window.stop
+                if abs_stop >= total_frames:
+                    outputs.extend(converted)
+                    pending_tail = []
+                    pos = total_frames
+                else:
+                    ov = min(_overlap, len(converted))
+                    outputs.extend(converted[: len(converted) - ov])
+                    pending_tail = converted[len(converted) - ov :]
+                    pos = abs_stop - ov
+
+            try:
+                run_windows(
+                    self.models,
+                    [np.stack(frames[batch_base + w.start : batch_base + w.stop]) for w in batch],
+                    scale,
+                    padded_frames=[w.padded for w in batch],
+                    noises=[seeded_noise(seed, batch_base + w.start) for w in batch],
+                    report=report,
+                    tile_report=tile,
+                    check=check,
+                    consume=consume,
+                )
+            except (RuntimeError, MemoryError) as error:
+                if not is_out_of_memory(error):
+                    raise
+                if not self._step_down(scale, frame_start=pos, error=error):
+                    raise TemporalEngineUnavailable(oom_exhausted(self.plan, self.kind)) from error
         if context_frames:
             outputs[:context_frames] = crossfade_context(
                 self._tail[-context_frames:], outputs[:context_frames]
