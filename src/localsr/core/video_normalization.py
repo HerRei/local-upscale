@@ -261,8 +261,20 @@ class ScanCheck:
 # five, and fieldmatch pairs their fields again (residual 0.00 to 0.03); video interlaced
 # field by field stays combed (residual 0.5 to 1.0), whatever fields are paired.
 _MIN_DECIDED = 12
+SCAN_MIN_DECIDED = _MIN_DECIDED
 _PROGRESSIVE_BELOW = 0.1
 _FILM_RESIDUAL_BELOW = 0.25
+# 3:2 pulldown cadence on same-parity field differences: in every 5-frame cycle, the first
+# field repeats at phase p and the second at (p + 2) mod 5, even on flat animation where
+# fieldmatch's idet residual stays above 0.25.
+_PULLDOWN_CADENCE_BELOW = 0.35
+# Spatial comb excess on moving pixels: on progressive scrolling screen recordings, idet can
+# flag thin text strokes as combed even though inter-line interpolation error never exceeds
+# within-field vertical gradient on moving regions.
+_COMB_MOTION_THRESHOLD = 10.0
+_COMB_MIN_MOVING_PIXELS = 32
+_COMB_MIN_FRAMES = 4
+_COMB_EXCESS_BELOW = 0.0
 # A field-matched pulldown that kept its repeated frames: the change from one frame to the
 # next drops to almost nothing (below a fifth of the clip's median change) once in five
 # frames, at the same place of the cycle, for at least two thirds of the cycles.
@@ -289,6 +301,9 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
     }
     verdicts: dict[str, list[tuple[str, str]]] = {name: [] for name in graphs}
     changes: list[float] = []
+    top_diffs: list[float] = []
+    bot_diffs: list[float] = []
+    moving_combs: list[float] = []
     previous = None
 
     def collect(name):
@@ -307,10 +322,19 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
         if frame.width != first.width or frame.height != first.height:
             break
         frame.pts = number
-        # A quarter-size luma copy is enough to see a repeated frame.
-        luma = frame.to_ndarray(format="gray")[::4, ::4].astype(np.float32)
+        # Full vertical resolution preserves even/odd fields for cadence and comb checks;
+        # a quarter of the columns is enough.
+        luma = frame.to_ndarray(format="gray")[:, ::4].astype(np.float32)
         if previous is not None:
             changes.append(float(np.abs(luma - previous).mean()))
+            if luma.shape[0] >= 4:
+                top_diffs.append(float(np.abs(luma[0::2] - previous[0::2]).mean()))
+                bot_diffs.append(float(np.abs(luma[1::2] - previous[1::2]).mean()))
+                inter = np.abs(luma[1:-1] - 0.5 * (luma[:-2] + luma[2:]))
+                intra = 0.5 * np.abs(luma[2:] - luma[:-2])
+                motion = np.abs(luma[1:-1] - previous[1:-1]) > _COMB_MOTION_THRESHOLD
+                if int(motion.sum()) >= _COMB_MIN_MOVING_PIXELS:
+                    moving_combs.append(float((inter - intra)[motion].mean()))
         previous = luma
         for name, graph in graphs.items():
             graph.push(frame)
@@ -319,9 +343,35 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
         graph.push(None)
         collect(name)
     found = _scan_verdict(verdicts)
+    if (
+        found.kind in {"interlaced", "film"}
+        and len(moving_combs) >= _COMB_MIN_FRAMES
+        and float(np.percentile(moving_combs, 90)) <= _COMB_EXCESS_BELOW
+    ):
+        found = replace(found, kind="progressive", field_order="")
+    if found.kind == "interlaced" and _has_3_2_cadence(top_diffs, bot_diffs, found.field_order):
+        found = replace(found, kind="film")
     if found.kind in {"progressive", "unknown"} and _repeats_every_fifth(changes):
         return replace(found, kind="film", field_order="tff", duplicates=True)
     return found
+
+
+def _has_3_2_cadence(top_diffs: list[float], bot_diffs: list[float], field_order: str) -> bool:
+    """Whether same-parity field diffs show a 3:2 pulldown cycle (period 5, +2 offset)."""
+    if len(top_diffs) < 20 or len(bot_diffs) < 20:
+        return False
+    top_med = [float(np.median(top_diffs[phase::5])) for phase in range(5)]
+    bot_med = [float(np.median(bot_diffs[phase::5])) for phase in range(5)]
+    top_peak = max(top_med)
+    bot_peak = max(bot_med)
+    if top_peak <= 0.5 or bot_peak <= 0.5:
+        return False
+    first, second = (top_med, bot_med) if field_order == "tff" else (bot_med, top_med)
+    first_peak, second_peak = (top_peak, bot_peak) if field_order == "tff" else (bot_peak, top_peak)
+    score = min(
+        max(first[phase] / first_peak, second[(phase + 2) % 5] / second_peak) for phase in range(5)
+    )
+    return score < _PULLDOWN_CADENCE_BELOW
 
 
 def _repeats_every_fifth(changes: list[float]) -> bool:

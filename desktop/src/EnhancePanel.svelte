@@ -88,7 +88,12 @@
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
-  import { multiFramePhotoNote, planLine, unpaintedStepsNote } from './lib/planLine';
+  import {
+    multiFramePhotoNote,
+    planLine,
+    unpaintedStepsNote,
+    withAutoDeinterlace,
+  } from './lib/planLine';
   import {
     BACKGROUND_STEP,
     backgroundModel,
@@ -673,14 +678,15 @@
     (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
   $: saveHint =
     settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
+  $: displayPlan = withAutoDeinterlace(plan, settings, selectedMedia, usingTemporalVideo);
   $: planSteps =
     sizeResult === 'Invalid size'
-      ? planLine(plan, settings, selectedMedia).map((label, index) =>
-          plan[index]?.role === 'primary' && plan[index]?.kind === 'upscale'
+      ? planLine(displayPlan, settings, selectedMedia).map((label, index) =>
+          displayPlan[index]?.role === 'primary' && displayPlan[index]?.kind === 'upscale'
             ? 'Invalid size'
             : label,
         )
-      : planLine(plan, settings, selectedMedia);
+      : planLine(displayPlan, settings, selectedMedia);
   $: unpaintedNote =
     settings.task !== 'edit'
       ? unpaintedStepsNote(
@@ -2510,7 +2516,7 @@
             {editFit}
             {imageFixes}
             {planState}
-            {plan}
+            plan={displayPlan}
             {activeDevice}
             {downloadMap}
             {canOpenTrials}

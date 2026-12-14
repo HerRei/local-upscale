@@ -17760,6 +17760,57 @@ describe('Scan', () => {
     await waitFor(() => expect(green2PlanLine()).toMatch(/^Deinterlace to 50 fps/));
     expect(within(foot()).queryByText('Nothing to run')).toBeNull();
   });
+
+  it('mentions Deinterlace in the plan line and Plan sheet for Automatic · interlaced', async () => {
+    const user = await mountWith(tapeSnapshot('bff'));
+    await waitFor(() => expect(green2PlanLine()).toBe('Deinterlace → Upscale 2×'));
+    expect(
+      foot().querySelector('.foot-advanced-value')?.textContent?.replace(/\s+/g, ' ').trim(),
+    ).toContain('2 steps');
+    const sheet = await openAdvancedSettings(user);
+    const rows = within(sheet).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText('Deinterlace')).toBeTruthy();
+    expect(within(rows[0]).getByText('Automatic · interlaced')).toBeTruthy();
+  });
+
+  it('resets a manual Scan choice to Automatic when switching to another clip', async () => {
+    const snapshot = ntscSnapshot();
+    snapshot.media = [
+      { ...video('interlaced', true), fps: 29.97, width: 720, height: 480, field_order: 'tff' },
+      {
+        ...video('progressive', false),
+        fps: 30,
+        width: 1280,
+        height: 720,
+        field_order: 'progressive',
+      },
+    ];
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      snapshot.media.forEach((item) => {
+        item.selected = item.id === id;
+      });
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snapshot));
+
+    await user.selectOptions(select()!, 'Top field first · 29.97 fps');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'deinterlace', params: { mode: 'frame', parity: 'tff' } }],
+        }),
+      ),
+    );
+    await waitFor(() => expect(green2PlanLine()).toBe('Deinterlace → Upscale 2×'));
+
+    const queue = document.querySelector('.media-list') as HTMLElement;
+    await user.click(within(queue).getByText('progressive.mp4'));
+    await waitFor(() => expect(select()).toBeNull());
+    await waitFor(() => expect(green2PlanLine()).toBe('Upscale 2×'));
+    expect(api.saveSettings.mock.calls.at(-1)?.[0].step_stages).toEqual([]);
+  });
 });
 
 describe('Strength', () => {

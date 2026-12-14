@@ -487,6 +487,37 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
                 init_state[erb_size : erb_size + spec_size] = spec_init[:spec_size]
         self._init_state = np.ascontiguousarray(init_state)
 
+    _ONSET_WARMUP_FRAMES = 50
+    _ONSET_MIN_SILENT_FRAMES = 15
+    _ONSET_SILENCE_MIN_RMS = 1e-3
+    _ONSET_SILENCE_MAX_RMS = 5e-3
+    _ONSET_SILENCE_REL = 0.03
+
+    def _warm_onset_state(
+        self,
+        spec_ri: np.ndarray,
+        onset_idx: int,
+        lookahead_hops: int,
+        io_outputs: list[str],
+        cancel_event: threading.Event | None,
+    ) -> np.ndarray:
+        """Prime streaming state on upcoming audio, then flush the causal lookahead delay."""
+        end_idx = min(len(spec_ri), onset_idx + self._ONSET_WARMUP_FRAMES)
+        state = self._init_state.copy()
+        for step, idx in enumerate(range(onset_idx, end_idx)):
+            if (step & 31) == 0 and cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            frame_in = np.ascontiguousarray(spec_ri[idx][None, None, :, :])
+            _, state = self._session.run(
+                io_outputs, {self._in_spec_name: frame_in, self._in_state_name: state}
+            )
+        for idx in range(onset_idx, onset_idx + lookahead_hops):
+            frame_in = np.ascontiguousarray(spec_ri[idx][None, None, :, :])
+            _, state = self._session.run(
+                io_outputs, {self._in_spec_name: frame_in, self._in_state_name: state}
+            )
+        return state
+
     def _denoise_window(
         self, audio: np.ndarray, *, cancel_event: threading.Event | None = None
     ) -> np.ndarray:
@@ -497,6 +528,7 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
 
         win_len = self._win_len
         hop = self._hop_size
+        lookahead_hops = (win_len * 2) // hop
         # Pad 4 hops (win_len * 2) at the tail so the 4-hop alignment shift yields all n samples.
         padded = np.pad(audio.astype(np.float32, copy=False), (0, win_len * 2), mode="constant")
         centered = np.pad(padded, hop, mode="reflect")
@@ -505,12 +537,34 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
         spec = np.fft.rfft(frames * self._window, n=win_len, axis=-1)
         spec_ri = np.stack([spec.real, spec.imag], axis=-1).astype(np.float32)
 
+        # Warm the recurrent/norm state before speech that starts at 0 s or after silence,
+        # swapping right before the onset's delayed output frame so preceding silence stays clean.
+        frame_rms = np.sqrt(np.mean(frames**2, axis=-1) + 1e-12)
+        p95 = float(np.percentile(frame_rms, 95)) if n_frames else 0.0
+        sil_thresh = min(
+            self._ONSET_SILENCE_MAX_RMS,
+            max(self._ONSET_SILENCE_MIN_RMS, self._ONSET_SILENCE_REL * p95),
+        )
+        swap_points: dict[int, int] = {}
+        silent_run = self._ONSET_MIN_SILENT_FRAMES
+        for idx in range(n_frames):
+            if frame_rms[idx] < sil_thresh:
+                silent_run += 1
+            else:
+                if silent_run >= self._ONSET_MIN_SILENT_FRAMES and idx + lookahead_hops < n_frames:
+                    swap_points[idx + lookahead_hops] = idx
+                silent_run = 0
+
         state = self._init_state.copy()
         spec_e = np.empty((n_frames, self._freq_bins, 2), dtype=np.float32)
         io_outputs = [self._out_spec_name, self._out_state_name]
         for frame_idx in range(n_frames):
             if (frame_idx & 31) == 0 and cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
+            if frame_idx in swap_points:
+                state = self._warm_onset_state(
+                    spec_ri, swap_points[frame_idx], lookahead_hops, io_outputs, cancel_event
+                )
             frame_in = np.ascontiguousarray(spec_ri[frame_idx][None, None, :, :])
             spec_e_t, state = self._session.run(
                 io_outputs,

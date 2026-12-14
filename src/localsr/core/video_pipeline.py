@@ -56,6 +56,8 @@ from .video_io import (
     written_seconds,
 )
 from .video_normalization import (
+    INVERSE_TELECINE_FILTERS,
+    SCAN_MIN_DECIDED,
     Deinterlace,
     ScanCheck,
     inverse_telecine_available,
@@ -689,22 +691,62 @@ def _film_rate_issue(config: VideoJobConfig, probe) -> str:
     )
 
 
+def _scan_filters_loaded() -> bool:
+    """In-memory check for fieldmatch/decimate/idet without writing the probe cache file."""
+    return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
+
+
+def _run_scan_check(config: VideoJobConfig, cancel_event) -> ScanCheck:
+    if not _scan_filters_loaded():
+        return ScanCheck("unknown", "", 0, 0, 0, 1.0)
+    try:
+        return check_video_scan(config.video_path, cancel_event)
+    except (av.FFmpegError, OSError, ValueError):
+        # A picture format idet or fieldmatch cannot read (or a stubbed path): as unclear as a still.
+        return ScanCheck("unknown", "", 0, 0, 0, 1.0)
+
+
 def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterlace | None:
     """The job's deinterlace step as it will run, or None when it leaves the frames alone.
 
-    Parity auto on a file that says progressive keeps it (``frame`` and ``field``). ``film``
-    always runs. ``detect`` runs the scan check on the first frames and picks ``film``,
-    ``frame`` in the field order it found, or nothing.
+    Automatic (no explicit deinterlace stage) verifies the file's flags with the scan check
+    and falls back to Detect's result when the content is combed or wrongly flagged.
+    ``field`` / ``frame`` with parity ``auto`` pick the field order from the content when it is
+    combed, and leave verified-progressive files alone. ``film`` always runs. ``detect`` runs
+    the scan check on the first frames and picks ``film``, ``frame`` in the field order it
+    found, or nothing.
     """
     stage = next(
         (stage for stage in config.preprocess_stages if stage.step_id == "deinterlace"), None
     )
-    if stage is None:
-        return None
-    mode = stage.params.get("mode", "frame")
-    parity = stage.params.get("parity", "auto")
     add_note = getattr(engine, "add_note", None)
     note = add_note if callable(add_note) else (lambda _text: None)
+    if stage is None:
+        if (
+            probe.codec == "image_sequence"
+            or (0 < probe.frame_count < SCAN_MIN_DECIDED)
+            or not _scan_filters_loaded()
+        ):
+            return None
+        found = _run_scan_check(config, cancel_event)
+        if found.kind == "unknown":
+            # Too few frames or too little movement to verify flags: let the decoder's flags decide.
+            return None
+        if found.kind == "progressive":
+            return Deinterlace("keep")
+        kind = found.kind
+        if kind == "film" and _film_rate_issue(config, probe):
+            kind = "progressive" if found.duplicates else "match"
+        if kind == "progressive":
+            return Deinterlace("keep")
+        fps = f"{probe.fps:.3f}".rstrip("0").rstrip(".")
+        rate = f"{probe.fps * 4 / 5:.3f}".rstrip("0").rstrip(".")
+        note(_SCAN_NOTES[kind].format(rate=rate, fps=fps))
+        if kind == "interlaced":
+            return Deinterlace("frame", found.field_order)
+        return Deinterlace(kind, found.field_order)
+    mode = stage.params.get("mode", "frame")
+    parity = stage.params.get("parity", "auto")
     if probe.codec == "image_sequence":
         note("Image sequence kept progressive")
         return None
@@ -716,11 +758,7 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
     if mode == "film" and (issue := _film_rate_issue(config, probe)):
         raise ValueError(issue)
     if mode == "detect":
-        try:
-            found = check_video_scan(config.video_path, cancel_event)
-        except (av.FFmpegError, ValueError):
-            # A picture format idet or fieldmatch cannot read: as unclear as a still title.
-            found = ScanCheck("unknown", "", 0, 0, 0, 1.0)
+        found = _run_scan_check(config, cancel_event)
         if found.kind == "unknown" and probe.field_order in {"tff", "bff"}:
             # Too little movement to tell: the file's own flags decide, as without a check.
             return Deinterlace("frame", parity)
@@ -740,9 +778,16 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
         # Progressive (or unclear without flags): the frames stay exactly as decoded, also
         # those a file flags interlaced, which the default bwdif would otherwise rebuild.
         return Deinterlace("keep")
-    if mode != "film" and parity == "auto" and probe.field_order == "progressive":
-        note("Already progressive · kept as it is")
-        return None
+    if mode != "film" and parity == "auto":
+        found = _run_scan_check(config, cancel_event)
+        if found.kind in {"interlaced", "film"} and found.field_order in {"tff", "bff"}:
+            return Deinterlace(mode, found.field_order)
+        if found.kind == "progressive":
+            note("Already progressive · kept as it is")
+            return Deinterlace("keep") if probe.field_order in {"tff", "bff"} else None
+        if probe.field_order == "progressive":
+            note("Already progressive · kept as it is")
+            return None
     return Deinterlace(mode, parity)
 
 

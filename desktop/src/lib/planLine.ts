@@ -116,6 +116,39 @@ function stageStepName(
   return stage.label;
 }
 
+/**
+ * Prepend a Deinterlace display stage when Scan is on "Automatic · interlaced" (a flagged
+ * interlaced clip with no explicit deinterlace step), right after any audio cleanup.
+ */
+export function withAutoDeinterlace(
+  stages: PlanStage[],
+  settings: Pick<UiSettings, 'task' | 'step_stages'>,
+  media: Pick<MediaItem, 'kind' | 'field_order'> | undefined,
+  usingTemporalVideo: boolean,
+): PlanStage[] {
+  if (
+    settings.task !== 'video' ||
+    usingTemporalVideo ||
+    stages.length === 0 ||
+    scanChoice(settings) !== 'auto' ||
+    (media?.field_order !== 'tff' && media?.field_order !== 'bff') ||
+    stages.some((stage) => stage.kind === 'deinterlace')
+  ) {
+    return stages;
+  }
+  const deinterlace: PlanStage = {
+    kind: 'deinterlace',
+    role: 'step',
+    label: 'Deinterlace',
+    installed: true,
+    canDownload: false,
+    needsFile: false,
+    sizeBytes: 0,
+  };
+  const insertAt = stages[0]?.kind === 'audio_denoise' ? 1 : 0;
+  return [...stages.slice(0, insertAt), deinterlace, ...stages.slice(insertAt)];
+}
+
 /** Short step names for the foot's plan line, keeping the host's stage order. */
 export function planLine(
   stages: readonly PlanStage[],

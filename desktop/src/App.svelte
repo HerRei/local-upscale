@@ -167,6 +167,8 @@
   import {
     removeFillModel,
     repairModel,
+    SCAN_STEP,
+    scanChoice,
     SEQUENCE_INPUT_FEATURE,
     startRepairStage,
     withStepStage,
@@ -4947,6 +4949,20 @@
       setTask('video');
     } else if (selectedMedia.kind === 'image' && (settings.task === 'video' || !settings.task)) {
       setTask(lastImageTask);
+    }
+  }
+
+  let scanMediaId: string | undefined;
+  $: if (!booting && selectedMedia?.id) {
+    if (scanMediaId && scanMediaId !== selectedMedia.id && scanChoice(settings) !== 'auto') {
+      if (!settingsLocked) {
+        updateSettings({
+          step_stages: withStepStage(settings.step_stages, SCAN_STEP, null),
+        });
+        scanMediaId = selectedMedia.id;
+      }
+    } else if (!settingsLocked || !scanMediaId) {
+      scanMediaId = selectedMedia.id;
     }
   }
 
