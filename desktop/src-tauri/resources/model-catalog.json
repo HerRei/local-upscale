@@ -2685,6 +2685,7 @@
       "availability": "available",
       "commercial_use_allowed": true,
       "description": "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2\u00d7 and 2.25\u00d7 on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4\u00d7 on CUDA and ROCm. Other sizes use a final resize. SDR output only.",
+      "detail": "texture",
       "engine_id": "localsr.video.kandinsky_vsr",
       "engine_kind": "kandinsky_vsr",
       "family": "kandinsky_vsr_2",
