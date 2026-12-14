@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { available } from './comingSoon';
 import { demoSnapshot } from './demo';
+import { chooseFixModel, fitsFix } from './fixStages';
+import { CREATIVITY_PARAM } from './photoBundles';
+import { NO_PICKS } from './picks';
+import { choosePresetModel } from './plan';
 import {
+  buildRecipe,
   isRestoreRecipe,
+  picksOfRecipe,
   recipeFixStages,
   recipeMatches,
   recipeSettingsPatch,
@@ -667,5 +674,297 @@ it('keeps only a strength below Full in a recipe stage', () => {
   expect(strengthParams({ ...stage, params: { strength: 1 } })).toEqual({});
   expect(strengthParams({ ...stage, params: { strength: 0.4, other: 'value' } })).toEqual({
     params: { strength: 0.4 },
+  });
+});
+
+describe('buildRecipe', () => {
+  it('returns undefined when no task is active and delegates edit recipes', () => {
+    const snapshot = demoSnapshot();
+    expect(
+      buildRecipe({
+        id: 'empty',
+        name: 'Empty',
+        settings: { ...snapshot.settings, task: '' },
+        catalog: snapshot.catalog,
+        videoTask: 'upscale',
+        restoring: false,
+        usingTemporalVideo: false,
+        imageFixes: [],
+        activeQuality: 'quick',
+        noRestoreModel: false,
+      }),
+    ).toBeUndefined();
+
+    const editStub = {
+      id: 'edit-1',
+      name: 'My edit',
+      task: 'edit' as const,
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32' as const,
+      safe_memory: false,
+      output_format: 'png' as const,
+      edit_prompt: 'brighten sky',
+    };
+    expect(
+      buildRecipe({
+        id: 'edit-1',
+        name: 'My edit',
+        settings: { ...snapshot.settings, task: 'edit' },
+        catalog: snapshot.catalog,
+        videoTask: 'upscale',
+        restoring: false,
+        usingTemporalVideo: false,
+        imageFixes: [],
+        activeQuality: 'quick',
+        noRestoreModel: false,
+        buildEditRecipe: () => editStub,
+      }),
+    ).toEqual(editStub);
+  });
+
+  it('builds a photo upscale recipe with fix prefix, cloned step stages, target size, creativity, and custom safetensors path', () => {
+    const snapshot = demoSnapshot();
+    const photoBundle = available(snapshot.catalog.photo_models ?? [])[0];
+    const stepParams = { amount: 0.6 };
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      selected_model_id: '__custom__',
+      custom_model_path: '/models/my-upscaler.safetensors',
+      output_scale: 4,
+      target_size: { kind: 'long_edge', pixels: 2400 },
+      fixes: ['faces', 'noise'],
+      fix_stages: [
+        { fix: 'noise', model_id: 'denoise_realplksr_1x', params: { strength: 0.5 } },
+        { fix: 'blur', model_id: '' },
+      ],
+      step_stages: [{ step: 'sharpen', params: stepParams }],
+      primary_params: { [CREATIVITY_PARAM]: 5 },
+    };
+
+    const recipe = buildRecipe({
+      id: 'r1',
+      name: 'Custom Photo',
+      settings,
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: settings.fix_stages,
+      activeQuality: 'best',
+      noRestoreModel: false,
+      chosenPhotoModel: photoBundle,
+    })!;
+
+    expect(recipe.id).toBe('r1');
+    expect(recipe.name).toBe('Custom Photo');
+    expect(recipe.task).toBe('upscale');
+    expect(recipe.target_size).toEqual({ kind: 'long_edge', pixels: 2400 });
+    expect(recipe.custom_model_path).toBe('/models/my-upscaler.safetensors');
+    expect(recipe.fixes).toEqual(['noise']);
+    expect(recipe.step_stages).toEqual([{ step: 'sharpen', params: { amount: 0.6 } }]);
+    expect(recipe.step_stages?.[0].params).not.toBe(stepParams);
+    expect(recipe.stages).toEqual([
+      {
+        kind: 'restore',
+        model_id: 'denoise_realplksr_1x',
+        fix: 'noise',
+        params: { strength: 0.5 },
+      },
+      {
+        kind: 'upscale',
+        model_id: '__custom__',
+        params: { [CREATIVITY_PARAM]: 5 },
+      },
+    ]);
+
+    // Non-safetensors custom model paths are omitted from saved recipes.
+    const unsafeCustom = buildRecipe({
+      id: 'r2',
+      name: 'Unsafe',
+      settings: { ...settings, custom_model_path: '/models/legacy.pth' },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'custom',
+      noRestoreModel: false,
+    })!;
+    expect(unsafeCustom.custom_model_path).toBe('');
+  });
+
+  it('builds a restore recipe with last fix as the restore stage and empty stages when noRestoreModel is true', () => {
+    const snapshot = demoSnapshot();
+    const fixes = [
+      { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' },
+      { fix: 'noise' as const, model_id: 'denoise_realplksr_1x', params: { strength: 0.4 } },
+    ];
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'denoise',
+      selected_model_id: 'denoise_realplksr_1x',
+      output_scale: 4,
+      target_size: { kind: 'long_edge', pixels: 2000 },
+      fixes: ['blur', 'noise'],
+      fix_stages: fixes,
+    };
+
+    const recipe = buildRecipe({
+      id: 'restore-1',
+      name: 'Restore two fixes',
+      settings,
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: true,
+      usingTemporalVideo: false,
+      imageFixes: fixes,
+      activeQuality: 'best',
+      noRestoreModel: false,
+    })!;
+
+    expect(recipe.output_scale).toBe(1);
+    expect(recipe.target_size).toBeUndefined();
+    expect(recipe.stages).toEqual([
+      { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
+      {
+        kind: 'restore',
+        model_id: 'denoise_realplksr_1x',
+        fix: 'noise',
+        params: { strength: 0.4 },
+      },
+    ]);
+
+    const emptyRestore = buildRecipe({
+      id: 'restore-empty',
+      name: 'Empty restore',
+      settings: { ...settings, fix_stages: [], fixes: [] },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: true,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'quick',
+      noRestoreModel: true,
+    })!;
+    expect(emptyRestore.stages).toEqual([]);
+  });
+
+  it('builds a temporal video recipe with video_task, video primary model, and computed slow motion', () => {
+    const snapshot = demoSnapshot();
+    const videoModel = available(snapshot.catalog.video_models).find(
+      (m) => m.model_id !== 'frame_by_frame',
+    )!;
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'video',
+      video_task: 'upscale',
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: videoModel.model_id,
+      output_scale: 2,
+      video_interpolation: 'x2',
+      video_slow_motion: true,
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    };
+
+    const temporal = buildRecipe({
+      id: 'vid-1',
+      name: 'Temporal',
+      settings,
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: true,
+      imageFixes: settings.fix_stages,
+      activeQuality: 'best',
+      noRestoreModel: false,
+    })!;
+
+    expect(temporal.video_task).toBe('upscale');
+    expect(temporal.video_slow_motion).toBe(false);
+    expect(temporal.stages).toEqual([{ kind: 'video', model_id: videoModel.model_id }]);
+
+    const frameByFrame = buildRecipe({
+      id: 'vid-2',
+      name: 'Frame by frame',
+      settings: { ...settings, selected_video_model_id: 'frame_by_frame' },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'quick',
+      noRestoreModel: false,
+    })!;
+    expect(frameByFrame.video_slow_motion).toBe(true);
+    expect(frameByFrame.stages).toEqual([{ kind: 'video', model_id: 'localsr_quick_x4_v1' }]);
+  });
+});
+
+describe('picksOfRecipe', () => {
+  it('returns NO_PICKS for custom quality, empty task, or edit task', () => {
+    const snapshot = demoSnapshot();
+    expect(
+      picksOfRecipe({
+        applied: { ...snapshot.settings, task: 'upscale', quality: 'custom' },
+        snapshot,
+      }),
+    ).toBe(NO_PICKS);
+    expect(
+      picksOfRecipe({
+        applied: { ...snapshot.settings, task: '', quality: 'best' },
+        snapshot,
+      }),
+    ).toBe(NO_PICKS);
+    expect(
+      picksOfRecipe({
+        applied: { ...snapshot.settings, task: 'edit', quality: 'best' },
+        snapshot,
+      }),
+    ).toBe(NO_PICKS);
+  });
+
+  it('records only models that differ from what quality chooses for fixes and upscaler', () => {
+    const snapshot = demoSnapshot();
+    const defaultNoise = chooseFixModel(snapshot, 'noise', 'quick', {})!;
+    const otherNoise = available(snapshot.catalog.models).find(
+      (m) => fitsFix(m, 'noise') && m.model_id !== defaultNoise.model_id,
+    )!;
+    const defaultUpscaler = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {})!;
+    const otherUpscaler = available(snapshot.catalog.models).find(
+      (m) => m.native_scale > 1 && m.model_id !== defaultUpscaler.model_id,
+    )!;
+
+    const matching: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      selected_model_id: defaultUpscaler.model_id,
+      fix_stages: [{ fix: 'noise', model_id: defaultNoise.model_id }],
+    };
+    expect(picksOfRecipe({ applied: matching, snapshot })).toEqual(NO_PICKS);
+
+    const differing: UiSettings = {
+      ...matching,
+      selected_model_id: otherUpscaler.model_id,
+      fix_stages: [{ fix: 'noise', model_id: otherNoise.model_id }],
+    };
+    expect(picksOfRecipe({ applied: differing, snapshot })).toEqual({
+      fixes: { noise: otherNoise.model_id },
+      upscaler: otherUpscaler.model_id,
+    });
+
+    // Restore tasks never record an upscaler pick.
+    const restoreDiffering: UiSettings = {
+      ...differing,
+      task: 'denoise',
+    };
+    expect(picksOfRecipe({ applied: restoreDiffering, snapshot })).toEqual({
+      fixes: { noise: otherNoise.model_id },
+    });
   });
 });
