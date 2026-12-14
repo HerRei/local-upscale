@@ -1201,3 +1201,80 @@ async fn fetch_policy_blocks_disallowed_hosts_redirects_budgets_and_hardlinked_c
     .is_err());
     assert_eq!(fs::read(&victim).unwrap(), b"do not overwrite");
 }
+
+#[test]
+fn build_chunk_store_with_threads_is_byte_identical_across_thread_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = make_deterministic_bytes(11, 220 * 1024);
+    let mut derived = shared.clone();
+    derived.extend_from_slice(&make_deterministic_bytes(12, 95 * 1024));
+    let compressible = b"LocalSR chunk parity fixture line 0123456789\n".repeat(4_000);
+    let extra = make_deterministic_bytes(13, 310 * 1024);
+    let worker = b"#!/bin/sh\necho worker\n".to_vec();
+
+    let (engine_dir, list_path, _list) = write_engine_fixture(
+        tmp.path(),
+        "engine-080-linux-x86_64-rocm",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker, true),
+            ("lib/shared_a.bin", &shared, false),
+            ("lib/shared_b.bin", &derived, false),
+            ("lib/text_table.dat", &compressible, false),
+            ("lib/weights.bin", &extra, false),
+            ("lib/empty.txt", b"", false),
+        ],
+    );
+
+    let snapshot_hashes = |dir: &Path| -> Vec<(String, String)> {
+        let mut entries: Vec<(String, String)> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let digest = hex_sha256(&fs::read(&path).unwrap());
+                (name, digest)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+
+    let out_single = tmp.path().join("out-1");
+    let built_single = build_chunk_store_with_threads(
+        &engine_dir,
+        &list_path,
+        &out_single,
+        "LocalSR-parity",
+        ChunkingParams::default(),
+        19,
+        150 * 1024,
+        1,
+    )
+    .unwrap();
+    assert!(built_single.index.packs.len() >= 2);
+    let hashes_single = snapshot_hashes(&out_single);
+
+    for threads in [2usize, 4, 8] {
+        let out_par = tmp.path().join(format!("out-{threads}"));
+        let built_par = build_chunk_store_with_threads(
+            &engine_dir,
+            &list_path,
+            &out_par,
+            "LocalSR-parity",
+            ChunkingParams::default(),
+            19,
+            150 * 1024,
+            threads,
+        )
+        .unwrap();
+        assert_eq!(built_par.index_sha256, built_single.index_sha256);
+        assert_eq!(built_par.index, built_single.index);
+        assert_eq!(
+            snapshot_hashes(&out_par),
+            hashes_single,
+            "parallel build with {threads} threads must stay byte-identical to single-threaded build"
+        );
+        verify_chunk_store_files(&built_par.index_path, &list_path, &out_par).unwrap();
+    }
+}

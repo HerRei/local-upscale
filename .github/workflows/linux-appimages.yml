@@ -160,6 +160,21 @@ jobs:
           echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
           echo "$SDK/bin" >> "$GITHUB_PATH"
 
+      - name: Compute Ubuntu source package cache key
+        id: apt-source-key
+        run: |
+          HASH=$(dpkg-query -W -f='${Package}=${Version} (${Source})\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ubuntu source packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/apt-source-cache
+          key: ubuntu-sources-22.04-${{ matrix.id }}-${{ steps.apt-source-key.outputs.hash }}
+          restore-keys: |
+            ubuntu-sources-22.04-${{ matrix.id }}-
+            ubuntu-sources-22.04-
+
       - name: Build, verify and smoke-test the AppImage
         run: |
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
@@ -233,7 +248,7 @@ jobs:
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out
@@ -321,7 +336,7 @@ jobs:
             --output /mnt/lsr/deb-source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" deb-source
           rm -rf "$EXTRACT" /mnt/lsr/deb-source
           # sudo apt-get install ./file.deb, start the installed host, sudo apt-get remove,
@@ -355,12 +370,41 @@ jobs:
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install.
+      - name: Compute older-release upgrade probe cache key
+        if: matrix.backend == 'CPU'
+        id: upgrade-cache-key
+        run: |
+          python - << 'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, pathlib, sys
+          sys.path.insert(0, "scripts")
+          import upgrade_check
+          tags = ",".join(upgrade_check.OLDER_RELEASES)
+          tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
+          probe_bytes = (
+              pathlib.Path("scripts/upgrade_check/old_release_probe.rs").read_bytes()
+              + pathlib.Path("scripts/upgrade_check/delta_release_probe.rs").read_bytes()
+          )
+          probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
+          last_tag = upgrade_check.OLDER_RELEASES[-1]
+          print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
+          print("restore=upgrade-probes-ubuntu-22.04-x64-")
+          PY
+
+      - name: Cache compiled older-release upgrade probes
+        if: matrix.backend == 'CPU'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.restore }}
+
       - name: Update from older releases with their own update code
         if: matrix.backend == 'CPU'
         run: |
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --fetch-delta-seed
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed
 
   attach:
     name: Attach verified AppImages and the .deb to the release
