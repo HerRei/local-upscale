@@ -14,10 +14,6 @@ import io
 import os
 from dataclasses import dataclass, field
 
-import av
-from av.bitstream import BitStreamFilterContext
-from av.codec.codec import Properties
-
 # Engine features (worker `engine_info`): `video_bit_depth` 10 on an SDR video job, and
 # SVT-AV1 film-grain synthesis/denoise options on AV1 video export. Whether the chosen codec
 # can be written on this computer is checked per job (`validate_export`).
@@ -139,6 +135,8 @@ def require_even_dimensions(video_codec: str, width: int, height: int) -> None:
 
 
 def encoder_available(name: str) -> bool:
+    import av
+
     try:
         av.Codec(name, "w")
     except (av.FFmpegError, ValueError):
@@ -225,6 +223,8 @@ def require_bundled_encoder(spec: VideoEncodeSpec) -> None:
             f"({spec.encoder} is unavailable)."
         )
     if spec.pixel_format.endswith("10le"):
+        import av
+
         formats = {fmt.name for fmt in av.Codec(spec.encoder, "w").video_formats or ()}
         if spec.pixel_format not in formats:
             raise ValueError(
@@ -267,6 +267,8 @@ def add_parameter_copy(output, template):
     stream = output.add_mux_stream(
         getattr(output, f"default_{template.type}_codec"), rate=rate, time_base=template.time_base
     )
+    from av.bitstream import BitStreamFilterContext
+
     BitStreamFilterContext("null", in_stream=template, out_stream=stream)
     return stream
 
@@ -282,6 +284,8 @@ def add_copied_stream(output, template):
 def stream_copy_supported(stream, container: str) -> bool:
     """Probe whether ``container``'s muxer accepts ``stream`` without decoding it: a tiny
     in-memory header write with the stream :func:`add_copied_stream` would add."""
+    import av
+
     buffer = io.BytesIO()
     try:
         with av.open(buffer, mode="w", format=muxer_format(container)) as output:
@@ -306,6 +310,8 @@ def subtitle_is_text(stream) -> bool:
     """Whether ``stream`` is a text subtitle stream that can be converted to ``mov_text``."""
     if not stream_decodable(stream):
         return False
+    from av.codec.codec import Properties
+
     return bool(stream.codec_context.codec.properties & Properties.TEXT_SUB.value)
 
 
@@ -316,6 +322,8 @@ def subtitle_is_bitmap(stream) -> bool:
     )
     if codec is None:
         return False
+    from av.codec.codec import Properties
+
     return bool(codec.properties & Properties.BITMAP_SUB.value)
 
 

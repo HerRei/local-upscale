@@ -22,8 +22,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-import av
-
 from .child_processes import native_environment
 from .child_processes import start as start_child
 from .child_processes import stop as stop_child
@@ -303,6 +301,8 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
     When ``decode_audio`` is true, audio streams without a bundled decoder also
     require conversion because they cannot be stream-copied directly.
     """
+    import av
+
     try:
         source = av.open(
             path, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
@@ -328,6 +328,8 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
 def _container_hdr_setparams(source: str) -> str:
     """Return a setparams filter expression when the container carries HDR tags that a decoder
     (such as ProRes in QuickTime MOV) can overwrite with unspecified during FFV1 transcoding."""
+    import av
+
     try:
         with av.open(
             source, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
@@ -667,6 +669,8 @@ def transcode_output(
     subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if quicktime else "copy"]
     has_mapped_subtitles = False
     if quicktime and source.is_file():
+        import av
+
         try:
             with av.open(str(source), options={"protocol_whitelist": "file"}) as probed:
                 sub_streams = [stream for stream in probed.streams if stream.type == "subtitle"]

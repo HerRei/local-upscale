@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING
 from . import external_ffmpeg as user_ffmpeg
 from .external_ffmpeg import ExternalFFmpeg, ExternalFFmpegError, ensure_free_space, plan_source
 from .image_formats import system_image_output_formats
-from .image_sequence import ImageSequence
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     EXTERNAL_OUTPUT_CODECS,
@@ -41,6 +40,7 @@ from .media_codecs import (
 from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
 
 if TYPE_CHECKING:
+    from .image_sequence import ImageSequence
     from .video_io import StreamedVideo
 
 Provider = SystemCodecs | ExternalFFmpeg
@@ -304,7 +304,8 @@ def decodable_source(
     ``decode_timed_frames`` read as the helper decodes it, and the audio source a
     lossless file of the soundtrack and the first frame.
     """
-    if isinstance(path, ImageSequence):
+    image_sequence_mod = sys.modules.get("localsr.core.image_sequence")
+    if image_sequence_mod is not None and isinstance(path, image_sequence_mod.ImageSequence):
         yield path, None
         return
     bridge = as_bridge(ffmpeg)

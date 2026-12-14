@@ -160,11 +160,30 @@ if find_spec("onnxruntime_ep_openvino") is not None:
 coreml_hidden = []
 if sys.platform == "darwin" and find_spec("coremltools") is not None:
     # Core ML conversion and execution on Apple silicon. coremltools swallows a
-    # failed import of its native modules, so collect the whole package and
-    # let the worker smoke test predict once.
+    # failed import of its native modules, so collect the whole package (minus
+    # its unit-test suites, which are never imported at runtime) and let the
+    # worker smoke test predict once.
+    def _is_coremltools_test(path_or_module: str) -> bool:
+        parts = path_or_module.replace("\\", "/").split("/")
+        if any(part in ("test", "tests") for part in parts) or parts[-1].startswith("test_"):
+            return True
+        mod_parts = path_or_module.split(".")
+        return any(part in ("test", "tests") for part in mod_parts) or mod_parts[-1].startswith(
+            "test_"
+        )
+
     coreml_datas, coreml_binaries, coreml_hidden = collect_all("coremltools")
-    datas += coreml_datas
-    spandrel_binaries += coreml_binaries
+    datas += [
+        entry
+        for entry in coreml_datas
+        if not (_is_coremltools_test(entry[0]) or _is_coremltools_test(entry[1]))
+    ]
+    spandrel_binaries += [
+        entry
+        for entry in coreml_binaries
+        if not (_is_coremltools_test(entry[0]) or _is_coremltools_test(entry[1]))
+    ]
+    coreml_hidden = [mod for mod in coreml_hidden if not _is_coremltools_test(mod)]
     # PyObjC runs the converted programs without holding the GIL.
     for package in ("objc", "Foundation", "CoreFoundation", "CoreML"):
         package_datas, package_binaries, package_hidden = collect_all(package)
@@ -258,6 +277,11 @@ analysis = Analysis(
     excludes=[
         "IPython",
         "PySide6",
+        # coremltools unit tests (~4.6 MB loose files + PYZ) are never imported at runtime.
+        "coremltools.test",
+        # LocalSR downloads models via Rust/urllib, never huggingface_hub; hf_xet is an
+        # optional 7.5 MB native Xet transfer extension that huggingface_hub skips when absent.
+        "hf_xet",
         "jupyter",
         "matplotlib",
         "notebook",
@@ -301,12 +325,28 @@ analysis.binaries = TOC(
 # PyTorch's Windows CUDA wheel also carries multi-GPU cuSOLVER and NVRTC's alternate
 # build, which the CUDA Toolkit EULA's Attachment A does not list as distributable
 # (packaging/nvidia/redistributables.json). PyTorch loads neither.
+# PyTorch wheels also bundle standalone C++ protoc binaries (~8 MB in torch/bin/protoc*)
+# that are never invoked at runtime (torch_shm_manager stays), and hf_xet/dSYM artifacts
+# are excluded from release bundles.
+def _is_unused_bundle_entry(dest_name: str) -> bool:
+    normalized = dest_name.replace("\\", "/")
+    lower = normalized.lower()
+    if normalized.startswith("torch/bin/protoc"):
+        return True
+    if normalized == "hf_xet" or normalized.startswith(("hf_xet/", "hf_xet-")):
+        return True
+    if ".dsym/" in lower or lower.endswith(".dsym"):
+        return True
+    return False
+
+
 analysis.binaries = TOC(
     entry
     for entry in analysis.binaries
     if not (
         Path(entry[0]).name.lower().startswith(("cusolvermg", "libcusolvermg"))
         or Path(entry[0]).name.lower().endswith(".alt.dll")
+        or _is_unused_bundle_entry(entry[0])
     )
 )
 
@@ -331,6 +371,8 @@ executable = EXE(
 filtered_analysis_datas = []
 for entry in analysis.datas:
     dest_name = entry[0].replace("\\", "/")
+    if _is_unused_bundle_entry(dest_name):
+        continue
     if "/licenses/third_party" in dest_name or dest_name.startswith("licenses/third_party"):
         continue
     if "licenses" in dest_name and dest_name.count("/") > 3:
