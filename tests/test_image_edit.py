@@ -3201,3 +3201,58 @@ def test_a_cancel_after_the_save_status_keeps_the_finished_edit(monkeypatch, tmp
         "Writing a 128 \N{MULTIPLICATION SIGN} 96 PNG (0.0 MP)."
     )
     assert published_after == [saving[0] + 1]
+
+
+def test_apply_edit_mask_preserves_transparency_on_palette_la_and_pa_images():
+    import io
+
+    from PIL import Image
+
+    w, h = 16, 16
+    box = (4, 4, 12, 12)
+    mask = np.zeros((h, w), dtype=np.float32)
+    mask[6:10, 6:10] = 1.0
+    edited_window = Image.new("RGB", (8, 8), (200, 50, 90))
+
+    # 1. Palette PNG with tRNS chunk (transparent, translucent, and opaque palette indices).
+    rgba_src = Image.new("RGBA", (w, h), (10, 20, 30, 0))
+    for y in range(h):
+        for x in range(w):
+            if (x + y) % 3 == 0:
+                rgba_src.putpixel((x, y), (40, 80, 120, 255))
+            elif (x + y) % 3 == 1:
+                rgba_src.putpixel((x, y), (150, 60, 30, 128))
+    buf = io.BytesIO()
+    rgba_src.convert("P", palette=Image.Palette.ADAPTIVE).save(buf, format="PNG")
+    buf.seek(0)
+    p_trns = Image.open(buf)
+    assert p_trns.mode == "P" and "transparency" in p_trns.info
+
+    # 2. LA (greyscale + alpha) image.
+    la_src = Image.new("LA", (w, h), (30, 0))
+    la_src.putpixel((2, 2), (210, 255))
+    la_src.putpixel((7, 7), (180, 90))
+    la_src.putpixel((8, 8), (90, 255))
+
+    # 3. PA (palette + alpha) image.
+    pa_src = rgba_src.convert("PA")
+    assert pa_src.mode == "PA"
+
+    for label, orig in (("P+tRNS", p_trns), ("LA", la_src), ("PA", pa_src)):
+        expected_rgba = np.asarray(orig.convert("RGBA"), dtype=np.uint8)
+        composed = image_edit.apply_edit_mask(orig, edited_window, mask, box)
+        assert composed.mode == "RGBA", f"{label} dropped alpha ({composed.mode})"
+        out_arr = np.asarray(composed, dtype=np.uint8)
+        outside = mask <= 0.0
+        inside = mask >= 1.0
+        assert np.array_equal(out_arr[outside], expected_rgba[outside]), label
+        assert np.array_equal(out_arr[..., 3], expected_rgba[..., 3]), (
+            f"{label} alpha changed inside or outside mask"
+        )
+        assert np.array_equal(
+            out_arr[inside][..., :3],
+            np.broadcast_to((200, 50, 90), out_arr[inside][..., :3].shape),
+        ), label
+
+    opaque_rgb = Image.new("RGB", (w, h), (10, 20, 30))
+    assert image_edit.apply_edit_mask(opaque_rgb, edited_window, mask, box).mode == "RGB"

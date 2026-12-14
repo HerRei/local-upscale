@@ -971,3 +971,60 @@ def test_gate_script_keeps_the_shared_pass_bar_and_other_backends():
     assert again["rocm-gfx1200"] == {"SPAN": _entry()} and again["mps-apple"] == apple
     assert script.merge_backend_entry({}, "cuda-sm89", {}) == {"cuda-sm89": {}}
     assert script.merge_backend_entry([], "cuda-sm89", {}) == {"cuda-sm89": {}}
+
+
+def test_realplksr_disables_mkldnn_only_on_x86_cpu(monkeypatch):
+    import contextlib
+    import platform
+
+    import localsr.core.inference as inference
+    from localsr.core.tiling import make_tile
+
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_flags(*, enabled=False, **_kwargs):
+        entered.append(enabled)
+        yield
+
+    monkeypatch.setattr(inference.torch.backends.mkldnn, "flags", fake_flags)
+
+    class ProbeModel(nn.Module):
+        def forward(self, x):
+            return x
+
+    def run_launch(arch: str, machine: str, device_type: str):
+        entered.clear()
+        monkeypatch.setattr(platform, "machine", lambda: machine)
+        adapter = DummyAdapter(1)
+        adapter.model_info.architecture = arch
+        engine = InferenceEngine(adapter)
+        tile = make_tile(8, 8, 0, 0, 8, 8, 0, 1)
+        tile_input = torch.zeros((3, 8, 8), dtype=torch.float32)
+        if device_type == "cpu":
+            device = torch.device("cpu")
+        else:
+            device = SimpleNamespace(type=device_type)
+            orig_to = torch.Tensor.to
+            monkeypatch.setattr(
+                torch.Tensor,
+                "to",
+                lambda self, target=None, *a, **kw: (
+                    self if target is device else orig_to(self, target, *a, **kw)
+                ),
+            )
+        engine._launch_tile(
+            tile_input, tile, adapter.model_info, device, torch.float32, ProbeModel(), 0, 0
+        )
+        return list(entered)
+
+    for arch in ("RealPLKSR", "PLKSR"):
+        assert run_launch(arch, "x86_64", "cpu") == [False]
+        assert run_launch(arch, "AMD64", "cpu") == [False]
+        assert run_launch(arch, "arm64", "cpu") == []
+        assert run_launch(arch, "aarch64", "cpu") == []
+        assert run_launch(arch, "x86_64", "cuda") == []
+        assert run_launch(arch, "x86_64", "mps") == []
+
+    assert run_launch("SPAN", "x86_64", "cpu") == []
+    assert run_launch("NAFNet", "x86_64", "cpu") == []
