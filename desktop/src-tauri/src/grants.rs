@@ -64,7 +64,7 @@ struct RegistryState {
     engine_manifests: HashSet<PathBuf>,
     /// Model files a queued job names, kept for that job alone after the settings stop
     /// naming them (EQ-5): file -> ids of the jobs. Made in this session when the job was
-    /// queued, from files granted then; never from the queue file.
+    /// queued or retried, from files with an active individual grant.
     held_models: HashMap<PathBuf, HashSet<String>>,
 }
 
@@ -244,7 +244,7 @@ impl GrantRegistry {
     /// Keeps the model files `paths` usable for job `job_id` alone, for as long as it waits
     /// or runs (EQ-5): your own model or upscaler changed in the settings while the job waits
     /// would otherwise lose its grant before the job's turn. Only a file granted now is held;
-    /// called with the request the host just admitted, never with one read from the queue.
+    /// called with newly admitted requests, including CPU retries validated against active grants.
     pub fn hold_models_for_job(&self, job_id: &str, paths: &[PathBuf]) {
         let Ok(mut state) = self.inner.lock() else {
             return;
@@ -390,12 +390,18 @@ impl GrantRegistry {
 
     pub fn check_media_input(&self, path: &Path) -> AppResult<PathBuf> {
         let resolved = self.resolve_requested(path, MEDIA_REFUSAL)?;
+        self.check_resolved_media_input(&resolved)?;
+        Ok(resolved)
+    }
+
+    /// Check the canonical path of an already-open verified file without resolving it again.
+    pub fn check_resolved_media_input(&self, resolved: &Path) -> AppResult<()> {
         let allowed = self
             .inner
             .lock()
             .map(|state| {
-                !state.revoked_media.contains(&resolved)
-                    && (state.media_files.contains(&resolved)
+                !state.revoked_media.contains(resolved)
+                    && (state.media_files.contains(resolved)
                         || state
                             .media_folders
                             .iter()
@@ -403,7 +409,7 @@ impl GrantRegistry {
             })
             .unwrap_or(false);
         if allowed {
-            Ok(resolved)
+            Ok(())
         } else {
             Err(AppError::Validation(MEDIA_REFUSAL.into()))
         }

@@ -207,12 +207,18 @@ pub fn refusal(folder: &Path, need: u64, volume: &Volume) -> Option<String> {
 #[cfg(test)]
 thread_local! {
     /// Pretend every volume looks like this; unset, tests see a roomy disk.
+    static FOLDER_VOLUME: std::cell::RefCell<Option<(PathBuf, Volume)>> = const { std::cell::RefCell::new(None) };
     static VOLUME: std::cell::Cell<Option<Volume>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 pub fn set_test_volume(volume: Option<Volume>) {
     VOLUME.with(|cell| cell.set(volume));
+}
+
+#[cfg(test)]
+pub fn set_test_folder_volume(volume: Option<(PathBuf, Volume)>) {
+    FOLDER_VOLUME.with(|cell| cell.replace(volume));
 }
 
 /// The largest file FAT32 can hold: 4 GiB less one byte.
@@ -366,12 +372,19 @@ fn real_volume(folder: &Path) -> std::io::Result<Volume> {
 pub fn volume_of(folder: &Path) -> std::io::Result<Volume> {
     #[cfg(test)]
     {
-        let _ = folder;
-        Ok(VOLUME.with(|cell| cell.get()).unwrap_or(Volume {
-            free: u64::MAX / 2,
-            total: u64::MAX / 2,
-            system: false,
-        }))
+        let selected = FOLDER_VOLUME.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .filter(|(path, _)| path == folder)
+                .map(|(_, volume)| *volume)
+        });
+        Ok(selected
+            .or_else(|| VOLUME.with(|cell| cell.get()))
+            .unwrap_or(Volume {
+                free: u64::MAX / 2,
+                total: u64::MAX / 2,
+                system: false,
+            }))
     }
     #[cfg(not(test))]
     real_volume(folder)

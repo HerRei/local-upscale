@@ -84,26 +84,31 @@ pub fn open_edit_link(
 }
 
 #[tauri::command]
-pub fn start_edit(
+pub async fn start_edit(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     input: crate::editing::StartEditInput,
 ) -> AppResult<()> {
-    let _scheduler = lock(&state.scheduler)?;
-    start_edit_checked(&state, input)?;
-    worker::dispatch_next_locked(&state, &app)?;
-    emit_state_changed(&app);
-    Ok(())
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        start_edit_checked(&state, input)?;
+        worker::dispatch_next(&state, &app)?;
+        emit_state_changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not start the edit: {error}")))?
 }
 
-pub(crate) fn start_edit_checked(
-    state: &AppState,
-    input: crate::editing::StartEditInput,
-) -> AppResult<()> {
+fn ensure_edit_can_start(state: &AppState) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    // An edit joins a queue that runs (EQ H-1): it waits behind the jobs already in it.
     ensure_not_moving_models(state)?;
-    if lock(&state.runtime)?.worker != "ready" {
+    if state
+        .worker
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+        || lock(&state.runtime)?.worker != "ready"
+    {
         return Err(AppError::Validation(
             "Wait for the editing worker to become ready.".into(),
         ));
@@ -119,6 +124,14 @@ pub(crate) fn start_edit_checked(
             "This worker does not support editing. Update LocalSR.".into(),
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn start_edit_checked(
+    state: &AppState,
+    input: crate::editing::StartEditInput,
+) -> AppResult<()> {
+    ensure_edit_can_start(state)?;
     let (model, bundle_dir, custom_files) =
         if input.model_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
             let custom = lock(&state.settings)?.custom_edit_model.clone();
@@ -158,6 +171,21 @@ pub(crate) fn start_edit_checked(
             (model, bundle_dir, None)
         };
     crate::editing::validate(&input, &model).map_err(AppError::Validation)?;
+    // Open and copy the references before acquiring the scheduler. Queue admission and
+    // cleanup share the lock, and the reservation keeps an in-progress copy alive until then.
+    let reference_originals = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    let snapshot = (!reference_originals.is_empty())
+        .then(|| {
+            state
+                .reference_copies
+                .snapshot(&state.paths.next_root, &reference_originals)
+        })
+        .transpose()?;
+    let reference_paths = snapshot
+        .as_ref()
+        .map_or(&[][..], |copy| copy.paths.as_slice());
+    let _scheduler = lock(&state.scheduler)?;
+    ensure_edit_can_start(state)?;
     validate_edit_placement_engine(&input, lock(&state.engine)?.as_ref())?;
     // Checked now so a Quick edit without its file never queues; resolved again at send time.
     let lightning_lora = match input.speed.parse::<crate::protocol::EditSpeed>()? {
@@ -236,24 +264,14 @@ pub(crate) fn start_edit_checked(
             mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
         }
     }
-    // The edits read copies of the references made now (EQ H-3): the reference list and the
-    // files may change while they wait, and the copies are allowed after a restart.
-    let reference_originals = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
-    let (reference_folder, reference_paths) = if reference_originals.is_empty() {
-        (None, Vec::new())
-    } else {
-        let (folder, copies) =
-            crate::reference_copies::snapshot(&state.paths.next_root, &reference_originals)?;
-        (Some(folder), copies)
-    };
     let mut admitted = Vec::with_capacity(photos.len());
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
     let admission = lock(&state.database).and_then(|database| {
         let queued = database.admit_jobs(|reserved| {
             let mut space = OutputSpace::default();
-            for reference in &reference_originals {
-                reserved.insert(Path::new(reference));
+            for (reference, _) in &reference_originals {
+                reserved.insert(reference);
             }
             let jobs = photos
                 .iter()
@@ -285,10 +303,10 @@ pub(crate) fn start_edit_checked(
                         edit_allow_over_minimum,
                         lightning_lora.as_deref(),
                         mask_paths.get(&media.id).cloned(),
-                        reference_paths.clone(),
+                        reference_paths.to_vec(),
                     );
                     if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
-                        edit.expected_output_dir_identity = destination.identity;
+                        edit.expected_output_dir_identity = Some(destination.identity);
                         edit.expected_source_file_identity = launch_binding
                             .and_then(|binding| binding.source_file_id)
                             .or_else(|| {
@@ -322,10 +340,10 @@ pub(crate) fn start_edit_checked(
         destinations.record(&database);
         Ok(queued)
     });
-    if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
-        let _ = fs::remove_dir_all(folder);
-    }
     let queued = admission?;
+    if let Some(snapshot) = snapshot {
+        snapshot.admit();
+    }
     hold_queued_models(state, &queued);
     if !queued.is_empty() {
         crate::speed_probe::stop_for_start(state);
@@ -616,7 +634,7 @@ fn resolve_edit_reference_paths(
     state: &AppState,
     reference_ids: &[String],
     model: &crate::editing::EditModel,
-) -> AppResult<Vec<String>> {
+) -> AppResult<Vec<(PathBuf, fs::File)>> {
     if reference_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -657,14 +675,22 @@ fn resolve_edit_reference_paths(
         if entry.status != "ready" {
             return Err(AppError::Validation("A reference is still loading.".into()));
         }
-        state.grants.check_media_input(Path::new(&entry.path))?;
-        if !Path::new(&entry.path).is_file() {
-            return Err(AppError::Validation(format!(
-                "{} is no longer where it was. Remove it or add it again.",
-                entry.name
-            )));
-        }
-        paths.push(entry.path.clone());
+        let (path, file) =
+            crate::reference_copies::open_original(Path::new(&entry.path)).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    AppError::Validation(format!(
+                        "{} is no longer where it was. Remove it or add it again.",
+                        entry.name
+                    ))
+                } else {
+                    AppError::Validation(format!(
+                        "Could not copy the reference {}: {error}",
+                        entry.name
+                    ))
+                }
+            })?;
+        state.grants.check_resolved_media_input(&path)?;
+        paths.push((path, file));
     }
     Ok(paths)
 }
@@ -1536,6 +1562,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             &media.id,
         );
     }
+    worker::tidy_before_dispatch(state);
     Ok(())
 }
 
@@ -1939,6 +1966,9 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
         Some(&runtime),
         &extra,
     )?;
+    drop(runtime);
+    drop(database);
+    worker::tidy_before_dispatch(state);
     Ok(())
 }
 
@@ -3138,7 +3168,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         engine.as_ref(),
                     )?;
                     if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
-                        job.expected_output_dir_identity = destination.identity;
+                        job.expected_output_dir_identity = Some(destination.identity);
                         job.expected_source_file_identity = launch_binding
                             .and_then(|binding| binding.source_file_id)
                             .or_else(|| {
@@ -3155,7 +3185,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                             });
                     }
                     if let crate::protocol::WorkerJobRequest::Video(ref mut video) = request {
-                        video.expected_output_dir_identity = destination.identity;
+                        video.expected_output_dir_identity = Some(destination.identity);
                     }
                     let native = match photo_selection {
                         ModelSelection::Image { native_scale, .. } => u64::from(*native_scale),
@@ -3395,35 +3425,39 @@ pub(crate) fn checkpoint_approved(state: &AppState, digest: &str) -> AppResult<b
     Ok(listed && crate::checkpoint_approvals::sealed(&state.paths, digest))
 }
 
-/// Why a request read from the queue file is not sent, or None. The queue holds photo,
-/// video and edit jobs only, every file and folder the engine reads for one must be one
-/// LocalSR may use now (`queued_paths_allowed`), and one that names an approved own
-/// checkpoint is sent only while the user's approval holds.
-pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Option<&'static str> {
-    let Ok(mut request) = serde_json::from_str::<Value>(request_json) else {
-        return Some(QUEUED_JOB_CANNOT_RUN);
-    };
-    if !matches!(
-        request["type"].as_str(),
-        Some("job_request" | "video_job_request" | "edit_job_request")
-    ) {
-        return Some(QUEUED_JOB_CANNOT_RUN);
+/// Verify the queued row before dispatch and return its authorized output identity.
+/// Every path must pass the current access checks. Own checkpoints also need current approval.
+pub(crate) fn check_queued_request(
+    state: &AppState,
+    row_id: &str,
+    request_json: &str,
+) -> Result<crate::verified_dir::FileIdentity, &'static str> {
+    let mut request: Value =
+        serde_json::from_str(request_json).map_err(|_| QUEUED_JOB_CANNOT_RUN)?;
+    if request["data"]["job_id"].as_str() != Some(row_id)
+        || !matches!(
+            request["type"].as_str(),
+            Some("job_request" | "video_job_request" | "edit_job_request")
+        )
+    {
+        return Err(QUEUED_JOB_CANNOT_RUN);
     }
     if let Some(reason) = retired_faces_refusal(&request) {
-        return Some(reason);
+        return Err(reason);
     }
     relocate_portable_request_paths(state, &mut request);
-    if !queued_paths_allowed(state, &request) {
-        return Some(QUEUED_PATH_NOT_ALLOWED);
-    }
+    let output_identity =
+        queued_paths_allowed(state, row_id, &request).ok_or(QUEUED_PATH_NOT_ALLOWED)?;
     if let Some(reason) = queued_engine_refusal(state, &request) {
-        return Some(reason);
+        return Err(reason);
     }
     if let Some(reason) = queued_terms_refusal(&request) {
-        return Some(reason);
+        return Err(reason);
     }
-    (!queued_checkpoint_still_approved(state, &request))
-        .then_some("Confirm your own model again in the model library before running this job.")
+    if !queued_checkpoint_still_approved(state, &request) {
+        return Err("Confirm your own model again in the model library before running this job.");
+    }
+    Ok(output_identity)
 }
 
 fn queued_terms_refusal(request: &Value) -> Option<&'static str> {
@@ -3644,8 +3678,42 @@ pub(crate) fn queued_refusal_code(error: &str) -> Option<&'static str> {
 /// identity if admission captured one. The folders the host makes for the job
 /// (`cancellation::prepare`, `offer_step_files`) and the programs (`use_current_programs`)
 /// are set when the job is sent, whatever the queue file holds.
-fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
+fn queued_paths_allowed(
+    state: &AppState,
+    row_id: &str,
+    request: &Value,
+) -> Option<crate::verified_dir::FileIdentity> {
+    use crate::verified_dir::{FileIdentity, VerifiedDirHandle};
+
     let data = &request["data"];
+    let output_key = if request["type"] == "video_job_request" {
+        "output_video_path"
+    } else {
+        "output_path"
+    };
+    let output = Path::new(data[output_key].as_str()?);
+    if !output.is_absolute() || !crate::grants::is_local_volume(output) {
+        return None;
+    }
+    output.file_name()?;
+    let parent = output.parent()?;
+    let identity = VerifiedDirHandle::open_existing(parent).ok()?.identity();
+    let pinned =
+        serde_json::from_value::<FileIdentity>(data["expected_output_dir_identity"].clone())
+            .is_ok_and(|expected| expected == identity);
+    if !pinned {
+        // Old rows may have no pin. Recheck the current grant and pass the identity
+        // of the same directory to scratch creation and publication.
+        let granted = state
+            .grants
+            .check_output_folder(parent)
+            .ok()
+            .and_then(|path| VerifiedDirHandle::open_existing(&path).ok())
+            .is_some_and(|directory| directory.identity() == identity);
+        if !granted && !is_section_output(state, request, identity) {
+            return None;
+        }
+    }
     let named = |value: &'_ Value| -> Option<PathBuf> {
         value
             .as_str()
@@ -3662,17 +3730,26 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .filter_map(|stage| named(&stage["mask_path"]))
         .chain(named(&data["mask_path"]))
         .all(|path| mask_allowed(state, &path));
-    let job_id = data["job_id"].as_str().unwrap_or_default();
     let models = request_model_paths(request)
         .iter()
-        .all(|path| state.grants.check_queued_model_path(path, job_id).is_ok());
+        .all(|path| state.grants.check_queued_model_path(path, row_id).is_ok());
     let references = data["reference_paths"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(named)
         .all(|path| reference_allowed(state, &path));
-    inputs && masks && models && references
+    (inputs && masks && models && references).then_some(identity)
+}
+
+fn is_section_output(
+    state: &AppState,
+    request: &Value,
+    identity: crate::verified_dir::FileIdentity,
+) -> bool {
+    crate::results::is_section_request(request)
+        && crate::verified_dir::VerifiedDirHandle::open_existing(&state.paths.sections_root)
+            .is_ok_and(|directory| directory.identity() == identity)
 }
 
 /// Every model file and folder a request has the engine read: its model, face model and
@@ -3709,7 +3786,8 @@ fn request_model_paths(request: &Value) -> Vec<PathBuf> {
 
 /// Keeps your own model files that the jobs just queued name usable for those jobs while
 /// they wait, also after the settings stop naming them (EQ-5, `GrantRegistry::
-/// hold_models_for_job`). Read from the requests the host built, not from the queue file.
+/// hold_models_for_job`). CPU retry checks the stored model paths against current grants
+/// before admission. The registry only holds files with an active individual file grant.
 fn hold_queued_models(state: &AppState, queued: &[NewJob]) {
     for job in queued {
         if let Ok(request) = serde_json::from_str::<Value>(&job.request_json) {
@@ -3723,7 +3801,7 @@ fn hold_queued_models(state: &AppState, queued: &[NewJob]) {
 /// A photo replaced, moved or deleted since its job was queued (EQ H-4). A photo job or an
 /// edit pins the photo's file identity when it is queued; when its turn comes, another file
 /// at that path, or none, fails the job unsent with a sentence that names the photo. Asked
-/// only after `queued_request_refusal` passed, so the path is one LocalSR may read.
+/// only after `check_queued_request` passed, so the path is one LocalSR may read.
 pub(crate) fn queued_source_changed(request_json: &str) -> Option<String> {
     let request: Value = serde_json::from_str(request_json).ok()?;
     let data = &request["data"];
@@ -4023,6 +4101,11 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     // The stored request carries the approval it was started with; an own checkpoint
     // that can run code must still be granted and approved as it is now.
     check_retry_checkpoint_consent(state, &request)?;
+    // This request came from SQLite. A retry cannot inherit the old row's holds:
+    // only active model-file or model-directory grants can authorize a new job.
+    for path in request_model_paths(&request) {
+        state.grants.check_model_path(&path)?;
+    }
     let database = lock(&state.database)?;
     let request_type = request["type"].as_str().unwrap_or("");
     let output_key = match request_type {
@@ -4064,14 +4147,12 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| AppError::Validation("The failed job has no output folder.".into()))?;
-    // The clip of a section is in LocalSR's cache folder, which is no output folder the person
-    // granted: the folder the host made for sections is the one allowed.
-    let own_section_folder = crate::results::is_section_request(&request)
-        && matches!(
-            (fs::canonicalize(output_parent), fs::canonicalize(&state.paths.sections_root)),
-            (Ok(parent), Ok(sections)) if parent == sections
-        );
-    if !own_section_folder {
+    if !crate::grants::is_local_volume(output_path) {
+        return Err(AppError::Validation(QUEUED_PATH_NOT_ALLOWED.into()));
+    }
+    let directory = crate::verified_dir::VerifiedDirHandle::open_existing(output_parent)
+        .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
+    if !is_section_output(state, &request, directory.identity()) {
         if let Err(error) = state.grants.check_output_folder(output_parent) {
             // Retry is a new admission. Beside authorizes only this accepted media's
             // parent and only while Beside is selected.
@@ -4083,16 +4164,11 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
             {
                 return Err(error);
             }
-            let directory = destinations::check_beside_folder(output_parent)
+            destinations::check_beside_folder(output_parent)
                 .map_err(|error| crate::cancellation::output_dir_error(output_parent, error))?;
-            if let Some(identity) = directory.identity {
-                let identity = serde_json::to_value(identity)?;
-                if request["data"]["expected_output_dir_identity"].is_null() {
-                    request["data"]["expected_output_dir_identity"] = identity;
-                }
-            }
         }
     }
+    request["data"]["expected_output_dir_identity"] = serde_json::to_value(directory.identity())?;
 
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
@@ -4177,6 +4253,7 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     let mut cancellation = lock(&state.worker.cancellation)?;
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;
+    worker::tidy_before_dispatch(state);
     let active = lock(&state.runtime)?.active_job_id.clone();
     let has_uncancelled_batch_member = {
         let db = lock(&state.database)?;
@@ -4331,6 +4408,7 @@ pub(crate) fn cancel_jobs_for_media_checked(
         db.cancel_jobs_for_media(media_id)?
             .filter(|id| !waiting.contains(id))
     };
+    worker::tidy_before_dispatch(state);
     let (shown, batch) = {
         let runtime = lock(&state.runtime)?;
         (
@@ -4683,10 +4761,8 @@ fn admit_model_trials(
                     &candidate.selection,
                     engine.as_ref(),
                 )?;
-                if let Some(identity) = destination.identity {
-                    message["data"]["expected_output_dir_identity"] =
-                        serde_json::to_value(identity)?;
-                }
+                message["data"]["expected_output_dir_identity"] =
+                    serde_json::to_value(destination.identity)?;
                 ids.push(id.clone());
                 Ok(NewJob {
                     id,

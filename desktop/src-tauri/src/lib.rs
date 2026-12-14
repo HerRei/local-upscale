@@ -281,6 +281,7 @@ pub fn run() {
             {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            worker::tidy_after_shutdown(&state);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Ok(mut server) = state.media_server.lock() {
                 server.take();

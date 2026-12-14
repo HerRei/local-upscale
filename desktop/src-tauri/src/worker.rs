@@ -1276,25 +1276,42 @@ fn begin_dispatch(state: &Arc<AppState>, batches: bool) -> AppResult<bool> {
             Dispatch::Failed => changed = true,
         }
     };
+    if changed {
+        tidy_before_dispatch(state);
+    }
     crate::stay_awake::sync(state);
     outcome
 }
 
-/// Removes the copies of reference images that no job waiting or running names (EQ H-3), and
-/// lets go of the model files held for jobs that ended (EQ-5). Runs under the scheduler lock,
-/// as Start does, so nothing an edit being queued needs goes before its job is in the queue.
-fn tidy_before_dispatch(state: &AppState) {
-    let Ok(requests) = lock(&state.database).and_then(|database| database.unfinished_requests())
+/// Release copies and model holds as soon as their jobs leave the queue. Callers hold
+/// the scheduler so cleanup sees either the pending snapshot or the committed queue rows.
+pub(crate) fn tidy_before_dispatch(state: &AppState) {
+    tidy_queue(state, false);
+}
+
+/// Once the engine has exited, only jobs waiting for the next session need their copies.
+pub(crate) fn tidy_after_shutdown(state: &AppState) {
+    if let Ok(_scheduler) = lock(&state.scheduler) {
+        tidy_queue(state, state.worker.pid.load(Ordering::SeqCst) == 0);
+    }
+}
+
+fn tidy_queue(state: &AppState, queued_only: bool) {
+    let Ok(jobs) = lock(&state.database).and_then(|database| database.unfinished_jobs(queued_only))
     else {
         return;
     };
-    let keep = crate::reference_copies::named_folders(&requests);
-    crate::reference_copies::sweep(&state.paths.next_root, &keep);
-    let waiting_or_running = requests
+    let requests: Vec<Value> = jobs
         .iter()
-        .filter_map(|request| request["data"]["job_id"].as_str())
-        .map(str::to_owned)
+        .filter_map(|job| {
+            serde_json::from_str::<Value>(&job.request_json)
+                .ok()
+                .filter(|request| request["data"]["job_id"].as_str() == Some(job.id.as_str()))
+        })
         .collect();
+    let keep = crate::reference_copies::named_folders(&requests);
+    state.reference_copies.sweep(&state.paths.next_root, &keep);
+    let waiting_or_running = jobs.into_iter().map(|job| job.id).collect();
     state.grants.release_model_holds(&waiting_or_running);
 }
 
@@ -1318,7 +1335,7 @@ fn engine_busy(runtime: &RuntimeStatus) -> bool {
 }
 
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
-    if engine_busy(&*lock(&state.runtime)?) {
+    if state.worker.shutting_down.load(Ordering::SeqCst) || engine_busy(&*lock(&state.runtime)?) {
         return Ok(Dispatch::Idle);
     }
     if state.worker.queue_paused.load(Ordering::SeqCst) {
@@ -1334,23 +1351,20 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     // A queued job comes from the queue file: one it may not hold, or one that lets the
     // engine load a pickle-based checkpoint without an approval the user still holds, fails;
     // so does one whose photo was replaced since it was queued.
-    let refused = |request_json: &str| -> Option<String> {
-        crate::commands::queued_request_refusal(state, request_json)
-            .map(str::to_owned)
-            .or_else(|| crate::commands::queued_source_changed(request_json))
+    let check = |job: &crate::database::PendingJob| {
+        let identity = crate::commands::check_queued_request(state, &job.id, &job.request_json)
+            .map_err(str::to_owned)?;
+        if let Some(reason) = crate::commands::queued_source_changed(&job.request_json) {
+            return Err(reason);
+        }
+        Ok(identity)
     };
     let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
         lock(&state.database)?.finish_job(id, "failed", "", reason)?;
         Ok(Dispatch::Failed)
     };
-    if let Some(reason) = refused(&pending.request_json) {
+    if let Err(reason) = check(&pending) {
         return fail(&pending.id, &reason);
-    }
-    // Space changes while a queue runs: the next job is checked again before it is sent.
-    if let Some(reason) = short_of_disk(state, &pending.request_json)? {
-        lock(&state.database)?.finish_job(&pending.id, "failed", "", &reason)?;
-        stop_queue_locked(state, &reason)?;
-        return Ok(Dispatch::Failed);
     }
     let support = batch_support(state, batches)?;
     let mut window = Vec::new();
@@ -1366,15 +1380,21 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     }
     // Each request is sent as it was checked: the window read the first job again, and a
     // later photo goes with it only once it has been checked the same way.
-    let refusal = window
-        .iter()
-        .enumerate()
-        .find_map(|(index, job)| refused(&job.request_json).map(|reason| (index, reason)));
-    match refusal {
-        Some((0, reason)) => return fail(&window[0].id, &reason),
-        Some((index, _)) => window.truncate(index),
-        None => {}
+    let mut output_identities = Vec::with_capacity(window.len());
+    for job in &window {
+        let checked = check(job).and_then(|identity| {
+            match short_of_disk(state, &job.request_json).map_err(|error| error.to_string())? {
+                Some(reason) => Err(reason),
+                None => Ok(identity),
+            }
+        });
+        match checked {
+            Ok(identity) => output_identities.push(identity),
+            Err(reason) if output_identities.is_empty() => return fail(&job.id, &reason),
+            Err(_) => break,
+        }
     }
+    window.truncate(output_identities.len());
     // The tile is picked when a job is sent, from the memory free then (EQ H-6); the row keeps
     // the tile that runs, so its time counts for that work.
     for job in &mut window {
@@ -1397,6 +1417,16 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    if message["type"] == "image_batch_request" {
+        if let Some(jobs) = message["data"]["jobs"].as_array_mut() {
+            for (job, identity) in jobs.iter_mut().zip(output_identities) {
+                job["expected_output_dir_identity"] = serde_json::to_value(identity)?;
+            }
+        }
+    } else {
+        message["data"]["expected_output_dir_identity"] =
+            serde_json::to_value(output_identities[0])?;
+    }
     if let Err(error) = crate::commands::use_current_programs(state, &mut message) {
         return fail(&ids[0], &error.to_string());
     }
@@ -1733,9 +1763,8 @@ fn stop_if_disk_full(state: &Arc<AppState>, envelope: &WorkerEnvelope) {
     }
 }
 
-/// A job failed or could not start for lack of disk space, and the jobs after it would
-/// fail the same way: stop the queue once, with the reason. Finished results stay; queued
-/// jobs end as not started, and a running photo batch is asked to stop like a cancel.
+/// The engine ran out of disk space during a job. End waiting jobs as not started
+/// and ask an active photo batch to stop, keeping the finished results.
 pub(crate) fn stop_queue_for_full_disk(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     stop_queue_locked(state, reason)
@@ -1774,6 +1803,7 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
         runtime.status_title = "Could not finish".into();
         runtime.status_detail = format!("The queue stopped. {reason}");
     }
+    tidy_before_dispatch(state);
     crate::stay_awake::sync(state);
     Ok(())
 }

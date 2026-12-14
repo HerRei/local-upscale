@@ -1874,19 +1874,25 @@ impl Database {
     }
 
     pub fn unfinished_requests(&self) -> AppResult<Vec<serde_json::Value>> {
+        Ok(self
+            .unfinished_jobs(false)?
+            .into_iter()
+            .filter_map(|job| serde_json::from_str(&job.request_json).ok())
+            .collect())
+    }
+
+    pub fn unfinished_jobs(&self, queued_only: bool) -> AppResult<Vec<PendingJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT request_json FROM jobs WHERE status IN ('queued','starting','running','cancelling')",
+            "SELECT id, request_json FROM jobs WHERE status='queued'
+             OR (NOT ?1 AND status IN ('starting','running','cancelling'))",
         )?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        let mut requests = Vec::new();
-        for row in rows {
-            // A request that is not JSON can never be sent to the engine, so it names no
-            // model and no output; one bad row must not block the rest of the queue.
-            if let Ok(request) = serde_json::from_str(&row?) {
-                requests.push(request);
-            }
-        }
-        Ok(requests)
+        let rows = statement.query_map([queued_only], |row| {
+            Ok(PendingJob {
+                id: row.get(0)?,
+                request_json: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every model id that running and waiting jobs name, in any field (`model_id`,

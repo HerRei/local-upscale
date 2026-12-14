@@ -2156,6 +2156,91 @@ fn queued_in_granted_folders(root: &Path, request: &Value) -> Arc<AppState> {
 }
 
 #[test]
+fn host_security_dispatch_preflight_refuses_ungranted_outputs() {
+    for (kind, field) in [
+        ("job_request", "output_path"),
+        ("edit_job_request", "output_path"),
+        ("video_job_request", "output_video_path"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let request = granted_request(kind, root);
+        let state = queued_in_granted_folders(root, &request);
+        assert!(crate::commands::check_queued_request(&state, "p", &request.to_string()).is_ok());
+        let mut outside = request.clone();
+        outside["data"][field] = json!(root.join("elsewhere").join("output.png"));
+        assert!(
+            crate::commands::check_queued_request(&state, "p", &outside.to_string()).is_err(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn host_security_dispatch_preflight_refuses_unc_output_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut request = granted_request("job_request", root);
+    let state = queued_in_granted_folders(root, &request);
+    request["data"]["output_path"] = json!(r"\\test.invalid\share\output.png");
+    assert!(crate::commands::check_queued_request(&state, "p", &request.to_string()).is_err());
+}
+
+#[test]
+fn host_security_dispatch_preflight_and_tidy_use_row_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let request = granted_request("job_request", root);
+    let state = queued_in_granted_folders(root, &request);
+    let old = root.join("old.gguf");
+    std::fs::write(&old, b"fixture").unwrap();
+    state
+        .grants
+        .reconcile_models(old.to_str().unwrap(), &[], &Default::default(), &[]);
+    state
+        .grants
+        .hold_models_for_job("other", std::slice::from_ref(&old));
+    state
+        .grants
+        .reconcile_models("", &[], &Default::default(), &[]);
+    assert!(state.grants.check_queued_model_path(&old, "other").is_ok());
+    let mut mismatched = request;
+    mismatched["data"]["job_id"] = json!("other");
+    rewrite_queued_request(&state, "p", &mismatched);
+    tidy_before_dispatch(&state);
+    let refusal = crate::commands::check_queued_request(&state, "p", &mismatched.to_string());
+    let released = state.grants.check_queued_model_path(&old, "other").is_err();
+    assert_eq!((refusal.is_err(), released), (true, true));
+}
+
+#[test]
+fn host_security_a_full_output_volume_only_fails_its_own_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = batch_state(root);
+    ready_for_batches(&state);
+    let full = root.join("full");
+    std::fs::create_dir(&full).unwrap();
+    state.grants.grant_output_folder(&full);
+    state.grants.grant_output_folder(&root.join("out"));
+    let mut first = photo_job("a");
+    first["data"]["output_path"] = json!(full.join("a.png"));
+    rewrite_queued_request(&state, "a", &first);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    crate::disk_room::set_test_folder_volume(Some((full, short_volume())));
+    let outcome = begin_dispatch(&state, false);
+    crate::disk_room::set_test_folder_volume(None);
+    assert!(outcome.unwrap());
+    assert_eq!(status(&state, "a"), "failed");
+    assert_eq!(status(&state, "b"), "starting");
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["job_id"], "b");
+    assert_eq!(status(&state, "c"), "queued");
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
 fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
     let directory = tempfile::tempdir().unwrap();
     type Elsewhere = fn(&Path) -> PathBuf;
@@ -2419,6 +2504,100 @@ fn queued_into_a_then_b_chosen(root: &Path) -> Arc<AppState> {
     assert!(state.grants.check_output_folder(&root.join("A")).is_err());
     set_queue_paused_locked(&state, false);
     state
+}
+
+#[test]
+fn host_security_a_replaced_output_folder_needs_a_current_grant() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = queued_into_a_then_b_chosen(root);
+    let pending = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&pending.request_json).unwrap();
+    assert!(request["data"]["expected_output_dir_identity"].is_object());
+    assert!(
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).is_ok()
+    );
+    let output = root.join("A");
+    std::fs::rename(&output, root.join("old")).unwrap();
+    std::fs::create_dir(&output).unwrap();
+    assert!(
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).is_err()
+    );
+    state.grants.grant_output_folder(&output);
+    let identity =
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).unwrap();
+    assert_eq!(
+        identity,
+        crate::verified_dir::VerifiedDirHandle::open_existing(&output)
+            .unwrap()
+            .identity()
+    );
+}
+
+#[test]
+fn host_security_cpu_retry_only_holds_a_currently_granted_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    let output = root.join("out");
+    choose_output(&state, &output);
+    crate::commands::start_jobs_checked(&state, start_into(&output)).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let model = root.join("custom.safetensors");
+    std::fs::write(&model, b"checkpoint fixture").unwrap();
+    let grant = |path| {
+        state
+            .grants
+            .reconcile_models(path, &[], &Default::default(), &[])
+    };
+    grant(model.to_str().unwrap());
+    state
+        .grants
+        .hold_models_for_job(&job.id, std::slice::from_ref(&model));
+    let mut request: Value = serde_json::from_str(&job.request_json).unwrap();
+    request["data"]["model_path"] = json!(model);
+    rewrite_queued_request(&state, &job.id, &request);
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job.id, "failed", "", "out of memory")
+        .unwrap();
+
+    grant("");
+    assert!(state
+        .grants
+        .check_queued_model_path(&model, &job.id)
+        .is_ok());
+    let error = crate::commands::retry_job_on_cpu_checked(&state, &job.id).unwrap_err();
+    assert!(
+        error.to_string().contains("checkpoint that you chose"),
+        "{error}"
+    );
+    assert!(lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .is_none());
+
+    grant(model.to_str().unwrap());
+    crate::commands::retry_job_on_cpu_checked(&state, &job.id).unwrap();
+    let retried = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    grant("");
+    assert!(state
+        .grants
+        .check_queued_model_path(&model, &retried.id)
+        .is_ok());
 }
 
 #[test]
@@ -3449,7 +3628,7 @@ fn short_volume() -> crate::disk_room::Volume {
 }
 
 #[test]
-fn a_job_that_does_not_fit_fails_before_it_is_sent_and_stops_the_queue_once() {
+fn jobs_on_a_full_volume_each_fail_before_they_are_sent() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
     ready_for_batches(&state);
@@ -3469,17 +3648,13 @@ fn a_job_that_does_not_fit_fails_before_it_is_sent_and_stops_the_queue_once() {
     assert_eq!(status(&state, "a"), "failed");
     assert!(error("a").starts_with("Not enough free disk space in "));
     assert!(error("a").contains("must stay free so the computer keeps working."));
-    // The jobs behind it end as not started, once, instead of failing the same way.
+    // The remaining jobs are checked independently and carry their own disk error.
     for id in ["b", "c"] {
-        assert_eq!(status(&state, id), "cancelled");
-        assert_eq!(error(id), crate::disk_room::NOT_STARTED);
+        assert_eq!(status(&state, id), "failed");
+        assert!(error(id).starts_with("Not enough free disk space in "));
     }
+    assert!(!state.worker.disk_stop.load(Ordering::SeqCst));
     let runtime = lock(&state.runtime).unwrap();
-    assert_eq!(runtime.status_title, "Could not finish");
-    assert!(runtime
-        .status_detail
-        .starts_with("The queue stopped. Not enough free disk space in "));
-    assert!(!runtime.status_detail.contains("the disk is full"));
     assert!(runtime.active_job_id.is_empty());
 }
 
@@ -3508,10 +3683,10 @@ fn space_is_checked_again_before_every_job_of_a_queue() {
     begin_dispatch(&state, false).unwrap();
     crate::disk_room::set_test_volume(None);
     assert!(receiver.try_recv().is_err());
-    // The finished result is kept; the next job failed and the one after it was not started.
+    // The finished result is kept and each later job on the full disk fails independently.
     assert_eq!(status(&state, "a"), "completed");
     assert_eq!(status(&state, "b"), "failed");
-    assert_eq!(status(&state, "c"), "cancelled");
+    assert_eq!(status(&state, "c"), "failed");
 }
 
 #[test]
@@ -6749,6 +6924,71 @@ mod edit_batches {
             .unwrap()
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn host_security_cancelling_or_removing_a_waiting_edit_cleans_its_copy() {
+        for action in ["cancel queue", "cancel media", "remove"] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = edit_state(directory.path());
+            let reference = crate::commands::tests::edit_batches::ready_reference(
+                &state,
+                directory.path(),
+                "ref.png",
+            );
+            let mut input = edit_input(&["a"]);
+            input.reference_ids = vec![reference];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+            let pending = lock(&state.database)
+                .unwrap()
+                .next_queued_job()
+                .unwrap()
+                .unwrap();
+            let request: Value = serde_json::from_str(&pending.request_json).unwrap();
+            let copy = Path::new(request["data"]["reference_paths"][0].as_str().unwrap());
+            assert!(copy.is_file());
+            match action {
+                "cancel queue" => crate::commands::cancel_jobs_checked(&state, false).unwrap(),
+                "cancel media" => {
+                    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap()
+                }
+                _ => crate::commands::remove_media_checked(&state, "a").unwrap(),
+            }
+            assert!(!copy.exists(), "{action}");
+        }
+    }
+
+    #[test]
+    fn host_security_shutdown_preserves_only_copies_of_waiting_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        for photo in ["a", "b"] {
+            let mut input = edit_input(&[photo]);
+            input.reference_ids = vec![reference.clone()];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+        }
+        let waiting = lock(&state.database).unwrap().queued_job_window(2).unwrap();
+        let copy_path = |row: &crate::database::PendingJob| {
+            let request: Value = serde_json::from_str(&row.request_json).unwrap();
+            PathBuf::from(request["data"]["reference_paths"][0].as_str().unwrap())
+        };
+        let running_copy = copy_path(&waiting[0]);
+        let queued_copy = copy_path(&waiting[1]);
+        lock(&state.database)
+            .unwrap()
+            .set_job_status(&waiting[0].id, "running")
+            .unwrap();
+        assert!(running_copy.is_file() && queued_copy.is_file());
+
+        shutdown(&state);
+        tidy_after_shutdown(&state);
+        assert!(!running_copy.exists());
+        assert!(queued_copy.is_file());
     }
 
     /// EQ H-3, the failing-first test of eq/h3-failing-test.rs with the edit queued as Start

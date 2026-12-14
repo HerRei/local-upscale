@@ -9,15 +9,17 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct JobDestination {
     pub path: PathBuf,
-    pub identity: Option<FileIdentity>,
+    pub identity: FileIdentity,
 }
 
 impl JobDestination {
-    fn folder(path: PathBuf) -> Self {
-        Self {
+    fn folder(path: PathBuf) -> AppResult<Self> {
+        let directory = VerifiedDirHandle::open_existing(&path)
+            .map_err(|error| crate::cancellation::output_dir_error(&path, error))?;
+        Ok(Self {
             path,
-            identity: None,
-        }
+            identity: directory.identity(),
+        })
     }
 }
 
@@ -54,7 +56,7 @@ impl Destinations {
             fallbacks: Vec::new(),
         };
         let section_folder = section
-            .then(|| prepare_section_directory(state).map(JobDestination::folder))
+            .then(|| prepare_section_directory(state).and_then(JobDestination::folder))
             .transpose()?;
         let mut shared = None;
         let mut beside_folders = HashMap::<PathBuf, Option<JobDestination>>::new();
@@ -69,7 +71,7 @@ impl Destinations {
             } else if let Some(verified) = launch_folder {
                 JobDestination {
                     path: verified.path.clone(),
-                    identity: Some(verified.identity),
+                    identity: verified.identity,
                 }
             } else if !from_launch && mode == OutputLocation::Beside {
                 let parent = state
@@ -100,7 +102,7 @@ impl Destinations {
             } else if !from_launch && mode == OutputLocation::Ask {
                 if shared.is_none() {
                     let (busy, active_ask) = lock(&state.database)?.active_run_destination()?;
-                    let directory = if let Some(active) = active_ask {
+                    let destination = if let Some(active) = active_ask {
                         // This session's native choice stays valid for this run after the
                         // stored folder changes. Use its exact path; a link cannot redirect it.
                         if fs::canonicalize(&active).ok().as_ref() != Some(&active)
@@ -112,9 +114,9 @@ impl Destinations {
                             )));
                         }
                         plan.active_ask = Some(active.clone());
-                        active
+                        JobDestination::folder(active)?
                     } else if busy {
-                        prepare_output_directory(state, &stored)?
+                        prepare_job_output(state, &stored)?
                     } else {
                         let picked =
                             ask_pick
@@ -124,12 +126,12 @@ impl Destinations {
                                         "Choose where to save before starting.".into(),
                                     )
                                 })?;
-                        let directory = prepare_output_directory(state, picked)?;
-                        plan.active_ask = Some(directory.clone());
-                        plan.picked = Some(directory.clone());
-                        directory
+                        let destination = prepare_job_output(state, picked)?;
+                        plan.active_ask = Some(destination.path.clone());
+                        plan.picked = Some(destination.path.clone());
+                        destination
                     };
-                    shared = Some(JobDestination::folder(directory));
+                    shared = Some(destination);
                 }
                 shared.as_ref().expect("Ask folder was resolved").clone()
             } else {
@@ -178,32 +180,35 @@ fn shared_folder(
     if let Some(destination) = shared {
         return Ok(destination.clone());
     }
-    let destination = JobDestination::folder(prepare_output_directory(state, requested)?);
+    let destination = prepare_job_output(state, requested)?;
     *shared = Some(destination.clone());
     Ok(destination)
+}
+
+fn prepare_job_output(state: &AppState, requested: &str) -> AppResult<JobDestination> {
+    let path = if requested.trim().is_empty() {
+        &state.paths.default_output
+    } else {
+        Path::new(requested)
+    };
+    if !crate::grants::is_local_volume(path) {
+        return Err(AppError::Validation(QUEUED_PATH_NOT_ALLOWED.into()));
+    }
+    JobDestination::folder(prepare_output_directory(state, requested)?)
 }
 
 pub(super) fn check_beside_folder(parent: &Path) -> std::io::Result<JobDestination> {
     // The worker makes a scratch directory in the destination before saving. Check
     // that operation here instead of relying on mode bits (which miss ACLs and mounts).
-    let identity = if crate::grants::is_local_volume(parent) {
-        let directory = VerifiedDirHandle::open_existing(parent)?;
-        let name = format!(".localsr-write-check-{}", Uuid::new_v4());
-        let probe = directory.create_subdir(&name, 0o700)?;
-        let identity = probe.identity();
-        drop(probe);
-        directory.remove_child_dir_tree(&name, Some(identity))?;
-        Some(directory.identity())
-    } else {
-        tempfile::Builder::new()
-            .prefix(".localsr-write-check-")
-            .tempdir_in(parent)?
-            .close()?;
-        None
-    };
+    let directory = VerifiedDirHandle::open_existing(parent)?;
+    let name = format!(".localsr-write-check-{}", Uuid::new_v4());
+    let probe = directory.create_subdir(&name, 0o700)?;
+    let identity = probe.identity();
+    drop(probe);
+    directory.remove_child_dir_tree(&name, Some(identity))?;
     Ok(JobDestination {
         path: parent.to_path_buf(),
-        identity,
+        identity: directory.identity(),
     })
 }
 

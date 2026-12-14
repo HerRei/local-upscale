@@ -119,6 +119,7 @@ pub struct AppState {
     pub edit_runtime: Mutex<String>,
     /// Session-only reference images attached to the Edit composer.
     pub edit_references: Mutex<Vec<crate::editing::StoredEditReference>>,
+    pub reference_copies: crate::reference_copies::ReferenceCopies,
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
     pub scheduler: Mutex<()>,
@@ -309,6 +310,7 @@ impl AppState {
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             edit_references: Mutex::new(Vec::new()),
+            reference_copies: Default::default(),
             bundled_engine_path: Mutex::new(None),
             worker,
             scheduler: Mutex::new(()),
