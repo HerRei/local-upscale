@@ -296,6 +296,8 @@ def encoded_bound(
         return pixels + _SLACK
     if name == "webp":
         return (3 if alpha else 2) * pixels + _SLACK
+    if name == "fits":
+        return 12 * pixels + _SLACK
     raw = (4 if alpha else 3) * bytes_per_sample * pixels
     return raw + raw // 256 + height + _SLACK
 

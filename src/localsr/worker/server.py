@@ -22,7 +22,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
 from localsr.core.eta import RemainingTime
-from localsr.core.image_formats import is_video_input
+from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
     AUDIO_CATALOG_BY_ID,
     CATALOG_BY_ID,
@@ -292,6 +292,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "image_16bit",
         # output_format "dng": a Linear DNG in the camera colours of a RAW photo (16-bit).
         "image_dng",
+        # FITS 2D/3D astro photos: read, display auto-stretch, and 32-bit float FITS output.
+        FITS_FEATURE,
         "edit_placement",
         "edit_expert",
         # `speed` and `lightning_lora_path` on an edit_job_request.
@@ -823,25 +825,30 @@ class WorkerServer:
                     )
                 )
             else:
-                from localsr.core.image_io import load_preview_probe
+                from localsr.core.image_io import probe_image_preview
 
                 report_probe("decoding_image")
-                pixels, alpha, width, height, frame_count = load_preview_probe(
+                probed = probe_image_preview(
                     media_path,
                     maximum,
                     expected_source_file_identity=data.get("expected_source_file_identity"),
+                    fits_stretch=str(data.get("fits_stretch") or "auto"),
                 )
+                pixels = probed["pixels"]
                 report_probe("preparing_preview")
                 send_message(
                     MediaInfo(
                         media_path=media_path,
                         media_kind="image",
-                        width=int(width),
-                        height=int(height),
-                        frame_count=int(frame_count),
+                        width=int(probed["width"]),
+                        height=int(probed["height"]),
+                        frame_count=int(probed["frame_count"]),
                         jpeg_base64=_encode_chw_jpeg(
-                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
+                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=probed["alpha"]
                         ),
+                        source_format=probed.get("source_format"),
+                        bits=probed.get("bits"),
+                        fits=probed.get("fits"),
                     )
                 )
                 del pixels

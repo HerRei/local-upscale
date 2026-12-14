@@ -290,3 +290,6 @@ copied_bytes
 # unpack_bayer the step uses, and the number of windows a photo takes; both asserted by the tests.
 packed_bayer
 window_count
+
+# Backwards-compatible 5-tuple preview probe helper kept for callers and tests/test_probe_preview.py.
+load_preview_probe

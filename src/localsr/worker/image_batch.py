@@ -41,13 +41,16 @@ from localsr.core.disk_space import (
 )
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.eta import RemainingTime
+from localsr.core.fits_io import read_fits_header
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
+    is_fits_input,
     is_raw_input,
     is_system_decoded,
     require_dng_source,
+    require_fits_source,
 )
-from localsr.core.image_io import ImageManager, require_output_format
+from localsr.core.image_io import ImageManager, require_output_format, resolve_output_bit_depth
 from localsr.core.inference import (
     InferenceEngine,
     _all_finite,
@@ -128,7 +131,16 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
 def _check_output_format(
     item: Mapping[str, Any], info: NormalizedModelInfo, *, measure_dng: bool = True
 ) -> int:
-    bit_depth = int(item.get("output_bit_depth") or 8)
+    fmt = str(item["output_format"]).lower()
+    explicit_depth = item.get("output_bit_depth")
+    photo_bit_depth = item.get("photo_bit_depth")
+    bit_depth = resolve_output_bit_depth(
+        fmt,
+        output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+        photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+        source_path=item.get("image_path"),
+        expected_source_file_identity=item.get("expected_source_file_identity"),
+    )
     require_output_format(
         str(item["output_format"]),
         **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
@@ -138,11 +150,13 @@ def _check_output_format(
         raise ValueError(
             f"Output scale must be between 1 and the model's native {info.scale}\N{MULTIPLICATION SIGN} scale."
         )
-    if str(item["output_format"]).lower() == "dng":
+    if fmt == "dng":
         if measure_dng:
             prepare_dng_source(item["image_path"])
         else:
             require_dng_source(item["image_path"])
+    elif fmt == "fits":
+        require_fits_source(item["image_path"])
     return final_scale
 
 
@@ -207,6 +221,12 @@ def _probe_photo_header(data: Mapping[str, Any]) -> tuple[tuple[int, int], bool]
     path = str(data["image_path"])
     expected_id = data.get("expected_source_file_identity")
     verified_id = expected_id if isinstance(expected_id, dict) else None
+    if is_fits_input(path):
+        fits_source: str | bytes = (
+            open_verified_source_bytes(path, verified_id) if verified_id is not None else path
+        )
+        header = read_fits_header(fits_source, name=Path(path).name)
+        return (header.width, header.height), False
     if is_raw_input(path):
         import rawpy
 
@@ -724,10 +744,23 @@ class ImageBatchRunner:
         self._check_cancelled()
         final_scale = _check_output_format(item, info)
         manager = ImageManager()
-        bit_depth = int(item.get("output_bit_depth") or 8)
+        fmt = str(item["output_format"]).lower()
+        explicit_depth = item.get("output_bit_depth")
+        photo_bit_depth = item.get("photo_bit_depth")
+        bit_depth = resolve_output_bit_depth(
+            fmt,
+            output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+            photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+            source_path=str(item["image_path"]),
+            expected_source_file_identity=item.get("expected_source_file_identity"),
+        )
         load_kw: dict[str, Any] = {}
         if bit_depth == 16:
             load_kw["bit_depth"] = 16
+        if is_fits_input(item["image_path"]):
+            load_kw["fits_stretch"] = (
+                "none" if fmt == "fits" else str(item.get("fits_stretch") or "auto")
+            )
         if item.get("expected_source_file_identity") is not None:
             load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
         image = manager.load(item["image_path"], **load_kw)
