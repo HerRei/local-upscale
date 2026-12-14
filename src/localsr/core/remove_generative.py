@@ -224,13 +224,13 @@ def feature_available() -> bool:
     if sys.platform == "darwin" and not runs_on_unified_memory():
         return False
     from localsr.core.dereflect import bundled_runtime
+
+    runtime = bundled_runtime()
+    if runtime is None or not bundles():
+        return False
+
     from localsr.core.image_edit import check_runtime, supports_mask
 
-    if not bundles():
-        return False
-    runtime = bundled_runtime()
-    if runtime is None:
-        return False
     try:
         runtime = check_runtime(str(runtime))
     except (OSError, ValueError):
