@@ -7,6 +7,7 @@ A .deb is installed and removed with apt on the runner itself (sudo).
 from __future__ import annotations
 
 import argparse
+import ctypes
 import glob
 import hashlib
 import json
@@ -15,6 +16,7 @@ import plistlib
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -26,10 +28,78 @@ from release_targets import expected_update_identity, target
 PE_ARCHES = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "arm64"}
 
 
+def _windows_current_user_sid() -> str:
+    """Return the SID string (S-1-5-...) of the current process's TokenUser on Windows."""
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+
+    token = wintypes.HANDLE()
+    # TOKEN_QUERY = 0x0008, TokenUser = 1
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        if needed.value == 0:
+            raise ctypes.WinError(ctypes.get_last_error())
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, needed.value, ctypes.byref(needed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        sid_ptr = ctypes.c_void_p.from_buffer(buf).value
+        if not sid_ptr:
+            raise RuntimeError("TokenUser returned a null SID pointer")
+        sid_text_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(
+            ctypes.c_void_p(sid_ptr), ctypes.byref(sid_text_ptr)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(sid_text_ptr.value)
+        finally:
+            kernel32.LocalFree(sid_text_ptr)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _grant_windows_temp_dir_dacl(path: str) -> None:
+    """Grant the current account's own SID inheritable full control on an elevated mkdtemp().
+
+    Python 3.11.10+ and 3.12.4+ create mkdtemp() directories with a protected 0o700 DACL.
+    Under an elevated CI administrator, the creator owner resolves to BUILTIN\\Administrators,
+    which is deny-only in the de-elevated LUA token used by _run_windows_normal_user().
+    """
+    if os.name != "nt" or sys.platform != "win32" or not _windows_is_elevated():
+        return
+    sid = _windows_current_user_sid()
+    subprocess.run(
+        ["icacls", path, "/grant", f"*{sid}:(OI)(CI)F", "/Q"],
+        check=True,
+        capture_output=True,
+    )
+
+
 @contextmanager
 def temporary_directory(prefix: str, dir: Path | str | None = None) -> Iterator[str]:
     path = tempfile.mkdtemp(prefix=prefix, dir=dir)
     try:
+        _grant_windows_temp_dir_dacl(path)
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=os.name == "nt")
@@ -234,6 +304,80 @@ def _build_windows_cmdline(args: list[str], *, raw_tail: str | None = None) -> s
     return f"{cmdline} {raw_tail}"
 
 
+class _TokenMandatoryLabel(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", ctypes.c_uint32)]
+
+
+def _pack_token_mandatory_label(
+    sid_bytes: bytes, attributes: int = 0x20
+) -> tuple[ctypes.Array[ctypes.c_char], int]:
+    """Pack TOKEN_MANDATORY_LABEL and its SID into one contiguous buffer of size
+    `sizeof(TOKEN_MANDATORY_LABEL) + len(sid_bytes)` for SetTokenInformation(TokenIntegrityLevel).
+    """
+    label_size = ctypes.sizeof(_TokenMandatoryLabel)
+    total_size = label_size + len(sid_bytes)
+    buf = ctypes.create_string_buffer(total_size)
+    sid_addr = ctypes.addressof(buf) + label_size
+    if sid_bytes:
+        ctypes.memmove(sid_addr, sid_bytes, len(sid_bytes))
+    header = _TokenMandatoryLabel(sid_addr, attributes)
+    ctypes.memmove(ctypes.addressof(buf), ctypes.byref(header), label_size)
+    return buf, total_size
+
+
+def _hklm_uninstall_key_exists() -> bool:
+    if os.name != "nt" or sys.platform != "win32":
+        return False
+    import winreg
+
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalSR"
+    access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, access):
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def _pending_file_rename_operations() -> list[str]:
+    if os.name != "nt" or sys.platform != "win32":
+        return []
+    import winreg
+
+    key_path = r"SYSTEM\CurrentControlSet\Control\Session Manager"
+    access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, access) as key:
+            value, _kind = winreg.QueryValueEx(key, "PendingFileRenameOperations")
+    except FileNotFoundError:
+        return []
+    if isinstance(value, list):
+        return [str(entry) for entry in value if entry]
+    return [str(value)] if value else []
+
+
+def _normalize_windows_reg_path(value: str) -> str:
+    cleaned = value.strip().replace("/", "\\")
+    for prefix in ("\\??\\", "\\\\?\\"):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+    return cleaned.rstrip("\\").lower()
+
+
+def _pending_file_rename_matches(install_dir: Path, entries: list[str] | None = None) -> list[str]:
+    target = _normalize_windows_reg_path(str(install_dir))
+    if not target:
+        return []
+    prefix = target + "\\"
+    source = _pending_file_rename_operations() if entries is None else entries
+    matches: list[str] = []
+    for entry in source:
+        norm = _normalize_windows_reg_path(entry)
+        if norm == target or norm.startswith(prefix):
+            matches.append(entry)
+    return matches
+
+
 def _run_windows_normal_user(
     command: list[str] | str,
     *,
@@ -248,7 +392,6 @@ def _run_windows_normal_user(
     drops the administrators group but still reports TokenElevation 1, and the installer
     refuses a CurrentUser install from it.
     """
-    import ctypes
     from ctypes import wintypes
 
     cmdline = command if isinstance(command, str) else subprocess.list2cmdline(command)
@@ -256,6 +399,8 @@ def _run_windows_normal_user(
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     advapi32.OpenProcessToken.argtypes = [
         wintypes.HANDLE,
         wintypes.DWORD,
@@ -279,6 +424,7 @@ def _run_windows_normal_user(
         wintypes.DWORD,
     ]
     advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+    advapi32.GetLengthSid.restype = wintypes.DWORD
 
     # TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
     # | TOKEN_ADJUST_SESSIONID
@@ -295,9 +441,6 @@ def _run_windows_normal_user(
     finally:
         kernel32.CloseHandle(own)
 
-    class TOKEN_MANDATORY_LABEL(ctypes.Structure):
-        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
-
     # Medium mandatory level S-1-16-8192; SE_GROUP_INTEGRITY = 0x20; TokenIntegrityLevel = 25.
     medium = ctypes.c_void_p()
     authority = (ctypes.c_ubyte * 6)(0, 0, 0, 0, 0, 16)
@@ -307,9 +450,13 @@ def _run_windows_normal_user(
         kernel32.CloseHandle(restricted)
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        label = TOKEN_MANDATORY_LABEL(medium, 0x20)
-        size = ctypes.sizeof(label) + advapi32.GetLengthSid(medium)
-        if not advapi32.SetTokenInformation(restricted, 25, ctypes.byref(label), size):
+        sid_len = advapi32.GetLengthSid(medium)
+        if sid_len <= 0:
+            kernel32.CloseHandle(restricted)
+            raise ctypes.WinError(ctypes.get_last_error())
+        sid_bytes = ctypes.string_at(medium, sid_len)
+        label_buf, size = _pack_token_mandatory_label(sid_bytes, 0x20)
+        if not advapi32.SetTokenInformation(restricted, 25, label_buf, size):
             kernel32.CloseHandle(restricted)
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
@@ -371,8 +518,9 @@ def _run_windows_normal_user(
             if wait != 0:
                 kernel32.TerminateProcess(pi.hProcess, 1)
                 raise subprocess.TimeoutExpired(command, timeout)
-            exit_code = wintypes.DWORD(0)
-            kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code))
+            exit_code = wintypes.DWORD(1)
+            if not kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code)):
+                raise ctypes.WinError(ctypes.get_last_error())
         finally:
             kernel32.CloseHandle(pi.hThread)
             kernel32.CloseHandle(pi.hProcess)
@@ -392,6 +540,7 @@ def _smoke_windows_install(
     timeout: float,
     *,
     install_args: tuple[str, ...] = (),
+    settings_uninstall: bool = False,
 ) -> None:
     report.unlink(missing_ok=True)
     elevated_current_user = "/AllUsers" not in install_args and _windows_is_elevated()
@@ -429,9 +578,10 @@ def _smoke_windows_install(
     )
     if not uninstallers:
         raise RuntimeError(f"installer did not create an uninstaller in {install_dir}")
-    uninstall_cmd = _build_windows_cmdline(
-        [str(uninstallers[0]), "/S"], raw_tail=f"_?={install_dir}"
-    )
+    uninstall_switches = [str(uninstallers[0]), "/S"]
+    if settings_uninstall:
+        uninstall_switches.extend(("/AllUsers", "/ELEVATED"))
+    uninstall_cmd = _build_windows_cmdline(uninstall_switches, raw_tail=f"_?={install_dir}")
     if elevated_current_user:
         # Elevated CurrentUser uninstall must fail closed with exit code 2 without touching HKCU/files.
         refused = run(uninstall_cmd, env=env, timeout=timeout, check=False)
@@ -445,6 +595,30 @@ def _smoke_windows_install(
         run(uninstall_cmd, env=env, timeout=timeout)
     if executable.exists():
         raise RuntimeError(f"uninstaller left the installed executable behind: {executable}")
+    if settings_uninstall:
+        if _hklm_uninstall_key_exists():
+            raise RuntimeError(
+                "Settings /AllUsers /ELEVATED uninstall left HKLM Uninstall key behind"
+            )
+        pending = _pending_file_rename_matches(install_dir)
+        if pending:
+            raise RuntimeError(
+                f"Settings /AllUsers /ELEVATED uninstall queued PendingFileRenameOperations: {pending}"
+            )
+        if install_dir.exists():
+            leftover_files, _ = _files_and_folders(install_dir)
+            unexpected = sorted(str(p) for p in leftover_files - {Path("uninstall.exe")})
+            if unexpected:
+                raise RuntimeError(
+                    f"Settings /AllUsers /ELEVATED uninstall left payload files behind: {unexpected[:20]}"
+                )
+        deadline = time.monotonic() + min(timeout, 20.0)
+        while (install_dir / "uninstall.exe").exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if (install_dir / "uninstall.exe").exists():
+            raise RuntimeError(
+                f"post-exit cleanup helper left uninstall.exe behind in {install_dir}"
+            )
     shutil.rmtree(install_dir, ignore_errors=True)
 
 
@@ -462,6 +636,7 @@ def smoke_windows(artifact: Path, report: Path, env: dict[str, str], timeout: fl
                     env,
                     timeout,
                     install_args=("/AllUsers",),
+                    settings_uninstall=True,
                 )
             finally:
                 shutil.rmtree(all_users_dir, ignore_errors=True)

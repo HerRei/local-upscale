@@ -304,6 +304,8 @@ fn resolve_destination(state: &AppState, target: Option<&str>) -> AppResult<(Str
         }
         Some(raw) => {
             let requested = Path::new(raw);
+            let engine_roots = crate::settings::state_engine_roots(state);
+            crate::settings::reject_engine_folder(requested, "model folder", &engine_roots)?;
             state.grants.check_model_folder(requested)?;
             if !requested.is_dir() {
                 return Err(AppError::Validation(

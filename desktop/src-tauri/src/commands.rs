@@ -1984,6 +1984,8 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
         }
     }
     state.programs.check(&settings.external_ffmpeg_path)?;
+    let engine_roots = crate::settings::state_engine_roots(state);
+    crate::settings::validate_user_folders_against_engine(&settings, &engine_roots)?;
     if !settings.output_directory.trim().is_empty() {
         state
             .grants
@@ -7428,6 +7430,10 @@ pub async fn choose_output_directory(
         "Choose output folder"
     };
     let picked = pick_folder(app, title, &current).await?;
+    if let Some(folder) = &picked {
+        let engine_roots = crate::settings::state_engine_roots(&state);
+        crate::settings::reject_engine_folder(folder, "output folder", &engine_roots)?;
+    }
     Ok(accept_output_pick(&state, picked))
 }
 
@@ -7669,6 +7675,8 @@ pub async fn choose_model_directory(
     };
     let picked = pick_folder(app, "Choose model folder", &hint).await?;
     if let Some(folder) = &picked {
+        let engine_roots = crate::settings::state_engine_roots(&state);
+        crate::settings::reject_engine_folder(folder, "model folder", &engine_roots)?;
         state.grants.grant_model_folder(folder);
     }
     Ok(picked.map(|path| path.to_string_lossy().into_owned()))
@@ -11637,10 +11645,13 @@ fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<Path
             "choose the full path of the output folder".into(),
         ));
     }
+    let engine_roots = crate::settings::state_engine_roots(state);
+    crate::settings::reject_engine_folder(&path, "output folder", &engine_roots)?;
     state.grants.check_output_folder(&path)?;
     fs::create_dir_all(&path)
         .map_err(|error| crate::cancellation::output_dir_error(&path, error))?;
     let canonical = fs::canonicalize(path)?;
+    crate::settings::reject_engine_folder(&canonical, "output folder", &engine_roots)?;
     state.grants.check_output_folder(&canonical)?;
     if !canonical.is_dir() {
         return Err(AppError::Validation(

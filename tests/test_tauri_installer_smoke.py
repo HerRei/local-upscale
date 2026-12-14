@@ -207,6 +207,8 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
                 return subprocess.CompletedProcess(command, 2)
             install_dir = Path(command.split(" _?=", 1)[1])
             (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+            if "/ELEVATED" in command:
+                shutil.rmtree(install_dir, ignore_errors=True)
             return subprocess.CompletedProcess(command, 0)
         return subprocess.CompletedProcess(command, 0)
 
@@ -664,3 +666,135 @@ def test_windows_update_then_uninstall_fails_unless_only_the_users_files_stay(
 ) -> None:
     with pytest.raises(RuntimeError, match=problem):
         _run_chain(tmp_path, monkeypatch, uninstall)
+
+
+def test_run_windows_normal_user_allocates_full_mandatory_label_buffer_and_checks_exit_code() -> (
+    None
+):
+    import ctypes
+
+    assert hasattr(smoke, "_pack_token_mandatory_label"), (
+        "_pack_token_mandatory_label helper missing"
+    )
+    fake_sid = b"\x01\x01\x00\x00\x00\x00\x00\x10\x00\x20\x00\x00"
+    buf, total_size = smoke._pack_token_mandatory_label(fake_sid, 0x20)
+    label_size = ctypes.sizeof(smoke._TokenMandatoryLabel)
+    assert total_size == label_size + len(fake_sid)
+    assert ctypes.sizeof(buf) >= total_size
+    parsed = smoke._TokenMandatoryLabel.from_buffer(buf)
+    assert parsed.Attributes == 0x20
+    assert parsed.Sid == ctypes.addressof(buf) + label_size
+    assert buf.raw[label_size : label_size + len(fake_sid)] == fake_sid
+
+    source = (ROOT / "scripts/smoke_tauri_installer.py").read_text(encoding="utf-8")
+    fn = source.split("def _run_windows_normal_user(", 1)[1].split(
+        "\ndef _smoke_windows_install(", 1
+    )[0]
+    assert "if not kernel32.GetExitCodeProcess(" in fn
+    assert "ctypes.byref(label)" not in fn
+
+
+def test_windows_temporary_directory_grants_current_user_dacl_when_elevated(monkeypatch) -> None:
+    icacls_calls: list[list[str]] = []
+
+    with monkeypatch.context() as m:
+        m.setattr(smoke.os, "name", "nt")
+        m.setattr(sys, "platform", "win32")
+        m.setattr(smoke, "_windows_is_elevated", lambda: True)
+        m.setattr(smoke, "_windows_current_user_sid", lambda: "S-1-5-21-1000", raising=False)
+        m.setattr(smoke.tempfile, "mkdtemp", lambda **_kwargs: r"C:\Temp\lsr-123")
+        m.setattr(smoke.shutil, "rmtree", lambda *_a, **_kw: None)
+        m.setattr(
+            smoke.subprocess,
+            "run",
+            lambda cmd, **_kw: (
+                icacls_calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, b"", b"")
+            ),
+        )
+        with smoke.temporary_directory(prefix="localsr-test-") as temporary:
+            assert temporary == r"C:\Temp\lsr-123"
+
+    assert icacls_calls == [
+        ["icacls", r"C:\Temp\lsr-123", "/grant", "*S-1-5-21-1000:(OI)(CI)F", "/Q"]
+    ]
+
+
+def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR-setup.exe"
+    write_pe(artifact, 0x014C)
+    report = tmp_path / "report.json"
+    program_files = tmp_path / "Program Files"
+    program_files.mkdir()
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
+    elevated_calls: list[list[str] | str] = []
+
+    def fake_run(command, **kwargs):
+        elevated_calls.append(command)
+        if isinstance(command, str) and " /D=" in command:
+            if kwargs.get("check", True) is False:
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
+            worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
+            report.write_text(
+                json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, str) and " _?=" in command:
+            if kwargs.get("check", True) is False:
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+            if "/ELEVATED" in command:
+                shutil.rmtree(install_dir, ignore_errors=True)
+            return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_normal(command, **_kwargs):
+        if " /D=" in command:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        else:
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: False, raising=False)
+    monkeypatch.setattr(smoke, "_pending_file_rename_operations", lambda: [], raising=False)
+
+    smoke.smoke_windows(artifact, report, {}, 240)
+    settings_uninstalls = [
+        c for c in elevated_calls if isinstance(c, str) and "/AllUsers /ELEVATED _?=" in c
+    ]
+    assert len(settings_uninstalls) == 1
+
+    # Fail if HKLM Uninstall key remains after Settings uninstall.
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: True, raising=False)
+    with pytest.raises(RuntimeError, match="HKLM"):
+        smoke.smoke_windows(artifact, report, {}, 240)
+
+    # Fail if PendingFileRenameOperations references the uninstalled folder.
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: False, raising=False)
+    expected_dir = program_files / f"LocalSR-smoke-{smoke.os.getpid()}"
+    monkeypatch.setattr(
+        smoke,
+        "_pending_file_rename_operations",
+        lambda: [rf"\??\{expected_dir}\uninstall.exe"],
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="PendingFileRenameOperations"):
+        smoke.smoke_windows(artifact, report, {}, 240)

@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -646,6 +649,159 @@ fn import_legacy_settings(settings: &mut UiSettings, value: &Value) {
     }
 }
 
+fn lexical_clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_with_missing_tail(path: &Path) -> PathBuf {
+    let cleaned = lexical_clean_path(path);
+    if let Ok(canonical) = fs::canonicalize(&cleaned) {
+        return lexical_clean_path(&canonical);
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = cleaned.as_path();
+    while let Some(name) = probe.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if let Ok(canonical) = fs::canonicalize(parent) {
+            let mut resolved = lexical_clean_path(&canonical);
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        probe = parent;
+    }
+    cleaned
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(unc) = text
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| text.strip_prefix(r"\\?\unc\"))
+        {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn path_is_within(candidate: &Path, root: &Path) -> bool {
+    let cand = lexical_clean_path(&strip_windows_verbatim(candidate));
+    let base = lexical_clean_path(&strip_windows_verbatim(root));
+    if cand.as_os_str().is_empty() || base.as_os_str().is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let c: Vec<String> = cand
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        let b: Vec<String> = base
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        !b.is_empty() && c.len() >= b.len() && c[..b.len()] == b[..]
+    }
+    #[cfg(not(windows))]
+    {
+        cand.starts_with(&base)
+    }
+}
+
+/// True when `candidate` equals or lies inside `engine_dir` (lexically or after resolving
+/// symlinks/junctions along existing ancestors).
+pub(crate) fn is_inside_engine_dir(candidate: &Path, engine_dir: &Path) -> bool {
+    if path_is_within(candidate, engine_dir) {
+        return true;
+    }
+    let resolved_candidate = resolve_with_missing_tail(candidate);
+    let resolved_engine = resolve_with_missing_tail(engine_dir);
+    path_is_within(&resolved_candidate, &resolved_engine)
+}
+
+/// The install `engine/` directories that uninstall/update own and may overwrite or clean.
+pub(crate) fn install_engine_roots(bundled_engine_exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.join("engine"));
+        }
+    }
+    if let Some(dir) = bundled_engine_exe.and_then(Path::parent) {
+        if !roots.iter().any(|existing| existing == dir) {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    roots
+}
+
+pub(crate) fn state_engine_roots(state: &crate::state::AppState) -> Vec<PathBuf> {
+    let bundled = crate::state::lock(&state.bundled_engine_path)
+        .ok()
+        .and_then(|guard| guard.clone());
+    install_engine_roots(bundled.as_deref())
+}
+
+pub(crate) fn reject_engine_folder(
+    path: &Path,
+    label: &str,
+    engine_roots: &[PathBuf],
+) -> AppResult<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if engine_roots
+        .iter()
+        .any(|root| is_inside_engine_dir(path, root))
+    {
+        return Err(AppError::Validation(format!(
+            "The {label} cannot be inside LocalSR's engine folder. Choose a folder outside the application directory."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_user_folders_against_engine(
+    settings: &UiSettings,
+    engine_roots: &[PathBuf],
+) -> AppResult<()> {
+    if !settings.output_directory.trim().is_empty() {
+        reject_engine_folder(
+            Path::new(&settings.output_directory),
+            "output folder",
+            engine_roots,
+        )?;
+    }
+    if !settings.model_directory.trim().is_empty() {
+        reject_engine_folder(
+            Path::new(&settings.model_directory),
+            "model folder",
+            engine_roots,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppResult<()> {
     // Never overwrite an unreadable or future-version document with defaults. A version-1
     // file is kept by the profile backup taken when this version first started.
@@ -655,6 +811,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     if needs_recovery(paths) {
         return Err(AppError::Config("Settings need recovery. The original file has been preserved; open Check for Updates… and press Recover settings before saving changes.".into()));
     }
+    validate_user_folders_against_engine(settings, &install_engine_roots(None))?;
     fs::create_dir_all(&paths.next_root)?;
     let mut ui = settings.clone();
     for_portable_folders(paths, &mut ui, crate::portable_copy::stored_path);
@@ -1904,5 +2061,72 @@ mod recipe_list_tests {
             Some("span_photo_x4")
         );
         assert!(!settings.preset_pins.contains_key("upscale/photo/best"));
+    }
+
+    #[test]
+    fn settings_save_refuses_output_or_model_folder_inside_install_engine_dir() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let engine_dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("engine");
+        let output_in_engine = UiSettings {
+            output_directory: engine_dir.join("exports").to_string_lossy().into_owned(),
+            ..UiSettings::default()
+        };
+        assert!(
+            save(&paths, &output_in_engine, &[]).is_err(),
+            "output_directory inside install engine/ must be refused"
+        );
+        let model_in_engine = UiSettings {
+            model_directory: engine_dir.join("models").to_string_lossy().into_owned(),
+            ..UiSettings::default()
+        };
+        assert!(
+            save(&paths, &model_in_engine, &[]).is_err(),
+            "model_directory inside install engine/ must be refused"
+        );
+    }
+
+    #[test]
+    fn engine_folder_refusal_blocks_nested_traversal_and_symlinks_but_allows_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let engine_dir = root.path().join("install").join("engine");
+        let sibling_prefix = root.path().join("install").join("engine-exports");
+        let sibling = root.path().join("exports");
+        fs::create_dir_all(&engine_dir).unwrap();
+        fs::create_dir_all(&sibling_prefix).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        let roots = vec![engine_dir.clone()];
+
+        assert!(reject_engine_folder(&engine_dir, "output folder", &roots).is_err());
+        assert!(
+            reject_engine_folder(&engine_dir.join("exports"), "output folder", &roots).is_err()
+        );
+        assert!(reject_engine_folder(
+            &root
+                .path()
+                .join("install")
+                .join("other")
+                .join("..")
+                .join("engine")
+                .join("models"),
+            "model folder",
+            &roots
+        )
+        .is_err());
+
+        assert!(reject_engine_folder(&sibling_prefix, "output folder", &roots).is_ok());
+        assert!(reject_engine_folder(&sibling, "model folder", &roots).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link-to-engine");
+            std::os::unix::fs::symlink(&engine_dir, &link).unwrap();
+            assert!(reject_engine_folder(&link, "output folder", &roots).is_err());
+            assert!(reject_engine_folder(&link.join("nested"), "model folder", &roots).is_err());
+        }
     }
 }
