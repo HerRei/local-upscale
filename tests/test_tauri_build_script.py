@@ -935,3 +935,211 @@ def test_terminal_libraries_stay_with_the_host(tmp_path: Path) -> None:
     removed = build.remove_host_provided_libraries(appdir)
     assert sorted(path.name for path in removed) == ["libncursesw.so.6", "libtinfo.so.6"]
     assert (libs / "libkeep.so").exists()
+
+
+def _minimal_elf64_runtime(*, upd_info_size: int = 1024) -> bytes:
+    """Build a minimal little-endian ELF64 binary with an empty .upd_info section."""
+    import struct
+
+    shstrtab = b"\x00.upd_info\x00.shstrtab\x00"
+    upd_offset = 64
+    shstr_offset = upd_offset + upd_info_size
+    sh_offset = (shstr_offset + len(shstrtab) + 7) & ~7
+    padding = b"\x00" * (sh_offset - (shstr_offset + len(shstrtab)))
+
+    ehdr = (
+        b"\x7fELF\x02\x01\x01"
+        + b"\x00" * 9
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # e_type = ET_EXEC
+            62,  # e_machine = EM_X86_64
+            1,  # e_version
+            0,  # e_entry
+            0,  # e_phoff
+            sh_offset,  # e_shoff
+            0,  # e_flags
+            64,  # e_ehsize
+            0,  # e_phentsize
+            0,  # e_phnum
+            64,  # e_shentsize
+            3,  # e_shnum
+            2,  # e_shstrndx
+        )
+    )
+    shdr_null = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    shdr_upd = struct.pack(
+        "<IIQQQQIIQQ",
+        1,  # ".upd_info"
+        1,  # SHT_PROGBITS
+        0,
+        0,
+        upd_offset,
+        upd_info_size,
+        0,
+        0,
+        1,
+        0,
+    )
+    shdr_shstr = struct.pack(
+        "<IIQQQQIIQQ",
+        11,  # ".shstrtab"
+        3,  # SHT_STRTAB
+        0,
+        0,
+        shstr_offset,
+        len(shstrtab),
+        0,
+        0,
+        1,
+        0,
+    )
+    return ehdr + (b"\x00" * upd_info_size) + shstrtab + padding + shdr_null + shdr_upd + shdr_shstr
+
+
+def _parse_desktop_sections(text: str) -> dict[str, dict[str, str]]:
+    sections: dict[str, dict[str, str]] = {}
+    current: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+        elif current is not None and "=" in raw_line:
+            key, value = raw_line.split("=", 1)
+            sections[current][key.strip()] = value.strip()
+    return sections
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_appimage_desktop_entry_receives_all_x_appimage_metadata_keys(
+    monkeypatch, tmp_path: Path
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "localsr"\nversion = "0.8.0-beta.42"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+
+    applications = appdir / "usr" / "share" / "applications"
+    applications.mkdir(parents=True)
+    desktop_target = applications / "LocalSR.desktop"
+    desktop_target.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=LocalSR\n"
+        "Exec=localsr-next\n"
+        "Icon=localsr-next\n"
+        "Categories=Graphics;\n"
+        "\n"
+        "[Desktop Action OpenOutputs]\n"
+        "Name=Open Outputs\n"
+        "Exec=localsr-next --open-outputs\n",
+        encoding="utf-8",
+    )
+    (appdir / "LocalSR.desktop").symlink_to(Path("usr/share/applications/LocalSR.desktop"))
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = _minimal_elf64_runtime()
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "cuda")
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    for desktop_path in (appdir / "LocalSR.desktop", desktop_target):
+        parsed = _parse_desktop_sections(desktop_path.read_text(encoding="utf-8"))
+        entry = parsed["Desktop Entry"]
+        assert entry["X-AppImage-Homepage"] == "https://localsr.com"
+        assert entry["X-AppImage-Name"] == "LocalSR"
+        assert entry["X-AppImage-Version"] == "0.8.0-beta.42"
+        assert entry["X-AppImage-Arch"] == "x86_64"
+        assert entry["X-AppImage-UpdateURL"] == "https://github.com/HerRei/local-upscale/releases"
+        assert not any(
+            key.startswith("X-AppImage-") for key in parsed["Desktop Action OpenOutputs"]
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+@pytest.mark.parametrize(
+    ("backend", "expected_update_info"),
+    [
+        ("cpu", "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"),
+        ("cuda", ""),
+        ("rocm", ""),
+    ],
+)
+def test_appimage_zsync_update_info_is_only_enabled_for_cpu_variant(
+    monkeypatch, tmp_path: Path, backend: str, expected_update_info: str
+) -> None:
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    desktop_dir = appdir / "usr" / "share" / "applications"
+    desktop_dir.mkdir(parents=True)
+    (desktop_dir / "LocalSR.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=LocalSR\nExec=localsr-next\n",
+        encoding="utf-8",
+    )
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = _minimal_elf64_runtime()
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", backend)
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    expected_or_none = expected_update_info or None
+    assert build.appimage_update_information() == expected_or_none
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    raw_upd_info = build.read_appimage_update_information(image)
+    assert raw_upd_info == expected_update_info
+    assert image.read_bytes()[len(runtime) :] == b"hsqs-gzip-payload"
+
+    workflow = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    assert "zsyncmake" in workflow
+    assert "assets/*.AppImage.zsync" in workflow
+    assert 'if [ "${{ matrix.backend }}" = CPU ]' in workflow

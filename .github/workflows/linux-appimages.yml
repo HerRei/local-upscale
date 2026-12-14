@@ -122,7 +122,7 @@ jobs:
             nasm meson ninja-build cmake autoconf automake libtool zlib1g-dev patch \
             libnuma1 libelf1 libdw1 ocl-icd-libopencl1 \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl \
-            gstreamer1.0-alsa gstreamer1.0-pulseaudio
+            gstreamer1.0-alsa gstreamer1.0-pulseaudio zsync
           python -m pip install --disable-pip-version-check "pip==${PIP_VERSION}"
           python scripts/backend_wheelhouse.py --target "${{ matrix.id }}" \
             --cache-root /mnt/lsr/wheelhouses --report /mnt/lsr/out/dependency-wheelhouse.json
@@ -200,6 +200,26 @@ jobs:
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
+          python - /mnt/lsr/extract/squashfs-root "$VERSION" <<'PY'
+          import sys
+          from pathlib import Path
+
+          appdir = Path(sys.argv[1])
+          version = sys.argv[2]
+          desktops = sorted(appdir.glob("*.desktop"))
+          assert desktops, f"no root .desktop file in {appdir}"
+          expected = {
+              "X-AppImage-Homepage": "https://localsr.com",
+              "X-AppImage-Name": "LocalSR",
+              "X-AppImage-Version": version,
+              "X-AppImage-Arch": "x86_64",
+              "X-AppImage-UpdateURL": "https://github.com/HerRei/local-upscale/releases",
+          }
+          for desktop in desktops:
+              lines = desktop.read_text(encoding="utf-8").splitlines()
+              for key, value in expected.items():
+                  assert f"{key}={value}" in lines, f"missing {key}={value} in {desktop}"
+          PY
           # Corresponding source for exactly what the AppImage contains.
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
@@ -218,6 +238,13 @@ jobs:
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out
           sha256sum "$NAME" > "$NAME.sha256"
+          if [ "${{ matrix.backend }}" = CPU ]; then
+            test "$("$ARTIFACT" --appimage-updateinformation)" = "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"
+            zsyncmake -u "$NAME" -o "$NAME.zsync" "$NAME"
+            test -s "$NAME.zsync"
+          else
+            test -z "$("$ARTIFACT" --appimage-updateinformation)"
+          fi
           if [ "$(stat -c %s "$NAME")" -gt 2000000000 ]; then
             split --bytes=1900M --numeric-suffixes=1 --suffix-length=4 "$NAME" "$NAME.part-"
             rm "$NAME"
@@ -354,6 +381,7 @@ jobs:
         run: |
           shopt -s nullglob
           files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.AppImage.sha256 \
+            assets/*.AppImage.zsync \
             assets/*-portable.zip assets/*-portable.zip.sha256 \
             assets/*.deb assets/*.deb.sha256 \
             assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
