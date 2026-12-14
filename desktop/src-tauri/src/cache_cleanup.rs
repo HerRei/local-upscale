@@ -201,24 +201,32 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     for base in bases {
         found.extend(entries(base)?);
     }
-    if !clear {
+    let keep = if clear {
+        // Clear cache removes media previews and other caches, but keeps thumbnails of
+        // currently attached Edit references intact so reference cards do not break.
+        state
+            .edit_reference_preview_urls()
+            .iter()
+            .filter_map(|url| {
+                crate::preview_cache::confined_preview_path(&state.paths.preview_root, url)
+            })
+            .collect::<std::collections::HashSet<_>>()
+    } else {
         // The start-up rule (age, size) never takes a preview the media list or the window
         // still shows: unreferenced ones were swept when the app opened, so the rule would
-        // only ever hit thumbnails in use. Clear cache still removes them all.
-        let referenced = {
-            let extra = state.edit_reference_preview_urls();
-            let database = lock(&state.database)?;
-            let runtime = lock(&state.runtime)?;
-            crate::preview_cache::referenced_paths_with_extras(
-                &state.paths.preview_root,
-                &database,
-                Some(&runtime),
-                &extra,
-            )?
-        };
-        found.retain(|entry| {
-            !fs::canonicalize(&entry.path).is_ok_and(|path| referenced.contains(&path))
-        });
+        // only ever hit thumbnails in use.
+        let extra = state.edit_reference_preview_urls();
+        let database = lock(&state.database)?;
+        let runtime = lock(&state.runtime)?;
+        crate::preview_cache::referenced_paths_with_extras(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+            &extra,
+        )?
+    };
+    if !keep.is_empty() {
+        found.retain(|entry| !fs::canonicalize(&entry.path).is_ok_and(|path| keep.contains(&path)));
     }
     clean_cache(
         found,
@@ -605,5 +613,53 @@ mod tests {
             db.get_media("m2").unwrap().unwrap().preview_data_url,
             "data:image/jpeg;base64,bGVnYWN5"
         );
+    }
+
+    #[test]
+    fn manual_clear_keeps_attached_edit_reference_thumbnails() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+        let ref_url =
+            crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"ref-thumb-bytes").unwrap();
+        let ref_file =
+            crate::preview_cache::confined_preview_path(&paths.preview_root, &ref_url).unwrap();
+        let media_url =
+            crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"media-thumb-bytes")
+                .unwrap();
+        let media_file =
+            crate::preview_cache::confined_preview_path(&paths.preview_root, &media_url).unwrap();
+        {
+            let db = crate::state::lock(&state.database).unwrap();
+            db.insert_media("m1", "/a.png", "a.png", "image").unwrap();
+            db.update_media_probe(
+                "/a.png", "image", 100, 100, 1, 0.0, 0.0, &media_url, "", "", true, "",
+            )
+            .unwrap();
+        }
+        crate::state::lock(&state.edit_references).unwrap().push(
+            crate::editing::StoredEditReference {
+                id: "ref-1".into(),
+                path: "/refs/sky.png".into(),
+                name: "sky.png".into(),
+                width: 512,
+                height: 512,
+                preview_data_url: ref_url.clone(),
+                status: "ready".into(),
+                error: String::new(),
+            },
+        );
+
+        let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
+        assert!(
+            ref_file.exists(),
+            "attached edit-reference thumbnail must survive Clear cache"
+        );
+        assert!(
+            !media_file.exists(),
+            "ordinary media thumbnails are cleared"
+        );
+        assert_eq!(state.edit_reference_preview_urls(), vec![ref_url]);
+        assert_eq!(remaining, ref_file.metadata().unwrap().len());
     }
 }

@@ -1767,6 +1767,77 @@ fn trial_names_sanitize_models_and_keep_collision_counters() {
 }
 
 #[test]
+fn repeated_use_as_input_suffixes_are_deduplicated() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut upscale_2x = input("upscale");
+    upscale_2x.output_scale = 2;
+    let mut reserved = ReservedOutputs::default();
+
+    // Long pre-existing chain from repeated Use as input collapses cleanly.
+    let collapsed = unique_output_path(
+        directory.path(),
+        "/out/photo_upscaled_2x_5_upscaled_2x_1.png",
+        &upscale_2x,
+        &mut reserved,
+    );
+    assert_eq!(collapsed.file_name().unwrap(), "photo_upscaled_2x.png");
+
+    // Repeated Use as input in the same output folder increments the counter instead of stacking suffixes.
+    fs::write(&collapsed, b"first").unwrap();
+    let second = unique_output_path(
+        directory.path(),
+        collapsed.to_str().unwrap(),
+        &upscale_2x,
+        &mut reserved,
+    );
+    assert_eq!(second.file_name().unwrap(), "photo_upscaled_2x_1.png");
+    fs::write(&second, b"second").unwrap();
+    let third = unique_output_path(
+        directory.path(),
+        second.to_str().unwrap(),
+        &upscale_2x,
+        &mut reserved,
+    );
+    assert_eq!(third.file_name().unwrap(), "photo_upscaled_2x_2.png");
+
+    // Repeated Edit chains replace the trailing `_localsr_edit_<8 chars>` tag instead of stacking it.
+    let first_edit = edit_output_path(directory.path(), "/in/photo.png", "11111111-aaaa", None);
+    assert_eq!(
+        first_edit.file_name().unwrap(),
+        "photo_localsr_edit_11111111.png"
+    );
+    let second_edit = edit_output_path(
+        directory.path(),
+        first_edit.to_str().unwrap(),
+        "22222222-bbbb",
+        None,
+    );
+    assert_eq!(
+        second_edit.file_name().unwrap(),
+        "photo_localsr_edit_22222222.png"
+    );
+
+    // Ordinary numbered stems and stems that equal the suffix alone are preserved safely.
+    let numbered = unique_output_path(
+        directory.path(),
+        "/in/photo_2024.png",
+        &upscale_2x,
+        &mut reserved,
+    );
+    assert_eq!(numbered.file_name().unwrap(), "photo_2024_upscaled_2x.png");
+    let suffix_only = unique_output_path(
+        directory.path(),
+        "/in/_upscaled_2x.png",
+        &upscale_2x,
+        &mut reserved,
+    );
+    assert_eq!(
+        suffix_only.file_name().unwrap(),
+        "_upscaled_2x_upscaled_2x.png"
+    );
+}
+
+#[test]
 fn pending_output_is_reserved_across_submissions() {
     let directory = tempfile::tempdir().unwrap();
     let db = crate::database::Database::open(&directory.path().join("queue.db")).unwrap();
@@ -10685,6 +10756,39 @@ pub(crate) mod edit_batches {
         assert!(copy.is_file());
     }
 
+    #[test]
+    fn restarted_state_accepts_persisted_edit_reference_copies_without_path_not_allowed() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let reference = ready_reference(&state, directory.path(), "sky.png");
+        let mut with_reference = edit_input(&["a"]);
+        with_reference.reference_ids = vec![reference];
+        start_edit_checked(&state, with_reference).unwrap();
+        let (_, queued_edit) = queued(&state).pop().unwrap();
+        let request_json = queued_edit.to_string();
+        drop(state);
+
+        // Fresh AppState after restart has empty session edit_references and fresh grants.
+        let restarted =
+            AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+        *lock(&restarted.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: crate::types::PROTOCOL_VERSION,
+            minimum_protocol_version: crate::types::PROTOCOL_VERSION,
+            engine_id: "e".into(),
+            engine_version: "1".into(),
+            features: vec![
+                "image".into(),
+                "image_edit".into(),
+                "edit_mask".into(),
+                "edit_references".into(),
+            ],
+            model_formats: Vec::new(),
+            video_engines: Vec::new(),
+        });
+        assert!(lock(&restarted.edit_references).unwrap().is_empty());
+        assert_eq!(queued_request_refusal(&restarted, &request_json), None);
+    }
+
     /// EQ H-8: each job says what kind it is and carries the short label its row shows; for
     /// an edit, the instruction with its white space made single, cut to 40 characters.
     #[test]
@@ -15208,6 +15312,72 @@ fn pattern_respects_windows_path_limit_and_shortens_name_first() {
 }
 
 #[test]
+fn check_output_room_with_pattern_accounts_for_video_section_job_tag() {
+    let mut section = input("video");
+    section.video_container = "mp4".into();
+    section.video_range = Some(crate::types::VideoRange {
+        start_frame: 0,
+        end_frame: 120,
+    });
+
+    // Pattern without `{name}`: room_check_ending_units + 4 must exceed ENGINE_PATH_BELOW_FOLDER (80)
+    // and include the 9-char `_<job id>` tag.
+    // `"a".repeat(70)` (70) + `"_section"` (8) + `".mp4"` (4) = 82 (+ 4 = 86 without tag;
+    // with the 9-char `_<job id>` tag = 95).
+    let nameless = "a".repeat(70);
+    let tight_nameless = PathBuf::from(format!("C:\\{}", "d".repeat(165)));
+    assert_eq!(path_room(&tight_nameless, WINDOWS_PATH_LIMIT), 90);
+    assert!(
+        check_output_room_with_pattern(
+            &tight_nameless,
+            &section,
+            &nameless,
+            "2026-12-08",
+            Some(WINDOWS_PATH_LIMIT),
+        )
+        .is_err(),
+        "nameless pattern must reserve room for the 9-char video section job tag"
+    );
+    let roomy_nameless = PathBuf::from(format!("C:\\{}", "d".repeat(160)));
+    assert_eq!(path_room(&roomy_nameless, WINDOWS_PATH_LIMIT), 95);
+    assert!(check_output_room_with_pattern(
+        &roomy_nameless,
+        &section,
+        &nameless,
+        "2026-12-08",
+        Some(WINDOWS_PATH_LIMIT),
+    )
+    .is_ok());
+
+    // Pattern with `{name}`: `{name}_` + 56 chars + `_section.mp4` (12) = 69 (+ 16 MIN_STEM + 4 = 89
+    // without tag; with 9-char tag = 98).
+    let with_name = format!("{{name}}_{}", "m".repeat(56));
+    let tight_named = PathBuf::from(format!("C:\\{}", "d".repeat(162)));
+    assert_eq!(path_room(&tight_named, WINDOWS_PATH_LIMIT), 93);
+    assert!(
+        check_output_room_with_pattern(
+            &tight_named,
+            &section,
+            &with_name,
+            "2026-12-08",
+            Some(WINDOWS_PATH_LIMIT),
+        )
+        .is_err(),
+        "named pattern must reserve room for the 9-char video section job tag"
+    );
+    let roomy_named = PathBuf::from(format!("C:\\{}", "d".repeat(157)));
+    assert_eq!(path_room(&roomy_named, WINDOWS_PATH_LIMIT), 98);
+    assert!(check_output_room_with_pattern(
+        &roomy_named,
+        &section,
+        &with_name,
+        "2026-12-08",
+        Some(WINDOWS_PATH_LIMIT),
+    )
+    .is_ok());
+}
+
+#[test]
 fn preview_output_name_renders_and_refuses_invalid_patterns() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
@@ -15408,6 +15578,44 @@ fn save_result_as_copies_authorized_file_adds_missing_extension_and_remembers_co
     assert_eq!(
         reveal_saved_copy_target(&state).unwrap_err().to_string(),
         "The saved copy is no longer where it was saved."
+    );
+}
+
+#[test]
+fn save_result_copy_does_not_replace_file_created_during_copy_when_extension_added() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let output_dir = root.join("outputs");
+    let copy_dir = root.join("copies");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::create_dir_all(&copy_dir).unwrap();
+    let result_path = output_dir.join("Cliffs_upscaled_4x.png");
+    fs::write(&result_path, b"new-copy-bytes").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+    let raced = copy_dir.join("Raced.png");
+    assert!(!raced.exists());
+    BEFORE_SAVE_COPY_PUBLISH.with(|cell| {
+        cell.set(Some(Box::new(|dest: &Path| {
+            fs::write(dest, b"created-during-copy").unwrap();
+        })));
+    });
+    let err = save_result_copy(&state, &source, copy_dir.join("Raced"))
+        .expect_err("destination created between pre-check and publish must not be overwritten");
+    assert_eq!(
+        err.to_string(),
+        "Raced.png is already there. Choose another name."
+    );
+    assert_eq!(fs::read(&raced).unwrap(), b"created-during-copy");
+    assert!(
+        fs::read_dir(&copy_dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")),
+        "a refused copy leaves no temporary file"
     );
 }
 
@@ -15733,6 +15941,48 @@ fn save_as_panel_starts_in_the_last_copy_folder_then_the_result_folder() {
     // That folder is gone: back to the result's.
     fs::remove_dir_all(&copy_dir).unwrap();
     assert_eq!(save_as_start_folder(Some(&copy), &result), Some(output_dir));
+}
+
+#[test]
+fn benchmark_export_panel_starts_in_output_folder_then_default_then_home() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let configured_dir = root.join("configured");
+    let default_dir = root.join("default");
+    let home_dir = root.join("home");
+    fs::create_dir_all(&configured_dir).unwrap();
+    fs::create_dir_all(&default_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+
+    // Uses configured output folder when local, absolute, and present.
+    assert_eq!(
+        benchmark_export_start_folder(
+            &configured_dir.to_string_lossy(),
+            &default_dir,
+            Some(&home_dir),
+        ),
+        Some(configured_dir.clone())
+    );
+    // Relative or missing configured folder falls back to default output folder.
+    assert_eq!(
+        benchmark_export_start_folder("relative/path", &default_dir, Some(&home_dir)),
+        Some(default_dir.clone())
+    );
+    fs::remove_dir_all(&configured_dir).unwrap();
+    assert_eq!(
+        benchmark_export_start_folder(
+            &configured_dir.to_string_lossy(),
+            &default_dir,
+            Some(&home_dir),
+        ),
+        Some(default_dir.clone())
+    );
+    // When default output folder does not exist yet, falls back to home directory.
+    fs::remove_dir_all(&default_dir).unwrap();
+    assert_eq!(
+        benchmark_export_start_folder("", &default_dir, Some(&home_dir)),
+        Some(home_dir)
+    );
 }
 
 #[test]

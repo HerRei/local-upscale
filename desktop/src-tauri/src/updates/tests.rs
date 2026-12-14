@@ -2298,8 +2298,6 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         fs::write(engine.join("model.safetensors"), b"data").unwrap();
         fs::write(engine.join("data.zip"), b"data").unwrap();
         assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-        // Past one tick of the file clock (about 15 ms on NTFS), as a later edit would be.
-        std::thread::sleep(Duration::from_millis(20));
         fs::write(engine.join(name), b"edit").unwrap();
         assert_eq!(
             verify_active_engine_at_start(&paths, &mut failed).as_deref(),
@@ -2314,6 +2312,41 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         );
         assert!(!paths.next_root.join("active-engine.txt").exists());
     }
+}
+
+#[test]
+fn same_mtime_same_size_code_file_tamper_is_hashed_and_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let mut failed = HashSet::new();
+
+    // First verification passes and hashes both code files.
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    // A second start check must still hash code files rather than trusting a same-tick
+    // mtime+size shortcut.
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    // Same-size overwrite with the original mtime restored (no sleep) is caught immediately.
+    let lib = engine.join("_internal/library.dylib");
+    let orig_mtime = fs::metadata(&lib).unwrap().modified().unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&lib).unwrap();
+    file.write_all(b"evil1").unwrap();
+    file.set_modified(orig_mtime).unwrap();
+    drop(file);
+    assert_eq!(fs::metadata(&lib).unwrap().len(), 5);
+    assert_eq!(fs::metadata(&lib).unwrap().modified().unwrap(), orig_mtime);
+
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
+    assert!(failed.contains(id));
 }
 
 #[test]
@@ -2734,7 +2767,7 @@ fn benchmark_engine_snapshot_checks() {
 }
 
 #[test]
-fn second_start_check_of_unchanged_engine_does_not_hash_again() {
+fn second_start_check_of_unchanged_engine_still_hashes_code_files() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
@@ -2744,15 +2777,14 @@ fn second_start_check_of_unchanged_engine_does_not_hash_again() {
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
 
-    // The warm start must still choose the engine, not skip it.
+    // Every start hashes code files again rather than trusting a same-tick mtime+size shortcut.
     reset_engine_file_hash_count();
     let (choice, verification_failed) = verified_worker_engine_choice(&paths, None, &mut failed);
     assert!(!verification_failed);
     assert_eq!(choice.and_then(|(_, chosen)| chosen).as_deref(), Some(id));
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
-#[cfg(unix)]
 #[test]
 fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fails() {
     let root = tempfile::tempdir().unwrap();
@@ -2766,7 +2798,6 @@ fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fai
 
     let lib = engine.join("_internal/library.dylib");
     let orig_mtime = fs::metadata(&lib).unwrap().modified().unwrap();
-    std::thread::sleep(Duration::from_millis(20));
 
     let mut file = fs::OpenOptions::new().write(true).open(&lib).unwrap();
     file.write_all(b"evil1").unwrap();
@@ -2781,7 +2812,7 @@ fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fai
         verify_active_engine_at_start(&paths, &mut failed).as_deref(),
         Some(id)
     );
-    assert_eq!(engine_file_hash_count(), 1);
+    assert!(engine_file_hash_count() >= 1);
 }
 
 #[test]
@@ -2795,48 +2826,23 @@ fn replacing_code_file_by_rename_hashes_again() {
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
 
-    std::thread::sleep(Duration::from_millis(20));
     let replacement = root.path().join("replacement.dylib");
     fs::write(&replacement, b"lib-1").unwrap();
     fs::rename(&replacement, engine.join("_internal/library.dylib")).unwrap();
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 1);
-}
-
-#[test]
-fn a_forgotten_engine_is_hashed_again_and_other_engines_keep_their_checks() {
-    let root = tempfile::tempdir().unwrap();
-    let other_root = tempfile::tempdir().unwrap();
-    let id = "gpu";
-    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
-    let (other, _other_engine) = setup_cached_check_engine(other_root.path(), id);
-    let mut failed = HashSet::new();
-    for paths in [&paths, &other] {
-        reset_engine_file_hash_count();
-        assert_eq!(verify_active_engine_at_start(paths, &mut failed), None);
-        assert_eq!(engine_file_hash_count(), 2);
-    }
-
-    forget_verified_engine_code(&paths.next_root, id);
-    reset_engine_file_hash_count();
-    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
-    reset_engine_file_hash_count();
-    assert_eq!(verify_active_engine_at_start(&other, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
 }
 
 #[test]
-fn full_check_after_cached_code_check_still_hashes_everything() {
+fn full_check_after_code_check_still_hashes_everything() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
     let meta = read_engine_meta(&paths.next_root, id).unwrap();
     let mut failed = HashSet::new();
 
-    // Full check neither writes nor reads the cache.
     reset_engine_file_hash_count();
     full_verify_engine_files(&paths.next_root, id, &meta).unwrap();
     assert_eq!(engine_file_hash_count(), 3);
@@ -2851,11 +2857,11 @@ fn full_check_after_cached_code_check_still_hashes_everything() {
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
 #[test]
-fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
+fn changed_expected_sha256_in_metadata_does_not_trust_prior_check() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
@@ -2883,18 +2889,18 @@ fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
     .unwrap();
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 
-    // A signed list with another digest does not reuse the cached result.
+    // A signed list with another digest fails immediately.
     crate::engine_files::test_signing::write_list(&paths.next_root, id, &changed);
     reset_engine_file_hash_count();
     assert_eq!(
         verify_active_engine_at_start(&paths, &mut failed).as_deref(),
         Some(id)
     );
-    assert_eq!(engine_file_hash_count(), 1);
+    assert!(engine_file_hash_count() >= 1);
 
-    // The mismatch removed the entry, so verifying against the original list re-hashes it.
+    // Restoring the original list verifies and hashes code files again.
     failed.clear();
     write_engine_meta(&paths.next_root, &original_meta).unwrap();
     crate::engine_files::test_signing::write_list(&paths.next_root, id, &original_meta.files);
@@ -2902,7 +2908,7 @@ fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 1);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
 #[test]

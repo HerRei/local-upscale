@@ -180,10 +180,11 @@ pub fn parse_pattern(pattern: &str) -> Result<Vec<Segment>, String> {
 }
 
 /// Render parsed segments into a base file name (before tags, counter and extension).
-/// Collapses one adjacent separator (`_`, `-`, space or `.`) when a part is empty
-/// and ensures the rendered name never starts or ends with a separator.
+/// Collapses an adjacent separator run (`_`, `-`, space or `.`) from surrounding literals
+/// when a part is empty, trims stray leading/trailing literal separators, and preserves
+/// separators that belong to a non-empty part value (such as camera stems like `_DSC1234`).
 pub fn render_base(segments: &[Segment], name_stem: &str, values: &PatternValues<'_>) -> String {
-    let mut out = String::new();
+    let mut chunks: Vec<(bool, String)> = Vec::new();
     let mut drop_leading_sep = false;
 
     for segment in segments {
@@ -191,14 +192,12 @@ pub fn render_base(segments: &[Segment], name_stem: &str, values: &PatternValues
             Segment::Literal(text) => {
                 let mut slice = text.as_str();
                 if drop_leading_sep {
-                    if let Some(first) = slice.chars().next() {
-                        if is_separator(first) {
-                            slice = &slice[first.len_utf8()..];
-                        }
-                    }
+                    slice = slice.trim_start_matches(is_separator);
                     drop_leading_sep = false;
                 }
-                out.push_str(slice);
+                if !slice.is_empty() {
+                    chunks.push((true, slice.to_owned()));
+                }
             }
             Segment::Part(part) => {
                 let value = match part {
@@ -210,24 +209,57 @@ pub fn render_base(segments: &[Segment], name_stem: &str, values: &PatternValues
                     PatternPart::Seed => values.seed,
                 };
                 if value.is_empty() {
-                    if out.ends_with(is_separator) {
-                        out.pop();
+                    if let Some((true, prev)) = chunks
+                        .last_mut()
+                        .filter(|(is_literal, prev)| *is_literal && prev.ends_with(is_separator))
+                    {
+                        let trimmed_len = prev.trim_end_matches(is_separator).len();
+                        prev.truncate(trimmed_len);
+                        if prev.is_empty() {
+                            chunks.pop();
+                        }
                     } else {
                         drop_leading_sep = true;
                     }
                 } else {
                     drop_leading_sep = false;
-                    out.push_str(value);
+                    chunks.push((false, value.to_owned()));
                 }
             }
         }
     }
 
-    let trimmed = out.trim_matches(is_separator);
-    if trimmed.is_empty() {
+    while let Some((true, first)) = chunks.first_mut() {
+        let trimmed = first.trim_start_matches(is_separator);
+        if trimmed.len() == first.len() {
+            break;
+        }
+        if trimmed.is_empty() {
+            chunks.remove(0);
+        } else {
+            *first = trimmed.to_owned();
+            break;
+        }
+    }
+
+    while let Some((true, last)) = chunks.last_mut() {
+        let trimmed_len = last.trim_end_matches(is_separator).len();
+        if trimmed_len == last.len() {
+            break;
+        }
+        if trimmed_len == 0 {
+            chunks.pop();
+        } else {
+            last.truncate(trimmed_len);
+            break;
+        }
+    }
+
+    let out: String = chunks.into_iter().map(|(_, text)| text).collect();
+    if out.is_empty() {
         "output".to_owned()
     } else {
-        trimmed.to_owned()
+        out
     }
 }
 
@@ -562,6 +594,38 @@ mod tests {
 
         let space_sep = parse_pattern("{name} - {scale}").unwrap();
         assert_eq!(render_base(&space_sep, "Cliffs", &restore_values), "Cliffs");
+    }
+
+    #[test]
+    fn preserves_leading_underscore_camera_stems_and_collapses_spaced_dash_separators() {
+        let values = sample_values();
+        let camera = parse_pattern("{name}_{scale}").unwrap();
+        assert_eq!(render_base(&camera, "_DSC1234", &values), "_DSC1234_4x");
+
+        let leading_empty = parse_pattern("{seed}_{name}").unwrap();
+        assert_eq!(render_base(&leading_empty, "_DSC1234", &values), "_DSC1234");
+
+        let no_scale = PatternValues {
+            scale: "",
+            ..sample_values()
+        };
+        let spaced_dash = parse_pattern("{name} - {scale} - {date}").unwrap();
+        assert_eq!(
+            render_base(&spaced_dash, "Cliffs", &no_scale),
+            "Cliffs - 2026-12-08"
+        );
+
+        let two_empty = parse_pattern("{name} - {scale} - {seed} - {date}").unwrap();
+        assert_eq!(
+            render_base(&two_empty, "Cliffs", &no_scale),
+            "Cliffs - 2026-12-08"
+        );
+
+        let leading_spaced_dash = parse_pattern("{scale} - {name}").unwrap();
+        assert_eq!(
+            render_base(&leading_spaced_dash, "_DSC1234", &no_scale),
+            "_DSC1234"
+        );
     }
 
     #[test]
