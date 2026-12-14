@@ -16,7 +16,9 @@
   import { createThemeController } from './lib/theme';
 
   import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
-  import { recipeMatches, recipeSettingsPatch, strengthParams } from './lib/recipes';
+  import { buildRecipe, picksOfRecipe, recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import { normalizedSettingsPatch } from './lib/settingsMigration';
+  import { autoStartVerdict, type AutoStartVerdict } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
   import { duplicateName, recordUse, togglePin } from './lib/recipeList';
@@ -32,7 +34,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
-  import { available, withStoredModels } from './lib/comingSoon';
+  import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
@@ -139,7 +141,6 @@
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
-    slowMotionApplies,
     isSlowMotionResult,
     stageTargets,
     stepStagesReady,
@@ -157,13 +158,7 @@
     targetSizeDraftProblem,
     targetSizeProblemFor,
   } from './lib/targetSize';
-  import {
-    CREATIVITY_PARAM,
-    creativityOf,
-    enhancesAtSameSize,
-    listedPhotoModels,
-    photoModelUnavailable,
-  } from './lib/photoBundles';
+  import { enhancesAtSameSize, listedPhotoModels, photoModelUnavailable } from './lib/photoBundles';
   import {
     removeFillModel,
     repairModel,
@@ -239,11 +234,10 @@
     fitsFix,
     fixQuality,
     fixSlot,
-    fixStageKind,
     moveFixStage,
     toggleFixStage,
   } from './lib/fixStages';
-  import { DEFAULT_FIX_ORDER, FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
+  import { FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
   import {
     applyWorkerEnvelope,
     formatEngineStatus,
@@ -3746,149 +3740,8 @@
 
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
   function normalizeLoadedSettings(): void {
-    const scrubbed = withStoredModels(snapshot.settings, snapshot.catalog, snapshot.edit);
-    const patch: Partial<UiSettings> = {};
-    let changed = false;
-    if (scrubbed !== snapshot.settings) {
-      snapshot = { ...snapshot, settings: scrubbed };
-      Object.assign(patch, {
-        selected_model_id: scrubbed.selected_model_id,
-        selected_video_model_id: scrubbed.selected_video_model_id,
-        video_audio_model: scrubbed.video_audio_model,
-        edit_model_id: scrubbed.edit_model_id,
-        fix_stages: scrubbed.fix_stages,
-        step_stages: scrubbed.step_stages,
-        preset_pins: scrubbed.preset_pins,
-      });
-      changed = true;
-    }
-    const current = snapshot.settings;
-    const byId = (id: string): CatalogModel | undefined =>
-      available(snapshot.catalog.models).find((model) => model.model_id === id);
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
-
-    const cleanFixes = current.fixes.filter((fix) => fix !== 'faces');
-    if (cleanFixes.length !== current.fixes.length) {
-      patch.fixes = cleanFixes;
-      changed = true;
-    }
-
-    const videoUpscale1x =
-      current.task === 'video' &&
-      (current.video_task || 'upscale') !== 'denoise' &&
-      current.output_scale === 1 &&
-      (current.selected_video_model_id === 'frame_by_frame' ||
-        !(current.video_target_resolution ?? 0));
-    // Kandinsky ImageSR has a mode of its own at the same size: Upscale at 1× stays Upscale.
-    const photoUpscale1x =
-      current.task === 'upscale' &&
-      current.output_scale === 1 &&
-      !photoModelRunsAt1x(photoModel(snapshot, current.selected_model_id));
-
-    if (photoUpscale1x) {
-      patch.task = 'denoise';
-      patch.output_scale = 1;
-      const stages = current.fix_stages.map((selection) => {
-        const own = byId(selection.model_id);
-        if (own && fitsFix(own, selection.fix)) return selection;
-        return {
-          ...selection,
-          model_id:
-            chooseFixModel(snapshot, selection.fix, quality, current.preset_pins)?.model_id ?? '',
-        };
-      });
-      patch.fix_stages = stages;
-      patch.fixes = stages.map((selection) => selection.fix);
-      const last = stages.at(-1);
-      if (last) {
-        patch.selected_model_id = last.model_id;
-        const lastModel = byId(last.model_id);
-        if (lastModel) patch.halo = lastModel.recommended_halo;
-      } else {
-        const currentModel = byId(current.selected_model_id);
-        if (!currentModel || currentModel.native_scale !== 1) {
-          const fallback = choosePresetModel(
-            snapshot,
-            'denoise',
-            quality,
-            current.content,
-            current.preset_pins,
-          );
-          if (fallback) {
-            patch.selected_model_id = fallback.model_id;
-            patch.halo = fallback.recommended_halo;
-          }
-        }
-      }
-      changed = true;
-    } else if (videoUpscale1x) {
-      patch.video_task = 'denoise';
-      patch.selected_video_model_id = 'frame_by_frame';
-      patch.output_scale = 1;
-      const stages = current.fix_stages.map((selection) => {
-        const own = byId(selection.model_id);
-        if (own && fitsFix(own, selection.fix)) return selection;
-        return {
-          ...selection,
-          model_id:
-            chooseFixModel(snapshot, selection.fix, quality, current.preset_pins)?.model_id ?? '',
-        };
-      });
-      patch.fix_stages = stages;
-      patch.fixes = stages.map((selection) => selection.fix);
-      const last = stages.at(-1);
-      patch.selected_model_id = last ? last.model_id : '';
-      if (last) {
-        const lastModel = byId(last.model_id);
-        if (lastModel) patch.halo = lastModel.recommended_halo;
-      }
-      changed = true;
-    } else if (
-      current.task === 'denoise' &&
-      current.fix_stages.length === 0 &&
-      current.selected_model_id !== '__custom__' &&
-      current.selected_model_id
-    ) {
-      const picked = byId(current.selected_model_id);
-      const fit = picked ? DEFAULT_FIX_ORDER.find((fix) => fitsFix(picked, fix)) : undefined;
-      if (fit && picked) {
-        patch.fix_stages = [{ fix: fit, model_id: picked.model_id }];
-        patch.fixes = [fit];
-        patch.halo = picked.recommended_halo;
-      } else {
-        patch.selected_model_id = '';
-      }
-      changed = true;
-    } else if (current.task === 'video' && current.video_task === 'denoise') {
-      const videoStages = current.fix_stages;
-      const hasVideoOption =
-        Boolean(current.deflicker) ||
-        (current.video_interpolation ?? 'off') !== 'off' ||
-        Boolean(current.video_clean_audio);
-      if (
-        videoStages.length === 0 &&
-        current.selected_model_id !== '__custom__' &&
-        (current.selected_model_id || !hasVideoOption)
-      ) {
-        const picked = byId(current.selected_model_id);
-        const fit = picked ? DEFAULT_FIX_ORDER.find((fix) => fitsFix(picked, fix)) : undefined;
-        if (fit && picked) {
-          patch.fix_stages = [{ fix: fit, model_id: picked.model_id }];
-          patch.fixes = [fit];
-          patch.halo = picked.recommended_halo;
-        } else {
-          const noiseModel = chooseFixModel(snapshot, 'noise', quality, current.preset_pins);
-          patch.fix_stages = [{ fix: 'noise', model_id: noiseModel?.model_id ?? '' }];
-          patch.fixes = ['noise'];
-          patch.selected_model_id = noiseModel?.model_id ?? '';
-          if (noiseModel) patch.halo = noiseModel.recommended_halo;
-        }
-        changed = true;
-      }
-    }
-
-    if (changed) updateSettings(patch);
+    const patch = normalizedSettingsPatch(snapshot);
+    if (patch) updateSettings(patch);
   }
 
   function chooseInitialModel(): void {
@@ -4287,45 +4140,6 @@
     if (activeQuality === 'quick' || activeQuality === 'best') {
       resolveRecipe({ quality: activeQuality }, { keepScale: true });
     }
-  }
-
-  /**
-   * The models of a recipe that differ from what its quality chooses here, with the saved
-   * pins, become picks: they hold through later ticks, are counted and Reset removes them.
-   */
-  function picksOfRecipe(applied: UiSettings): SessionPicks {
-    const quality = applied.quality;
-    if ((quality !== 'quick' && quality !== 'best') || !applied.task || applied.task === 'edit') {
-      return NO_PICKS;
-    }
-    let picks = NO_PICKS;
-    for (const stage of applied.fix_stages) {
-      const preset = chooseFixModel(
-        snapshot,
-        stage.fix,
-        quality,
-        applied.preset_pins,
-        presetDevice,
-      );
-      if (stage.model_id && preset?.model_id !== stage.model_id) {
-        picks = withPick(picks, stage.fix, stage.model_id);
-      }
-    }
-    if (!isRestoreTask(applied) && applied.selected_model_id) {
-      const preset = choosePresetModel(
-        snapshot,
-        applied.task,
-        quality,
-        applied.content,
-        applied.preset_pins,
-        applied.video_task === 'denoise' ? 'denoise' : 'upscale',
-        presetDevice,
-      );
-      if (preset && preset.model_id !== applied.selected_model_id) {
-        picks = withPick(picks, 'upscaler', applied.selected_model_id);
-      }
-    }
-    return picks;
   }
 
   function pinPreset(model: CatalogModel, quality: 'quick' | 'best'): void {
@@ -8095,104 +7909,26 @@
     };
   }
 
-  function buildRecipe(id: string, name: string): Recipe | undefined {
-    if (!settings.task) return undefined;
-    if (settings.task === 'edit') return buildEditRecipe(id, name);
-    // The fixes that run before the model; a fix without a model has nothing to keep.
-    const recipeFixPrefix = (
-      usingTemporalVideo ? [] : restoring ? imageFixes.slice(0, -1) : imageFixes
-    ).filter((selection) => selection.model_id);
-    const recipeStepStages = activeStepStages(settings, usingTemporalVideo).map(
-      ({ selection }) => ({
-        step: selection.step,
-        ...(selection.model_id ? { model_id: selection.model_id } : {}),
-        ...(selection.params && Object.keys(selection.params).length > 0
-          ? { params: structuredClone(selection.params) }
-          : {}),
-      }),
-    );
-    return {
+  function buildCurrentRecipe(id: string, name: string): Recipe | undefined {
+    return buildRecipe({
       id,
       name,
-      task: settings.task,
-      ...(settings.task === 'video' ? { video_task: videoTask } : {}),
-      model_id: settings.selected_model_id,
-      output_scale: restoring ? 1 : settings.output_scale,
-      ...(settings.task === 'upscale' && !restoring && settings.target_size
-        ? { target_size: settings.target_size }
-        : {}),
-      tile_size: settings.tile_size,
-      halo: settings.halo,
-      precision: settings.precision,
-      safe_memory: settings.safe_memory,
-      video_model_id: settings.selected_video_model_id,
-      custom_model_path:
-        settings.selected_model_id === '__custom__' &&
-        settings.custom_model_path.toLowerCase().endsWith('.safetensors')
-          ? settings.custom_model_path
-          : '',
-      output_format: settings.output_format,
-      output_bit_depth: settings.output_bit_depth ?? 8,
-      preserve_metadata: settings.preserve_metadata,
-      jpeg_quality: settings.jpeg_quality,
-      deflicker: settings.deflicker,
-      deflicker_window: settings.deflicker_window,
-      video_container: settings.video_container,
-      video_codec: settings.video_codec ?? 'auto',
-      video_hdr_mode: settings.video_hdr_mode ?? 'tone_map',
-      video_target_resolution: settings.video_target_resolution ?? 0,
-      video_low_memory: settings.video_low_memory ?? true,
-      video_crf: settings.video_crf,
-      video_interpolation: settings.video_interpolation ?? 'off',
-      video_interpolation_order: settings.video_interpolation_order ?? 'after_upscale',
-      video_slow_motion: slowMotionApplies(settings, usingTemporalVideo),
-      video_clean_audio: Boolean(settings.video_clean_audio),
-      video_audio_model: settings.video_audio_model ?? '',
-      quality: activeQuality,
-      content: settings.content,
-      fixes: settings.fixes.filter((fix) => fix !== 'faces'),
-      ...(recipeStepStages.length > 0 ? { step_stages: recipeStepStages } : {}),
-      stages: noRestoreModel
-        ? []
-        : [
-            ...recipeFixPrefix.map((selection) => ({
-              kind: fixStageKind(
-                snapshot.catalog.models.find((model) => model.model_id === selection.model_id),
-                selection.fix,
-              ),
-              model_id: selection.model_id,
-              fix: selection.fix,
-              ...strengthParams(selection),
-            })),
-            {
-              kind: restoring
-                ? ('restore' as const)
-                : settings.task === 'video'
-                  ? ('video' as const)
-                  : ('upscale' as const),
-              model_id:
-                settings.task === 'video' && usingTemporalVideo
-                  ? settings.selected_video_model_id
-                  : settings.selected_model_id,
-              // Kandinsky ImageSR's creativity is saved with the model, at every level.
-              ...(chosenPhotoModel
-                ? { params: { [CREATIVITY_PARAM]: creativityOf(settings.primary_params) } }
-                : {}),
-              // Restore's model is its last fix.
-              ...(restoring && imageFixes.length
-                ? {
-                    fix: imageFixes[imageFixes.length - 1].fix,
-                    ...strengthParams(imageFixes[imageFixes.length - 1]),
-                  }
-                : {}),
-            },
-          ],
-    };
+      settings,
+      catalog: snapshot.catalog,
+      videoTask,
+      restoring,
+      usingTemporalVideo,
+      imageFixes,
+      activeQuality,
+      noRestoreModel,
+      chosenPhotoModel,
+      buildEditRecipe,
+    });
   }
 
   async function addRecipe(): Promise<void> {
     const name = recipeName.trim() || `My Recipe ${snapshot.recipes.length + 1}`;
-    const recipe = buildRecipe(crypto.randomUUID(), name);
+    const recipe = buildCurrentRecipe(crypto.randomUUID(), name);
     if (!recipe) return;
     try {
       await api.saveRecipe(recipe);
@@ -8215,7 +7951,7 @@
   async function updateRecipe(): Promise<void> {
     const target = updatableRecipe;
     if (!target) return;
-    const recipe = buildRecipe(target.id, target.name);
+    const recipe = buildCurrentRecipe(target.id, target.name);
     if (!recipe || (target.task === 'video') !== (recipe.task === 'video')) return;
     try {
       await api.saveRecipe(recipe);
@@ -8265,7 +8001,7 @@
     lastAppliedRecipeId = recipe.id;
     const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
-    sessionPicks = picksOfRecipe({ ...settings, ...patch });
+    sessionPicks = picksOfRecipe({ applied: { ...settings, ...patch }, snapshot, presetDevice });
     updateSettings({
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
@@ -8522,60 +8258,27 @@
     }, 300);
   }
 
-  /**
-   * Whether `ids` can start now: `wait` (not yet), `missing` (not all in the list), `drop` (they
-   * cannot start; the reason is shown) or `ready`.
-   */
-  function autoStartVerdict(ids: string[]): 'wait' | 'missing' | 'drop' | 'ready' {
-    if (
-      snapshot.capabilities.system_ram_total === 0 &&
-      !snapshot.capabilities.devices.some((device) => device.id === snapshot.settings.device_id)
-    )
-      return 'wait';
-    const media = snapshot.media.filter((item) => ids.includes(item.id));
-    if (media.length !== ids.length) return 'missing';
-    if (media.some((item) => item.probe_status === 'pending')) return 'wait';
-    if (media.some((item) => item.probe_status === 'failed')) {
-      if (!ffmpegNotice) {
-        showModal(
-          'Could not inspect requested media',
-          'At least one file could not be read, so automatic processing was cancelled.',
-        );
-      }
-      return 'drop';
-    }
-    if (new Set(media.map((item) => item.kind)).size > 1) {
-      showModal(
-        'Mixed media needs two runs',
-        'Images and videos use different tasks. They remain in the media list; choose one type and start it from LocalSR.',
-      );
-      return 'drop';
-    }
-    if (media.some((item) => (settings.task === 'video') !== (item.kind === 'video'))) {
-      showModal(
-        'Task does not match the requested media',
-        'The files remain in LocalSR. Choose a compatible task or recipe, then start them manually.',
-      );
-      return 'drop';
-    }
-    const ready =
-      media.every((item) => item.probe_status === 'ready') &&
-      snapshot.runtime.worker === 'ready' &&
-      !snapshot.runtime.active_job_id &&
-      Boolean(settings.task) &&
-      modelReady &&
-      hdrModelCompatible &&
-      fixesReady &&
-      interpolationReady &&
-      stepsReady;
-    return ready ? 'ready' : 'wait';
+  function checkAutoStart(ids: string[]): AutoStartVerdict {
+    const { verdict, notice } = autoStartVerdict({
+      ids,
+      snapshot,
+      task: settings.task,
+      ffmpegNotice: Boolean(ffmpegNotice),
+      modelReady,
+      hdrModelCompatible,
+      fixesReady,
+      interpolationReady,
+      stepsReady,
+    });
+    if (notice) showModal(notice.title, notice.message);
+    return verdict;
   }
 
   async function maybeAutoStart(): Promise<void> {
     await tick();
     if (movingModels || handlingLaunchIntents || startingRequest) return;
     if (pendingAutoStartIds.length) {
-      const verdict = autoStartVerdict(pendingAutoStartIds);
+      const verdict = checkAutoStart(pendingAutoStartIds);
       if (verdict === 'drop') pendingAutoStartIds = [];
       if (verdict !== 'ready') return;
       const mediaIds = [...pendingAutoStartIds];
@@ -8611,7 +8314,7 @@
         restored = true;
       }
       if (restored) await tick();
-      const verdict = autoStartVerdict(request.mediaIds);
+      const verdict = checkAutoStart(request.mediaIds);
       if (verdict === 'wait') return;
       pendingRequests = pendingRequests.slice(1);
       shouldReenterAutoStart = true;
