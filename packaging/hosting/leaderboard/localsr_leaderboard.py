@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import socket
 import socketserver
 import sqlite3
 import statistics
@@ -1013,6 +1014,8 @@ class _DeadlineReader(io.RawIOBase):
 
 
 BUSY = json.dumps({"message": "The leaderboard is busy. Try again in a minute."}).encode()
+BUSY_CLOSE_TIMEOUT = 0.025
+BUSY_DRAIN_LIMIT = 32 * 1024
 BUSY_RESPONSE = (
     b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
     b"Cache-Control: no-store\r\nRetry-After: 30\r\nConnection: close\r\n"
@@ -1041,11 +1044,26 @@ class Server(ThreadingHTTPServer):
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             try:
-                request.settimeout(1.0)
+                # Overflow runs on the accept loop, so sending and draining share one deadline.
+                deadline = time.monotonic() + BUSY_CLOSE_TIMEOUT
+                request.settimeout(BUSY_CLOSE_TIMEOUT)
                 request.sendall(BUSY_RESPONSE)
+                # Closing with unread bytes can reset the connection before the client reads the 503.
+                request.shutdown(socket.SHUT_WR)
+                remaining = BUSY_DRAIN_LIMIT
+                while remaining:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    request.settimeout(left)
+                    chunk = request.recv(min(4096, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
             except OSError:
                 pass
-            self.shutdown_request(request)
+            finally:
+                self.close_request(request)
             return
         try:
             super().process_request(request, client_address)
