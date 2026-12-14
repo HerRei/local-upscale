@@ -19,6 +19,10 @@ const RAW_FFMPEG_STDERR =
 const CODE_PREFIX =
   /^(?:Uncaught\s+)?(?:[A-Za-z_][\w.]*(?:Error|Exception)|network error|I\/O error|error)\s*:\s*/i;
 
+export function errorMessageText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function rawText(raw: unknown): string {
   if (raw == null) return '';
   if (typeof raw === 'string') return raw;

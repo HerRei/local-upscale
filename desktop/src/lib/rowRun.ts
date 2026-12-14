@@ -1,8 +1,19 @@
+import { paintedSteps } from './fixRows';
+import { activeStepStages } from './plan';
 import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
 import { timeText } from './timeText';
-import type { JobRecord, JobStep } from './types';
+import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
+
+export const photoRuns = (
+  media: MediaItem,
+  paintOnly: boolean,
+  currentSettings: Pick<UiSettings, 'task' | 'step_stages'>,
+  temporalVideo: boolean,
+): boolean =>
+  !paintOnly ||
+  activeStepStages(currentSettings, temporalVideo, undefined, paintedSteps(media)).length > 0;
 
 /** How long after the user last used the list it keeps its scroll position. */
 export const FOLLOW_IDLE_MS = 10_000;

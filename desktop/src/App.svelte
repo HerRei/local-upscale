@@ -15,8 +15,8 @@
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
-  import { tabFromKey } from './lib/keyboard';
-  import { recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
+  import { recipeMatches, recipeSettingsPatch, strengthParams } from './lib/recipes';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
   import { duplicateName, recordUse, togglePin } from './lib/recipeList';
@@ -26,7 +26,12 @@
     benchmarkSceneLabel,
     benchmarkSpeedBarWidth,
   } from './lib/benchmark';
-  import { without, mediaNamesFor as mediaNamesForPaths } from './lib/collections';
+  import {
+    without,
+    mediaNamesFor as mediaNamesForPaths,
+    sameFields,
+    withSelected,
+  } from './lib/collections';
   import {
     presetDownload,
     resolveAudioModel,
@@ -44,7 +49,7 @@
     swapSlots,
     type CompareItem,
   } from './lib/compareOutputs';
-  import { keptTilesText, unfinishedMark, type PaneUnfinished } from './lib/unfinished';
+  import { keptTilesText, unfinishedMark } from './lib/unfinished';
   import {
     ORIGINAL,
     alignedFraming,
@@ -53,6 +58,7 @@
     describeSide,
     effectiveChoice,
     framingRounding,
+    paneMark,
     slotFor,
     stepShowing,
   } from './lib/results';
@@ -75,6 +81,7 @@
     interruptedReason,
     isSaving,
     keptPartialLabel,
+    photoRuns,
     plainFailureReason,
   } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
@@ -98,7 +105,7 @@
   import SetupScreen from './SetupScreen.svelte';
   import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { redactDiagnostics, redactDiagnosticText, reportUrl } from './lib/report';
+  import { crashTitle, redactDiagnostics, reportUrl } from './lib/report';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -146,12 +153,12 @@
     type PlanStage,
   } from './lib/plan';
   import {
+    allReady,
     flushTargetSizeDraft,
-    scaleFormatProblem,
     targetDimensions,
-    targetProblem,
     targetResult,
     targetSizeDraftProblem,
+    targetSizeProblemFor,
   } from './lib/targetSize';
   import {
     CREATIVITY_PARAM,
@@ -242,6 +249,8 @@
     applyWorkerEnvelope,
     formatEngineStatus,
     resultPreviewForSelectedMedia,
+    withFinishedTiles,
+    withoutProbeJob,
   } from './lib/workerEvents';
   import {
     parseStepTarget,
@@ -315,7 +324,8 @@
     UiSettings,
     WorkerEnvelope,
   } from './lib/types';
-  import { strengthOf } from './lib/fixRows';
+  import { errorMessageText } from './lib/plainError';
+  import { resultKindMatchesTask } from './lib/statusText';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -613,12 +623,6 @@
     reportOpen = false;
     reviewedCrash = null;
   }
-  function crashTitle(crash: api.StoredCrashReport): string {
-    const shortError =
-      redactDiagnosticText(crash.report.message).replace(/\s+/g, ' ').trim().slice(0, 120) ||
-      'Unexpected error';
-    return `Crash: ${shortError}`;
-  }
   function reviewCrash(): void {
     const crash = crashReports[0];
     if (!crash) return;
@@ -879,7 +883,7 @@
   /** Set when a "Download …, then …" finished but the task or the pictures it was pressed for
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
   let downloadedNote = '';
-  const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+  const isMac = typeof navigator !== 'undefined' && systemPlatform() === 'macos';
   let libraryOpen = false;
   let libraryContext: {
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try';
@@ -1458,14 +1462,6 @@
     !hasVideoOnlyWork &&
     activeStepStages(settings, usingTemporalVideo, undefined, []).length === 0 &&
     activeStepStages(settings, usingTemporalVideo).length > 0;
-  const photoRuns = (
-    media: MediaItem,
-    paintOnly: boolean,
-    currentSettings: Pick<UiSettings, 'task' | 'step_stages'>,
-    temporalVideo: boolean,
-  ): boolean =>
-    !paintOnly ||
-    activeStepStages(currentSettings, temporalVideo, undefined, paintedSteps(media)).length > 0;
   $: hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   // A painted photo elsewhere in the queue can still run when the open one has nothing.
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
@@ -1646,47 +1642,6 @@
     audioReady &&
     stepsReady &&
     snapshot.runtime.status_title !== 'Cancelling';
-  const allReady = (items: MediaItem[]): boolean =>
-    items.length > 0 && items.every((media) => media.probe_status === 'ready');
-  function targetSizeProblemFor(
-    target: UiSettings['target_size'],
-    draftProblem: string,
-    format: string,
-    items: MediaItem[],
-    task: UiSettings['task'],
-    restoringNow: boolean,
-    scale: number,
-  ): string {
-    const readyImages = items.filter(
-      (media) => media.kind === 'image' && media.width > 0 && media.height > 0,
-    );
-    if (!target) {
-      if (task !== 'upscale' && task !== 'denoise') return '';
-      const effectiveScale = restoringNow ? 1 : Math.max(1, scale);
-      for (const media of readyImages) {
-        const problem = scaleFormatProblem(
-          effectiveScale,
-          format,
-          [media.width, media.height],
-          readyImages.length === 1 ? undefined : media.name,
-        );
-        if (problem) return problem;
-      }
-      return '';
-    }
-    if (draftProblem) return draftProblem;
-    const one =
-      readyImages.length === 1
-        ? ([readyImages[0].width, readyImages[0].height] as const)
-        : undefined;
-    const base = targetProblem(target, format, one);
-    if (base) return base;
-    for (const media of readyImages) {
-      const problem = targetProblem(target, format, [media.width, media.height]);
-      if (problem) return problem;
-    }
-    return '';
-  }
   $: savedFormatForSize = savedPhotoFormat(settings);
   $: sizeProblemQueue = targetSizeProblemFor(
     sizeTarget,
@@ -2160,13 +2115,6 @@
   $: againstRow = referenceIsResult
     ? resultRows.find((row) => row.job_id === choice.against)
     : undefined;
-  const paneMark = (
-    row: ResultSummary | undefined,
-    about: Parameters<typeof unfinishedMark>[1],
-  ): PaneUnfinished | null => {
-    const mark = unfinishedMark(row, about);
-    return row && mark ? { id: row.job_id, ...mark } : null;
-  };
   $: videoMark = completedVideoOutput
     ? paneMark(videoResult, { duration: selectedMedia?.duration_seconds, fps: selectedMedia?.fps })
     : null;
@@ -2715,12 +2663,6 @@
         undefined,
       )?.media_id ||
     '';
-  function resultKindMatchesTask(kind: string | undefined, task: TaskKind | ''): boolean {
-    if (!kind || !task) return true;
-    if (task === 'edit') return kind === 'edit';
-    if (task === 'video') return kind === 'video';
-    return kind === 'upscale' || kind === 'restore';
-  }
   function jobOutcomeKind(job: JobRecord | undefined): string | undefined {
     if (!job) return undefined;
     if (job.media_kind === 'video') return 'video';
@@ -3304,26 +3246,6 @@
    *  brings the saved ones. */
   let settingsWrites = 0;
 
-  /** Whether two objects hold the same values (by identity) under the same keys. */
-  function sameFields(left: object, right: object): boolean {
-    const a = left as Record<string, unknown>;
-    const b = right as Record<string, unknown>;
-    const keys = Object.keys(a);
-    return (
-      keys.length === Object.keys(b).length &&
-      keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
-    );
-  }
-
-  // The host reserves its worker using an active id for a speed probe. It is not a queued job:
-  // keep Start available so the host can stop the probe and accept that job.
-  function withoutProbeJob(state: AppSnapshot): AppSnapshot {
-    const probe = state.runtime.speed_probe;
-    return probe?.state === 'running' && state.runtime.active_job_id === probe.scope_key
-      ? { ...state, runtime: { ...state.runtime, active_job_id: '' } }
-      : state;
-  }
-
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
@@ -3758,24 +3680,6 @@
       next = applied;
     }
     if (changed) snapshot = next;
-  }
-
-  /** The finished-tile count of a completed tile; only the main model's tiles can be kept. */
-  function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): AppSnapshot {
-    const completed = message.data.completed_tiles;
-    const mainModel = state.runtime.main_model;
-    if (typeof completed !== 'number' || (mainModel && mainModel !== 'running')) return state;
-    return {
-      ...state,
-      runtime: {
-        ...state.runtime,
-        tiles_completed: Math.max(state.runtime.tiles_completed ?? 0, completed),
-        tiles_total:
-          typeof message.data.total_tiles === 'number'
-            ? message.data.total_tiles
-            : state.runtime.tiles_total,
-      },
-    };
   }
 
   function discardRuntimePulse(): void {
@@ -4561,10 +4465,6 @@
       : 'other';
   }
 
-  function errorMessageText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   function recordDownloadFailure(modelId: string, error: unknown): void {
     const message = errorMessageText(error);
     if (!(modelId in downloadFailures)) {
@@ -4954,33 +4854,6 @@
     if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
   }
 
-  function radioGroupKeydown(event: KeyboardEvent): void {
-    const step =
-      event.key === 'ArrowRight' || event.key === 'ArrowDown'
-        ? 1
-        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-          ? -1
-          : 0;
-    if (!step && event.key !== 'Home' && event.key !== 'End') return;
-    const button = event.currentTarget as HTMLButtonElement;
-    const group = button.closest('[role="radiogroup"]');
-    if (!group) return;
-    const buttons = Array.from(
-      group.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'),
-    );
-    if (!buttons.length) return;
-    event.preventDefault();
-    const current = buttons.indexOf(button);
-    const nextIndex =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? buttons.length - 1
-          : ((current < 0 ? 0 : current) + step + buttons.length) % buttons.length;
-    buttons[nextIndex].focus();
-    buttons[nextIndex].click();
-  }
-
   function setTask(
     task: TaskKind,
     nextVideoTask?: 'upscale' | 'denoise',
@@ -5083,17 +4956,6 @@
   /** The item clicked, and the last refresh started before the host took the click (all of
    *  them while it has not answered): their answers may still show the old selection. */
   let selecting: { id: string; before: number } | undefined;
-
-  /** `media` with `id` (none when undefined) as the selected item; the same array if it is. */
-  function withSelected(media: MediaItem[], id: string | undefined): MediaItem[] {
-    let changed = false;
-    const next = media.map((item) => {
-      if (item.selected === (item.id === id)) return item;
-      changed = true;
-      return { ...item, selected: item.id === id };
-    });
-    return changed ? next : media;
-  }
 
   function showSelected(id: string | undefined): void {
     const media = withSelected(snapshot.media, id);
@@ -8195,12 +8057,6 @@
     }
   }
 
-  /** A recipe stage keeps a fix's strength only when it is under Full. */
-  function strengthParams(selection: FixStageSelection): { params?: { strength: number } } {
-    const strength = strengthOf(selection);
-    return strength < 1 ? { params: { strength } } : {};
-  }
-
   /** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
   function buildEditRecipe(id: string, name: string): Recipe {
     return {
@@ -9244,6 +9100,24 @@
     onCancel?.();
   }
 
+  async function removeMedia(id: string): Promise<void> {
+    if (
+      beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
+    ) {
+      showModal('Could not remove the item', CANNOT_REMOVE);
+      return;
+    }
+    await attempt('Could not remove the item', async () => {
+      if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
+      await api.removeMedia(id);
+      histories = without(histories, id);
+      historyFailures = without(historyFailures, id);
+      pairChoices = without(pairChoices, id);
+      await refresh();
+      ensureTaskMatchesSelection();
+    });
+  }
+
   /** Clear removes the list entries only, so it asks first and says what stays. */
   function askClearMedia(): void {
     const count = snapshot.media.length;
@@ -9412,11 +9286,7 @@
       try {
         await api.useSuggestion(planId);
       } catch (error) {
-        if (
-          (error instanceof Error ? error.message : String(error)) ===
-          'The photo or the settings changed.'
-        )
-          await refresh();
+        if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
       }
     },
@@ -9732,27 +9602,7 @@
       {addFiles}
       {addFolder}
       locked={workLocked}
-      removeMedia={async (id) => {
-        if (
-          beingWorkedOn(
-            snapshot.jobs,
-            id,
-            snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds,
-          )
-        ) {
-          showModal('Could not remove the item', CANNOT_REMOVE);
-          return;
-        }
-        await attempt('Could not remove the item', async () => {
-          if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
-          await api.removeMedia(id);
-          histories = without(histories, id);
-          historyFailures = without(historyFailures, id);
-          pairChoices = without(pairChoices, id);
-          await refresh();
-          ensureTaskMatchesSelection();
-        });
-      }}
+      {removeMedia}
       clearMedia={askClearMedia}
     />
 

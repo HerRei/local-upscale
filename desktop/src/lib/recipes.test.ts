@@ -6,6 +6,7 @@ import {
   recipeMatches,
   recipeSettingsPatch,
   sameFixStages,
+  strengthParams,
 } from './recipes';
 import { recipeDetails, recipeMissingBytes, recipePlanLine } from './recipeList';
 import type { Recipe, UiSettings } from './types';
@@ -657,5 +658,14 @@ describe('saved recipes preserve ticked step_stages and their options', () => {
       selected_video_model_id: standInVideo.model_id,
     };
     expect(recipeMatches(recipe, polluted, snapshot.catalog)).toBe(false);
+  });
+});
+
+it('keeps only a strength below Full in a recipe stage', () => {
+  const stage = { fix: 'noise' as const, model_id: 'denoise' };
+  expect(strengthParams(stage)).toEqual({});
+  expect(strengthParams({ ...stage, params: { strength: 1 } })).toEqual({});
+  expect(strengthParams({ ...stage, params: { strength: 0.4, other: 'value' } })).toEqual({
+    params: { strength: 0.4 },
   });
 });

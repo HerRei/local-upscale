@@ -1,3 +1,5 @@
+import type { StoredCrashReport } from './api';
+
 const MEDIA_EXT_RE =
   /\.(?:jpe?g|png|webp|tiff?|dng|heic|raw|mp4|mov|mkv|avi|webm|gif|bmp|arw|nef|cr2|cr3|gguf|safetensors|pth|pt|ckpt)$/i;
 
@@ -143,6 +145,13 @@ function redactLine(line: string): string {
 /** Redact paths, media file names, contacts, URLs and tokens in plain text. */
 export function redactDiagnosticText(text: string): string {
   return text.split('\n').slice(0, 40).map(redactLine).join('\n');
+}
+
+export function crashTitle(crash: StoredCrashReport): string {
+  const shortError =
+    redactDiagnosticText(crash.report.message).replace(/\s+/g, ' ').trim().slice(0, 120) ||
+    'Unexpected error';
+  return `Crash: ${shortError}`;
 }
 
 /** Redact paths, media file names, contacts, URLs and tokens before showing or sending diagnostics. */

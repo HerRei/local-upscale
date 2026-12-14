@@ -6,6 +6,7 @@
  * every target before it decodes anything (`list_media_results`,
  * `request_image_comparison`).
  */
+import { unfinishedMark, type PaneUnfinished } from './unfinished';
 import type { RegionResult } from './compareRegions';
 import type {
   ComparisonPair,
@@ -130,6 +131,14 @@ export function sideLabel(
   if (!result) return 'Original';
   return [result.model_label, scaleLabel(result, output, source)].filter(Boolean).join(' · ');
 }
+
+export const paneMark = (
+  row: ResultSummary | undefined,
+  about: Parameters<typeof unfinishedMark>[1],
+): PaneUnfinished | null => {
+  const mark = unfinishedMark(row, about);
+  return row && mark ? { id: row.job_id, ...mark } : null;
+};
 
 /** What a layout draws for one side of the comparison. */
 export interface ComparisonSide {

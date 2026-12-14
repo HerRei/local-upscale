@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  allReady,
   describeTarget,
   firstTarget,
   formatLimitFact,
@@ -24,9 +25,10 @@ import {
   targetOnlyResizes,
   targetProblem,
   targetScaleUsed,
+  targetSizeProblemFor,
   type TargetBox,
 } from './targetSize';
-import type { TargetSizeSetting } from './types';
+import type { MediaItem, TargetSizeSetting } from './types';
 
 interface Case {
   id: string;
@@ -409,4 +411,47 @@ describe('what a format limit says about the result of a photo', () => {
     expect(targetDimensions(longEdge(6000), 6000, 4000)).toBe('6000 × 4000 · original size');
     expect(targetDimensions(print(20, 30, 'cm', 300), 6000, 4000)).toBe('3543 × 2362 · resize');
   });
+});
+
+const queuePhoto: MediaItem = {
+  id: 'photo',
+  path: '/photo.png',
+  name: 'photo.png',
+  kind: 'image',
+  width: 5000,
+  height: 1000,
+  frame_count: 1,
+  fps: 0,
+  duration_seconds: 0,
+  preview_data_url: '',
+  probe_status: 'ready',
+  error: '',
+  selected: false,
+};
+
+it('requires a nonempty queue with every probe ready', () => {
+  expect(allReady([])).toBe(false);
+  expect(allReady([queuePhoto])).toBe(true);
+  expect(allReady([queuePhoto, { ...queuePhoto, probe_status: 'pending' }])).toBe(false);
+});
+
+it('reports native size limits per photo and gives a target draft error precedence', () => {
+  const items: MediaItem[] = [
+    { ...queuePhoto, kind: 'video' },
+    queuePhoto,
+    {
+      ...queuePhoto,
+      id: 'second',
+      name: 'second.png',
+      width: 100,
+    },
+  ];
+  expect(targetSizeProblemFor(null, 'draft error', 'webp', items, 'upscale', false, 4)).toBe(
+    'A WebP image holds at most 16383 pixels on a side, and photo.png would be 20000 × 4000 px. Choose a smaller size or another format.',
+  );
+  expect(targetSizeProblemFor(null, '', 'webp', items, 'denoise', true, 4)).toBe('');
+  expect(targetSizeProblemFor(null, '', 'webp', items, 'video', false, 4)).toBe('');
+  expect(targetSizeProblemFor(longEdge(1), 'draft error', 'webp', items, 'upscale', false, 4)).toBe(
+    'draft error',
+  );
 });

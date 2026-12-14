@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jobFailureSentence, plainError } from './plainError';
+import { errorMessageText, jobFailureSentence, plainError } from './plainError';
 
 const FALLBACK = 'LocalSR could not finish this.';
 
@@ -89,4 +89,11 @@ describe('jobFailureSentence', () => {
     ]);
     expect(jobFailureSentence(undefined, { name: 'x' })).toBe('');
   });
+});
+
+it('takes the Error message verbatim and stringifies non-Error values', () => {
+  expect(errorMessageText(new Error('Error: raw\nsecond line'))).toBe('Error: raw\nsecond line');
+  expect(errorMessageText('failure')).toBe('failure');
+  expect(errorMessageText({ message: 'failure' })).toBe('[object Object]');
+  expect(errorMessageText(null)).toBe('null');
 });

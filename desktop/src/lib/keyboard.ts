@@ -12,3 +12,30 @@ export function tabFromKey(
   if (key === prev) return (index + count - 1) % count;
   return null;
 }
+
+export function radioGroupKeydown(event: KeyboardEvent): void {
+  const step =
+    event.key === 'ArrowRight' || event.key === 'ArrowDown'
+      ? 1
+      : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+        ? -1
+        : 0;
+  if (!step && event.key !== 'Home' && event.key !== 'End') return;
+  const button = event.currentTarget as HTMLButtonElement;
+  const group = button.closest('[role="radiogroup"]');
+  if (!group) return;
+  const buttons = Array.from(
+    group.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'),
+  );
+  if (!buttons.length) return;
+  event.preventDefault();
+  const current = buttons.indexOf(button);
+  const nextIndex =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? buttons.length - 1
+        : ((current < 0 ? 0 : current) + step + buttons.length) % buttons.length;
+  buttons[nextIndex].focus();
+  buttons[nextIndex].click();
+}
