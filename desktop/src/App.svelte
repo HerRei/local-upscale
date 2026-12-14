@@ -315,6 +315,12 @@
   } from './lib/types';
   import { errorMessageText } from './lib/plainError';
   import { resultKindMatchesTask } from './lib/statusText';
+  import {
+    readBenchmarkAdded,
+    readBenchmarkRunPrefs,
+    writeBenchmarkAdded,
+  } from './lib/benchmarkPrefs';
+  import { createHostNotices } from './lib/hostNotices';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -324,30 +330,15 @@
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
   let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
-  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
   let benchmarkAddedIds: string[] = readBenchmarkAdded();
   let benchmarkDownloadId = '';
   let benchmarkCancelled = false;
   let benchmarkRemovalMessage = '';
   let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function readBenchmarkAdded(): string[] {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
-      return Array.isArray(value)
-        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
-        : [];
-    } catch {
-      return [];
-    }
-  }
   function setBenchmarkAdded(ids: string[]): void {
     benchmarkAddedIds = ids;
-    try {
-      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
-    } catch {
-      /* Keep in memory. */
-    }
+    writeBenchmarkAdded(ids);
   }
   function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
     if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
@@ -5286,70 +5277,19 @@
     }
   }
 
-  let linuxMenuBusy = false;
-
-  async function acceptLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.installLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_offer: false,
-        linux_menu_installed: true,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not add to applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function removeLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.uninstallLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_installed: false,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not remove from applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function dismissLinuxMenu(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      linux_menu_offer: false,
-      settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissLinuxMenuPrompt()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
-
-  async function dismissGpuDownloadNotice(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      settings: { ...snapshot.settings, gpu_download_notice_dismissed: true },
-      gpu_download_notice: null,
-      // Not now also turns down the engine a moved portable folder is offered.
-      engines: snapshot.engines && { ...snapshot.engines, offer_after_move: null },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissGpuDownloadNotice()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
+  const {
+    linuxMenuBusy,
+    acceptLinuxMenu,
+    removeLinuxMenu,
+    dismissLinuxMenu,
+    dismissGpuDownloadNotice,
+  } = createHostNotices({
+    getSnapshot: () => snapshot,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+    showModal,
+  });
 
   let consentPath = '';
   let consentRequest = 0;
@@ -8562,14 +8502,7 @@
       )
         return;
       benchmarkSetup = 'starting';
-      let modelSpeeds = true;
-      let kandinsky = false;
-      try {
-        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
-        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
-      } catch {
-        /* Use the defaults when storage is unavailable. */
-      }
+      const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
         model_speeds: modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
@@ -9196,7 +9129,7 @@
     bind:updateNoticeVisible
     {engineOffer}
     {engineError}
-    {linuxMenuBusy}
+    linuxMenuBusy={$linuxMenuBusy}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -9981,7 +9914,7 @@
     linuxMenuAvailable={Boolean(snapshot.linux_menu_available)}
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
-    {linuxMenuBusy}
+    linuxMenuBusy={$linuxMenuBusy}
     portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
