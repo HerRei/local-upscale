@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from localsr.core.image_formats import DNG_SOURCE_MESSAGE, is_raw_input, require_ordinary_source
+from localsr.core.image_formats import (
+    DNG_SOURCE_MESSAGE,
+    FITS_SOURCE_MESSAGE,
+    is_fits_input,
+    is_raw_input,
+    require_ordinary_source,
+)
 from localsr.core.output_publish import require_output_name
 
 
@@ -274,6 +280,7 @@ PROBE_FIELDS = (
     Field("max_dimension", "int", minimum=64, maximum=2048),
     Field("image_sequence", "bool"),
     Field("sequence_fps", "number", above=0, maximum=1000, nullable=True),
+    Field("fits_stretch", "choice", choices=("auto", "none")),
 )
 
 
@@ -434,13 +441,18 @@ def _check_stage_masks(data: dict[str, Any]) -> None:
 def _check_output_bit_depth(data: dict[str, Any]) -> None:
     output_format = str(data.get("output_format", "")).lower()
     bit_depth = data.get("output_bit_depth", 8)
+    photo_bit_depth = data.get("photo_bit_depth")
     if output_format == "dng":
         if bit_depth != 16:
             raise InvalidRequest("DNG output is always 16-bit.")
         if not is_raw_input(str(data.get("image_path", ""))):
             raise InvalidRequest(DNG_SOURCE_MESSAGE)
         return
-    if bit_depth == 16 and output_format not in ("png", "tif", "tiff"):
+    if output_format == "fits":
+        if not is_fits_input(str(data.get("image_path", ""))):
+            raise InvalidRequest(FITS_SOURCE_MESSAGE)
+        return
+    if (bit_depth == 16 or photo_bit_depth == "16") and output_format not in ("png", "tif", "tiff"):
         raise InvalidRequest("16-bit output is only supported for PNG and TIFF images.")
 
 

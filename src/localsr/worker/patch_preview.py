@@ -27,7 +27,7 @@ from PIL import Image
 
 import localsr.core.steps as step_registry
 from localsr.core.face_compositing import load_mask
-from localsr.core.image_formats import is_video_input
+from localsr.core.image_formats import is_fits_input, is_video_input
 from localsr.core.image_io import ImageManager
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.output_writer import default_work_directory
@@ -387,6 +387,7 @@ def load_source(
     bit_depth: int = 8,
     keep_pixels: bool = False,
     expected_source_file_identity: dict[str, int] | None = None,
+    fits_stretch: str = "auto",
 ) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
@@ -409,6 +410,8 @@ def load_source(
     load_kw: dict[str, Any] = {"bit_depth": bit_depth, "keep_pixels": keep_pixels}
     if expected_source_file_identity is not None:
         load_kw["expected_source_file_identity"] = expected_source_file_identity
+    if is_fits_input(path):
+        load_kw["fits_stretch"] = fits_stretch
     image = ImageManager().load(path, **load_kw)
     return _Source(
         image["tensor"], image.get("alpha_image"), image.get("icc_profile"), image.get("pixels")
@@ -558,6 +561,7 @@ class PatchRunner:
         stage_count = len(chips)
         job = self._job_data(data)
         self.bit_depth = int(job["output_bit_depth"])
+        self.fits_stretch = str(data.get("fits_stretch") or "auto")
         path = str(data["image_path"])
         frame = int(data.get("frame_index", -1))
         region = data["region"]
@@ -579,6 +583,7 @@ class PatchRunner:
             region_key,
             padding,
             self.bit_depth,
+            *((self.fits_stretch,) if is_fits_input(path) else ()),
             job["tile_size"],
             job["halo"],
             job["safe_memory"],
@@ -741,7 +746,13 @@ class PatchRunner:
             if expected_source_file_identity
             else None
         )
-        key = (_file_identity(path), expected_id_key, frame, self.bit_depth)
+        key = (
+            _file_identity(path),
+            expected_id_key,
+            frame,
+            self.bit_depth,
+            *((getattr(self, "fits_stretch", "auto"),) if is_fits_input(path) else ()),
+        )
         kept = self.cache.source
         if kept is not None:
             if kept[0] == key:
@@ -750,6 +761,8 @@ class PatchRunner:
         load_kw: dict[str, Any] = {"bit_depth": self.bit_depth, "keep_pixels": True}
         if expected_source_file_identity is not None:
             load_kw["expected_source_file_identity"] = expected_source_file_identity
+        if is_fits_input(path):
+            load_kw["fits_stretch"] = getattr(self, "fits_stretch", "auto")
         source = load_source(path, frame, self.cancel_event, **load_kw)
         if source.pixels is not None and source.pixels.nbytes <= PATCH_SOURCE_BYTES:
             self.cache.source = (key, _Source(None, source.alpha, source.profile, source.pixels))

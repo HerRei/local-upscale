@@ -27,11 +27,13 @@ from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.faces.model import NonFiniteOutput
 from localsr.core.grain import add_grain
+from localsr.core.image_formats import is_fits_input
 from localsr.core.image_io import (
     ImageManager,
     _picture_of_planes,
     require_output_format,
     resize_rgb_planes,
+    resolve_output_bit_depth,
     source_size,
 )
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
@@ -548,8 +550,8 @@ def save_output(
             notes.append(f"Resized to {size}; no model ran.")
         else:
             notes.append(
-                f"Made at \N{MULTIPLICATION SIGN}{info.scale} and resized to {size} "
-                f"(\N{MULTIPLICATION SIGN}{data['target_factor']:.2f} of the photo)."
+                f"Upscaled {info.scale}\N{MULTIPLICATION SIGN}, then resized to "
+                f"{width} \N{MULTIPLICATION SIGN} {height}."
             )
     return notes
 
@@ -560,6 +562,16 @@ def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, p
         identity_kw["expected_dir_identity"] = data["expected_output_dir_identity"]
     if data.get("expected_scratch_dir_identity") is not None:
         identity_kw["expected_scratch_dir_identity"] = data["expected_scratch_dir_identity"]
+    fmt = str(data["output_format"]).lower()
+    fits_kw: dict[str, Any] = {}
+    if fmt == "fits":
+        fits_kw["fits_source"] = data["image_path"]
+        if image.get("fits_header") is not None:
+            fits_kw["fits_header"] = image["fits_header"]
+        if image.get("fits_mono") is not None:
+            fits_kw["fits_mono"] = image["fits_mono"]
+        if image.get("fits_value_range") is not None:
+            fits_kw["fits_value_range"] = image["fits_value_range"]
     manager.save(
         writer,
         data["output_path"],
@@ -573,9 +585,10 @@ def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, p
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
         **identity_kw,
+        **fits_kw,
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         # A DNG is made in the camera colours of the RAW photo the job started from.
-        **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
+        **({"raw_source": data["image_path"]} if fmt == "dng" else {}),
         **({"target_pixels": tuple(data["target_pixels"])} if data.get("target_pixels") else {}),
         **({"ppi": int(data["output_ppi"])} if data.get("output_ppi") else {}),
         **({"on_picture": preview.start} if preview is not None else {}),
@@ -1738,12 +1751,23 @@ class ImageJobRunner:
         self.overlap_save = overlap_save
 
     def run(self, job_id: str, data: Mapping[str, Any]) -> None:
-        bit_depth = int(data.get("output_bit_depth") or 8)
+        fmt = str(data["output_format"]).lower()
+        explicit_depth = data.get("output_bit_depth")
+        photo_bit_depth = data.get("photo_bit_depth")
+        bit_depth = resolve_output_bit_depth(
+            fmt,
+            output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+            photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+            source_path=data.get("image_path"),
+            expected_source_file_identity=data.get("expected_source_file_identity"),
+        )
+        if photo_bit_depth is not None or fmt == "fits":
+            data = {**data, "output_bit_depth": bit_depth}
         require_output_format(
             str(data["output_format"]),
             **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
         )
-        if str(data["output_format"]).lower() == "dng":
+        if fmt == "dng":
             # A photo that cannot become a DNG is refused now, not after its inference.
             prepare_dng_source(data["image_path"])
         started_at = time.monotonic()
@@ -1827,6 +1851,12 @@ class ImageJobRunner:
                     )
                 if bit_depth == 16:
                     load_kw["bit_depth"] = 16
+                if is_fits_input(data["image_path"]):
+                    # FITS output always preserves raw linear values; display stretch applies
+                    # only to screen previews and non-FITS outputs (PNG/TIFF/JPEG).
+                    load_kw["fits_stretch"] = (
+                        "none" if fmt == "fits" else str(data.get("fits_stretch") or "auto")
+                    )
                 if data.get("expected_source_file_identity") is not None:
                     load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
                 image = manager.load(data["image_path"], **load_kw)
@@ -2453,7 +2483,12 @@ class ImageJobRunner:
         import torch
 
         bit_depth = int(data.get("output_bit_depth") or 8)
-        if bit_depth == 16:
+        if str(data.get("output_format") or "").lower() == "fits":
+            final_pixels = np.ascontiguousarray(
+                post_image["tensor"].detach().cpu().float().numpy(), dtype=np.float32
+            )
+            out_dtype: Any = np.float32
+        elif bit_depth == 16:
             final_pixels = (
                 post_image["tensor"]
                 .detach()
@@ -2877,7 +2912,12 @@ class ImageJobRunner:
         """Package 1× working pixels for atomic save without running an upscaler."""
         require_image_room(data, width, height, 1, image.get("alpha_image") is not None)
         bit_depth = int(data.get("output_bit_depth") or 8)
-        if bit_depth == 16:
+        if str(data.get("output_format") or "").lower() == "fits":
+            pixels = np.ascontiguousarray(
+                image["tensor"].detach().cpu().float().numpy(), dtype=np.float32
+            )
+            out_dtype: Any = np.float32
+        elif bit_depth == 16:
             import torch
 
             pixels = (
