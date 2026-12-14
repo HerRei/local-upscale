@@ -2721,43 +2721,6 @@ impl EngineFileStamp {
     }
 }
 
-#[derive(Clone)]
-struct CachedCodeFile {
-    expected_sha256: String,
-    stamp: EngineFileStamp,
-}
-
-// Per-process cache of engine code files that passed their checksum. The engine restarts
-// after every Stop; a file is hashed again whenever its stamp or expected checksum changes.
-static ENGINE_CODE_HASH_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, CachedCodeFile>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
-
-fn code_cache_key(path: &Path) -> Option<PathBuf> {
-    std::path::absolute(path).ok()
-}
-
-fn remove_cached_code_key(key: &Option<PathBuf>) {
-    let Some(key) = key else {
-        return;
-    };
-    if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-        cache.remove(key);
-    }
-}
-
-/// Hash every code file of engine `id` again at its next start, rather than trusting the
-/// stamps recorded when they last passed: after its worker ended in a way LocalSR did not
-/// ask for.
-pub(crate) fn forget_verified_engine_code(next_root: &Path, id: &str) {
-    let Some(engine) = code_cache_key(&next_root.join("engines").join(id).join("engine")) else {
-        return;
-    };
-    if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-        cache.retain(|path, _| !path.starts_with(&engine));
-    }
-}
-
 fn hash_opened_engine_file(file: &mut fs::File) -> io::Result<(u64, String)> {
     #[cfg(test)]
     record_engine_file_hash();
@@ -2769,59 +2732,20 @@ fn hash_engine_file(path: &Path) -> io::Result<(u64, String)> {
     hash_opened_engine_file(&mut file)
 }
 
-fn verify_code_file_cached(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
-    let key = code_cache_key(path);
+/// Always hash code files at engine start rather than trusting an mtime+size shortcut,
+/// which misses same-tick writes (e.g. NTFS 15.6 ms ticks) and restored modification times.
+fn verify_code_file(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
-        remove_cached_code_key(&key);
         return false;
     };
-    // Read the stamp from the opened handle so it always describes the same file
-    // whose bytes are hashed on a miss.
     let Ok(meta) = file.metadata() else {
-        remove_cached_code_key(&key);
         return false;
     };
-    if !meta.is_file() {
-        remove_cached_code_key(&key);
+    if !meta.is_file() || meta.len() != expected_size {
         return false;
     }
-    let stamp = EngineFileStamp::from_metadata(&meta).ok();
-
-    if let (Some(key), Some(stamp)) = (&key, &stamp) {
-        if let Ok(cache) = ENGINE_CODE_HASH_CACHE.lock() {
-            if stamp.len == expected_size
-                && cache.get(key).is_some_and(|entry| {
-                    entry.expected_sha256 == expected_sha256 && &entry.stamp == stamp
-                })
-            {
-                return true;
-            }
-        }
-    }
-
-    let ok = hash_opened_engine_file(&mut file)
-        .is_ok_and(|(size, digest)| size == expected_size && digest == expected_sha256);
-
-    if let Some(key) = key {
-        if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-            if ok {
-                if let Some(stamp) = stamp {
-                    cache.insert(
-                        key,
-                        CachedCodeFile {
-                            expected_sha256: expected_sha256.to_owned(),
-                            stamp,
-                        },
-                    );
-                } else {
-                    cache.remove(&key);
-                }
-            } else {
-                cache.remove(&key);
-            }
-        }
-    }
-    ok
+    hash_opened_engine_file(&mut file)
+        .is_ok_and(|(size, digest)| size == expected_size && digest == expected_sha256)
 }
 
 fn verify_engine_directory(
@@ -2859,26 +2783,18 @@ fn verify_engine_directory_for_os(
             if folder_view_file(path) && !code() {
                 return Ok(());
             }
-            if matches!(check, EngineCheck::Code) {
-                remove_cached_code_key(&code_cache_key(path));
-            }
             return Err(invalid(format!(
                 "Engine file is not on its list: {relative}"
             )));
         };
         if stat.len() != entry.size {
-            if matches!(check, EngineCheck::Code) {
-                remove_cached_code_key(&code_cache_key(path));
-            }
             return Err(invalid(format!(
                 "Engine file has the wrong size: {relative}"
             )));
         }
         let hash_matches = match check {
             EngineCheck::Sizes => true,
-            EngineCheck::Code => {
-                !code() || verify_code_file_cached(path, entry.size, &entry.sha256)
-            }
+            EngineCheck::Code => !code() || verify_code_file(path, entry.size, &entry.sha256),
             EngineCheck::Full => hash_engine_file(path)
                 .is_ok_and(|(size, digest)| size == entry.size && digest == entry.sha256),
         };

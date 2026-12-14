@@ -8762,3 +8762,84 @@ fn set_helper_overrides_matches_linux_allocator_environment_decision() {
         .and_then(|(_, value)| value.and_then(|raw| raw.to_str()));
     assert_eq!(found, expected.map(|(_, value)| value));
 }
+
+#[test]
+fn bundled_engine_executable_is_isolated_from_current_exe_in_tests() {
+    let exe = env::current_exe().unwrap();
+    let exe_dir = exe.parent().unwrap();
+    let worker_name = if cfg!(windows) {
+        "localsr-worker.exe"
+    } else {
+        "localsr-worker"
+    };
+    let engine_dir = exe_dir.join("engine");
+    let fake_worker = engine_dir.join(worker_name);
+
+    struct CleanupGuard {
+        created_worker: Option<PathBuf>,
+        created_dir: Option<PathBuf>,
+    }
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            if let Some(worker) = &self.created_worker {
+                let _ = std::fs::remove_file(worker);
+            }
+            if let Some(dir) = &self.created_dir {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+
+    let created_dir = if !engine_dir.exists() {
+        std::fs::create_dir(&engine_dir).unwrap();
+        Some(engine_dir.clone())
+    } else {
+        None
+    };
+    let created_worker = if !fake_worker.exists() {
+        std::fs::write(&fake_worker, b"ambient-build-worker").unwrap();
+        Some(fake_worker.clone())
+    } else {
+        None
+    };
+    let _guard = CleanupGuard {
+        created_worker,
+        created_dir,
+    };
+
+    let app = tauri::test::mock_app();
+    assert_eq!(
+        bundled_engine_executable(app.handle()),
+        None,
+        "tests must not pick up an ambient engine next to current_exe"
+    );
+}
+
+#[test]
+fn bundled_engine_executable_in_prefers_resource_dir_then_current_exe_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let res_dir = dir.path().join("resources");
+    let exe_dir = dir.path().join("bin");
+    let worker_name = if cfg!(windows) {
+        "localsr-worker.exe"
+    } else {
+        "localsr-worker"
+    };
+    let exe_worker = exe_dir.join("engine").join(worker_name);
+    std::fs::create_dir_all(exe_worker.parent().unwrap()).unwrap();
+    std::fs::write(&exe_worker, b"exe-worker").unwrap();
+    let fake_exe = exe_dir.join("localsr-next");
+
+    assert_eq!(
+        bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
+        Some(exe_worker)
+    );
+
+    let res_worker = res_dir.join("engine").join(worker_name);
+    std::fs::create_dir_all(res_worker.parent().unwrap()).unwrap();
+    std::fs::write(&res_worker, b"res-worker").unwrap();
+    assert_eq!(
+        bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
+        Some(res_worker)
+    );
+}

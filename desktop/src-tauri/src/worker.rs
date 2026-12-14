@@ -12,7 +12,9 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(test))]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::{
@@ -866,11 +868,6 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // Whatever ended the engine, nothing it started may outlive it: a helper
         // would keep writing into scratch the host removes next.
         tree.terminate();
-        if engine_exit_unexpected(&state.worker, generation, stopped_by_app) {
-            if let Some(id) = &specification.installed_engine_id {
-                crate::updates::forget_verified_engine_code(&state.paths.next_root, id);
-            }
-        }
         if !stopped_by_app && engine_crashed(&status) {
             state
                 .worker
@@ -2234,6 +2231,7 @@ const RESTART_EXIT_GRACE: Duration = Duration::from_secs(15);
 /// stopped it (`stopped_by_app`) nor asked it to exit. Its exit code does not count, as
 /// another program can end it with any code. Its code files are then hashed again before
 /// it starts once more.
+#[cfg(test)]
 fn engine_exit_unexpected(
     worker: &crate::state::WorkerControl,
     generation: u64,
@@ -4210,22 +4208,42 @@ pub fn installed_worker_path(state: &AppState, app: &AppHandle) -> AppResult<Pat
     Ok(resolve_worker_command(state, app)?.program)
 }
 
-pub(crate) fn bundled_engine_executable(app: &AppHandle) -> Option<PathBuf> {
+#[cfg(not(test))]
+pub(crate) fn bundled_engine_executable<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<PathBuf> {
+    bundled_engine_executable_in(
+        app.path().resource_dir().ok().as_deref(),
+        env::current_exe().ok().as_deref(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn bundled_engine_executable<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+) -> Option<PathBuf> {
+    // Tests never pick up an ambient bundled engine left beside `current_exe` (such as
+    // `target/release/engine` from a local app build).
+    None
+}
+
+pub(crate) fn bundled_engine_executable_in(
+    resource_dir: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
     let executable_name = if cfg!(windows) {
         "localsr-worker.exe"
     } else {
         "localsr-worker"
     };
     let mut candidates = Vec::new();
-    if let Ok(resources) = app.path().resource_dir() {
+    if let Some(resources) = resource_dir {
         candidates.push(resources.join("engine").join(executable_name));
         candidates.push(resources.join("localsr-worker").join(executable_name));
     }
-    if let Ok(executable) = env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            candidates.push(parent.join("engine").join(executable_name));
-            candidates.push(parent.join(executable_name));
-        }
+    if let Some(parent) = current_exe.and_then(Path::parent) {
+        candidates.push(parent.join("engine").join(executable_name));
+        candidates.push(parent.join(executable_name));
     }
     // On Windows CUDA, only the engine this version's installer named as the host's own.
     crate::updates::trusted_bundled_engine(candidates.into_iter().find(|path| path.is_file()))

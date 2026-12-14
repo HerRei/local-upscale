@@ -6932,8 +6932,20 @@ fn import_verified_catalog_file(
                 "the imported copy failed its SHA-256 verification".into(),
             ));
         }
-        fs::rename(&temporary, destination)?;
-        Ok(())
+        match rename_no_replace(&temporary, destination) {
+            Ok(()) => Ok(()),
+            Err(error) if is_already_exists_io(&error) => {
+                if catalog::verified_file(destination, size_bytes, sha256) {
+                    Ok(())
+                } else {
+                    Err(AppError::Validation(
+                        "a conflicting checkpoint already exists in LocalSR's model library; remove it manually before importing"
+                            .into(),
+                    ))
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
     })();
     if temporary.exists() {
         let _ = fs::remove_file(&temporary);
@@ -7045,6 +7057,128 @@ fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
     AppError::Io(error)
 }
 
+fn is_already_exists_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EEXIST) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(80 | 183)) {
+        return true;
+    }
+    false
+}
+
+/// Atomically renames `from` to `to` only if `to` does not already exist.
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_from = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let c_to = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        // SAFETY: `c_from` and `c_to` are valid NUL-terminated C strings live for the call.
+        let rc = unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::ENOSYS)) {
+            fs::hard_link(from, to)?;
+            let _ = fs::remove_file(from);
+            return Ok(());
+        }
+        Err(error)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_from = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let c_to = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        // SAFETY: `c_from` and `c_to` are valid NUL-terminated C strings live for the syscall.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                c_from.as_ptr(),
+                libc::AT_FDCWD,
+                c_to.as_ptr(),
+                libc::RENAME_NOREPLACE as libc::c_uint,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
+        ) {
+            fs::hard_link(from, to)?;
+            let _ = fs::remove_file(from);
+            return Ok(());
+        }
+        Err(error)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        };
+        let from_w = wide(from);
+        let to_w = wide(to);
+        // Calling MoveFileExW without MOVEFILE_REPLACE_EXISTING atomically refuses an
+        // existing destination on the same volume.
+        if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        fs::hard_link(from, to)?;
+        let _ = fs::remove_file(from);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type SaveCopyPublishHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+std::thread_local! {
+    /// Runs once between copying to the temporary file and publishing the destination in
+    /// `save_result_copy`, so tests can deterministically simulate another app creating the
+    /// destination path during the copy.
+    static BEFORE_SAVE_COPY_PUBLISH: std::cell::Cell<Option<SaveCopyPublishHook>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn save_result_copy(
     state: &AppState,
     source: &Path,
@@ -7066,7 +7200,8 @@ pub(crate) fn save_result_copy(
     }
     // The system panel asked before replacing only the name typed there. With the file ending
     // added, a file under the longer name was never asked about, so it is not replaced.
-    if destination != typed && fs::symlink_metadata(&destination).is_ok() {
+    let no_replace = destination != typed;
+    if no_replace && fs::symlink_metadata(&destination).is_ok() {
         let shown = destination
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
@@ -7087,8 +7222,24 @@ pub(crate) fn save_result_copy(
         .to_owned();
     let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
     let result = reflink_copy::reflink_or_copy(source, &temporary)
-        .and_then(|_| fs::rename(&temporary, &destination))
-        .map_err(|error| map_save_copy_io_error(error, source));
+        .and_then(|_| {
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_SAVE_COPY_PUBLISH.with(|cell| cell.take()) {
+                hook(&destination);
+            }
+            if no_replace {
+                rename_no_replace(&temporary, &destination)
+            } else {
+                fs::rename(&temporary, &destination)
+            }
+        })
+        .map_err(|error| {
+            if no_replace && is_already_exists_io(&error) {
+                AppError::Validation(format!("{name} is already there. Choose another name."))
+            } else {
+                map_save_copy_io_error(error, source)
+            }
+        });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
@@ -7491,6 +7642,7 @@ pub(crate) fn preview_output_name_with_date(
 
     if effective_task == "edit" {
         if pattern.is_empty() {
+            let stem = strip_repeated_edit_suffix(stem);
             let ending = "_localsr_edit_\u{2026}.png";
             let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
             let fitted = match room {
@@ -7521,6 +7673,7 @@ pub(crate) fn preview_output_name_with_date(
     let (_, extension) = output_ending(&batch_input);
     if pattern.is_empty() {
         let (suffix, extension) = output_ending(&batch_input);
+        let stem = strip_repeated_suffix(stem, &suffix);
         let ending = format!("{suffix}.{extension}");
         let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
         let fitted = match room {
@@ -8301,6 +8454,27 @@ pub async fn save_custom_edit_model(
     Ok(())
 }
 
+/// The folder the benchmark export save dialog starts in where the system keeps none (Linux):
+/// the configured output folder when local and present, otherwise the default output folder,
+/// otherwise the user's home folder so GTK never opens in an AppImage's read-only mount.
+fn benchmark_export_start_folder(
+    configured_output: &str,
+    default_output: &Path,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let configured = configured_output.trim();
+    if !configured.is_empty() && crate::grants::is_local(configured) {
+        let path = Path::new(configured);
+        if path.is_absolute() && path.is_dir() {
+            return Some(path.to_path_buf());
+        }
+    }
+    if default_output.is_dir() {
+        return Some(default_output.to_path_buf());
+    }
+    home.filter(|dir| dir.is_dir()).map(Path::to_path_buf)
+}
+
 #[tauri::command]
 pub async fn choose_benchmark_export(
     app: AppHandle,
@@ -8308,12 +8482,21 @@ pub async fn choose_benchmark_export(
 ) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
 
-    let dialog = app
+    let mut dialog = app
         .dialog()
         .file()
         .set_title("Export benchmark")
         .set_file_name("localsr-benchmark-v3.json")
         .add_filter("JSON", &["json"]);
+    if cfg!(target_os = "linux") {
+        let configured = lock(&state.settings)?.output_directory.clone();
+        let home = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+        if let Some(folder) =
+            benchmark_export_start_folder(&configured, &state.paths.default_output, home.as_deref())
+        {
+            dialog = dialog.set_directory(folder);
+        }
+    }
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -11957,6 +12140,80 @@ fn unique_output_path_tagged(
     )
 }
 
+/// Strips trailing copies of `suffix` (each optionally followed by a `_<counter>` number, or a
+/// `_<8-char job id>` section tag when `suffix` ends with `_section`) from `stem` so repeated
+/// "Use as input" chains produce `photo_upscaled_2x_1.png` instead of
+/// `photo_upscaled_2x_5_upscaled_2x_1_upscaled_2x.png`. Never strips `stem` to empty.
+fn strip_repeated_suffix<'a>(stem: &'a str, suffix: &str) -> &'a str {
+    if suffix.is_empty() {
+        return stem;
+    }
+    let mut current = stem;
+    loop {
+        if let Some(stripped) = current.strip_suffix(suffix) {
+            if !stripped.is_empty() {
+                current = stripped;
+                continue;
+            }
+            break;
+        }
+        let mut candidate = current;
+        if let Some((head, tail)) = candidate.rsplit_once('_') {
+            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+                candidate = head;
+            }
+        }
+        if suffix.ends_with("_section") {
+            if let Some((head, tail)) = candidate.rsplit_once('_') {
+                if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    candidate = head;
+                }
+            }
+        }
+        let Some(stripped) = candidate.strip_suffix(suffix) else {
+            break;
+        };
+        if stripped.is_empty() {
+            break;
+        }
+        current = stripped;
+    }
+    current
+}
+
+fn strip_repeated_edit_suffix(stem: &str) -> &str {
+    const MARKER: &str = "_localsr_edit_";
+    fn strip_once(text: &str) -> Option<&str> {
+        let (head, tag) = text.rsplit_once(MARKER)?;
+        if !head.is_empty()
+            && tag.len() == 8
+            && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            Some(head)
+        } else {
+            None
+        }
+    }
+    let mut current = stem;
+    loop {
+        if let Some(head) = strip_once(current) {
+            current = head;
+            continue;
+        }
+        let Some((without_counter, tail)) = current.rsplit_once('_') else {
+            break;
+        };
+        if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        let Some(head) = strip_once(without_counter) else {
+            break;
+        };
+        current = head;
+    }
+    current
+}
+
 #[allow(clippy::too_many_arguments)]
 fn unique_output_path_named(
     directory: &Path,
@@ -12012,6 +12269,7 @@ fn unique_output_path_named(
             }
         }
     }
+    let stem = strip_repeated_suffix(stem, &suffix);
     suffix.push_str(tag);
     let mut counter = 0_u32;
     loop {
@@ -12061,8 +12319,9 @@ fn edit_output_path(
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy();
+    let stem = strip_repeated_edit_suffix(&stem);
     let ending = format!("_localsr_edit_{}.png", &id[..8]);
-    let stem = fit_stem(&stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+    let stem = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
     let stem = match path_limit.map(|limit| path_room(directory, limit)) {
         Some(room) => fit_stem_units(stem, room.saturating_sub(ending.encode_utf16().count())),
         None => stem,
@@ -12192,6 +12451,9 @@ pub(crate) fn path_room(directory: &Path, limit: usize) -> usize {
     limit.saturating_sub(path_units_without_prefix(directory) + 2)
 }
 
+/// Length of the `_<8-char job id>` tag appended to video section outputs.
+const VIDEO_SECTION_JOB_TAG_LEN: usize = 9;
+
 /// Refuse a folder whose path leaves no room for a sensible result name and for what the
 /// engine makes below it, instead of failing after the work is done.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -12201,7 +12463,16 @@ fn check_output_room(
     path_limit: Option<usize>,
 ) -> AppResult<()> {
     let (suffix, extension) = output_ending(input);
-    check_room_for_ending(directory, suffix.len() + 1 + extension.len(), path_limit)
+    let section_tag = if input.video_range.is_some() {
+        VIDEO_SECTION_JOB_TAG_LEN
+    } else {
+        0
+    };
+    check_room_for_ending(
+        directory,
+        suffix.len() + section_tag + 1 + extension.len(),
+        path_limit,
+    )
 }
 
 fn check_output_room_with_pattern(
@@ -12216,7 +12487,8 @@ fn check_output_room_with_pattern(
     }
     let (_, extension) = output_ending(input);
     let tag_and_extension = if input.video_range.is_some() {
-        format!("_section.{extension}")
+        // Reserve room for `_section` plus the 9-character `_<8-char job id>` tag.
+        format!("_section_00000000.{extension}")
     } else {
         format!(".{extension}")
     };
