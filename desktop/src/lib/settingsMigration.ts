@@ -1,6 +1,7 @@
 import { available, withStoredModels } from './comingSoon';
 import { chooseFixModel, fitsFix } from './fixStages';
 import { choosePresetModel, photoModel, photoModelRunsAt1x } from './plan';
+import { qualitySlot } from './recipes';
 import { DEFAULT_FIX_ORDER } from './steps';
 import type { AppSnapshot, CatalogModel, UiSettings } from './types';
 
@@ -25,8 +26,7 @@ export function normalizedSettingsPatch(snapshot: AppSnapshot): Partial<UiSettin
   const current = working.settings;
   const byId = (id: string): CatalogModel | undefined =>
     available(working.catalog.models).find((model) => model.model_id === id);
-  const quality: 'quick' | 'best' =
-    current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+  const quality = qualitySlot(current.quality);
 
   const cleanFixes = current.fixes.filter((fix) => fix !== 'faces');
   if (cleanFixes.length !== current.fixes.length) {
