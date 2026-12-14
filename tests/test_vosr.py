@@ -51,6 +51,8 @@ def test_admission_chooses_resident_or_offload_and_names_refusals():
         choose_plan("cuda:0", 4 * GIB, 7 * GIB)
     with pytest.raises(VosrRefused, match="too slow on the CPU"):
         choose_plan("cpu", None, 32 * GIB)
+    with pytest.raises(VosrRefused, match="memory budget on a 16 GB Apple Silicon Mac"):
+        choose_plan("mps", None, 16 * GIB)
 
 
 def test_dit_tile_size_is_capped():

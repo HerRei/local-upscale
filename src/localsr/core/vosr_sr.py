@@ -24,7 +24,10 @@ OFFLOAD_RAM = 8 * GIB
 VAE_TILE = 512
 # Untiled VAE is the reference until the tiled/untiled image comparison passes.
 DEFAULT_VAE_TILE = 0
-MPS_REFUSAL = "VOSR 2.0 requires NVIDIA or AMD graphics."
+MPS_REFUSAL = (
+    "VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. "
+    "Choose an NVIDIA or AMD graphics device."
+)
 MAX_UNTILED_EDGE = 1024
 
 

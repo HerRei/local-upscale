@@ -197,4 +197,13 @@ describe('VOSR 2.0', () => {
       'Needs 8 GB RAM',
     );
   });
+
+  it('explains the measured memory limit behind Mac availability', () => {
+    const mac = capabilities(16, [device('mps', 11)]);
+    expect(photoModelUnavailable(vosr, { features }, mac, 'mps')).toEqual({
+      reason:
+        'VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. Choose an NVIDIA or AMD graphics device.',
+      tag: 'Unavailable on Mac',
+    });
+  });
 });

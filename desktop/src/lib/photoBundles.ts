@@ -93,7 +93,8 @@ export function photoModelUnavailable(
   if (model.engine_kind === 'vosr') {
     if (deviceId === 'mps' && model.min_unified_memory_gb === 0)
       return {
-        reason: 'VOSR 2.0 requires NVIDIA or AMD graphics.',
+        reason:
+          'VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. Choose an NVIDIA or AMD graphics device.',
         tag: 'Unavailable on Mac',
       };
     if (deviceId === 'cpu')
