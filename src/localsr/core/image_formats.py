@@ -40,6 +40,8 @@ RAW_INPUT_EXTENSIONS = frozenset(
 RASTER_INPUT_EXTENSIONS = frozenset(
     {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif", ".avif", ".jp2", ".j2k"}
 )
+FITS_FEATURE = "image_fits"
+FITS_INPUT_EXTENSIONS = frozenset({".fits", ".fit", ".fts"})
 # Decoded by macOS (ImageIO): HEIC/HEIF carry HEVC, a patent-pooled codec that
 # Apple licenses for apps using its public API, so LocalSR ships no decoder of
 # its own and offers these formats on macOS only (as it does HEVC video).
@@ -76,6 +78,7 @@ VIDEO_INPUT_EXTENSIONS = frozenset(
 SUPPORTED_INPUT_EXTENSIONS = (
     RAW_INPUT_EXTENSIONS
     | RASTER_INPUT_EXTENSIONS
+    | FITS_INPUT_EXTENSIONS
     | SYSTEM_IMAGE_EXTENSIONS
     | VIDEO_INPUT_EXTENSIONS
 )
@@ -102,6 +105,19 @@ def require_dng_source(source: str | Path | None) -> None:
     """Refuse a source a DNG cannot be made from: only a camera RAW file has camera colours."""
     if source is None or not is_raw_input(source):
         raise ValueError(DNG_SOURCE_MESSAGE)
+
+
+def is_fits_input(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in FITS_INPUT_EXTENSIONS
+
+
+FITS_SOURCE_MESSAGE = "FITS output needs a FITS photo. Choose another format for this photo."
+
+
+def require_fits_source(source: str | Path | None) -> None:
+    """Refuse a source a FITS output cannot preserve headers from."""
+    if source is None or not is_fits_input(source):
+        raise ValueError(FITS_SOURCE_MESSAGE)
 
 
 def is_system_decoded(path: str | Path) -> bool:

@@ -21,17 +21,19 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, raw_denoise, repair
+from localsr.core import kandinsky_sr, raw_denoise, repair, vosr_sr
 from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.faces.model import NonFiniteOutput
 from localsr.core.grain import add_grain
+from localsr.core.image_formats import is_fits_input
 from localsr.core.image_io import (
     ImageManager,
     _picture_of_planes,
     require_output_format,
     resize_rgb_planes,
+    resolve_output_bit_depth,
     source_size,
 )
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
@@ -548,8 +550,8 @@ def save_output(
             notes.append(f"Resized to {size}; no model ran.")
         else:
             notes.append(
-                f"Made at \N{MULTIPLICATION SIGN}{info.scale} and resized to {size} "
-                f"(\N{MULTIPLICATION SIGN}{data['target_factor']:.2f} of the photo)."
+                f"Upscaled {info.scale}\N{MULTIPLICATION SIGN}, then resized to "
+                f"{width} \N{MULTIPLICATION SIGN} {height}."
             )
     return notes
 
@@ -560,6 +562,16 @@ def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, p
         identity_kw["expected_dir_identity"] = data["expected_output_dir_identity"]
     if data.get("expected_scratch_dir_identity") is not None:
         identity_kw["expected_scratch_dir_identity"] = data["expected_scratch_dir_identity"]
+    fmt = str(data["output_format"]).lower()
+    fits_kw: dict[str, Any] = {}
+    if fmt == "fits":
+        fits_kw["fits_source"] = data["image_path"]
+        if image.get("fits_header") is not None:
+            fits_kw["fits_header"] = image["fits_header"]
+        if image.get("fits_mono") is not None:
+            fits_kw["fits_mono"] = image["fits_mono"]
+        if image.get("fits_value_range") is not None:
+            fits_kw["fits_value_range"] = image["fits_value_range"]
     manager.save(
         writer,
         data["output_path"],
@@ -573,9 +585,10 @@ def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, p
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
         **identity_kw,
+        **fits_kw,
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         # A DNG is made in the camera colours of the RAW photo the job started from.
-        **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
+        **({"raw_source": data["image_path"]} if fmt == "dng" else {}),
         **({"target_pixels": tuple(data["target_pixels"])} if data.get("target_pixels") else {}),
         **({"ppi": int(data["output_ppi"])} if data.get("output_ppi") else {}),
         **({"on_picture": preview.start} if preview is not None else {}),
@@ -1693,6 +1706,8 @@ def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
         from localsr.image_models.kandinsky_sr import factor_for
 
         return factor_for(primary.kind, requested_scale(data))
+    if primary is not None and vosr_sr.photo_model(primary.model_id) is not None:
+        return vosr_sr.factor_for(primary.kind, requested_scale(data))
     model = CATALOG_BY_ID.get(primary.model_id) if primary else None
     return model.native_scale if model else int(data.get("output_scale") or 1)
 
@@ -1738,12 +1753,23 @@ class ImageJobRunner:
         self.overlap_save = overlap_save
 
     def run(self, job_id: str, data: Mapping[str, Any]) -> None:
-        bit_depth = int(data.get("output_bit_depth") or 8)
+        fmt = str(data["output_format"]).lower()
+        explicit_depth = data.get("output_bit_depth")
+        photo_bit_depth = data.get("photo_bit_depth")
+        bit_depth = resolve_output_bit_depth(
+            fmt,
+            output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+            photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+            source_path=data.get("image_path"),
+            expected_source_file_identity=data.get("expected_source_file_identity"),
+        )
+        if photo_bit_depth is not None or fmt == "fits":
+            data = {**data, "output_bit_depth": bit_depth}
         require_output_format(
             str(data["output_format"]),
             **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
         )
-        if str(data["output_format"]).lower() == "dng":
+        if fmt == "dng":
             # A photo that cannot become a DNG is refused now, not after its inference.
             prepare_dng_source(data["image_path"])
         started_at = time.monotonic()
@@ -1827,6 +1853,12 @@ class ImageJobRunner:
                     )
                 if bit_depth == 16:
                     load_kw["bit_depth"] = 16
+                if is_fits_input(data["image_path"]):
+                    # FITS output always preserves raw linear values; display stretch applies
+                    # only to screen previews and non-FITS outputs (PNG/TIFF/JPEG).
+                    load_kw["fits_stretch"] = (
+                        "none" if fmt == "fits" else str(data.get("fits_stretch") or "auto")
+                    )
                 if data.get("expected_source_file_identity") is not None:
                     load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
                 image = manager.load(data["image_path"], **load_kw)
@@ -2453,7 +2485,12 @@ class ImageJobRunner:
         import torch
 
         bit_depth = int(data.get("output_bit_depth") or 8)
-        if bit_depth == 16:
+        if str(data.get("output_format") or "").lower() == "fits":
+            final_pixels = np.ascontiguousarray(
+                post_image["tensor"].detach().cpu().float().numpy(), dtype=np.float32
+            )
+            out_dtype: Any = np.float32
+        elif bit_depth == 16:
             final_pixels = (
                 post_image["tensor"]
                 .detach()
@@ -2567,10 +2604,13 @@ class ImageJobRunner:
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         assert pipeline.primary_index is not None
         progress.start(pipeline.primary_index, primary)
-        if kandinsky_sr.photo_model(primary.model_id) is not None:
-            return self._kandinsky_primary(image, pipeline, data, progress, resources, kept_writer)
-        if kandinsky_sr.CREATIVITY_PARAM in primary.params:
+        is_kandinsky = kandinsky_sr.photo_model(primary.model_id) is not None
+        if not is_kandinsky and kandinsky_sr.CREATIVITY_PARAM in primary.params:
             raise PipelineStageError(primary, "Creativity applies to Kandinsky ImageSR only.")
+        if is_kandinsky or vosr_sr.photo_model(primary.model_id) is not None:
+            return self._photo_bundle_primary(
+                image, pipeline, data, progress, resources, kept_writer
+            )
         self._log("Loading primary model...")
         info = self._inspect(primary.model_path, primary)
         if int(data.get("output_scale") or 1) > info.scale:
@@ -2632,7 +2672,7 @@ class ImageJobRunner:
         else:
             writer.get_array()[:] = blended
 
-    def _kandinsky_primary(
+    def _photo_bundle_primary(
         self,
         image: dict[str, Any],
         pipeline: ImagePipeline,
@@ -2641,30 +2681,35 @@ class ImageJobRunner:
         resources: ExitStack,
         kept_writer: list[OutputWriter | None] | None,
     ) -> tuple[OutputWriter, NormalizedModelInfo]:
-        """Kandinsky ImageSR 2.0 (Labs) as the main model: checked, admitted for the device,
-        loaded once and run in its own 1024 px tiles straight into the output."""
+        """Run a verified generative photo bundle with its own tile grid."""
         from localsr.image_models.kandinsky_sr import TILE_SIZE, factor_for
 
         primary = pipeline.primary
         assert primary is not None and pipeline.primary_index is not None
-        model = kandinsky_sr.photo_model(primary.model_id)
+        model = kandinsky_sr.photo_model(primary.model_id) or vosr_sr.photo_model(primary.model_id)
         assert model is not None
+        is_vosr = model.engine_kind == "vosr"
+        tile_size = 512 if is_vosr else TILE_SIZE
         status = self.engine.status_callback
+        device = str(data["device"])
         try:
-            factor = factor_for(primary.kind, requested_scale(data))
-            creativity = kandinsky_sr.creativity_of(primary.params)
+            factor = (vosr_sr.factor_for if is_vosr else factor_for)(
+                primary.kind, requested_scale(data)
+            )
+            creativity = None if is_vosr else kandinsky_sr.creativity_of(primary.params)
             directory = kandinsky_sr.verify_bundle(
                 model, primary.model_path, cancel_event=self.cancel_event, status=status
             )
-            loaded = self.engine.loaded_entry(str(directory))
-            if loaded is not None and pipeline.preprocess_stages:
-                kandinsky_sr.empty_device_cache(str(data["device"]))
-            admission = kandinsky_sr.admit(
-                model,
-                str(data["device"]),
-                str(data.get("precision") or "auto"),
-                loaded_on=loaded[1] if loaded is not None else None,
-            )
+            if not is_vosr:
+                loaded = self.engine.loaded_entry(str(directory))
+                if loaded is not None and pipeline.preprocess_stages:
+                    kandinsky_sr.empty_device_cache(device)
+                admission = kandinsky_sr.admit(
+                    model,
+                    device,
+                    str(data.get("precision") or "auto"),
+                    loaded_on=loaded[1] if loaded is not None else None,
+                )
         except InterruptedError:
             raise
         except Exception as error:  # noqa: BLE001
@@ -2676,7 +2721,16 @@ class ImageJobRunner:
             self.save_pipeline.wait_if_large(width * factor * height * factor, bit_depth)
         require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
         info = NormalizedModelInfo(
-            "Kandinsky ImageSR", factor, 3, 3, True, False, 1, 1, model.model_id, []
+            "VOSR 2.0" if is_vosr else "Kandinsky ImageSR",
+            factor,
+            3,
+            3,
+            True,
+            False,
+            1,
+            1,
+            model.model_id,
+            [],
         )
         output_width, output_height = width * factor, height * factor
         writer = OutputWriter(
@@ -2688,45 +2742,72 @@ class ImageJobRunner:
 
         def started(index: int, total: int) -> None:
             progress.tile(
-                "started", None, None, index, total, output_width, output_height, TILE_SIZE
+                "started", None, None, index, total, output_width, output_height, tile_size
             )
 
         def done(box: Any, pixels: np.ndarray, index: int, total: int) -> None:
             progress.tile(
-                "completed", box, pixels, index, total, output_width, output_height, TILE_SIZE
+                "completed", box, pixels, index, total, output_width, output_height, tile_size
             )
-            progress.update(index, total, TILE_SIZE)
+            progress.update(index, total, tile_size)
 
         started_at = time.monotonic()
         try:
             self._log(f"Loading {kandinsky_sr.shown_name(model)}...")
-            network = kandinsky_sr.load(
-                self.engine,
-                model,
-                directory,
-                admission,
-                cancel_event=self.cancel_event,
-                status=status,
-                log=self._log,
-            )
-            self._check_cancelled()
-            progress.tile_work_scale = kandinsky_sr.tile_work_scale(
-                height,
-                width,
-                factor,
-                network.tile_size,
-                reduce_overlap=getattr(network, "uses_mlx", False),
-            )
-            _, total = kandinsky_sr.run_into(
-                network,
-                tensor,
-                factor,
-                creativity,
-                writer.mmap,
-                on_tile_started=started,
-                on_tile_done=done,
-                cancel_event=self.cancel_event,
-            )
+            if is_vosr:
+                network = vosr_sr.load(
+                    self.engine,
+                    model,
+                    directory,
+                    device,
+                    output_height,
+                    output_width,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                    log=self._log,
+                )
+                self._check_cancelled()
+                total = vosr_sr.run_into(
+                    network,
+                    tensor,
+                    factor,
+                    writer.mmap,
+                    on_tile_started=started,
+                    on_tile_done=done,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                )
+                dtype_name = str(network.dtype).removeprefix("torch.")
+                progress.work_finished()
+            else:
+                network = kandinsky_sr.load(
+                    self.engine,
+                    model,
+                    directory,
+                    admission,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                    log=self._log,
+                )
+                self._check_cancelled()
+                progress.tile_work_scale = kandinsky_sr.tile_work_scale(
+                    height,
+                    width,
+                    factor,
+                    network.tile_size,
+                    reduce_overlap=getattr(network, "uses_mlx", False),
+                )
+                _, total = kandinsky_sr.run_into(
+                    network,
+                    tensor,
+                    factor,
+                    creativity,
+                    writer.mmap,
+                    on_tile_started=started,
+                    on_tile_done=done,
+                    cancel_event=self.cancel_event,
+                )
+                dtype_name = admission.dtype_name
         except InterruptedError as stop:
             finished = list(getattr(stop, "finished", []))
             if finished and self.keep_partial is not None and self.keep_partial():
@@ -2739,17 +2820,22 @@ class ImageJobRunner:
             writer.cleanup()
             if is_out_of_memory(error):
                 self.engine.release_model(str(directory))
-                message = kandinsky_sr.out_of_memory_message(model, str(data["device"]))
+                message = (
+                    "VOSR 2.0 ran out of graphics memory. Close other programs using the GPU "
+                    "or choose a smaller output."
+                    if is_vosr
+                    else kandinsky_sr.out_of_memory_message(model, device)
+                )
                 raise PipelineStageError(primary, message) from error
             raise PipelineStageError(primary, str(error)) from error
         writer.mmap.flush()
         self._register_writer(resources, writer, kept_writer)
         if getattr(network, "vae_tiled", False):
             self.engine.add_note(kandinsky_sr.VAE_TILES_NOTE)
+        creativity_note = f", creativity {creativity}," if creativity is not None else ""
         self._log(
-            f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}, creativity "
-            f"{creativity}, in {admission.dtype_name} on {data['device']} "
-            f"({time.monotonic() - started_at:.1f} s)."
+            f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}{creativity_note} "
+            f"in {dtype_name} on {device} ({time.monotonic() - started_at:.1f} s)."
         )
         progress.complete(pipeline.primary_index, primary)
         return writer, info
@@ -2877,7 +2963,12 @@ class ImageJobRunner:
         """Package 1× working pixels for atomic save without running an upscaler."""
         require_image_room(data, width, height, 1, image.get("alpha_image") is not None)
         bit_depth = int(data.get("output_bit_depth") or 8)
-        if bit_depth == 16:
+        if str(data.get("output_format") or "").lower() == "fits":
+            pixels = np.ascontiguousarray(
+                image["tensor"].detach().cpu().float().numpy(), dtype=np.float32
+            )
+            out_dtype: Any = np.float32
+        elif bit_depth == 16:
             import torch
 
             pixels = (

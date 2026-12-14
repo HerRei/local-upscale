@@ -2429,3 +2429,21 @@ fn quicker_use_updates_settings_while_a_job_runs() {
     use_checked(&harness.state, &id).unwrap();
     assert_eq!(lock(&harness.state.settings).unwrap().quality, "quick");
 }
+
+#[test]
+fn vosr_keeps_the_upscaler_and_pairs_it_with_a_noise_fix() {
+    let harness = Harness::new();
+    harness.settings(|s| {
+        s.quality = "custom".into();
+        s.selected_model_id = crate::catalog::VOSR_MODEL_ID.into();
+        s.output_scale = 4;
+    });
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.unwrap();
+    assert!(change.fixes.iter().any(|fix| fix.fix == "noise"));
+    assert_eq!(change.upscaler_model_id, None);
+    assert_eq!(change.output_scale, None);
+}

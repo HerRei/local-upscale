@@ -89,9 +89,15 @@ class JobRequest:
     stage_picture_max_dimension: int | None = None
     # A folder for each step's full-size picture, as <stage_index>.png (or .jpg when disk is low) (stage_results).
     stage_results_directory: str | None = None
+    # C5/C6 optional photo settings: left out of the wire message when None.
+    fits_stretch: str = "auto"
+    photo_bit_depth: str | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["photo_bit_depth"] is None:
+            del data["photo_bit_depth"]
+        return json.dumps({"type": "job_request", "data": data})
 
 
 @dataclass
@@ -259,6 +265,7 @@ class MediaProbeRequest:
     image_sequence: bool = False
     sequence_fps: float | None = None
     expected_source_file_identity: dict[str, int] | None = None
+    fits_stretch: str = "auto"
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -482,9 +489,16 @@ class MediaInfo:
     audio_warning: str = ""
     has_audio: bool = True
     field_order: str = ""
+    source_format: str | None = None
+    bits: int | None = None
+    fits: dict[str, bool] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "media_info", "data": asdict(self)})
+        data = asdict(self)
+        for key in ("source_format", "bits", "fits"):
+            if data[key] is None:
+                del data[key]
+        return json.dumps({"type": "media_info", "data": data})
 
 
 @dataclass
@@ -1066,9 +1080,13 @@ class RegionRequest:
     height: int
     target_width: int
     target_height: int
+    fits_stretch: str = "auto"
 
     def to_json(self) -> str:
-        return json.dumps({"type": "region_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["fits_stretch"] == "auto":
+            del data["fits_stretch"]
+        return json.dumps({"type": "region_request", "data": data})
 
 
 @dataclass
@@ -1124,6 +1142,7 @@ class PatchRequest:
     may_run_remove: bool = True
     output_bit_depth: int = 8
     expected_source_file_identity: dict[str, int] | None = None
+    fits_stretch: str = "auto"
 
     def to_json(self) -> str:
         data = asdict(self)

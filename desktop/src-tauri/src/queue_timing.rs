@@ -201,6 +201,7 @@ pub(crate) fn photo_bundle_factor(
         .iter()
         .find(|stage| stage["kind"] == "upscale")
         .and_then(|stage| stage["model_id"].as_str())
+        .filter(|id| *id != crate::catalog::VOSR_MODEL_ID)
         .and_then(crate::catalog::photo_bundle_scales)?;
     let scale = target_scale
         .map(u64::from)
