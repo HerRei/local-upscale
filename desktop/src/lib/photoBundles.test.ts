@@ -198,12 +198,15 @@ describe('VOSR 2.0', () => {
     );
   });
 
-  it('explains the measured memory limit behind Mac availability', () => {
-    const mac = capabilities(16, [device('mps', 11)]);
-    expect(photoModelUnavailable(vosr, { features }, mac, 'mps')).toEqual({
-      reason:
-        'VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. Choose an NVIDIA or AMD graphics device.',
-      tag: 'Unavailable on Mac',
+  it('admits a 16 GB Apple Silicon Mac and refuses 8 GB Macs', () => {
+    const mac16 = capabilities(16, [device('mps', 11)]);
+    const mac8 = capabilities(8, [device('mps', 5)]);
+    expect(photoModelUnavailable(vosr, { features }, mac16, 'mps')).toBeUndefined();
+    expect(photoModelUnavailable(vosr, { features }, mac8, 'mps')).toEqual({
+      reason: 'VOSR 2.0 needs 16 GB of memory. This Mac has 8 GB.',
+      tag: 'Needs 16 GB',
     });
+    expect(photoModelNeeds(vosr, 'mps')).toBe('needs 16 GB of memory');
+    expect(photoModelRequirement(vosr, 'mps')).toBe('16 GB memory');
   });
 });

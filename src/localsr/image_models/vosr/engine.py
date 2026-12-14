@@ -198,6 +198,7 @@ class Vosr(nn.Module):
                 latent = tiled_map(vae_grid, 1, (1, len(self.mean), lh, lw), self.device, encode)
             else:
                 latent = (self.vae.encode(lq) - mean) * inverse_std
+        _release_cached(self.device)
 
         noise_device = self.device if self.device.type == "cuda" else torch.device("cpu")
         random = torch.Generator(device=noise_device).manual_seed(seed)

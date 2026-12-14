@@ -91,25 +91,25 @@ export function photoModelUnavailable(
     };
   const installed = Math.round(capabilities.system_ram_total / GIB);
   if (model.engine_kind === 'vosr') {
-    if (deviceId === 'mps' && model.min_unified_memory_gb === 0)
-      return {
-        reason:
-          'VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. Choose an NVIDIA or AMD graphics device.',
-        tag: 'Unavailable on Mac',
-      };
     if (deviceId === 'cpu')
       return {
-        reason: 'VOSR 2.0 is too slow on the CPU. Choose an NVIDIA or AMD graphics device.',
+        reason: 'VOSR 2.0 is too slow on the CPU. Choose an Apple, NVIDIA or AMD graphics device.',
         tag: 'Not on the CPU',
       };
     if (!/^cuda(?::\d+)?$/.test(deviceId) && deviceId !== 'mps')
       return {
-        reason: 'VOSR 2.0 requires NVIDIA or AMD graphics.',
+        reason: 'VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.',
         tag: 'Not on this device',
       };
     const gpu = capabilities.devices.find((device) => device.id === deviceId);
     const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
-    if (memory > 0 && memory < 6 && installed > 0 && installed < 8)
+    if (
+      /^cuda(?::\d+)?$/.test(deviceId) &&
+      memory > 0 &&
+      memory < 6 &&
+      installed > 0 &&
+      installed < 8
+    )
       return {
         reason: 'VOSR 2.0 needs 8 GB of system memory to offload weights on this GPU.',
         tag: 'Needs 8 GB RAM',

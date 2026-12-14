@@ -24,7 +24,8 @@ def test_catalog_pins_all_three_licensed_components():
     assert model.engine_kind == "vosr"
     assert model.name.endswith(" — Labs")
     assert model.detail is ModelDetail.GENERATIVE and model.scales == (2, 4)
-    assert model.gpu_only and model.min_vram_gb == 4
+    assert model.gpu_only and model.min_vram_gb == 4 and model.min_unified_memory_gb == 16
+    assert model.peak_vram_bytes <= 5 * GIB
     assert {f.role: (f.size_bytes, f.sha256) for f in model.files} == FILES
     assert all(f"/resolve/{REVISION}/" in f.download_url for f in model.files)
     assert {part.part: part.license_name for part in model.licenses} == dict.fromkeys(
@@ -41,18 +42,25 @@ def test_worker_advertises_vosr():
 
 
 def test_admission_chooses_resident_or_offload_and_names_refusals():
-    from localsr.core.vosr_sr import VosrRefused, choose_plan
+    from localsr.core.vosr_sr import DEFAULT_VAE_TILE, VAE_TILE, VosrRefused, choose_plan
 
-    assert not choose_plan("cuda:0", 6 * GIB, 10 * GIB).offload
-    assert choose_plan("cuda:0", 4 * GIB, 10 * GIB).offload
+    assert DEFAULT_VAE_TILE == VAE_TILE == 512
+    resident = choose_plan("cuda:0", 6 * GIB, 10 * GIB)
+    assert not resident.offload and resident.vae_tile == 512
+    offload = choose_plan("cuda:0", 4 * GIB, 10 * GIB)
+    assert offload.offload and offload.vae_tile == 512
+    mps_plan = choose_plan("mps", 10 * GIB, 10 * GIB, total_ram=16 * GIB)
+    assert not mps_plan.offload and mps_plan.vae_tile == 512
     with pytest.raises(VosrRefused, match="free graphics memory"):
         choose_plan("cuda:0", 2 * GIB, 10 * GIB)
     with pytest.raises(VosrRefused, match="available system memory"):
         choose_plan("cuda:0", 4 * GIB, 7 * GIB)
     with pytest.raises(VosrRefused, match="too slow on the CPU"):
         choose_plan("cpu", None, 32 * GIB)
-    with pytest.raises(VosrRefused, match="memory budget on a 16 GB Apple Silicon Mac"):
-        choose_plan("mps", None, 16 * GIB)
+    with pytest.raises(VosrRefused, match="at least 16 GB of memory"):
+        choose_plan("mps", 5 * GIB, 5 * GIB, total_ram=8 * GIB)
+    with pytest.raises(VosrRefused, match="free graphics memory"):
+        choose_plan("mps", 3 * GIB, 10 * GIB, total_ram=16 * GIB)
 
 
 def test_dit_tile_size_is_capped():
@@ -207,10 +215,42 @@ def test_run_configures_rocm_through_shared_helper(monkeypatch, tmp_path):
         loaded_entry=lambda key: None,
         keep_loaded=lambda *entry: None,
     )
-    vosr_sr.load(cache, PHOTO_CATALOG_BY_ID[MODEL_ID], tmp_path, "cuda:1", 512, 512)
+    vosr_sr.load(cache, PHOTO_CATALOG_BY_ID[MODEL_ID], tmp_path, "cuda:1", 2048, 2048)
     assert loaded == [(torch.device("cuda:1"), torch.float16, True)]
     assert devices == [("cuda", 1, torch)]
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
+
+
+def test_load_admits_16gb_mps_with_tiled_vae(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import psutil
+    import torch
+
+    from localsr.core import kandinsky_sr, vosr_sr
+    from localsr.image_models.vosr import engine
+
+    monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda *a, **kw: (10 * GIB, "test MPS"))
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(total=16 * GIB, available=10 * GIB),
+    )
+    monkeypatch.setattr(vosr_sr, "_mps_supports_bf16", lambda device: True)
+    loaded = []
+
+    def load_bundle(paths, device, dtype, **settings):
+        loaded.append((device, dtype, settings["vae_tile"], settings["offload"]))
+        return object()
+
+    monkeypatch.setattr(engine, "load_bundle", load_bundle)
+    cache = SimpleNamespace(
+        release_gpu_memory_limit=lambda device: None,
+        loaded_entry=lambda key: None,
+        keep_loaded=lambda *entry: None,
+    )
+    vosr_sr.load(cache, PHOTO_CATALOG_BY_ID[MODEL_ID], tmp_path, "mps", 2048, 2048)
+    assert loaded == [(torch.device("mps"), torch.bfloat16, 512, False)]
 
 
 def test_worker_job_resolves_vosr_and_emits_preview_tiles(tmp_path, monkeypatch, photo):

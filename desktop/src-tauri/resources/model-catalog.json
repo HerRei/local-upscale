@@ -2351,13 +2351,13 @@
           "url": "https://github.com/facebookresearch/dinov2/blob/main/LICENSE"
         }
       ],
-      "min_unified_memory_gb": 0,
+      "min_unified_memory_gb": 16,
       "min_vram_gb": 4,
       "model_id": "vosr_2",
       "name": "VOSR 2.0 \u2014 Labs",
       "parameters": [],
       "peak_memory_bytes": 8589934592,
-      "peak_vram_bytes": 5744518758,
+      "peak_vram_bytes": 5261334937,
       "quality_tier": 4,
       "quantized": false,
       "redistribution_allowed": false,

@@ -19,7 +19,10 @@ class RMSNorm2D(nn.Module):
         self.gamma = nn.Parameter(torch.ones(dim, 1, 1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return F.normalize(x, dim=1) * self.scale * self.gamma
+        out = F.normalize(x, dim=1)
+        if not torch.is_grad_enabled():
+            return out.mul_(self.scale).mul_(self.gamma)
+        return out * self.scale * self.gamma
 
 
 class ResidualBlock(nn.Module):
@@ -32,6 +35,10 @@ class ResidualBlock(nn.Module):
         self.conv_shortcut = nn.Conv2d(in_dim, out_dim, 1) if in_dim != out_dim else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not torch.is_grad_enabled():
+            h = self.conv1(F.silu(self.norm1(x), inplace=True))
+            h = self.conv2(F.silu(self.norm2(h), inplace=True))
+            return h.add_(self.conv_shortcut(x))
         h = self.conv1(F.silu(self.norm1(x)))
         return self.conv2(F.silu(self.norm2(h))) + self.conv_shortcut(x)
 
@@ -115,7 +122,9 @@ class Encoder(nn.Module):
         x = self.conv_in(x)
         for layer in self.down_blocks:
             x = layer(x)
-        return self.conv_out(F.silu(self.norm_out(self.mid_block(x))))
+        return self.conv_out(
+            F.silu(self.norm_out(self.mid_block(x)), inplace=not torch.is_grad_enabled())
+        )
 
 
 class UpBlock(nn.Module):
@@ -151,7 +160,7 @@ class Decoder(nn.Module):
         x = self.mid_block(self.conv_in(x))
         for layer in self.up_blocks:
             x = layer(x)
-        return self.conv_out(F.silu(self.norm_out(x)))
+        return self.conv_out(F.silu(self.norm_out(x), inplace=not torch.is_grad_enabled()))
 
 
 class QwenVAE(nn.Module):

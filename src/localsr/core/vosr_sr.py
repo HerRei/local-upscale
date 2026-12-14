@@ -21,13 +21,9 @@ MODEL_ID = "vosr_2"
 GIB = 1024**3
 OFFLOAD_HEADROOM = int(3.1 * GIB)
 OFFLOAD_RAM = 8 * GIB
+MIN_UNIFIED_MEMORY_GB = 16
 VAE_TILE = 512
-# Untiled VAE is the reference until the tiled/untiled image comparison passes.
-DEFAULT_VAE_TILE = 0
-MPS_REFUSAL = (
-    "VOSR 2.0 exceeded the memory budget on a 16 GB Apple Silicon Mac. "
-    "Choose an NVIDIA or AMD graphics device."
-)
+DEFAULT_VAE_TILE = VAE_TILE
 MAX_UNTILED_EDGE = 1024
 
 
@@ -58,17 +54,35 @@ def runtime_issue() -> str | None:
 
 
 def choose_plan(
-    device: str, gpu_free: int | None, ram_free: int, *, vae_tile: int = DEFAULT_VAE_TILE
+    device: str,
+    gpu_free: int | None,
+    ram_free: int,
+    *,
+    vae_tile: int = DEFAULT_VAE_TILE,
+    total_ram: int | None = None,
 ) -> Plan:
     kind = device.split(":", 1)[0]
     if kind == "cpu":
         raise VosrRefused(
-            "VOSR 2.0 is too slow on the CPU. Choose an NVIDIA or AMD graphics device."
+            "VOSR 2.0 is too slow on the CPU. Choose an Apple, NVIDIA or AMD graphics device."
         )
     if kind == "mps":
-        raise VosrRefused(MPS_REFUSAL)
+        if total_ram is not None and total_ram < MIN_UNIFIED_MEMORY_GB * GIB:
+            raise VosrRefused(
+                f"VOSR 2.0 needs a Mac with at least {MIN_UNIFIED_MEMORY_GB} GB of memory; "
+                f"this one has {total_ram / GIB:.0f} GB."
+            )
+        resident = int((5.0 if vae_tile else 6.0) * GIB)
+        if gpu_free is None:
+            raise VosrRefused("VOSR 2.0 could not read the Mac's available graphics memory.")
+        if gpu_free < resident:
+            raise VosrRefused(
+                f"VOSR 2.0 needs at least {resident / GIB:.1f} GB of free graphics memory. "
+                f"This Mac has {gpu_free / GIB:.1f} GB available. Close other programs."
+            )
+        return Plan(False, vae_tile, resident)
     if kind != "cuda":
-        raise VosrRefused("VOSR 2.0 requires NVIDIA or AMD graphics.")
+        raise VosrRefused("VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.")
     if gpu_free is None:
         raise VosrRefused("VOSR 2.0 could not read the GPU's available graphics memory.")
     resident = int((5.0 if vae_tile else 6.0) * GIB)
@@ -97,6 +111,16 @@ def factor_for(kind: str, scale: int | None) -> int:
     return 2 if scale == 2 else 4
 
 
+def _mps_supports_bf16(device: Any) -> bool:
+    import torch
+
+    try:
+        torch.zeros(1, device=device, dtype=torch.bfloat16)
+    except (RuntimeError, TypeError):
+        return False
+    return True
+
+
 def configure_device(device: Any) -> tuple[Any, bool]:
     """Apply lane 56's ROCm defaults and choose compute dtype and kernel policy."""
     import torch
@@ -122,6 +146,8 @@ def configure_device(device: Any) -> tuple[Any, bool]:
             )
         if dtype == torch.bfloat16 and not kandinsky_sr._cuda_supports_bf16(str(device)):
             dtype = torch.float16
+    elif device.type == "mps" and not _mps_supports_bf16(device):
+        dtype = torch.float16
     return dtype, math
 
 
@@ -133,6 +159,7 @@ def load(
     output_height: int,
     output_width: int,
     *,
+    vae_tile: int = DEFAULT_VAE_TILE,
     cancel_event: Event | None = None,
     status: Callable[[str], None] | None = None,
     log: Callable[[str], None] | None = None,
@@ -143,12 +170,12 @@ def load(
     from localsr.image_models.vosr.engine import load_bundle
 
     target = torch.device(device)
-    if target.type != "cuda":
-        choose_plan(device, None, 0)
+    if target.type not in ("cuda", "mps"):
+        choose_plan(device, None, 0, vae_tile=vae_tile)
     issue = runtime_issue()
     if issue is not None:
         raise VosrRefused(issue)
-    if not DEFAULT_VAE_TILE and max(output_height, output_width) > MAX_UNTILED_EDGE:
+    if not vae_tile and max(output_height, output_width) > MAX_UNTILED_EDGE:
         raise VosrRefused(
             f"VOSR 2.0's whole-image VAE is limited to {MAX_UNTILED_EDGE} pixels on either output "
             "edge. Choose a smaller output or another model."
@@ -162,10 +189,11 @@ def load(
         engine.release_model(key)
     held = kandinsky_sr.held_device_bytes(cached[0], target) if cached is not None else 0
     budget, reason = kandinsky_sr.memory_reading(device, held_bytes=held)
-    host_budget = psutil.virtual_memory().available
+    vm = psutil.virtual_memory()
+    host_budget = vm.available
     if cached is not None:
         host_budget += kandinsky_sr.held_device_bytes(cached[0], torch.device("cpu"))
-    plan = choose_plan(device, budget, host_budget)
+    plan = choose_plan(device, budget, host_budget, vae_tile=vae_tile, total_ram=vm.total)
     if log:
         log(plan.sentence())
         log(f"VOSR 2.0 admission uses {reason}.")

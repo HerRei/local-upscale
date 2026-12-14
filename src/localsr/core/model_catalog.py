@@ -2715,7 +2715,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         license_name="Apache-2.0",
         author="Rongyuan Wu and the VOSR authors",
         source_url="https://github.com/cswry/VOSR",
-        min_unified_memory_gb=0,
+        min_unified_memory_gb=16,
         min_vram_gb=4,
         temporal_window=0,
         temporal_overlap=0,
@@ -2724,7 +2724,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         scales=(2, 4),
         gpu_only=True,
         peak_memory_bytes=8 * _GIB,
-        peak_vram_bytes=int(5.35 * _GIB),
+        peak_vram_bytes=int(4.9 * _GIB),
         licenses=_VOSR_LICENSES,
     ),
 )
