@@ -24723,3 +24723,537 @@ describe('Save to Ask', () => {
     );
   });
 });
+
+describe('DOM fingerprint', () => {
+  beforeEach(async () => {
+    window.localStorage?.clear();
+    const { resetHoldMHint } = await import('./lib/holdMHint');
+    resetHoldMHint();
+    api.getStepStrokes.mockReset().mockResolvedValue([]);
+    api.setStepStrokes.mockReset().mockResolvedValue(undefined);
+  });
+
+  // demoSnapshot() shares one catalog object across tests, so earlier tests in this file can
+  // leave installed flags set on optional catalog groups. Clone and reset them so isolated and
+  // full-file runs see the exact same model state.
+  function cleanSnapshot(snapshot: AppSnapshot, readyModels = true): AppSnapshot {
+    const copy = structuredClone(snapshot);
+    for (const model of copy.catalog.models) model.installed = readyModels;
+    for (const model of copy.catalog.video_models) model.installed = readyModels;
+    for (const model of [
+      ...copy.catalog.interpolation_models,
+      ...(copy.catalog.audio_models ?? []),
+      ...(copy.catalog.photo_models ?? []),
+      ...(copy.catalog.step_downloads ?? []),
+    ]) {
+      model.installed = false;
+    }
+    return copy;
+  }
+
+  function cleanReady(media: MediaItem[] = []): AppSnapshot {
+    return cleanSnapshot(readySnapshot(media), true);
+  }
+
+  function normalizeIds(html: string, pattern: RegExp, prefix: string): string {
+    const seen = new Map<string, string>();
+    return html.replace(pattern, (match) => {
+      let replacement = seen.get(match);
+      if (!replacement) {
+        replacement = `${prefix}-${seen.size + 1}`;
+        seen.set(match, replacement);
+      }
+      return replacement;
+    });
+  }
+
+  function domFingerprint(): string {
+    // Strip Svelte anchor comments, normalise module-counter and random IDs so isolated and
+    // full-file runs match, and collapse whitespace runs to one space.
+    let html = document.body.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
+    html = normalizeIds(html, /\bpop-\d+\b/g, 'pop');
+    html = normalizeIds(html, /\bname-example-\d+\b/g, 'name-example');
+    html = normalizeIds(html, /\bmask-paint-[a-z0-9]+/g, 'mask-paint');
+    return `${html.replace(/\s+/g, ' ').trim()}\n`;
+  }
+
+  async function settleDom(): Promise<void> {
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
+  }
+
+  async function expectFingerprint(state: string): Promise<void> {
+    await settleDom();
+    await expect(domFingerprint()).toMatchFileSnapshot(`__fingerprints__/${state}.html`);
+  }
+
+  it('empty', async () => {
+    await mountWith(cleanReady([]));
+    await expectFingerprint('empty');
+  });
+
+  it('photo selected', async () => {
+    await mountWith(cleanReady([image('photo', true)]));
+    await expectFingerprint('photo-selected');
+  });
+
+  it('video selected', async () => {
+    const snapshot = cleanReady([video('clip', true)]);
+    snapshot.settings.task = 'video';
+    await mountWith(snapshot);
+    await expectFingerprint('video-selected');
+  });
+
+  it('running', async () => {
+    const snapshot = cleanReady([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.runtime.status_title = 'Upscaling';
+    snapshot.runtime.status_detail = 'Running on Apple GPU (Metal)';
+    snapshot.runtime.progress = 42;
+    snapshot.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 42,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await screen.findByRole('button', { name: 'Cancel' });
+    await expectFingerprint('running');
+  });
+
+  it('finished', async () => {
+    const snapshot = cleanReady([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const doneRow = row('job-done', {
+      model_id: 'localsr_quick_x4_v1',
+      model_label: 'LocalSR Photo S',
+    });
+    snapshot.jobs = [
+      {
+        id: 'job-done',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/job-done.png',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    api.listMediaResults.mockResolvedValue(historyOf('photo', [doneRow]));
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', [doneRow])]);
+    api.requestImageComparison.mockImplementation(async () => {
+      snapshot.runtime.comparison_media_id = 'photo';
+      snapshot.runtime.comparison_output_path = '/out/job-done.png';
+      snapshot.runtime.comparison_preview_data_url = 'data:image/jpeg;base64,finished-photo';
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    });
+    await mountWith(snapshot);
+    await waitFor(() => expect(api.requestImageComparison).toHaveBeenCalledWith('photo'));
+    await screen.findByRole('slider', { name: 'Before and after comparison' });
+    await expectFingerprint('finished');
+  });
+
+  it('job failed', async () => {
+    const snapshot = cleanReady([image('photo', true), image('other')]);
+    const failed: JobRecord = {
+      id: 'job-1',
+      media_id: 'photo',
+      media_name: 'photo.png',
+      media_kind: 'image',
+      status: 'failed',
+      progress: 0,
+      output_path: '',
+      error: 'The graphics driver stopped Intel UHD Graphics 620 (DirectML).',
+      created_at: 100,
+    };
+    snapshot.jobs = [failed];
+    await mountWith(snapshot);
+    await screen.findByText('Could not finish');
+    await expectFingerprint('job-failed');
+  });
+
+  it('download running', async () => {
+    const snapshot = cleanSnapshot(demoSnapshot(), false);
+    const [first, second] = snapshot.catalog.models;
+    snapshot.runtime.downloads = [
+      {
+        model_id: first.model_id,
+        status: 'downloading',
+        progress: 50,
+        downloaded_bytes: first.size_bytes / 2,
+        total_bytes: first.size_bytes,
+      },
+      { model_id: second.model_id, status: 'queued', progress: 0 },
+    ];
+    await mountWith(snapshot);
+    await screen.findByRole('progressbar', { name: 'Download progress' });
+    await expectFingerprint('download-running');
+  });
+
+  it('download failed', async () => {
+    const snapshot = cleanReady([image('photo', true)]);
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'localsr_quick_x4_v1',
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    for (const model of snapshot.catalog.models) {
+      if (['localsr_quick_x4_v1', 'denoise_realplksr_1x'].includes(model.model_id)) {
+        model.installed = false;
+      }
+    }
+    const pending = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+    api.downloadModel.mockImplementation(
+      (id: string) =>
+        new Promise<undefined>((resolve, reject) => {
+          pending.set(id, { resolve: () => resolve(undefined), reject });
+        }),
+    );
+    const user = await mountWith(snapshot);
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await user.click(screen.getByRole('button', { name: /^Download .*then upscale$/ }));
+    await waitFor(() => expect(pending.size).toBe(2));
+    emitWorker({
+      type: 'download-failed',
+      data: {
+        model_id: 'localsr_quick_x4_v1',
+        error_message: 'timeout',
+        reason: 'offline',
+        downloaded_bytes: 12_000_000,
+        total_bytes: 25_000_000,
+      },
+    });
+    pending.get('localsr_quick_x4_v1')?.reject(new Error('timeout'));
+    pending.get('denoise_realplksr_1x')?.resolve();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe(
+        'Download interrupted',
+      ),
+    );
+    await expectFingerprint('download-failed');
+  });
+
+  it('model library open', async () => {
+    await mountWith(cleanReady([image('photo', true)]));
+    await chooseMenuItem('view.models');
+    await screen.findByRole('dialog', { name: 'Model library' });
+    await expectFingerprint('model-library-open');
+  });
+
+  it('settings open', async () => {
+    await mountWith(cleanReady([image('photo', true)]));
+    await chooseMenuItem('app.settings');
+    await screen.findByRole('dialog', { name: 'Settings' });
+    await expectFingerprint('settings-open');
+  });
+
+  it('performance modal with v3 results', async () => {
+    const snapshot = cleanReady();
+    snapshot.latest_benchmark = {
+      workload_version: 'localsr-benchmark-v3',
+      backend: 'cpu',
+      device: 'cpu',
+      model_id: 'localsr_quick_x4_v1',
+      model_name: 'LocalSR Photo S',
+      scale: 4,
+      input_width: 256,
+      input_height: 256,
+      warmup_count: 3,
+      measured_frame_count: 10,
+      median_inference_ms: 200,
+      p95_inference_ms: 210,
+      end_to_end_fps: 5,
+      processed_megapixels_per_second: 0.3,
+      total_elapsed_seconds: 32.0,
+      peak_memory_bytes: 256 * 1024 ** 2,
+      score: 1.76,
+      recommended_device: 'cpu',
+      recommended_device_name: 'CPU',
+      recommended_device_seconds_per_input_mp: 9.1,
+      recommended_cpu_threads: 4,
+      cpu_threads: {
+        physical_cores: 4,
+        logical_cores: 8,
+        recommended_threads: 4,
+        tested: true,
+        physical_seconds_per_input_mp: 9.1,
+        logical_seconds_per_input_mp: 11.4,
+      },
+      cpu_avx2: false,
+      cpu_memory_format: 'nchw',
+      stable: true,
+      cv_percent: 2.0,
+      result_elapsed_seconds: 32.0,
+      thermal_state: 'nominal',
+      benchmarked_models: [
+        {
+          preset: 'quick',
+          preset_label: 'Quick',
+          model_id: 'localsr_quick_x4_v1',
+          model_name: 'LocalSR Photo S',
+          scale: 4,
+          recommended_device: 'cpu',
+          recommended_device_name: 'CPU',
+          recommended_seconds_per_input_mp: 9.1,
+        },
+      ],
+      device_results: [
+        {
+          device: 'cpu',
+          device_type: 'cpu',
+          device_name: 'CPU',
+          preset: 'quick',
+          model_id: 'localsr_quick_x4_v1',
+          model_name: 'LocalSR Photo S',
+          thermal_state: 'nominal',
+          warmup_iterations: 2,
+          stable: true,
+          cv_percent: 1.8,
+          score: 1.76,
+          seconds_per_input_mp: 9.1,
+          matched_cpu: true,
+          status: 'ok',
+          recommended: true,
+          scenes: [],
+        },
+        {
+          device: 'directml:0',
+          device_type: 'directml',
+          device_name: 'Intel UHD 620 (DirectML)',
+          preset: 'quick',
+          model_id: 'localsr_quick_x4_v1',
+          model_name: 'LocalSR Photo S',
+          thermal_state: 'nominal',
+          warmup_iterations: 2,
+          stable: true,
+          cv_percent: 2.0,
+          score: 1.07,
+          seconds_per_input_mp: 15.0,
+          matched_cpu: true,
+          psnr_db: 95.2,
+          status: 'ok',
+          recommended: false,
+          scenes: [],
+        },
+        {
+          device: 'cuda:0',
+          device_type: 'cuda',
+          device_name: 'Broken GPU (CUDA)',
+          preset: 'quick',
+          model_id: 'localsr_quick_x4_v1',
+          model_name: 'LocalSR Photo S',
+          thermal_state: 'nominal',
+          warmup_iterations: 0,
+          stable: false,
+          cv_percent: null,
+          score: 0,
+          seconds_per_input_mp: null,
+          matched_cpu: false,
+          psnr_db: 28.4,
+          status: 'mismatch',
+          status_note: 'did not match the CPU',
+          recommended: false,
+          scenes: [],
+        },
+      ],
+    };
+    await mountWith(snapshot);
+    await chooseMenuItem('view.performance');
+    await screen.findByRole('dialog', { name: 'Performance & Diagnostics' });
+    await expectFingerprint('performance-v3');
+  });
+
+  it('report dialog', async () => {
+    api.diagnosticSummary.mockResolvedValueOnce(
+      JSON.stringify({ platform: 'linux', file: '/home/alice/private.jpg' }),
+    );
+    await mountWith(cleanReady());
+    await chooseMenuItem('help.report-problem');
+    await screen.findByRole('dialog', { name: 'Report a problem' });
+    await expectFingerprint('report-dialog');
+  });
+
+  it('crash notice', async () => {
+    const snap = cleanReady();
+    snap.settings.crash_reports = true;
+    api.listCrashReports.mockResolvedValue([
+      {
+        id: 'c5d9cc41-a9a8-4679-8e7f-a2ca008b9a04',
+        report: {
+          message: 'The inference engine ended unexpectedly',
+          os: 'macos',
+        },
+      },
+    ]);
+    await mountWith(snap);
+    await screen.findByRole('dialog', { name: 'LocalSR quit unexpectedly last time.' });
+    await expectFingerprint('crash-notice');
+  });
+
+  it('stop prompt', async () => {
+    const clip = {
+      ...video('clip', true),
+      name: 'alpine-lake.mp4',
+      frame_count: 288,
+      fps: 24,
+      duration_seconds: 12,
+    };
+    const snapshot = cleanReady([clip]);
+    snapshot.settings.task = 'video';
+    snapshot.settings.stopped_job_result = 'ask';
+    snapshot.runtime = {
+      ...snapshot.runtime,
+      active_job_id: 'video-job-1',
+      progress: 40,
+      frames_processed: 115,
+      total_frames: 288,
+      can_keep_partial: true,
+    };
+    snapshot.jobs = [
+      {
+        id: 'video-job-1',
+        media_id: 'clip',
+        media_name: 'alpine-lake.mp4',
+        media_kind: 'video',
+        status: 'running',
+        progress: 40,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await screen.findByRole('dialog', { name: 'Stop alpine-lake.mp4?' });
+    await expectFingerprint('stop-prompt');
+  });
+
+  it('setup screen', async () => {
+    const snapshot = cleanReady();
+    snapshot.settings.privacy_choice_made = false;
+    await mountWith(snapshot);
+    await screen.findByRole('dialog', { name: 'Welcome to LocalSR' });
+    await expectFingerprint('setup-screen');
+  });
+
+  it('edit with mask', async () => {
+    const snapshot = cleanSnapshot(qualitySnapshot(16, ['model', 'file']), true);
+    snapshot.engine!.features.push('edit_mask');
+    snapshot.media[0] = { ...image('photo', true), width: 2400, height: 1800 };
+    const user = await mountWith(snapshot);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: 2400, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 1800, configurable: true });
+    await fireEvent.load(picture);
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    await user.click(screen.getByRole('button', { name: 'Paint mask…' }));
+    await screen.findByRole('toolbar', { name: 'Edit: area' });
+    await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 300, clientY: 260 });
+    await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 420, clientY: 320 });
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 420, clientY: 320 });
+    await expectFingerprint('edit-with-mask');
+  });
+
+  it('preview square', async () => {
+    const snapshot = cleanReady([image('photo', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    const sent = api.requestPatchPreview.mock.calls[0][0] as {
+      region?: { x: number; y: number; width: number; height: number };
+    };
+    const ready = structuredClone(snapshot);
+    ready.runtime.patches = {
+      a: {
+        state: 'ready',
+        media_id: 'photo',
+        region: sent.region ?? { x: 0, y: 0, width: 256, height: 256 },
+        frame_index: -1,
+        estimate_seconds: 1.2,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_quick_x4_v1',
+            state: 'done',
+            url: 'asset://localhost/patch-a.png',
+            width: 512,
+            height: 512,
+            seconds: 0.4,
+            note: '',
+          },
+        ],
+      },
+      b: {
+        state: 'idle',
+        media_id: '',
+        region: null,
+        estimate_seconds: 0,
+        error: '',
+        steps: [],
+      },
+    };
+    api.refreshSnapshot.mockResolvedValue(ready);
+    (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.patch-frame img')?.getAttribute('src')).toBe(
+        'asset://localhost/patch-a.png',
+      ),
+    );
+    await expectFingerprint('preview-square');
+  });
+
+  it('section preview', async () => {
+    const snapshot = cleanReady([
+      { ...video('clip', true), frame_count: 240, duration_seconds: 10 },
+    ]);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      deflicker: true,
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+    });
+    const user = await mountWith(snapshot);
+    const head = document.querySelector<HTMLButtonElement>('.foot-preview-btn')!;
+    await waitFor(() => expect(head.disabled).toBe(false));
+    await user.click(head);
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull(),
+    );
+    await expectFingerprint('section-preview');
+  });
+});
