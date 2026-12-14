@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Progress from './Progress.svelte';
+  import StatusBar from './StatusBar.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -272,7 +272,7 @@
   import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
-  import { timeText } from './lib/timeText';
+  import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
   import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
@@ -8982,6 +8982,33 @@
     }
   }
 
+  const statusBarActions: StatusBarActions = {
+    openDownloadLibrary: (modelId) => openLibrary('browse', undefined, modelId),
+    revealSavedCopy: () => attempt('Could not show the saved copy', () => api.revealSavedCopy()),
+    openDownloadPage: () =>
+      attempt('Could not open the download page', () => api.openDownloadPage()),
+    retryEngine,
+    revealResult: () =>
+      attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
+    openResult: () =>
+      attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
+    saveResultAs,
+    useResultAsInput,
+    addToQueue,
+    cancelSelectedImage,
+    cancelWork,
+    cancelPreparation,
+    cancelAllDownloads,
+    clickFootPreview,
+    openSquarePreview,
+    openSectionPreview,
+    startScope,
+    startEditRest,
+    prepareAndStart,
+    armStartAfterDownload,
+    start,
+  };
+
   const enhanceActions: EnhancePanelActions = {
     setTask,
     updateSettings,
@@ -9172,6 +9199,101 @@
 </script>
 
 <svelte:window on:pointerdown={previewMenuPointerDown} on:keydown={previewMenuKeyDown} />
+
+{#snippet statusBar()}
+  {@const statusBarView = {
+    runtime: snapshot.runtime,
+    settings,
+    booting,
+    cancelling,
+    saving,
+    activeStepTitle,
+    downloadStatus,
+    preparing,
+    downloadFailureLine,
+    effectiveStatusTitle,
+    queuedCount,
+    activityDetail,
+    downloadedNote,
+    visibleStoppedNote,
+    idleSummary,
+    runningStatusDetail,
+    effectiveStatusDetail,
+    downloadDetailText,
+    folderScanNote,
+    resumedQueueNote,
+    addNote,
+    skippedUnreadableNote,
+    allBlockedNote,
+    savedCopyNote,
+    hardwareNote,
+    hardwareHint,
+    queueEta,
+    nextQueueEstimate,
+    shownEta,
+    livePreviewWarning,
+    retryingEngine,
+    resultActionsVisible,
+    selectedOutputName,
+    resultActions,
+    canSaveResultAs,
+    savingResultCopy,
+    queueStuck,
+    addLabel,
+    addSingleDisabled,
+    addSingleTitle,
+    canAddMore,
+    addMoreTitle,
+    canCancelSelectedImage,
+    cancellingImage,
+    selectedIsRunning,
+    selectedMedia,
+    inflightJobCount,
+    preparingCancelled,
+    activeDownloads,
+    preparingPendingIds,
+    cancellingDownloads,
+    squareOffered,
+    sectionOffer,
+    anyPreviewOn,
+    bothPreviewsOffered,
+    footPreviewDisabled,
+    footPreviewTitle,
+    squareDisabled,
+    squareDisabledReason,
+    sectionDisabled,
+    sectionDisabledReason,
+    scopeChoice,
+    canStartOne,
+    canPrepareOne,
+    oneTitle,
+    startBlockReason,
+    offerEditRest,
+    canStartAll,
+    canPrepareAll,
+    allTitle,
+    allBlockReason,
+    downloads,
+    allPhrase,
+    canStartRest,
+    editBatchLeft,
+    canPrepare,
+    singleHint,
+    startVerb,
+    startAfterOffer,
+    batchLabel,
+    queueSelection,
+    startAfterDownload,
+    canStart,
+  } satisfies StatusBarView}
+  <StatusBar
+    view={statusBarView}
+    actions={statusBarActions}
+    bind:anchor={previewMenuAnchor}
+    bind:button={previewMenuBtn}
+    bind:previewMenuOpen
+  />
+{/snippet}
 
 <svelte:head
   ><title>{selectedMedia ? `${selectedMedia.name} — LocalSR` : 'LocalSR'}</title></svelte:head
@@ -9549,389 +9671,7 @@
     />
   </main>
 
-  <footer class="status-bar">
-    <div class="status-copy">
-      <i class:working={Boolean(snapshot.runtime.active_job_id)}></i>
-      <div>
-        <strong
-          >{booting
-            ? 'Starting'
-            : cancelling && snapshot.runtime.active_job_id
-              ? 'Stopping…'
-              : saving
-                ? 'Saving the result'
-                : snapshot.runtime.active_job_id
-                  ? activeStepTitle || snapshot.runtime.status_title
-                  : downloadStatus
-                    ? `${downloadStatus.title} · ${Math.round(downloadStatus.percent)}%`
-                    : !preparing && downloadFailureLine
-                      ? downloadFailureLine.title
-                      : effectiveStatusTitle}{snapshot.runtime.active_job_id &&
-          snapshot.runtime.progress > 0 &&
-          !saving &&
-          !cancelling
-            ? ` · ${Math.round(snapshot.runtime.progress)}%`
-            : ''}{queuedCount ? ` · ${queuedCount} queued` : ''}</strong
-        ><span
-          class="status-detail"
-          role={activityDetail
-            ? 'status'
-            : !snapshot.runtime.active_job_id &&
-                !downloadStatus &&
-                !preparing &&
-                downloadFailureLine
-              ? 'alert'
-              : downloadedNote
-                ? 'status'
-                : undefined}
-          title={booting
-            ? undefined
-            : snapshot.runtime.active_job_id
-              ? activityDetail ||
-                visibleStoppedNote ||
-                idleSummary ||
-                runningStatusDetail ||
-                undefined
-              : downloadStatus || preparing
-                ? downloadStatus?.names || undefined
-                : downloadFailureLine
-                  ? downloadFailureLine.tooltip || undefined
-                  : downloadedNote ||
-                    visibleStoppedNote ||
-                    idleSummary ||
-                    effectiveStatusDetail ||
-                    undefined}
-          >{#if booting}Starting the engine…{:else if snapshot.runtime.active_job_id}{activityDetail ||
-              visibleStoppedNote ||
-              idleSummary ||
-              runningStatusDetail}{:else if downloadStatus || preparing}{downloadDetailText}{:else if downloadFailureLine}{downloadFailureLine.detail}{#if !downloadFailureLine.inPlan}{' '}<button
-                class="link-button"
-                type="button"
-                on:click={() => openLibrary('browse', undefined, downloadFailureLine.modelId)}
-                >Open library</button
-              >{/if}{:else}{downloadedNote ||
-              visibleStoppedNote ||
-              idleSummary ||
-              effectiveStatusDetail}{/if}</span
-        >
-        {#if snapshot.runtime.active_job_id && downloadStatus}<span
-            class="status-note"
-            title={downloadStatus.detail || undefined}
-            >{downloadStatus.count === 1
-              ? `Also downloading ${downloadStatus.title.slice('Downloading '.length)}`
-              : `Also downloading ${downloadStatus.count} models`} · {Math.round(
-              downloadStatus.percent,
-            )}%</span
-          >{/if}
-        {#each snapshot.runtime.output_fallbacks ?? [] as fallback}<span
-            class="status-note"
-            role="status">{fallback.message}</span
-          >{/each}
-        {#if folderScanNote}<span class="status-note" role="status">{folderScanNote}</span>{/if}
-        {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
-        {#if addNote}<span class="status-note" role="status">{addNote}</span>{/if}
-        {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
-        {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
-            >{allBlockedNote}</span
-          >{/if}
-        {#if savedCopyNote}<span
-            class="status-note"
-            role="status"
-            title={`Saved a copy as ${savedCopyNote}`}
-            >Saved a copy as {savedCopyNote}{' '}<button
-              class="link-button"
-              type="button"
-              title={`Show it in ${fileManagerName(systemPlatform())}`}
-              on:click={() => attempt('Could not show the saved copy', () => api.revealSavedCopy())}
-              >Show</button
-            ></span
-          >{/if}
-        {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
-        {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
-        {#if hardwareHint}<span class="status-note" title={hardwareHint.text}
-            >{hardwareHint.text}
-            {#if hardwareHint.downloads}<button
-                class="link-button"
-                type="button"
-                on:click={() =>
-                  attempt('Could not open the download page', () => api.openDownloadPage())}
-                >Download page</button
-              >{/if}</span
-          >{/if}
-        {#if queueEta && !saving && !cancelling}<span
-            class="queue-eta"
-            title={nextQueueEstimate
-              ? timeText(nextQueueEstimate, { form: 'line' }).title
-              : 'Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate.'}
-          >
-            Current item: {shownEta.current === null ? 'measuring…' : `≈ ${shownEta.current}`} · Whole
-            queue: {shownEta.queue === null
-              ? `measuring ${queueEta.unknownItems} item${queueEta.unknownItems === 1 ? '' : 's'}…`
-              : `≈ ${shownEta.queue}`}
-          </span><span class="queue-next"
-            >Next: {queueEta.nextName} · {shownEta.next === null
-              ? 'time not yet measured'
-              : `≈ ${shownEta.next}`}</span
-          >{/if}
-      </div>
-    </div>
-    {#if livePreviewWarning}<span class="inline-warning preview-warning" role="status"
-        >Preview warning: {livePreviewWarning} Processing continues normally.</span
-      >{/if}
-    {#if snapshot.runtime.active_job_id}<Progress
-        class="progress"
-        edge="top"
-        sheen
-        label="Job progress"
-        value={snapshot.runtime.progress / 100}
-      />{:else if downloadStatus}<Progress
-        class="progress"
-        edge="top"
-        label="Download progress"
-        value={downloadStatus.percent / 100}
-        valueText={[
-          `${Math.round(downloadStatus.percent)}%`,
-          downloadStatus.detail.replace(/ · /g, ', '),
-        ]
-          .filter(Boolean)
-          .join(', ')}
-      />{/if}
-    <div class="status-actions">
-      {#if snapshot.runtime.engine_retry}<button
-          class="button"
-          disabled={retryingEngine}
-          title="Start the inference engine again"
-          on:click={() => void retryEngine()}>Try again</button
-        >{/if}
-      {#if resultActionsVisible}<button
-          class="button"
-          title={`Show ${selectedOutputName} in its folder`}
-          on:click={() =>
-            attempt('Could not show the result', () => api.revealResult(selectedOutputPath))}
-          >{resultActions.reveal}</button
-        ><button
-          class="button"
-          title={`Open ${selectedOutputName}`}
-          on:click={() =>
-            attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
-          >{resultActions.open}</button
-        >{#if canSaveResultAs}<button
-            class="button"
-            disabled={savingResultCopy}
-            aria-busy={savingResultCopy ? 'true' : undefined}
-            title={`Save a copy of ${selectedOutputName} under another name or in another folder`}
-            on:click={() => void saveResultAs()}>{savingResultCopy ? 'Saving…' : 'Save as…'}</button
-          >{/if}<button
-          class="button result-last"
-          title="Add this result to Inputs so it can be processed again"
-          on:click={() => void useResultAsInput()}>Use as input</button
-        >{/if}
-      {#if snapshot.runtime.active_job_id || queueStuck}
-        <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
-        {#if addLabel.pair}<button
-            type="button"
-            class="button queue-more"
-            disabled={addSingleDisabled}
-            title={addSingleTitle}
-            on:click={() => void addToQueue(false)}>Add this one</button
-          ><button
-            type="button"
-            class="button primary queue-more"
-            disabled={!canAddMore}
-            title={addMoreTitle}
-            on:click={() => void addToQueue(true)}>{addLabel.rest}</button
-          >{:else}<button
-            type="button"
-            class="button primary queue-more"
-            disabled={addSingleDisabled}
-            title={addSingleTitle}
-            on:click={() => void addToQueue(false)}>Add to queue</button
-          >{/if}
-        {#if canCancelSelectedImage}
-          <button
-            class="button"
-            disabled={cancelling || cancellingImage}
-            title={selectedIsRunning
-              ? "Cancel this file's queued runs and stop its running one. Other files stay queued; finished results stay."
-              : 'Cancel the queued runs of the selected file. The running file and the rest of the queue go on.'}
-            on:click={() => void cancelSelectedImage()}
-            >{!selectedIsRunning
-              ? 'Take selected out of queue'
-              : selectedMedia?.kind === 'video'
-                ? 'Cancel runs for this file'
-                : 'Cancel runs for this photo'}</button
-          >
-        {/if}
-        <button class="button danger" disabled={cancelling} on:click={cancelWork}
-          >{cancelling ? 'Stopping…' : inflightJobCount > 1 ? 'Cancel queue' : 'Cancel'}</button
-        >
-      {:else if preparing}
-        <button
-          class="button danger start"
-          title="Stops the download. What is already downloaded is kept, and the next download continues from there."
-          on:click={() => void cancelPreparation()}
-          >{preparingCancelled
-            ? 'Cancelling…'
-            : Math.max(activeDownloads.length, preparingPendingIds.length) > 1
-              ? 'Cancel downloads'
-              : 'Cancel download'}</button
-        >
-      {:else}
-        {#if downloadStatus}<button
-            class="button"
-            title="Stops the download. What is already downloaded is kept, and the next download continues from there."
-            on:click={() => void cancelAllDownloads()}
-            >{cancellingDownloads
-              ? 'Cancelling…'
-              : activeDownloads.length > 1
-                ? 'Cancel downloads'
-                : 'Cancel download'}</button
-          >{/if}
-        {#if squareOffered || sectionOffer || anyPreviewOn}
-          <span class="pop-anchor" bind:this={previewMenuAnchor}>
-            <button
-              bind:this={previewMenuBtn}
-              type="button"
-              class="button foot-preview-btn"
-              class:active={anyPreviewOn}
-              aria-pressed={bothPreviewsOffered && !anyPreviewOn ? undefined : anyPreviewOn}
-              aria-haspopup={bothPreviewsOffered && !anyPreviewOn ? 'menu' : undefined}
-              aria-expanded={bothPreviewsOffered && !anyPreviewOn ? previewMenuOpen : undefined}
-              disabled={footPreviewDisabled}
-              title={footPreviewTitle}
-              on:click={() => void clickFootPreview()}
-            >
-              <span>{anyPreviewOn ? 'Preview on' : 'Preview'}</span>
-              {#if bothPreviewsOffered && !anyPreviewOn}
-                <svg
-                  class="pop-chevron"
-                  aria-hidden="true"
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></svg
-                >
-              {/if}
-            </button>
-            {#if previewMenuOpen && bothPreviewsOffered && !anyPreviewOn}
-              <div class="pop above preview-menu" role="menu" aria-label="Preview options">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={squareDisabled}
-                  title={squareDisabledReason || undefined}
-                  on:click={() => {
-                    previewMenuOpen = false;
-                    void openSquarePreview();
-                  }}
-                >
-                  <span>Square on this frame</span>
-                  <kbd>P</kbd>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={sectionDisabled}
-                  title={sectionDisabledReason || undefined}
-                  on:click={() => {
-                    previewMenuOpen = false;
-                    void openSectionPreview();
-                  }}
-                >
-                  <span>A few seconds of video</span>
-                  <kbd>⇧P</kbd>
-                </button>
-              </div>
-            {/if}
-          </span>
-        {/if}
-        {#if scopeChoice}
-          <button
-            type="button"
-            class="button start scope-one"
-            disabled={!canStartOne && !canPrepareOne}
-            title={oneTitle ||
-              (!canStartOne && !canPrepareOne ? startBlockReason : '') ||
-              undefined}
-            on:click={() => void startScope(false)}
-            >Only this one{settings.output_location === 'ask' ? '…' : ''}</button
-          >
-          <button
-            type="button"
-            class="button start"
-            class:primary={!offerEditRest}
-            disabled={!canStartAll && !canPrepareAll}
-            title={allTitle || (!canStartAll && !canPrepareAll ? allBlockReason : '') || undefined}
-            on:click={() => void startScope(true)}
-            >{canPrepareAll
-              ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`
-              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}{settings.output_location ===
-            'ask'
-              ? '…'
-              : ''}</button
-          >
-          {#if offerEditRest}
-            <button
-              type="button"
-              class="button primary start"
-              disabled={!canStartRest}
-              title={canStartRest
-                ? `Edits the ${editBatchLeft.length === 1 ? 'photo' : `${editBatchLeft.length} photos`} of the last batch that ${editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${settings.edit_seed}.`
-                : startBlockReason}
-              on:click={() => void startEditRest()}
-              >Edit the other {editBatchLeft.length}{settings.output_location === 'ask'
-                ? '…'
-                : ''}</button
-            >
-          {/if}
-        {:else if canPrepare}
-          <button
-            type="button"
-            class="button primary start"
-            title={singleHint || undefined}
-            on:click={() => void prepareAndStart()}
-            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}{settings.output_location ===
-            'ask'
-              ? '…'
-              : ''}</button
-          >
-        {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
-          <button
-            type="button"
-            class="button primary start"
-            aria-pressed={Boolean(startAfterDownload)}
-            title={startAfterDownload
-              ? 'Starts by itself when the download is done. Press again to not start.'
-              : 'The model is downloading. Press to start by itself when it is done.'}
-            on:click={armStartAfterDownload}
-            >{startAfterDownload
-              ? 'Starts when downloaded'
-              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded${settings.output_location === 'ask' ? '…' : ''}`}</button
-          >
-        {:else if !batchLabel || queueSelection.length}
-          <button
-            type="button"
-            class="button primary start"
-            disabled={!canStart}
-            title={singleHint || (!canStart ? startBlockReason : '') || undefined}
-            on:click={() => start()}
-            >{settings.task === 'video'
-              ? 'Start selected video'
-              : settings.task === 'denoise' || startVerb === 'restore'
-                ? 'Restore selected'
-                : settings.task === 'edit'
-                  ? 'Edit selected'
-                  : 'Upscale selected'}{settings.output_location === 'ask' ? '…' : ''}</button
-          >
-        {/if}
-      {/if}
-    </div>
-  </footer>
+  {@render statusBar()}
 </div>
 
 {#if libraryOpen}
