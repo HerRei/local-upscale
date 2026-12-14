@@ -4034,6 +4034,39 @@ fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
 }
 
 #[test]
+fn drain_engine_stderr_filters_rocm_null_no_such_file_noise() {
+    use std::io::Cursor;
+
+    let input = concat!(
+        "(null): No such file or directory\n",
+        "(null): No such file or directory\n",
+        "Real warning line\n",
+        "  (null): No such file or directory  \n",
+        "RuntimeError: real failure\n",
+    );
+    let tail = std::sync::Mutex::new(StderrTail::default());
+    let mut error_lines = Vec::new();
+    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail, |line| {
+        error_lines.push(line.to_owned())
+    });
+
+    assert_eq!(error_lines, ["RuntimeError: real failure"]);
+    let text = tail.lock().unwrap().text();
+    assert!(
+        !text.contains("(null): No such file or directory"),
+        "{text}"
+    );
+    assert!(text.contains("Real warning line"), "{text}");
+    assert!(text.contains("RuntimeError: real failure"), "{text}");
+
+    let from_text = StderrTail::from_text(input).text();
+    assert!(
+        !from_text.contains("(null): No such file or directory"),
+        "{from_text}"
+    );
+}
+
+#[test]
 fn partial_video_output_must_match_requested_name_and_directory() {
     let requested = Path::new("/output/video.mp4");
     assert!(partial_output(
