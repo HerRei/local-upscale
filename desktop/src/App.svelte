@@ -112,12 +112,11 @@
   import ModelLibrary from './ModelLibrary.svelte';
   import RecipesLibrary from './RecipesLibrary.svelte';
   import {
+    editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
     editDimensions,
     editExpert,
     editFitFor,
-    editHardwareLabel,
-    editNeededMemory,
     editModelFits,
     editModelOverMinimum,
     editRunsQuick,
@@ -127,6 +126,7 @@
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
+    isEditModelId,
     recommendAnyEditModel,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
@@ -275,7 +275,7 @@
   import { timeText } from './lib/timeText';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
-  import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
+  import { carriesOn, strongestPlace, suggestedEntries, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
@@ -294,7 +294,6 @@
     EngineDownloadStatus,
     FixKind,
     FoundMark,
-    FixStageSelection,
     IntegrationStatus,
     JobRecord,
     JobStep,
@@ -1125,26 +1124,19 @@
                     (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
                   ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
                   : '';
-  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
-  function editNeedsText(model: EditModel, device: DeviceInfo): string {
-    const need = editNeededMemory(model, device, snapshot.capabilities, editExpertState);
-    if (need.where === 'unified') return `${need.gb} GB of unified memory`;
-    return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
-  }
   function editBlockMemoryMessage(
     model: EditModel,
     device: DeviceInfo,
     sysState?: ReturnType<typeof editSystemMemoryState>,
   ): string {
-    const pickLine = editModels.some((candidate) =>
-      editModelFits(candidate, snapshot.capabilities, device),
-    )
-      ? 'Choose a smaller model.'
-      : 'No listed model fits this computer yet.';
-    if (sysState?.minimumExceedsTotal) {
-      return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
-    }
-    return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
+    return editBlockMemoryText({
+      model,
+      device,
+      capabilities: snapshot.capabilities,
+      editModels,
+      expert: editExpertState,
+      sysState,
+    });
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
@@ -3756,27 +3748,6 @@
   }
 
   /**
-   * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
-   * 4.3): a later tick or Quality changes the other rows but not this one.
-   */
-  function suggestionHolds(selection: FixStageSelection): boolean {
-    const applied = snapshot.runtime.autopilot?.applied;
-    const photo = snapshot.media.find((media) => media.selected);
-    if (!applied || !photo || applied.media_id !== photo.id) return false;
-    if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
-      return true;
-    }
-    const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
-    return fixes.some(
-      (entry) =>
-        entry &&
-        typeof entry === 'object' &&
-        (entry as Record<string, unknown>).fix === selection.fix &&
-        (entry as Record<string, unknown>).model_id === selection.model_id,
-    );
-  }
-
-  /**
    * Resolve the plan for the active recipe from the catalog. Reads
    * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
    * can chain it after a task or content change within the same tick.
@@ -3802,6 +3773,8 @@
       !isRestoring &&
       current.selected_video_model_id !== 'frame_by_frame' &&
       Boolean(options.keepVideoEngine);
+    const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+    const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
     // Quick and Best choose every fix model again; a job set up by hand keeps each one
     // that still fixes its problem.
     const chosen = new Set<Exclude<FixKind, 'faces'>>();
@@ -3820,7 +3793,7 @@
       )
         return { ...selection, model_id: picked.model_id };
       // What Use wrote for this photo (a suggestion's model) stays until the row changes or Undo.
-      if (suggestionHolds(selection)) return selection;
+      if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
       chosen.add(selection.fix);
       return {
         ...selection,
@@ -5620,8 +5593,10 @@
         kind,
         presetDevice,
       );
+      const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+      const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
       const fix_stages = settings.fix_stages.map((selection) => {
-        if (suggestionHolds(selection)) return selection;
+        if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
         return {
           ...selection,
           model_id:
@@ -7670,17 +7645,9 @@
     libraryOpen = false;
   }
 
-  function isEditModelId(modelId: string): boolean {
-    return [
-      ...snapshot.edit.models,
-      ...(snapshot.edit.addons ?? []),
-      ...(snapshot.edit.step_models ?? []),
-    ].some((model) => model.model_id === modelId);
-  }
-
   function openAnyLicense(modelId: string, part?: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId)
+      isEditModelId(modelId, snapshot.edit)
         ? api.openEditLink(modelId, 'license')
         : part === undefined
           ? api.openModelLicense(modelId)
@@ -7690,7 +7657,9 @@
 
   function openAnySource(modelId: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId) ? api.openEditLink(modelId, 'source') : api.openModelSource(modelId),
+      isEditModelId(modelId, snapshot.edit)
+        ? api.openEditLink(modelId, 'source')
+        : api.openModelSource(modelId),
     );
   }
 
@@ -7884,31 +7853,6 @@
     }
   }
 
-  /** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
-  function buildEditRecipe(id: string, name: string): Recipe {
-    return {
-      id,
-      name,
-      task: 'edit',
-      // Read only by LocalSR 0.6 and earlier, which apply and save them when the recipe is
-      // chosen there: a new install's values, with FP32 as they know no `auto`. The host stores
-      // these whatever is sent.
-      model_id: '',
-      output_scale: 4,
-      tile_size: 256,
-      halo: 32,
-      precision: 'fp32',
-      safe_memory: false,
-      output_format: 'png',
-      edit_prompt: editPrompt.trim(),
-      edit_model_id: settings.edit_model_id,
-      ...(editSpeedNow ? { edit_speed: editSpeedNow } : {}),
-      edit_steps: settings.edit_steps,
-      edit_max_dimension: settings.edit_max_dimension,
-      edit_seed: settings.edit_seed,
-    };
-  }
-
   function buildCurrentRecipe(id: string, name: string): Recipe | undefined {
     return buildRecipe({
       id,
@@ -7922,7 +7866,8 @@
       activeQuality,
       noRestoreModel,
       chosenPhotoModel,
-      buildEditRecipe,
+      editPrompt,
+      editSpeedNow,
     });
   }
 
