@@ -80,6 +80,10 @@ datas = spandrel_datas + [
         str(SOURCE / "localsr" / "video_models" / "rife" / "NOTICE.md"),
         "localsr/video_models/rife",
     ),
+    (
+        str(SOURCE / "localsr" / "video_models" / "kandinsky_vsr" / "NOTICE.md"),
+        "localsr/video_models/kandinsky_vsr",
+    ),
 ]
 edit_runtime = ROOT / ".cache" / "edit-runtime"
 if not edit_runtime.is_dir():
@@ -200,10 +204,22 @@ hiddenimports = sorted(
             # functions, which the analysis also follows, so they are listed to stay explicit.
             "diffusers.models.autoencoders.autoencoder_kl",
             "diffusers.models.transformers.transformer_kandinsky",
+            "diffusers.schedulers.scheduling_flow_match_euler_discrete",
             "gguf",
             "localsr.core.diagnosis",
             "localsr.core.diagnosis_measures",
+            "localsr.image_models.kandinsky_i2i",
+            "localsr.image_models.kandinsky_i2i.worker",
             "localsr.image_models.kandinsky_sr",
+            # Kandinsky VSR 2.0 (Labs) builds its models from Diffusers' Kandinsky 6 SR classes
+            # (imported inside functions, like the ImageSR ones above).
+            "diffusers.models.autoencoders.autoencoder_kandinsky6_sr",
+            "diffusers.models.latent_upscaler.latent_upscaler_kandinsky6_sr",
+            "diffusers.models.transformers.transformer_kandinsky6_sr",
+            "diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr",
+            "diffusers.schedulers.scheduling_piflow",
+            "localsr.video_models.kandinsky_vsr.engine",
+            "regex",
             "PIL._tkinter_finder",
             "av",
             "cv2",

@@ -1495,3 +1495,165 @@ def test_antique_bw_portraits_read_as_photo_and_find_faces_while_bw_illustration
     anime_bw_res = diagnosis.check_photo(save(tmp_path / "anime_bw.png", anime_bw))
     assert anime_bw_res["defects"]["content"]["evidence"]["kind"] == "illustration"
     assert anime_bw_res["defects"]["content"]["sure"] is True
+
+
+def _halftone_screen_photo(
+    base_rgb: np.ndarray, *, period: float, angle_deg: float, hex_grid: bool = False
+) -> np.ndarray:
+    """Apply a realistic 2-D print halftone dot screen to an RGB photo."""
+    from PIL import ImageFilter
+
+    luma = measures.luma_of(base_rgb).astype(np.float64)
+    h, w = luma.shape
+    y, x = np.mgrid[0:h, 0:w].astype(np.float64)
+    th = np.deg2rad(angle_deg)
+    if hex_grid:
+        waves = sum(
+            np.cos(
+                2.0
+                * np.pi
+                * (x * np.cos(th + k * np.pi / 3.0) + y * np.sin(th + k * np.pi / 3.0))
+                / period
+            )
+            for k in range(3)
+        )
+        screen = 128.0 + 80.0 * (waves / 3.0)
+    else:
+        u = x * np.cos(th) + y * np.sin(th)
+        v = -x * np.sin(th) + y * np.cos(th)
+        screen = 128.0 + 115.0 * 0.5 * (
+            np.cos(2.0 * np.pi * u / period) + np.cos(2.0 * np.pi * v / period)
+        )
+    halftoned = (luma > screen).astype(np.uint8) * 255
+    scanned = np.asarray(Image.fromarray(halftoned).filter(ImageFilter.GaussianBlur(0.65)))
+    rng = np.random.default_rng(17)
+    noisy_scan = np.clip(
+        scanned.astype(np.float64) + rng.normal(0.0, 4.0, scanned.shape), 0, 255
+    ).astype(np.uint8)
+    return np.repeat(noisy_scan[..., None], 3, axis=2)
+
+
+def test_blurred_clean_guide_photos_never_trigger_old_scan_while_real_halftone_prints_do(
+    tmp_path,
+):
+    from PIL import ImageFilter
+
+    fixtures_dir = Path(__file__).parent / "fixtures" / "photo_check"
+    clean_files = [
+        fixtures_dir / "face_kim_clean.jpg",
+        fixtures_dir / "arch_speyer_clean.jpg",
+        fixtures_dir / "fol_oak_clean.jpg",
+    ]
+    for src in clean_files:
+        im = Image.open(src).convert("RGB")
+        variants = {
+            "clean": np.asarray(im),
+            "blur_1.0": np.asarray(im.filter(ImageFilter.GaussianBlur(1.0))),
+            "blur_2.0": np.asarray(im.filter(ImageFilter.GaussianBlur(2.0))),
+            "bicubic_4x": np.asarray(
+                im.resize((im.size[0] * 4, im.size[1] * 4), Image.Resampling.BICUBIC)
+            ),
+        }
+        for label, arr in variants.items():
+            res = diagnosis.check_photo(save(tmp_path / f"{src.stem}_{label}.png", arr))
+            subkind = res["defects"]["content"]["evidence"]["subkind"]
+            assert subkind != "old_scan", (src.name, label, res["defects"]["content"])
+
+    # 1-D periodic stripes (tilted blinds / fluted columns) are not a 2-D halftone dot screen.
+    y, x = np.mgrid[0:256, 0:256].astype(np.float64)
+    u = x * np.cos(np.deg2rad(12.0)) + y * np.sin(np.deg2rad(12.0))
+    stripes = np.clip(128.0 + 45.0 * np.cos(2.0 * np.pi * u / 5.0), 0, 255).astype(np.uint8)
+    stripe_res = diagnosis.check_photo(
+        save(tmp_path / "stripes.png", np.repeat(stripes[..., None], 3, axis=2))
+    )
+    assert stripe_res["defects"]["content"]["evidence"]["subkind"] != "old_scan"
+
+    # Real 2-D halftone print screens (square 45 deg, 30 deg + JPEG, hexagonal) fire old_scan.
+    base = np.asarray(
+        Image.open(fixtures_dir / "face_kim_clean.jpg")
+        .convert("RGB")
+        .resize((384, 384), Image.Resampling.BICUBIC)
+    )
+    for tag, arr, save_opts in (
+        ("square_45", _halftone_screen_photo(base, period=4.5, angle_deg=45.0), {}),
+        (
+            "square_30_jpg",
+            _halftone_screen_photo(base, period=4.5, angle_deg=30.0),
+            {"quality": 75},
+        ),
+        ("hex_15", _halftone_screen_photo(base, period=4.5, angle_deg=15.0, hex_grid=True), {}),
+    ):
+        ext = ".jpg" if "quality" in save_opts else ".png"
+        ht_res = diagnosis.check_photo(save(tmp_path / f"ht_{tag}{ext}", arr, **save_opts))
+        assert ht_res["defects"]["content"]["evidence"]["kind"] == "photo", (
+            tag,
+            ht_res["defects"]["content"],
+        )
+        assert ht_res["defects"]["content"]["evidence"]["subkind"] == "old_scan", (
+            tag,
+            ht_res["defects"]["content"],
+        )
+
+
+def test_site_noise_cat_and_shop_report_sensor_noise_and_not_blur(tmp_path):
+    from PIL import ImageFilter
+
+    fixtures_dir = Path(__file__).parent / "fixtures" / "photo_check"
+    cat_path = fixtures_dir / "site_noise_cat.png"
+    shop_path = fixtures_dir / "site_noise_shop.png"
+
+    # Tiny zero-noise ONNX model simulating a network that misses gamma-amplified shadow noise.
+    zero_weights = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    model_path, sha256 = write_model(
+        tmp_path / "zero_noise.onnx", tiny_onnx(zero_weights, log_variance=-5.0)
+    )
+
+    for label, path in (("cat", cat_path), ("shop", shop_path)):
+        rules_res = diagnosis.check_photo(path)
+        assert rules_res["defects"]["noise"]["level"] in ("slight", "clear", "strong"), (
+            label,
+            "rules",
+            rules_res["defects"]["noise"],
+        )
+        assert rules_res["defects"]["noise"]["sure"] is True, (
+            label,
+            "rules",
+            rules_res["defects"]["noise"],
+        )
+        assert rules_res["defects"]["blur"]["level"] == "none", (
+            label,
+            "rules",
+            rules_res["defects"]["blur"],
+        )
+        assert rules_res["defects"]["content"]["evidence"]["subkind"] != "old_scan"
+
+        with calibrated(sha256):
+            hybrid_res = diagnosis.check_photo(path, model_path=model_path, model_sha256=sha256)
+        assert hybrid_res["defects"]["noise"]["level"] in ("slight", "clear", "strong"), (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["noise"],
+        )
+        assert hybrid_res["defects"]["noise"]["sure"] is True, (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["noise"],
+        )
+        assert hybrid_res["defects"]["blur"]["level"] == "none", (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["blur"],
+        )
+
+    # Sharp photo with strong digital noise must not be misread as blur, while genuinely blurred
+    # noisy photos still report blur.
+    sharp_noisy = diagnosis.check_photo(save(tmp_path / "sharp_noisy.png", noisy(scene(), 12)))
+    assert sharp_noisy["defects"]["noise"]["level"] in ("clear", "strong")
+    assert sharp_noisy["defects"]["noise"]["sure"] is True
+    assert sharp_noisy["defects"]["blur"]["level"] == "none"
+
+    blurred_noisy_arr = noisy(
+        np.asarray(Image.fromarray(scene()).filter(ImageFilter.GaussianBlur(3.2))), 8
+    )
+    blurred_noisy = diagnosis.check_photo(save(tmp_path / "blurred_noisy.png", blurred_noisy_arr))
+    assert blurred_noisy["defects"]["blur"]["level"] in ("clear", "strong")

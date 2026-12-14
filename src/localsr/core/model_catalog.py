@@ -58,6 +58,12 @@ class ModelAvailability(StrEnum):
     COMING_SOON = "coming_soon"
 
 
+class ModelDetail(StrEnum):
+    FAITHFUL = "faithful"
+    TEXTURE = "texture"
+    GENERATIVE = "generative"
+
+
 class ModelPurpose(StrEnum):
     GENERAL = "general"
     PHOTO = "photo"
@@ -154,6 +160,8 @@ class CatalogModel:
     # Release availability: "available" for downloadable pinned checkpoints, "coming_soon" for
     # planned entries whose weights are not published yet.
     availability: ModelAvailability = ModelAvailability.AVAILABLE
+    # Unpublished training losses default to texture.
+    detail: ModelDetail = ModelDetail.TEXTURE
 
     @property
     def stage_kind(self) -> str:
@@ -338,6 +346,7 @@ LOCALSR_VINTAGE_MODELS_RELEASE = UNSET_REVISION
 MODEL_CATALOG = (
     CatalogModel(
         model_id="hat_s_x4",
+        detail=ModelDetail.FAITHFUL,
         family="hat",
         variant="Small",
         role="Clean photos, on laptops and small GPUs",
@@ -366,6 +375,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="hat_l_x4_imagenet",
+        detail=ModelDetail.FAITHFUL,
         family="hat",
         variant="Large",
         role="Clean photos, closest to the source",
@@ -418,6 +428,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_sidd_width64",
+        detail=ModelDetail.FAITHFUL,
         role="Strong camera noise",
         stage="restore",
         name="NAFNet SIDD Width64 — Large",
@@ -733,6 +744,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="fbcnn_color",
+        detail=ModelDetail.FAITHFUL,
         role="JPEG blocks, before enlarging",
         stage="deblock",
         name="FBCNN Color — JPEG Restoration",
@@ -763,6 +775,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
+        detail=ModelDetail.FAITHFUL,
         role="Blur from camera movement",
         stage="restore",
         name="NAFNet GoPro Deblur",
@@ -792,6 +805,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_reds_deblur",
+        detail=ModelDetail.FAITHFUL,
         role="Blur from camera or subject movement",
         stage="restore",
         name="NAFNet REDS Deblur",
@@ -918,6 +932,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="scunet_color_real_psnr",
+        detail=ModelDetail.FAITHFUL,
         role="Mixed noise and compression",
         stage="restore",
         name="SCUNet Color — Blind Denoise",
@@ -1018,6 +1033,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="ddcolor_modelscope",
+        detail=ModelDetail.GENERATIVE,
         role="Colour for black-and-white photos",
         stage="restore",
         name="DDColor — DDColor-L",
@@ -1072,6 +1088,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="migan",
+        detail=ModelDetail.GENERATIVE,
         name="MI-GAN",
         role="Fills wider marks in Dust & scratches",
         stage="inpaint",
@@ -1139,6 +1156,7 @@ MODEL_CATALOG = (
     # PolyForm-Shield-1.0.0.
     CatalogModel(
         model_id="localsr_faces_x1",
+        detail=ModelDetail.GENERATIVE,
         name="LocalSR Faces",
         filename="localsr_faces_x1.safetensors",
         description=(
@@ -1176,6 +1194,7 @@ MODEL_CATALOG = (
     # open share-alike question are in docs/model-licenses.md.
     CatalogModel(
         model_id="rawdenoise_treenet",
+        detail=ModelDetail.FAITHFUL,
         name="TreeNet",
         role="Cleans noise in the RAW data of Bayer cameras",
         stage="rawdenoise",
@@ -1202,6 +1221,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="rawdenoise_treenet_xtrans",
+        detail=ModelDetail.FAITHFUL,
         name="TreeNet X-Trans",
         role="Cleans noise in the RAW data of Fujifilm X-Trans cameras",
         stage="rawdenoise",
@@ -1422,6 +1442,7 @@ if LOCALSR_VINTAGE_MODELS_RELEASE != UNSET_REVISION:
 COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     CatalogModel(
         model_id="localsr_dust_v3",
+        detail=ModelDetail.GENERATIVE,
         name="LocalSR Dust v3",
         filename="",
         role="Finds and fills dust and scratches on film and prints",
@@ -1552,6 +1573,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_colour_v2",
+        detail=ModelDetail.GENERATIVE,
         name="LocalSR Colour v2",
         filename="",
         role="Colour for black-and-white photos",
@@ -1578,6 +1600,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_face_realistic_x1",
+        detail=ModelDetail.GENERATIVE,
         name="LocalSR Face Realistic",
         filename="",
         role="Stage 2 realistic face restoration in the Faces step",
@@ -1603,6 +1626,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_astro_denoise_x1",
+        detail=ModelDetail.FAITHFUL,
         name="LocalSR Astro Denoise",
         filename="",
         role="Linear-light denoising for astrophotography and 32-bit FITS",
@@ -1630,6 +1654,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_astro_deconv_x1",
+        detail=ModelDetail.FAITHFUL,
         name="LocalSR Astro Deconvolution",
         filename="",
         role="Star PSF deconvolution for astrophotography and 32-bit FITS",
@@ -1657,6 +1682,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_raw_bayer_x1",
+        detail=ModelDetail.FAITHFUL,
         name="LocalSR RAW Bayer",
         filename="",
         role="Joint demosaic and denoise for Bayer camera RAWs",
@@ -1683,6 +1709,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
     ),
     CatalogModel(
         model_id="localsr_raw_xtrans_x1",
+        detail=ModelDetail.FAITHFUL,
         name="LocalSR RAW X-Trans",
         filename="",
         role="Joint demosaic and denoise for Fujifilm X-Trans RAWs",
@@ -1779,6 +1806,8 @@ class CatalogVideoModel:
     architecture: str = ""
     scales: tuple[int, ...] = ()
     availability: ModelAvailability = ModelAvailability.AVAILABLE
+    # Unpublished training losses default to texture.
+    detail: ModelDetail = ModelDetail.TEXTURE
 
     @property
     def total_size_bytes(self) -> int:
@@ -1822,10 +1851,27 @@ _FLASHVSR_BASE = (
     "https://huggingface.co/JunhaoZhuang/FlashVSR-v1.1/resolve/"
     "2aa7e1f3ab50e743537d1eca243fb0bff442b336"
 )
+# Kandinsky VSR 2.0 (Labs). Immutable revision-pinned URLs:
+# kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF at commit
+# 5932d05392420b67c1dac144d74212c442f0079e (model card: MIT). Sizes and SHA-256 digests are
+# the Hugging Face LFS metadata of that revision. The small configuration files are built
+# into the engine (localsr/video_models/kandinsky_vsr), so only the weights are downloaded;
+# the engine reads only the latent upscaler the job's scale uses from the bank.
+_KVSR_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/"
+    "5932d05392420b67c1dac144d74212c442f0079e"
+)
+KVSR_MIN_VRAM_GB = 16
+KVSR_DESCRIPTION = (
+    "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
+    "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
+    "Other sizes use a final resize. SDR output only."
+)
 
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
+        detail=ModelDetail.GENERATIVE,
         variant="Full detail",
         name="SeedVR2-3B — Labs",
         summary="Video restoration over several frames",
@@ -1859,6 +1905,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_fp8",
+        detail=ModelDetail.GENERATIVE,
         variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
         summary="Video restoration over several frames",
@@ -1894,6 +1941,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="Light",
         name="SeedVR2-3B Q4 — Labs",
         summary="Video restoration over several frames",
@@ -1937,6 +1985,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     # above the one that failed, not a measurement.
     CatalogVideoModel(
         model_id="seedvr2_7b_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="Balanced",
         name="SeedVR2-7B Q4 — Labs",
         description=(
@@ -1970,6 +2019,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_7b_sharp_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="High detail",
         name="SeedVR2-7B Sharp Q4 — Labs",
         description=(
@@ -2005,6 +2055,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="flashvsr_v11",
+        detail=ModelDetail.GENERATIVE,
         name="FlashVSR v1.1 — Labs",
         description=(
             "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon "
@@ -2050,6 +2101,53 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         temporal_overlap=8,
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
+    ),
+    CatalogVideoModel(
+        model_id="kandinsky_vsr_2_q8",
+        name="Kandinsky VSR 2.0 — Labs",
+        description=KVSR_DESCRIPTION,
+        summary="Video upscaling in two diffusion steps",
+        family="kandinsky_vsr_2",
+        engine_kind="kandinsky_vsr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+                size_bytes=1_517_321_824,
+                sha256="c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75",
+                download_url=(
+                    f"{_KVSR_BASE}/Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf?download=true"
+                ),
+            ),
+            ModelFile(
+                role="vae",
+                filename="kandinsky_vsr_2_kvae_bf16.safetensors",
+                size_bytes=3_477_800_286,
+                sha256="76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e",
+                download_url=f"{_KVSR_BASE}/vae/diffusion_pytorch_model.safetensors?download=true",
+            ),
+            ModelFile(
+                role="latent_upscaler",
+                filename="kandinsky_vsr_2_latent_upscalers.safetensors",
+                size_bytes=7_308_101_968,
+                sha256="ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91",
+                download_url=(
+                    f"{_KVSR_BASE}/latent_upscaler/diffusion_pytorch_model.safetensors"
+                    "?download=true"
+                ),
+            ),
+        ),
+        license_name="MIT",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-6-sr",
+        min_unified_memory_gb=16,
+        min_vram_gb=KVSR_MIN_VRAM_GB,
+        # One window of the largest plan (plans.py): 33 frames, 8 shared with the next.
+        temporal_window=33,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=0,
+        scales=(2, 4),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}
@@ -2275,6 +2373,7 @@ def resolve_standin_checkpoint(model_id: str) -> Path | None:
 INTERPOLATION_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="rife_4_26",
+        detail=ModelDetail.GENERATIVE,
         name="RIFE 4.26 — Labs",
         description=(
             "Makes in-between frames for smoother motion: 2× or 4× the frame rate, or 60 or "
@@ -2313,6 +2412,7 @@ DEFAULT_INTERPOLATION_MODEL_ID = "rife_4_26"
 AUDIO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="deepfilternet3",
+        detail=ModelDetail.FAITHFUL,
         name="DeepFilterNet3",
         description=(
             "Removes background noise such as hum, wind and hiss from speech at 48 kHz. "
@@ -2343,6 +2443,7 @@ AUDIO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="dpdfnet8_48khz_hr",
+        detail=ModelDetail.FAITHFUL,
         name="DPDFNet",
         description=(
             "Stronger speech noise removal at 48 kHz using dual-path recurrent modeling. "
@@ -2450,6 +2551,7 @@ _GIB = 1024**3
 PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     CatalogPhotoModel(
         model_id="kandinsky_imagesr_2_q8",
+        detail=ModelDetail.GENERATIVE,
         name="Kandinsky ImageSR 2.0 Q8 — Labs",
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
@@ -2500,6 +2602,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     ),
     CatalogPhotoModel(
         model_id="kandinsky_imagesr_2_bf16",
+        detail=ModelDetail.GENERATIVE,
         name="Kandinsky ImageSR 2.0 BF16 — Labs",
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "

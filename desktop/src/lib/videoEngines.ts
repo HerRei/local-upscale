@@ -26,7 +26,13 @@ export interface VideoUnavailable {
 
 /** An engine's name in running text; one this version does not know keeps its catalog id. */
 export function videoEngineName(kind: string): string {
-  return kind === 'seedvr2' ? 'SeedVR2' : kind === 'flashvsr' ? 'FlashVSR' : kind;
+  return kind === 'seedvr2'
+    ? 'SeedVR2'
+    : kind === 'flashvsr'
+      ? 'FlashVSR'
+      : kind === 'kandinsky_vsr'
+        ? 'Kandinsky VSR'
+        : kind;
 }
 
 /** The two ways a video is upscaled, as the "?" tips next to those words explain them. */
@@ -139,6 +145,37 @@ export function videoModelUnavailable(
     }
     return unavailable(
       'FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
+    );
+  }
+  if (model.engine_kind === 'kandinsky_vsr') {
+    if (!engine) return unavailable('Kandinsky VSR is unavailable until the engine has started.');
+    if (!listed)
+      return unavailable(
+        'This installation supports frame-by-frame models. Kandinsky VSR requires a compatible CUDA, ROCm or Metal engine.',
+      );
+    if (deviceId === 'mps') {
+      const needed = model.min_unified_memory_gb;
+      const installed = Math.round(capabilities.system_ram_total / GIB);
+      if (installed > 0 && installed < needed)
+        return unavailable(
+          `Kandinsky VSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
+          `Needs ${needed} GB`,
+        );
+      return undefined;
+    }
+    if (/^cuda(?::\d+)?$/.test(deviceId)) {
+      const needed = model.min_vram_gb;
+      const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
+      const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
+      if (needed > 0 && installed > 0 && installed < needed)
+        return unavailable(
+          `Kandinsky VSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
+          `Needs ${needed} GB`,
+        );
+      return undefined;
+    }
+    return unavailable(
+      'Kandinsky VSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
     );
   }
   return listed

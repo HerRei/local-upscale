@@ -1,0 +1,1190 @@
+"""Kandinsky VSR 2.0 for LocalSR: the pinned bundle's models and one window of video.
+
+The run follows Diffusers' ``Kandinsky6SRPipeline.__call__`` (diffusers 0.42.1, Apache-2.0):
+the KVAE encodes the window, each spatial tile of the latents is enlarged by the latent
+upscaler, mixed with noise and refined by the transformer in two PiFlow steps, decoded by
+the KVAE and blended with Hann windows. LocalSR changes how, not what (NOTICE.md):
+
+- the Q8_0 GGUF transformer is read with LocalSR's Q8 layers (no ``kandinsky-6-sr``
+  loader), the KVAE and only the latent upscaler the job's scale uses (x2 or x4) are read
+  from the verified safetensors files, with the configurations of the release built in;
+- the transformer's NABLA attention runs on PyTorch's SDPA with the same block mask, so it
+  needs no compiled flex attention (Apple GPUs, ROCm);
+- the stages run one after another over all tiles of all windows (encode, upscale and
+  refine, decode), so each model visits the device for its stage only, or is read from its
+  file for it (staged plans); the KVAE's causal segments have a set length and the decoder
+  may take a tile in overlapping spatial pieces;
+- frames are padded, not resized, to the tile grid and cropped back, and the decoded tiles
+  are blended on the host row by row instead of a whole-clip canvas on the device;
+- the number of steps is fixed at the distilled checkpoint's two.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from localsr.image_models.kandinsky_sr.engine import Q8Linear, _assign, q8_blocks_to_tensors
+from localsr.video_models.flashvsr.engine import _axis_feather_weights, compute_axis_starts
+
+GGUF_ARCHITECTURE = "kandinsky-vsr"
+# The checkpoint is distilled for exactly two PiFlow steps; Diffusers' pipeline defaults to 4.
+NUM_INFERENCE_STEPS = 2
+# Kandinsky6SRPipeline defaults, which the release's model card runs with.
+LQ_NOISE_SCALE = 0.7
+MIN_TILE_OVERLAP = 0.2
+# resolution_scale -> (latent upscaler's scale, bilinear pre-upscale of the pixels).
+RESOLUTION_SCALES: dict[float, tuple[int, float]] = {2: (2, 1.0), 2.25: (2, 1.125), 4: (4, 1.0)}
+# scheduler/scheduler_config.json of the pinned release.
+SCHEDULER_CONFIG: dict[str, Any] = {
+    "num_train_timesteps": 1000,
+    "shift": 5.0,
+    "n_grid": 10,
+    "eps": 1e-06,
+    "final_step_size_scale": 0.5,
+    "num_policy_substeps": 128,
+}
+# The bank stores the x2 upscaler first and the x4 one second (``_models.0`` holds the x2
+# tail). The x2 entry also stores the x4-style backbone it was initialised from, which its
+# forward never runs, and the x4 entry an auxiliary head trained with zero weight.
+UPSCALER_INDEX = {2: 0, 4: 1}
+UPSCALER_UNUSED: dict[int, tuple[str, ...]] = {
+    2: (
+        "input_proj",
+        "pre_blocks",
+        "upsample_1",
+        "mid_blocks",
+        "mid_output_head",
+        "upsample_2",
+        "post_blocks",
+        "output_proj",
+    ),
+    4: ("mid_output_head",),
+}
+# Diffusers keeps these in float32 under ``torch_dtype`` (the timestep path and every AdaLN
+# modulation); LocalSR keeps the RMSNorm gains there too, which the processor feeds float32.
+FP32_PARTS = ("time_embeddings", "pooled_bias", "modulation", "norm")
+# Output pixels the decoder makes per latent pixel, and the KVAE's own segment length.
+SPATIAL_FACTOR = 16
+DEFAULT_VAE_SEGMENT = 16
+VAE_PARTS = ("encoder", "decoder")
+
+
+class KVSRCancelled(InterruptedError):
+    pass
+
+
+def keeps_fp32(name: str) -> bool:
+    return any(part in name for part in FP32_PARTS)
+
+
+# ----- loading -------------------------------------------------------------------------------
+
+
+def _check_cancel(cancel_event: threading.Event | None, what: str) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise KVSRCancelled(f"Cancelled while loading {what}.")
+
+
+def _empty_transformer():
+    from diffusers.models.transformers.transformer_kandinsky6_sr import (
+        Kandinsky6SRTransformer3DModel,
+    )
+
+    with torch.device("meta"):
+        return Kandinsky6SRTransformer3DModel()
+
+
+def load_gguf_transformer(
+    path: str | Path,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> nn.Module:
+    """The Q8_0 transformer: linear weights stay in Q8_0 blocks on ``device`` and expand per
+    call; the timestep and modulation layers compute in float32, the rest in ``dtype``."""
+    import gguf
+
+    reader = gguf.GGUFReader(str(path))
+    architecture = reader.get_field("general.architecture")
+    if architecture is None or architecture.contents() != GGUF_ARCHITECTURE:
+        raise ValueError(f"{Path(path).name} is not a Kandinsky VSR GGUF file.")
+    model = _empty_transformer()
+    expected = {name: tuple(t.shape) for name, t in model.state_dict().items()}
+    loaded: set[str] = set()
+    q8 = gguf.GGMLQuantizationType.Q8_0
+    plain = {gguf.GGMLQuantizationType.F16, gguf.GGMLQuantizationType.F32}
+    for entry in reader.tensors:
+        _check_cancel(cancel_event, "Kandinsky VSR")
+        name = str(entry.name)
+        if name not in expected:
+            raise ValueError(f"The GGUF file has an unknown tensor {name!r}.")
+        if entry.tensor_type == q8:
+            owner_name, _, attribute = name.rpartition(".")
+            original = model.get_submodule(owner_name)
+            if attribute != "weight" or not isinstance(original, nn.Linear):
+                raise ValueError(f"The GGUF tensor {name!r} is not a linear layer's weight.")
+            layer = Q8Linear(
+                original.in_features,
+                original.out_features,
+                torch.float32 if keeps_fp32(name) else dtype,
+            )
+            layer.direct = True
+            values, scales = q8_blocks_to_tensors(
+                entry.data, original.out_features, original.in_features
+            )
+            layer.qweight = values.to(device)
+            layer.scales = scales.to(device)
+            parent_name, _, child = owner_name.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, child, layer)
+            layer.bias = original.bias
+            loaded.update({name, f"{owner_name}.qweight", f"{owner_name}.scales"})
+            continue
+        if entry.tensor_type not in plain:
+            raise ValueError(f"The GGUF tensor {name!r} uses an unsupported type.")
+        tensor = torch.from_numpy(entry.data.copy())
+        if tuple(tensor.shape) != expected[name]:
+            raise ValueError(f"The GGUF tensor {name!r} has the wrong shape.")
+        stored = torch.float32 if keeps_fp32(name) else dtype
+        _assign(model, name, tensor.to(device=device, dtype=stored))
+        loaded.add(name)
+    missing = [
+        name
+        for name, tensor in model.state_dict().items()
+        if name not in loaded and tensor.device.type == "meta"
+    ]
+    if missing:
+        raise ValueError(f"The transformer file lacks {len(missing)} tensors, e.g. {missing[0]}.")
+    from diffusers.models.transformers.transformer_kandinsky6_sr import Kandinsky6SRRoPE3D
+
+    # RoPE keeps its angles in buffers that are not saved; build them where the model runs.
+    model.visual_rope_embeddings = Kandinsky6SRRoPE3D(model.config.axes_dims).to(device)
+    return model.requires_grad_(False).eval()
+
+
+def _load_safetensors(
+    model: nn.Module,
+    path: str | Path,
+    names: dict[str, str],
+    device: torch.device,
+    dtype: torch.dtype,
+    cancel_event: threading.Event | None,
+    what: str,
+) -> None:
+    """Fill ``model`` (on the meta device) with the file's tensors ``names`` (file name ->
+    model name), one at a time, and refuse a file that lacks one or has another shape."""
+    from safetensors import safe_open
+
+    expected = {name: tuple(t.shape) for name, t in model.state_dict().items()}
+    with safe_open(str(path), framework="pt", device="cpu") as handle:
+        available = set(handle.keys())
+        absent = sorted(set(names) - available)
+        if absent:
+            raise ValueError(f"The {what} file lacks the tensor {absent[0]!r}.")
+        for file_name, model_name in names.items():
+            _check_cancel(cancel_event, what)
+            tensor = handle.get_tensor(file_name)
+            if tuple(tensor.shape) != expected[model_name]:
+                raise ValueError(f"The {what} tensor {file_name!r} has the wrong shape.")
+            _assign(model, model_name, tensor.to(device=device, dtype=dtype))
+    wanted = set(names.values())
+    unfilled = [
+        name for name, t in model.state_dict().items() if name in wanted and t.device.type == "meta"
+    ]
+    if unfilled:
+        raise ValueError(f"The {what} file left {len(unfilled)} tensors empty, e.g. {unfilled[0]}.")
+
+
+def load_vae(
+    path: str | Path,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    parts: tuple[str, ...] = VAE_PARTS,
+    cancel_event: threading.Event | None = None,
+) -> nn.Module:
+    """The KVAE (the release's vae/config.json are Diffusers' defaults) with the halves
+    ``parts`` read from the file; a half left out stays empty on the meta device (staged
+    plans read the encoder and the decoder each for its own stage)."""
+    from diffusers.models.autoencoders.autoencoder_kandinsky6_sr import Kandinsky6SRVAE
+
+    if not parts or set(parts) - set(VAE_PARTS):
+        raise ValueError(f"The KVAE has the halves {VAE_PARTS}, not {parts}.")
+    with torch.device("meta"):
+        vae = Kandinsky6SRVAE()
+    prefixes = tuple(f"{part}." for part in parts)
+    names = {name: name for name in vae.state_dict() if name.startswith(prefixes)}
+    _load_safetensors(vae, path, names, device, dtype, cancel_event, "KVAE")
+    return vae.requires_grad_(False).eval()
+
+
+def upscaler_tensor_names(scale: int, model: nn.Module) -> dict[str, str]:
+    """File name -> model name of the tensors the ``scale`` upscaler reads from the bank."""
+    if scale not in UPSCALER_INDEX:
+        raise ValueError(f"The latent upscalers enlarge 2x or 4x, not {scale}x.")
+    prefix = f"_models.{UPSCALER_INDEX[scale]}."
+    return {f"{prefix}{name}": name for name in model.state_dict()}
+
+
+def load_latent_upscaler(
+    path: str | Path,
+    scale: int,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> nn.Module:
+    """One upscaler of the bank, with only the tensors its forward uses: for x2 its own
+    tail (1.4 GiB of the 6.8 GiB file), for x4 its backbone without the unused head."""
+    from diffusers.models.latent_upscaler.latent_upscaler_kandinsky6_sr import (
+        Kandinsky6SRLatentUpscaler,
+    )
+
+    if scale not in UPSCALER_INDEX:
+        raise ValueError(f"The latent upscalers enlarge 2x or 4x, not {scale}x.")
+    with torch.device("meta"):
+        # latent_upscaler/config.json of the pinned release (Diffusers' bank defaults).
+        model = Kandinsky6SRLatentUpscaler(
+            scale=scale,
+            in_channels=64,
+            stage_channels=(2048, 1024, 512),
+            num_pre_blocks=5,
+            num_mid_blocks=3,
+            num_post_blocks=3,
+            num_x2_adapter_blocks=2,
+        )
+    for name in UPSCALER_UNUSED[scale]:
+        delattr(model, name)
+    _load_safetensors(
+        model,
+        path,
+        upscaler_tensor_names(scale, model),
+        device,
+        dtype,
+        cancel_event,
+        "latent upscaler",
+    )
+    return model.requires_grad_(False).eval()
+
+
+# ----- attention -----------------------------------------------------------------------------
+
+NABLA_BLOCK = 64
+
+
+def nabla_dense_mask(
+    query: torch.Tensor, key: torch.Tensor, sta: torch.Tensor, threshold: float
+) -> torch.Tensor:
+    """The block mask of Diffusers' ``nabla_block_mask`` as a dense boolean
+    (batch, heads, query blocks, key blocks) tensor: the same statistics in the same dtype."""
+    batch, heads, tokens, dim = query.shape
+    blocks = tokens // NABLA_BLOCK
+    qa = query.reshape(batch, heads, blocks, NABLA_BLOCK, dim).mean(-2)
+    ka = key.reshape(batch, heads, blocks, NABLA_BLOCK, dim).mean(-2).transpose(-2, -1)
+    attn_map = torch.softmax((qa @ ka) / math.sqrt(dim), dim=-1)
+    vals, inds = attn_map.sort(-1)
+    mask = (vals.cumsum_(-1) >= 1 - threshold).int().gather(-1, inds.argsort(-1))
+    return torch.logical_or(mask, sta)
+
+
+class NablaSDPAttention:
+    """``Kandinsky6SRAttnProcessor`` on PyTorch's SDPA: the NABLA block mask is built the
+    same way and expanded to tokens, ``query_chunk`` queries at a time, so the score matrix
+    is never whole. A mask that keeps every block runs SDPA without one (its fused kernels)."""
+
+    _parallel_config = None
+
+    def __init__(self, query_chunk: int) -> None:
+        if query_chunk < NABLA_BLOCK or query_chunk % NABLA_BLOCK:
+            raise ValueError(f"Attention chunks hold whole {NABLA_BLOCK}-token blocks.")
+        self.query_chunk = query_chunk
+
+    def __call__(self, attn, hidden_states, rotary_emb, sparse_params):
+        from diffusers.models.transformers.transformer_kandinsky6_sr import apply_rotary
+
+        query = attn.to_query(hidden_states).unflatten(-1, (attn.num_heads, -1))
+        key = attn.to_key(hidden_states).unflatten(-1, (attn.num_heads, -1))
+        value = attn.to_value(hidden_states).unflatten(-1, (attn.num_heads, -1))
+        query = attn.query_norm(query.float()).type_as(query)
+        key = attn.key_norm(key.float()).type_as(key)
+        query = apply_rotary(query, rotary_emb)
+        key = apply_rotary(key, rotary_emb)
+        query, key, value = (x.transpose(1, 2) for x in (query, key, value))
+        mask = nabla_dense_mask(query, key, sparse_params["sta_mask"], sparse_params["threshold"])
+        dense = bool(mask.all())
+        parts = []
+        for start in range(0, query.shape[2], self.query_chunk):
+            stop = min(start + self.query_chunk, query.shape[2])
+            if dense:
+                token_mask = None
+            else:
+                rows = mask[:, :, start // NABLA_BLOCK : stop // NABLA_BLOCK]
+                token_mask = rows.repeat_interleave(NABLA_BLOCK, dim=2).repeat_interleave(
+                    NABLA_BLOCK, dim=3
+                )
+            parts.append(
+                F.scaled_dot_product_attention(query[:, :, start:stop], key, value, token_mask)
+            )
+            del token_mask
+        hidden_states = torch.cat(parts, dim=2).transpose(1, 2)
+        return attn.out_layer(hidden_states.flatten(2, 3))
+
+
+def use_sdpa_attention(transformer: nn.Module, query_chunk: int) -> None:
+    from diffusers.models.transformers.transformer_kandinsky6_sr import Kandinsky6SRAttention
+
+    for module in transformer.modules():
+        if isinstance(module, Kandinsky6SRAttention):
+            module.set_processor(NablaSDPAttention(query_chunk))
+
+
+# ----- the KVAE in segments ------------------------------------------------------------------
+
+
+def _dtype_of(module: nn.Module) -> torch.dtype:
+    """The dtype of a KVAE half; the other half may still be empty (staged plans)."""
+    return next(module.parameters()).dtype
+
+
+def encode_latents(vae: nn.Module, video: torch.Tensor, segment: int) -> torch.Tensor:
+    """``Kandinsky6SRPipeline.encode_video`` with causal segments of ``segment`` frames: the
+    convolutions carry their padding from one segment to the next, so the latents match a
+    single pass (Diffusers' ``Kandinsky6SRVAE.encode`` is this loop with 16)."""
+    from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
+
+    if segment < 4 or segment % 4:
+        raise ValueError(f"KVAE segments hold multiples of 4 frames, not {segment}.")
+    video = (video.to(_dtype_of(vae.encoder)) + 1) * (127.5 / 128) - 1
+    cache = vae.encoder.make_cache()
+    lengths = [min(segment + 1, video.size(2))]
+    remaining = video.size(2) - lengths[0]
+    while remaining > 0:
+        lengths.append(min(segment, remaining))
+        remaining -= segment
+    moments = torch.cat(
+        [vae.encoder(part, cache) for part in torch.split(video, lengths, dim=2)], dim=2
+    )
+    return DiagonalGaussianDistribution(moments).mode() * vae.config.scaling_factor
+
+
+def decode_latents(vae: nn.Module, latents: torch.Tensor, segment: int) -> torch.Tensor:
+    """Decode causal segments, moving pixels to the host as each segment finishes."""
+    if segment < 4 or segment % 4:
+        raise ValueError(f"KVAE segments hold multiples of 4 frames, not {segment}.")
+    z = latents.to(_dtype_of(vae.decoder)) / vae.config.scaling_factor
+    cache = vae.decoder.make_cache()
+    latent_segment = segment // vae.temporal_compression_ratio
+    count = z.size(2)
+    if count == 1:
+        lengths = [1]
+    else:
+        lengths = [latent_segment] * ((count - 1) // latent_segment)
+        if (count - 1) % latent_segment:
+            lengths.append((count - 1) % latent_segment)
+        lengths[0] += 1
+    video = torch.cat(
+        [vae.decoder(part, cache).cpu() for part in torch.split(z, lengths, dim=2)], dim=2
+    )
+    return ((video.float() + 1) * (128 / 127.5) - 1).clamp(-1, 1)
+
+
+# ----- tiles ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TileGrid:
+    """Where the transformer's tiles go, in input pixels (after any 2.25 pre-upscale)."""
+
+    scale: int
+    base_height: int
+    base_width: int
+    tile_height: int
+    tile_width: int
+    padded_height: int
+    padded_width: int
+    tops: tuple[int, ...]
+    lefts: tuple[int, ...]
+
+    @property
+    def tiles(self) -> list[tuple[int, int]]:
+        return [(top, left) for top in self.tops for left in self.lefts]
+
+
+def plan_tile_grid(
+    height: int, width: int, scale: int, tile_sizes: tuple[tuple[int, int], ...]
+) -> TileGrid:
+    """The pipeline's grid: the trained tile size nearest the frame's aspect, tiles at the
+    input resolution evenly spread with at least 20 % overlap. A frame smaller than a tile,
+    or not a multiple of 16, is padded up to it (the pipeline would refuse or resize it)."""
+    from diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr import _tile_positions
+
+    base_height, base_width = min(tile_sizes, key=lambda hw: abs(hw[1] / hw[0] - width / height))
+    if base_height % (SPATIAL_FACTOR * scale) or base_width % (SPATIAL_FACTOR * scale):
+        raise ValueError(f"The tile size {(base_height, base_width)} does not suit {scale}x.")
+    tile_height, tile_width = base_height // scale, base_width // scale
+    padded_height = max(math.ceil(height / SPATIAL_FACTOR) * SPATIAL_FACTOR, tile_height)
+    padded_width = max(math.ceil(width / SPATIAL_FACTOR) * SPATIAL_FACTOR, tile_width)
+    return TileGrid(
+        scale=scale,
+        base_height=base_height,
+        base_width=base_width,
+        tile_height=tile_height,
+        tile_width=tile_width,
+        padded_height=padded_height,
+        padded_width=padded_width,
+        tops=tuple(_tile_positions(padded_height, tile_height, MIN_TILE_OVERLAP, SPATIAL_FACTOR)),
+        lefts=tuple(_tile_positions(padded_width, tile_width, MIN_TILE_OVERLAP, SPATIAL_FACTOR)),
+    )
+
+
+def pad_frames(video: torch.Tensor, bottom: int, right: int) -> torch.Tensor:
+    """Pad (T, C, H, W) frames at the bottom and right: mirrored where the picture is larger
+    than the padding, the edge repeated where it is not."""
+    if right > 0:
+        mode = "reflect" if right < video.shape[3] else "replicate"
+        video = F.pad(video, (0, right, 0, 0), mode=mode)
+    if bottom > 0:
+        mode = "reflect" if bottom < video.shape[2] else "replicate"
+        video = F.pad(video, (0, 0, 0, bottom), mode=mode)
+    return video
+
+
+class _RowBand:
+    """Weighted decoded tiles of one row of tiles; rows above a new tile row are final."""
+
+    def __init__(self, frames: int, height: int, width: int) -> None:
+        self.top = 0
+        self.height = height
+        self.sum = torch.zeros(frames, 3, height, width, dtype=torch.float32)
+
+    def add(self, top: int, left: int, pixels: torch.Tensor) -> None:
+        rows = slice(top - self.top, top - self.top + pixels.shape[2])
+        self.sum[:, :, rows, left : left + pixels.shape[3]] += pixels
+
+    def finish(self, until: int) -> tuple[int, torch.Tensor]:
+        count = min(until, self.top + self.height) - self.top
+        done = self.sum[:, :, :count]
+        if count < self.height:
+            self.sum = torch.cat([self.sum[:, :, count:], torch.zeros_like(done)], dim=2)
+        top = self.top
+        self.top += count
+        return top, done
+
+
+# ----- one window ----------------------------------------------------------------------------
+
+NoiseSource = Callable[[int, tuple[int, ...], torch.device, torch.dtype], torch.Tensor]
+StageReport = Callable[[str, int, int], None]
+# (stage, phase, done, total, x, y, width, height) in model output pixels.
+TileReport = Callable[[str, str, int, int, int, int, int, int], None]
+
+
+def seeded_noise(seed: int, window_start: int) -> NoiseSource:
+    """Noise for tile ``index`` of the window starting at frame ``window_start`` from its own
+    CPU generator: the same on every device, whatever order or plan ran the tiles."""
+
+    def noise(index: int, shape, device, dtype) -> torch.Tensor:
+        generator = torch.Generator("cpu").manual_seed(
+            (seed * 1_000_003 + window_start * 7_919 + index) % 2**63
+        )
+        return torch.randn(shape, generator=generator, dtype=torch.float32).to(device, dtype)
+
+    return noise
+
+
+@dataclass
+class KVSRModels:
+    """The bundle on one device, and where each stage's weights wait between stages.
+
+    - resident (the default): every model stays on the device for the whole job;
+    - ``offload``: the models wait in host memory and visit the device for their stage
+      (CUDA and ROCm, whose graphics memory is separate);
+    - ``staged``: each stage reads its own weights from the files when it starts and lets
+      them go when it ends: the KVAE encoder, then the transformer with the job's latent
+      upscaler, then the KVAE decoder. On an Apple GPU the host memory is the GPU's memory,
+      so this is the plan that keeps only one stage's weights in it.
+
+    The latent upscaler of the job's scale is read when first used.
+    """
+
+    transformer: nn.Module | None
+    vae: nn.Module | None
+    device: torch.device
+    dtype: torch.dtype
+    upscaler_path: Path | None = None
+    offload: bool = False
+    vae_segment: int = DEFAULT_VAE_SEGMENT
+    cancel_event: threading.Event | None = None
+    upscalers: dict[int, nn.Module] = field(default_factory=dict)
+    transformer_path: Path | None = None
+    vae_path: Path | None = None
+    staged: bool = False
+    attention_chunk: int = 1024
+    # The longest side, in latent pixels, the decoder takes at once (0: the whole tile).
+    decode_tile: int = 0
+
+    def __post_init__(self) -> None:
+        from diffusers.schedulers.scheduling_piflow import PiflowScheduler
+
+        self.scheduler = PiflowScheduler(**SCHEDULER_CONFIG)
+        config = (self.transformer or _empty_transformer()).config
+        self.tile_sizes = tuple(tuple(size) for size in config.tile_sizes)
+        if self.staged and (self.transformer_path is None or self.vae_path is None):
+            raise ValueError("A staged plan reads its weights from the bundle's files.")
+
+    def upscaler(self, scale: int) -> nn.Module:
+        """The ``scale`` upscaler, read on first use; the other one is let go first."""
+        if scale not in self.upscalers:
+            for other in list(self.upscalers):
+                del self.upscalers[other]
+            if self.upscaler_path is None:
+                raise FileNotFoundError("The latent upscaler file is not part of this bundle.")
+            where = torch.device("cpu") if self.offload else self.device
+            self.upscalers[scale] = load_latent_upscaler(
+                self.upscaler_path, scale, where, self.dtype, cancel_event=self.cancel_event
+            )
+        return self.upscalers[scale]
+
+    @contextmanager
+    def on_device(self, *modules: nn.Module) -> Iterator[None]:
+        if not self.offload:
+            yield
+            return
+        for module in modules:
+            module.to(self.device)
+        try:
+            yield
+        finally:
+            for module in modules:
+                module.to("cpu")
+            release_cached(self.device)
+
+    @contextmanager
+    def _staged(self, *modules: nn.Module) -> Iterator[None]:
+        """Let a staged stage's weights go, even where a caller still names the module."""
+        try:
+            yield
+        finally:
+            for module in modules:
+                module.to(torch.device("meta"))
+            release_cached(self.device)
+
+    @contextmanager
+    def encoder_stage(self) -> Iterator[nn.Module]:
+        """The KVAE with its encoder on the device."""
+        if self.staged:
+            vae = load_vae(
+                self.vae_path, self.device, self.dtype,
+                parts=("encoder",), cancel_event=self.cancel_event,
+            )  # fmt: skip
+            with self._staged(vae):
+                yield vae
+            return
+        with self.on_device(self.vae.encoder):
+            yield self.vae
+
+    @contextmanager
+    def refine_stage(self, scale: int) -> Iterator[tuple[nn.Module, nn.Module]]:
+        """The transformer and the ``scale`` latent upscaler on the device."""
+        if self.staged:
+            upscaler = load_latent_upscaler(
+                self.upscaler_path, scale, self.device, self.dtype, cancel_event=self.cancel_event
+            )
+            transformer = load_gguf_transformer(
+                self.transformer_path, self.device, self.dtype, cancel_event=self.cancel_event
+            )
+            use_sdpa_attention(transformer, self.attention_chunk)
+            with self._staged(transformer, upscaler):
+                yield transformer, upscaler
+            return
+        upscaler = self.upscaler(scale)
+        with self.on_device(self.transformer, upscaler):
+            yield self.transformer, upscaler
+
+    @contextmanager
+    def decoder_stage(self) -> Iterator[nn.Module]:
+        """The KVAE with its decoder on the device."""
+        if self.staged:
+            vae = load_vae(
+                self.vae_path, self.device, self.dtype,
+                parts=("decoder",), cancel_event=self.cancel_event,
+            )  # fmt: skip
+            with self._staged(vae):
+                yield vae
+            return
+        with self.on_device(self.vae.decoder):
+            yield self.vae
+
+    def release(self) -> None:
+        self.upscalers.clear()
+        self.transformer = None
+        self.vae = None
+        release_cached(self.device)
+
+
+# Blocks after which an Apple GPU run waits for the queued kernels (``paced``).
+PACED_BLOCKS = (
+    "Kandinsky6SRResnetBlock3D",
+    "Kandinsky6SRUpsample",
+    "Kandinsky6SRDownsample",
+    "Kandinsky6SRSpatialNorm3D",
+    "Kandinsky6SRTransformerBlock",
+    "Kandinsky6SRLatentUpscalerResidualBlock",
+    "Kandinsky6SRLatentUpscalerUpsample",
+)
+
+
+@contextmanager
+def paced(module: nn.Module, device: torch.device, *, release: bool = False) -> Iterator[None]:
+    """On an Apple GPU, wait for each block's kernels before the next block is queued.
+
+    PyTorch's MPS allocator can hand a freed buffer out again only once the kernels that
+    used it have run, so a model queued far ahead keeps every intermediate of the queue
+    alive: the KVAE decoder of a 512 x 768 tile then took more than 20 GB on a 16 GB Mac,
+    while the tensors alive at any one time are a few hundred megabytes (REPORT.md). CUDA's
+    allocator orders reuse on the stream and needs no waits. ``release`` also hands the
+    allocator's free blocks back after each block, where the decoder's many tensor sizes
+    would otherwise pile up in its cache."""
+    if device.type != "mps":
+        yield
+        return
+
+    def wait(_module, _inputs, _output) -> None:
+        torch.mps.synchronize()
+        if release:
+            torch.mps.empty_cache()
+
+    handles = [
+        block.register_forward_hook(wait)
+        for block in module.modules()
+        if type(block).__name__ in PACED_BLOCKS
+    ]
+    try:
+        yield
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
+def _spatial_norm_by_frame(self, hidden_states: torch.Tensor, zq: torch.Tensor, cache: dict):
+    """``Kandinsky6SRSpatialNorm3D.forward`` one frame at a time.
+
+    The RMS norm runs over the channels of each pixel and both convolutions of ``zq`` are
+    1 x 1 x 1, so every output pixel depends on its own frame only: the frames give the
+    same values, but the float32 copies of the norm exist for one frame at a time, not for
+    the segment (they are the decoder's largest tensors)."""
+    frames = hidden_states.size(2)
+    if cache["is_first_segment"]:
+        size = (1, *hidden_states.shape[-2:])
+        parts = [F.interpolate(zq[:, :, :1], size=size, mode="nearest")]
+        if zq.size(2) > 1:
+            size = (frames - 1, *hidden_states.shape[-2:])
+            parts.append(F.interpolate(zq[:, :, 1:], size=size, mode="nearest"))
+        zq = torch.cat(parts, dim=2)
+    else:
+        zq = F.interpolate(zq, size=hidden_states.shape[-3:], mode="nearest")
+    output = torch.empty_like(hidden_states)
+    for frame in range(frames):
+        pick = slice(frame, frame + 1)
+        z = zq[:, :, pick]
+        output[:, :, pick] = self.norm_layer(hidden_states[:, :, pick]) * self.conv_y(
+            z
+        ) + self.conv_b(z)
+    cache["is_first_segment"] = False
+    return output
+
+
+@contextmanager
+def lean_decoder(decoder: nn.Module) -> Iterator[None]:
+    """Run the decoder's spatial norms frame by frame (``_spatial_norm_by_frame``)."""
+    import types
+
+    norms = [m for m in decoder.modules() if type(m).__name__ == "Kandinsky6SRSpatialNorm3D"]
+    for norm in norms:
+        norm.forward = types.MethodType(_spatial_norm_by_frame, norm)
+    try:
+        yield
+    finally:
+        for norm in norms:
+            del norm.forward
+
+
+# Output elements one Conv2d call of ``_conv3d_by_taps`` makes at most (frames are batched
+# up to this, so the float32 sum stays small).
+TAPS_CHUNK_ELEMENTS = 64 * 2**20
+
+
+def _conv3d_by_taps(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    """``nn.Conv3d.forward`` (batch 1, zero padding) as a sum of Conv2d over the kernel's
+    temporal taps, accumulated in float32 and rounded once.
+
+    Metal uses contiguous Conv2d weights for each tap to bound the convolution workspace.
+    The latent upscaler replicates the first and last latent before applying its taps."""
+    edge = getattr(self, "temporal_pad", 0)
+    if edge:
+        # Kandinsky6SRLatentUpscalerConv3d contributes replicate padding in its forward.
+        first = hidden_states[:, :, :1].expand(-1, -1, edge, -1, -1)
+        last = hidden_states[:, :, -1:].expand(-1, -1, edge, -1, -1)
+        hidden_states = torch.cat((first, hidden_states, last), dim=2)
+    batch, _, frames, height, width = hidden_states.shape
+    if batch != 1:
+        raise ValueError("The Conv2d form of the KVAE's convolutions takes one clip.")
+    kt, kh, kw = self.kernel_size
+    st, sh, sw = self.stride
+    pt, ph, pw = self.padding
+    if pt:
+        hidden_states = F.pad(hidden_states, (0, 0, 0, 0, pt, pt))
+        frames += 2 * pt
+    out_frames = (frames - kt) // st + 1
+    out_h = (height + 2 * ph - kh) // sh + 1
+    out_w = (width + 2 * pw - kw) // sw + 1
+    per_frame = self.out_channels * out_h * out_w
+    step = max(1, TAPS_CHUNK_ELEMENTS // per_frame)
+    output = torch.empty(
+        (1, self.out_channels, out_frames, out_h, out_w),
+        dtype=hidden_states.dtype,
+        device=hidden_states.device,
+    )
+    clip = hidden_states[0]
+    for start in range(0, out_frames, step):
+        stop = min(out_frames, start + step)
+        total = None
+        for tap in range(kt):
+            first = start * st + tap
+            picked = clip[:, first : first + (stop - start - 1) * st + 1 : st]
+            part = F.conv2d(
+                picked.transpose(0, 1).contiguous(),
+                self.tap_weights[tap],
+                self.bias if tap == 0 else None,
+                stride=(sh, sw),
+                padding=(ph, pw),
+            )
+            if kt == 1:
+                total = part
+            elif total is None:
+                total = part.float()
+            else:
+                total.add_(part)
+            del part
+        output[0, :, start:stop] = total.transpose(0, 1)
+        del total
+    return output
+
+
+@contextmanager
+def conv3d_by_taps(
+    module: nn.Module, device: torch.device, *, restore: bool = True
+) -> Iterator[None]:
+    """On an Apple GPU, run the Conv3d layers of ``module`` as Conv2d taps
+    (``_conv3d_by_taps``). Each layer's weight is stored per tap instead of once, in place,
+    and put back afterwards unless ``restore`` is off (a staged plan lets the weights go
+    after the stage anyway); elsewhere nothing changes."""
+    import types
+
+    if device.type != "mps":
+        yield
+        return
+    convs = [
+        m
+        for m in module.modules()
+        if isinstance(m, nn.Conv3d)
+        and m.groups == 1
+        and m.dilation == (1, 1, 1)
+        and m.padding_mode == "zeros"
+        and isinstance(m.padding, tuple)
+    ]
+    for conv in convs:
+        weight = conv._parameters.pop("weight")
+        conv.register_buffer("tap_weights", weight.data.permute(2, 0, 1, 3, 4).contiguous())
+        del weight
+        conv.forward = types.MethodType(_conv3d_by_taps, conv)
+    try:
+        yield
+    finally:
+        for conv in convs if restore else ():
+            restored = conv.tap_weights.permute(1, 2, 0, 3, 4).contiguous()
+            del conv.tap_weights, conv.forward
+            conv._parameters["weight"] = nn.Parameter(restored, requires_grad=False)
+
+
+def release_cached(device: torch.device) -> None:
+    """Hand the allocator's cached blocks back between stages, so their peaks do not stack."""
+    import gc
+
+    gc.collect()
+    if device.type == "mps":
+        torch.mps.synchronize()
+        torch.mps.empty_cache()
+    elif device.type == "cuda":
+        torch.cuda.empty_cache()
+
+
+def output_geometry(height: int, width: int, resolution_scale: float) -> tuple[int, int, int, int]:
+    """(model input height, width, model output height, width) for a frame and scale."""
+    if resolution_scale not in RESOLUTION_SCALES:
+        raise ValueError(f"resolution_scale must be 2, 2.25 or 4, not {resolution_scale}.")
+    scale, pre = RESOLUTION_SCALES[resolution_scale]
+    in_height, in_width = (
+        (round(height * pre), round(width * pre)) if pre != 1.0 else (height, width)
+    )
+    return in_height, in_width, in_height * scale, in_width * scale
+
+
+@dataclass
+class PreparedWindow:
+    """One window's frames as the model takes them, on the host: (1, 3, T, H, W) in
+    [-1, 1], padded to the tile grid and to ``padded_frames``; the rest says how to crop."""
+
+    video: torch.Tensor | None
+    grid: TileGrid
+    count: int
+    padded: int
+    out_height: int
+    out_width: int
+
+    @property
+    def scale(self) -> int:
+        return self.grid.scale
+
+    def tile_area(self, index: int) -> tuple[int, int, int, int]:
+        """(x, y, width, height) of tile ``index`` in model output pixels."""
+        top, left = self.grid.tiles[index]
+        scale = self.grid.scale
+        x, y = min(left * scale, self.out_width), min(top * scale, self.out_height)
+        right = min(left * scale + self.grid.base_width, self.out_width)
+        bottom = min(top * scale + self.grid.base_height, self.out_height)
+        return x, y, right - x, bottom - y
+
+
+def prepare_window(
+    frames: np.ndarray,
+    resolution_scale: float,
+    padded_frames: int,
+    tile_sizes: tuple[tuple[int, int], ...],
+) -> PreparedWindow:
+    """``frames`` (T, H, W, 3) uint8 as ``padded_frames`` model frames (1 + 4k, the last
+    frame repeated), as the pipeline's VideoProcessor gives them."""
+    count, height, width = frames.shape[:3]
+    if padded_frames < count or (padded_frames - 1) % 4:
+        raise ValueError(f"A window of {count} frames cannot run as {padded_frames} frames.")
+    scale, pre = RESOLUTION_SCALES[resolution_scale]
+    in_height, in_width, out_height, out_width = output_geometry(height, width, resolution_scale)
+    video = torch.from_numpy(np.ascontiguousarray(frames)).permute(0, 3, 1, 2).float()
+    video = 2.0 * (video / 255.0) - 1.0
+    if pre != 1.0:
+        video = F.interpolate(
+            video, size=(in_height, in_width), mode="bilinear", align_corners=False
+        )
+    grid = plan_tile_grid(in_height, in_width, scale, tile_sizes)
+    video = pad_frames(video, grid.padded_height - in_height, grid.padded_width - in_width)
+    if padded_frames > count:
+        video = torch.cat([video, video[-1:].expand(padded_frames - count, -1, -1, -1)], dim=0)
+    return PreparedWindow(
+        video=video.permute(1, 0, 2, 3).unsqueeze(0).contiguous(),
+        grid=grid,
+        count=count,
+        padded=padded_frames,
+        out_height=out_height,
+        out_width=out_width,
+    )
+
+
+def encode_window(
+    vae: nn.Module,
+    window: PreparedWindow,
+    device: torch.device,
+    segment: int,
+    *,
+    tiled: bool = False,
+) -> torch.Tensor | list[torch.Tensor]:
+    """Return CPU latents, encoding only a tile at a time for staged plans."""
+    grid = window.grid
+    tiles = grid.tiles
+    if not tiled or len(tiles) == 1:
+        return encode_latents(vae, window.video.to(device), segment).cpu()
+    return [
+        encode_latents(
+            vae,
+            window.video[..., top : top + grid.tile_height, left : left + grid.tile_width].to(
+                device, memory_format=torch.contiguous_format
+            ),
+            segment,
+        ).cpu()
+        for top, left in tiles
+    ]
+
+
+def refine_window(
+    transformer: nn.Module,
+    upscaler: nn.Module,
+    scheduler: Any,
+    latents: torch.Tensor | list[torch.Tensor],
+    window: PreparedWindow,
+    noise: NoiseSource,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    tick: Callable[[str, int, int], None],
+    tile_report: TileReport | None = None,
+) -> list[torch.Tensor]:
+    """Enlarge each tile's latents and refine them in the distilled two steps; the refined
+    tiles (1, 64, t, h', w') go back to the host."""
+    grid = window.grid
+    tiles = grid.tiles
+    steps = NUM_INFERENCE_STEPS
+    refined = []
+    for index, (top, left) in enumerate(tiles):
+        area = window.tile_area(index)
+        if tile_report is not None:
+            tile_report("enhancing", "started", index, len(tiles), *area)
+        if isinstance(latents, list):
+            crop = latents[index]
+        else:
+            crop = latents[
+                ...,
+                top // SPATIAL_FACTOR : (top + grid.tile_height) // SPATIAL_FACTOR,
+                left // SPATIAL_FACTOR : (left + grid.tile_width) // SPATIAL_FACTOR,
+            ]
+        lq = upscaler(crop.to(device)).to(dtype).permute(0, 2, 3, 4, 1)
+        sample = math.sqrt(1 - LQ_NOISE_SCALE**2) * lq + LQ_NOISE_SCALE * noise(
+            index, tuple(lq.shape), device, dtype
+        )
+        del lq
+        scheduler.set_timesteps(steps, device=device)
+        for step, t in enumerate(scheduler.timesteps):
+            tick("enhancing", index * steps + step, len(tiles) * steps)
+            # [latent | anchor latent | anchor mask]; the release is anchor-free.
+            anchor = torch.zeros_like(sample)
+            anchor_mask = torch.zeros((*sample.shape[:-1], 1), dtype=dtype, device=device)
+            prediction = transformer(
+                hidden_states=torch.cat([sample, anchor, anchor_mask], dim=-1),
+                timestep=t.expand(sample.shape[0]),
+                return_dict=False,
+            )[0]
+            sample = scheduler.step(prediction, t, sample, return_dict=False)[0]
+            del prediction, anchor, anchor_mask
+        refined.append(sample.permute(0, 4, 1, 2, 3).cpu())
+        del sample
+        if tile_report is not None:
+            tile_report("enhancing", "completed", index + 1, len(tiles), *area)
+    tick("enhancing", len(tiles) * steps, len(tiles) * steps)
+    return refined
+
+
+DECODE_OVERLAP = 4
+
+
+def _normalised_feathers(starts: list[int], length: int, tile: int) -> list[np.ndarray]:
+    weights = _axis_feather_weights(starts, tile)
+    total = np.zeros(length, dtype=np.float32)
+    for start, weight in zip(starts, weights, strict=True):
+        total[start : start + tile] += weight
+    return [
+        weight / total[start : start + tile] for start, weight in zip(starts, weights, strict=True)
+    ]
+
+
+def decode_tiled(
+    vae: nn.Module, latents: torch.Tensor, segment: int, max_side: int
+) -> torch.Tensor:
+    """``decode_latents`` of (1, C, t, h, w) latents in spatial pieces of at most
+    ``max_side`` latent pixels a side, overlapping by ``DECODE_OVERLAP`` and blended
+    linearly on the host; ``max_side`` 0, or a tile that small, decodes in one piece.
+    Returns (1, 3, T, 16h, 16w) float32 on the host."""
+    height, width = latents.shape[-2:]
+    if max_side <= 0 or (height <= max_side and width <= max_side):
+        return decode_latents(vae, latents, segment)
+    if max_side <= DECODE_OVERLAP:
+        raise ValueError(f"Decoder pieces need more than {DECODE_OVERLAP} latent pixels a side.")
+    tile_h, tile_w = min(height, max_side), min(width, max_side)
+    tops = compute_axis_starts(height, tile_h, DECODE_OVERLAP)
+    lefts = compute_axis_starts(width, tile_w, DECODE_OVERLAP)
+    f = SPATIAL_FACTOR
+    rows = _normalised_feathers([top * f for top in tops], height * f, tile_h * f)
+    cols = _normalised_feathers([left * f for left in lefts], width * f, tile_w * f)
+    output: torch.Tensor | None = None
+    for top, row in zip(tops, rows, strict=True):
+        for left, col in zip(lefts, cols, strict=True):
+            piece = decode_latents(
+                vae, latents[..., top : top + tile_h, left : left + tile_w], segment
+            )
+            if output is None:
+                output = torch.zeros(*piece.shape[:3], height * f, width * f)
+            weight = torch.from_numpy(np.outer(row, col))
+            output[..., top * f : (top + tile_h) * f, left * f : (left + tile_w) * f] += (
+                piece * weight
+            )
+            del piece
+    return output
+
+
+def decode_window(
+    vae: nn.Module,
+    refined: list[torch.Tensor],
+    window: PreparedWindow,
+    device: torch.device,
+    segment: int,
+    decode_tile: int,
+    *,
+    tick: Callable[[str, int, int], None],
+) -> np.ndarray:
+    """Decode the refined tiles one at a time and blend them with the pipeline's Hann
+    windows on the host, row of tiles by row. Returns (T, H', W', 3) uint8."""
+    from diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr import _hann_window_2d
+
+    grid, scale = window.grid, window.scale
+    tiles = grid.tiles
+    count, out_height, out_width = window.count, window.out_height, window.out_width
+    base_h, base_w = grid.base_height, grid.base_width
+    hann = _hann_window_2d(base_h, base_w, torch.device("cpu"))
+    weight = torch.zeros(grid.padded_height * scale, grid.padded_width * scale)
+    for top, left in tiles:
+        weight[top * scale : top * scale + base_h, left * scale : left * scale + base_w] += hann
+    output = np.empty((count, out_height, out_width, 3), dtype=np.uint8)
+    band = _RowBand(window.padded, base_h, grid.padded_width * scale)
+
+    def hand_over(until: int) -> None:
+        top, done = band.finish(until)
+        rows = min(done.shape[2], out_height - top)
+        if rows <= 0:
+            return
+        pixels = (done[:count, :, :rows, :out_width] / weight[top : top + rows, :out_width]).clamp(
+            -1, 1
+        )
+        output[:, top : top + rows] = (
+            ((pixels + 1) * 127.5).round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).numpy()
+        )
+
+    for index, (top, left) in enumerate(tiles):
+        tick("decoding", index, len(tiles))
+        if top * scale > band.top:
+            hand_over(top * scale)
+        decoded = decode_tiled(vae, refined[index].to(device), segment, decode_tile)[0]
+        refined[index] = None
+        band.add(top * scale, left * scale, decoded.permute(1, 0, 2, 3) * hann)
+        del decoded
+    hand_over(band.top + base_h)
+    tick("decoding", len(tiles), len(tiles))
+    return output
+
+
+@torch.no_grad()
+def run_window(
+    models: KVSRModels,
+    frames: np.ndarray,
+    resolution_scale: float,
+    *,
+    padded_frames: int,
+    noise: NoiseSource,
+    report: StageReport | None = None,
+    tile_report: TileReport | None = None,
+    check: Callable[[], None] | None = None,
+) -> np.ndarray:
+    """Super-resolve one window: ``frames`` (T, H, W, 3) uint8, run as ``padded_frames``
+    model frames (1 + 4k, the last frame repeated). Returns (T, H', W', 3) uint8 at
+    ``resolution_scale`` times the input (2.25: 2x a 1.125x bilinear enlargement)."""
+    return run_windows(
+        models,
+        [frames],
+        resolution_scale,
+        padded_frames=[padded_frames],
+        noises=[noise],
+        report=report,
+        tile_report=tile_report,
+        check=check,
+    )[0]
+
+
+@torch.no_grad()
+def run_windows(
+    models: KVSRModels,
+    clips: list[np.ndarray],
+    resolution_scale: float,
+    *,
+    padded_frames: list[int],
+    noises: list[NoiseSource],
+    report: StageReport | None = None,
+    tile_report: TileReport | None = None,
+    check: Callable[[], None] | None = None,
+    consume: Callable[[int, np.ndarray], None] | None = None,
+) -> list[np.ndarray | None]:
+    """Super-resolve several windows stage by stage: every window is encoded, then every
+    window refined, then every window decoded, so each stage's weights are loaded once for
+    all of them. Between stages only latents wait on the host. ``consume`` takes each
+    decoded window as it is done (the result then holds None for it)."""
+
+    def tick(stage: str, done: int, total: int) -> None:
+        if check is not None:
+            check()
+        if report is not None:
+            report(stage, done, total)
+
+    device, dtype = models.device, models.dtype
+    scale = RESOLUTION_SCALES[resolution_scale][0]
+    prepared = [
+        prepare_window(clip, resolution_scale, padded, models.tile_sizes)
+        for clip, padded in zip(clips, padded_frames, strict=True)
+    ]
+    tick("encoding", 0, len(prepared))
+    latents: list[torch.Tensor | list[torch.Tensor] | None] = []
+    with (
+        models.encoder_stage() as vae,
+        conv3d_by_taps(vae.encoder, device, restore=not models.staged),
+        paced(vae.encoder, device),
+    ):
+        for index, window in enumerate(prepared):
+            latents.append(
+                encode_window(vae, window, device, models.vae_segment, tiled=models.staged)
+            )
+            window.video = None  # the frames are not needed any more
+            tick("encoding", index + 1, len(prepared))
+        del vae
+    refined: list[list[torch.Tensor] | None] = []
+    tick("enhancing", 0, 0)
+    with (
+        models.refine_stage(scale) as (transformer, upscaler),
+        conv3d_by_taps(upscaler, device, restore=not models.staged),
+        paced(transformer, device),
+        paced(upscaler, device),
+    ):
+        for index, window in enumerate(prepared):
+            refined.append(
+                refine_window(
+                    transformer, upscaler, models.scheduler, latents[index], window,
+                    noises[index], device, dtype, tick=tick, tile_report=tile_report,
+                )
+            )  # fmt: skip
+            latents[index] = None
+        del transformer, upscaler
+    results: list[np.ndarray | None] = []
+    tick("decoding", 0, 0)
+    with (
+        models.decoder_stage() as vae,
+        lean_decoder(vae.decoder),
+        conv3d_by_taps(vae.decoder, device, restore=not models.staged),
+        paced(vae.decoder, device, release=True),
+    ):
+        for index, window in enumerate(prepared):
+            frames = decode_window(
+                vae, refined[index], window, device, models.vae_segment, models.decode_tile,
+                tick=tick,
+            )  # fmt: skip
+            refined[index] = None
+            if consume is not None:
+                consume(index, frames)
+                frames = None
+            results.append(frames)
+        del vae
+    return results

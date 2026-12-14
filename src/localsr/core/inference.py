@@ -145,9 +145,11 @@ def _introduced_periodic_signal(output: torch.Tensor, source: torch.Tensor) -> t
 
 
 def _clear_device_cache(device: torch.device) -> None:
+    from .hardware import mps_usable
+
     # Only a backend that is really there: emptying the cache of an unusable Metal device
     # crashes the process.
-    if device.type == "mps" and torch.backends.mps.is_available():
+    if device.type == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -244,8 +246,10 @@ _monotonic = time.monotonic
 
 def _device_memory_in_use(device: torch.device) -> int | None:
     """Bytes the device's allocator holds, its cache included, or None when unknown."""
+    from .hardware import mps_usable
+
     try:
-        if device.type == "mps":
+        if device.type == "mps" and mps_usable():
             return int(torch.mps.driver_allocated_memory())
         if device.type == "cuda":
             return int(torch.cuda.memory_reserved(device))
@@ -260,8 +264,10 @@ def _device_memory_cap(device: torch.device, fraction: float | None) -> int | No
     """The allocator's ceiling in bytes (the cap _apply_gpu_memory_limit set), or None."""
     if fraction is None:
         return None
+    from .hardware import mps_usable
+
     try:
-        if device.type == "mps":
+        if device.type == "mps" and mps_usable():
             return int(torch.mps.recommended_max_memory() * fraction)
         if device.type in {"cuda", "xpu"}:
             backend = torch.cuda if device.type == "cuda" else torch.xpu
@@ -484,6 +490,64 @@ class _LaunchedTile:
 GPU_QUEUE_CUDA_SWITCH = "LOCALSR_GPU_QUEUE_CUDA"
 
 
+class VideoFixTileCache:
+    """Keep one frame of checked tiles for a single video fix stage."""
+
+    # One RGB float32 input and its RGB8 result. This fits 1080p with room for partial tiles.
+    MAX_FRAME_BYTES = 32 * 1024**2
+
+    def __init__(self) -> None:
+        self.key: tuple | None = None
+        self.source: np.ndarray | None = None
+        self.outputs: dict[int, np.ndarray] = {}
+
+    def matches(
+        self,
+        key: tuple,
+        image: torch.Tensor,
+        tiles: list[TileCoordinates],
+        fixed_shape: tuple[int, int] | None = None,
+        phase: int = 1,
+    ) -> dict[int, np.ndarray]:
+        if self.key != key or self.source is None:
+            return {}
+        pixels = image.detach().numpy()
+        previous = torch.from_numpy(self.source) if fixed_shape is not None else None
+        matches = {}
+        for index, tile in enumerate(tiles):
+            output = self.outputs.get(index)
+            if output is None:
+                continue
+            area = np.s_[
+                :,
+                tile.halo_y : tile.halo_y + tile.halo_h,
+                tile.halo_x : tile.halo_x + tile.halo_w,
+            ]
+            if not np.array_equal(self.source[area], pixels[area]):
+                continue
+            if fixed_shape is not None and previous is not None:
+                # A fixed window can read beyond the halo on partial edge tiles.
+                old = _fixed_window(previous, tile, fixed_shape, phase)
+                new = _fixed_window(image, tile, fixed_shape, phase)
+                if old is None or new is None or not torch.equal(old[0], new[0]):
+                    continue
+            matches[index] = output
+        return matches
+
+    def remember(self, key: tuple, image: torch.Tensor, outputs: dict[int, np.ndarray]) -> None:
+        if not outputs:
+            self.clear()
+            return
+        self.source = image.detach().numpy().copy()
+        self.outputs = outputs
+        self.key = key
+
+    def clear(self) -> None:
+        self.key = None
+        self.source = None
+        self.outputs.clear()
+
+
 def _queue_backend(device) -> tuple[Callable[[], Any], Callable[[], None]] | None:
     """For a GPU whose work runs in queue order: an event that marks the end of the work
     queued so far, and the wait for all of it."""
@@ -534,6 +598,7 @@ class _GpuAhead:
         float_output: bool,
         bit_depth: int,
         tile_size: int | None = None,
+        frame_cache: VideoFixTileCache | None = None,
     ):
         self.engine, self.tiles, self.image = engine, tiles, img_tensor
         self.info, self.device, self.precision = model_info, device, precision
@@ -546,9 +611,17 @@ class _GpuAhead:
         # Each queued upload's host memory, kept until its tile is taken or the queue is
         # closed: the copy may still read it after a failure later in the launch.
         self.sources: dict[int, list] = {}
+        self.frame_cache = frame_cache
+        self.cache_key = (
+            (id(model), device, precision, halo, tile_size, tuple(img_tensor.shape))
+            if frame_cache is not None
+            else ()
+        )
+        self.hits = frame_cache.matches(self.cache_key, img_tensor, tiles) if frame_cache else {}
+        self.checked: dict[int, np.ndarray] = {}
 
     def _start(self, index: int) -> None:
-        if index >= len(self.tiles) or index in self.pending:
+        if index >= len(self.tiles) or index in self.pending or index in self.hits:
             return
         tile = self.tiles[index]
         tile_input, top, left = (
@@ -588,6 +661,10 @@ class _GpuAhead:
         """Tile ``index``'s pixels, or None for the normal path; queues the next tile first."""
         self._start(index)
         self._start(index + 1)
+        reused = self.hits.get(index)
+        if reused is not None:
+            self.checked[index] = reused
+            return reused.copy()
         pixels, checks, event, _ = self.pending.pop(index)
         event.synchronize()
         self.sources.pop(index, None)
@@ -595,9 +672,14 @@ class _GpuAhead:
             return None
         if self.wide:
             return _wide_pixels(pixels, self.float_output)
-        if not self.rounds_here:
-            return _quantise_8bit(pixels).numpy()
-        return pixels.numpy()
+        output = pixels.numpy() if self.rounds_here else _quantise_8bit(pixels).numpy()
+        if self.frame_cache is not None:
+            self.checked[index] = output.copy()
+        return output
+
+    def remember_frame(self) -> None:
+        if self.frame_cache is not None:
+            self.frame_cache.remember(self.cache_key, self.image, self.checked)
 
     def close(self) -> None:
         if self.pending or self.sources:
@@ -1597,6 +1679,7 @@ class InferenceEngine:
         bit_depth: int = 8,
         cancel_event: threading.Event | None = None,
         tile_size: int | None = None,
+        on_direct_output: Callable[[np.ndarray], None] | None = None,
     ) -> np.ndarray:
         """Render a tile, recovering unstable regions with more real context.
 
@@ -1634,9 +1717,13 @@ class InferenceEngine:
             )
 
         try:
-            return run(tile)
+            output = run(tile)
         except UnstableRestorationError:
             pass
+        else:
+            if on_direct_output is not None:
+                on_direct_output(output)
+            return output
         _, height, width = img_tensor.shape
         attempted = {(tile.core_x, tile.core_y, tile.core_w, tile.core_h)}
         for size, fill_edges in ((512, False), (512, True), (1024, False), (1024, True)):
@@ -1859,6 +1946,7 @@ class InferenceEngine:
         bit_depth: int = 8,
         photo: bool = False,
         tile_size: int | None = None,
+        frame_cache: VideoFixTileCache | None = None,
     ) -> "_GpuAhead | _NeuralEngineAhead | None":
         """The next tile's work, started while the loop handles this one, where the backend
         allows it: two Neural Engine runners for a ``photo``, or a GPU's queue (Apple; CUDA
@@ -1889,6 +1977,7 @@ class InferenceEngine:
             float_output=float_output,
             bit_depth=bit_depth,
             tile_size=tile_size,
+            frame_cache=frame_cache,
         )
 
     def _neural_engine_ahead(
@@ -2161,6 +2250,7 @@ class InferenceEngine:
         tile_callback: Callable[..., None] | None = None,
         float_output: bool = False,
         whole_frame: bool = False,
+        frame_cache: VideoFixTileCache | None = None,
     ) -> np.ndarray:
         """Process a single frame using the already-loaded model.
 
@@ -2191,6 +2281,17 @@ class InferenceEngine:
             progress_callback(1, 1, max(w, h))
             return result.rgb
         scale = model_info.scale
+        if frame_cache is not None and (
+            scale != 1
+            or float_output
+            or safe_memory
+            or img_tensor.device.type != "cpu"
+            or img_tensor.dtype != torch.float32
+            or img_tensor.numel() * (img_tensor.element_size() + 1)
+            > VideoFixTileCache.MAX_FRAME_BYTES
+        ):
+            frame_cache.clear()
+            frame_cache = None
         out_channels = model_info.out_channels
         output_dtype = np.float32 if float_output else np.uint8
 
@@ -2236,6 +2337,36 @@ class InferenceEngine:
                     total_tiles = len(tiles)
                     self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
                     _assign_tile_work(tiles, model_info, self.active_model or model)
+                    checked_runner = (
+                        getattr(model, "checked_tile_runner", None)
+                        if frame_cache is not None
+                        else None
+                    )
+                    runner = checked_runner() if callable(checked_runner) else None
+                    if frame_cache is not None and callable(checked_runner) and runner is None:
+                        frame_cache.clear()
+                    fixed_shape = (
+                        getattr(model, "fixed_input_shape", None) if runner is not None else None
+                    )
+                    phase = getattr(model, "window_phase", 1) if fixed_shape is not None else 1
+                    coreml_key = (runner, fixed_shape, phase, h, w, current_tile_size, halo)
+                    coreml_hits = (
+                        frame_cache.matches(coreml_key, img_tensor, tiles, fixed_shape, phase)
+                        if frame_cache is not None and fixed_shape is not None
+                        else {}
+                    )
+                    coreml_outputs: dict[int, np.ndarray] = {}
+
+                    def remember_direct(
+                        index: int,
+                        pixels: np.ndarray,
+                        check=checked_runner,
+                        accepted=runner,
+                        outputs=coreml_outputs,
+                    ) -> None:
+                        if callable(check) and check() is accepted:
+                            outputs[index] = pixels.copy()
+
                     if ahead is not None:
                         ahead.close()
                     ahead = self._tiles_ahead(
@@ -2249,6 +2380,7 @@ class InferenceEngine:
                         safe_memory=safe_memory,
                         float_output=float_output,
                         tile_size=current_tile_size,
+                        **({"frame_cache": frame_cache} if frame_cache is not None else {}),
                     )
 
                     for i, t in enumerate(tiles):
@@ -2268,6 +2400,10 @@ class InferenceEngine:
                             )
 
                         out_core_np = ahead.take(i) if ahead is not None else None
+                        reused = coreml_hits.get(i)
+                        if reused is not None and checked_runner() is runner:
+                            coreml_outputs[i] = reused
+                            out_core_np = reused.copy()
                         if out_core_np is None and whole_on_gpu:
                             try:
                                 out_core_np = self._run_tile_once(
@@ -2303,6 +2439,11 @@ class InferenceEngine:
                                 cancel_event=cancel_event,
                                 tile_size=current_tile_size,
                                 **({"float_output": True} if float_output else {}),
+                                **(
+                                    {"on_direct_output": functools.partial(remember_direct, i)}
+                                    if fixed_shape is not None
+                                    else {}
+                                ),
                             )
 
                         out_array[:, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w] = (
@@ -2324,6 +2465,13 @@ class InferenceEngine:
                         progress_callback(i + 1, total_tiles, current_tile_size)
                         self.after_tile(device, safe_memory)
 
+                    if isinstance(ahead, _GpuAhead):
+                        ahead.remember_frame()
+                    if frame_cache is not None and fixed_shape is not None:
+                        if checked_runner() is runner:
+                            frame_cache.remember(coreml_key, img_tensor, coreml_outputs)
+                        else:
+                            frame_cache.clear()
                     return out_array
 
                 except _TilesInstead:
@@ -2346,6 +2494,9 @@ class InferenceEngine:
                         if ahead is not None:
                             ahead.close()  # its queued tile holds device memory
                             ahead = None
+                        if frame_cache is not None:
+                            frame_cache.clear()
+                            frame_cache = None
                         if self._active_path is not None:
                             self._drop_prepared_backends(self._active_path)
                         self._cleared_after_out_of_memory(device)

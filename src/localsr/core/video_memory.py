@@ -35,6 +35,8 @@ def read_memory(device: str) -> dict:
     import psutil
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     ram = psutil.virtual_memory()
     values = {
         "gpu_sample_available": False,
@@ -52,7 +54,7 @@ def read_memory(device: str) -> dict:
                 device_peak_memory=torch.cuda.max_memory_allocated(device),
                 gpu_sample_available=True,
             )
-        elif device.startswith("mps") and torch.backends.mps.is_available():
+        elif device.startswith("mps") and mps_usable():
             values.update(
                 device_allocated_memory=torch.mps.current_allocated_memory(),
                 gpu_sample_available=True,
@@ -64,8 +66,19 @@ def read_memory(device: str) -> dict:
 
 
 class VideoMemoryMonitor:
-    def __init__(self, job_id, device, low_memory, emit, *, sampler=read_memory, interval=1.0):
+    def __init__(
+        self,
+        job_id,
+        device,
+        low_memory,
+        emit,
+        *,
+        sampler=read_memory,
+        interval=1.0,
+        engine_name="SeedVR2",
+    ):
         self.emit = emit
+        self.engine_name = engine_name
         self.sampler = sampler
         self.interval = interval
         self.stop_event = threading.Event()
@@ -160,8 +173,11 @@ class VideoMemoryMonitor:
                     else "Memory saving is already enabled. "
                 )
             )
+            if self.engine_name != "SeedVR2":
+                # Its memory plan was chosen from the free memory when it loaded.
+                recovery = "Close other programs that use the GPU. "
             return (
-                f"SeedVR2 ran out of memory during {stage}: "
+                f"{self.engine_name} ran out of memory during {stage}: "
                 f"{info.output_width} × {info.output_height}, up to {info.clip_frames} frames/clip. "
                 f"{memory}{recovery}Choose a smaller Output resolution or use tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."

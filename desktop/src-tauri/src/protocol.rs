@@ -152,6 +152,7 @@ pub enum VideoModelKind {
     SpandrelImage,
     Seedvr2,
     Flashvsr,
+    KandinskyVsr,
 }
 
 impl FromStr for VideoModelKind {
@@ -162,6 +163,7 @@ impl FromStr for VideoModelKind {
             "spandrel_image" => Ok(Self::SpandrelImage),
             "seedvr2" => Ok(Self::Seedvr2),
             "flashvsr" => Ok(Self::Flashvsr),
+            "kandinsky_vsr" => Ok(Self::KandinskyVsr),
             _ => Err(AppError::Validation(format!(
                 "unsupported video model kind: {value}"
             ))),

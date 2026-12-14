@@ -1,0 +1,975 @@
+"""Kandinsky VSR 2.0 (Labs video upscaler): windows, plans, loading, attention and the worker.
+
+The model tests use tiny random-weight versions of the release's Diffusers classes on the
+CPU; the real bundle runs through scripts/bench_kandinsky_vsr.py.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
+
+import av
+import numpy as np
+import pytest
+import torch
+
+from localsr.core import video_engines
+from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+from localsr.core.video_engines import TemporalEngineUnavailable, resolve_video_engine
+from localsr.core.video_io import probe_video
+from localsr.video_models.kandinsky_vsr import engine as kvsr_engine
+from localsr.video_models.kandinsky_vsr import pipeline as kp
+from localsr.video_models.kandinsky_vsr import plans
+from localsr.video_models.kandinsky_vsr.engine import (
+    KandinskyVSREngine,
+    output_size,
+    resolution_scale_for,
+)
+from localsr.video_models.kandinsky_vsr.windows import (
+    blend_windows,
+    crossfade_context,
+    model_frame_count,
+    plan_windows,
+)
+from localsr.worker.server import WorkerServer, _engine_features, _video_engines
+
+ROOT = Path(__file__).resolve().parents[1]
+GIB = 2**30
+TINY_TILES = ((256, 256), (256, 384), (384, 256))
+
+
+# ----- tiny models -----------------------------------------------------------------------------
+
+
+def _tiny_parts(seed: int = 0):
+    from diffusers.models.autoencoders.autoencoder_kandinsky6_sr import Kandinsky6SRVAE
+    from diffusers.models.latent_upscaler.latent_upscaler_kandinsky6_sr import (
+        Kandinsky6SRLatentUpscalerBank,
+    )
+    from diffusers.models.transformers.transformer_kandinsky6_sr import (
+        Kandinsky6SRTransformer3DModel,
+    )
+
+    torch.manual_seed(seed)
+    transformer = Kandinsky6SRTransformer3DModel(
+        in_visual_dim=4,
+        out_visual_dim=40,
+        time_dim=32,
+        model_dim=64,
+        ff_dim=128,
+        num_visual_blocks=2,
+        axes_dims=(8, 12, 12),
+        tile_sizes=TINY_TILES,
+    ).eval()
+    vae = Kandinsky6SRVAE(
+        latent_channels=4,
+        encoder_block_out_channels=(4, 8, 8, 8, 8),
+        decoder_block_out_channels=(4, 8, 8, 8, 8),
+        layers_per_block=1,
+    ).eval()
+    bank = Kandinsky6SRLatentUpscalerBank(
+        in_channels=4,
+        stage_channels=(16, 8, 8),
+        num_pre_blocks=1,
+        num_mid_blocks=1,
+        num_post_blocks=1,
+        num_x2_adapter_blocks=1,
+    ).eval()
+    return transformer, vae, bank
+
+
+def _tiny_models(seed: int = 0) -> tuple[kp.KVSRModels, object]:
+    transformer, vae, bank = _tiny_parts(seed)
+    models = kp.KVSRModels(
+        transformer=transformer, vae=vae, device=torch.device("cpu"), dtype=torch.float32
+    )
+    models.upscalers = {2: bank._models[0], 4: bank._models[1]}
+    return models, bank
+
+
+def _tiny_engine(plan: plans.KVSRPlan | None = None) -> KandinskyVSREngine:
+    models, _ = _tiny_models()
+    plan = plan or plans.KVSRPlan("test", window=9, overlap=4, vae_segment=4, attention_chunk=128)
+    return KandinskyVSREngine.from_models(models, plan)
+
+
+def _frames(count: int, width: int = 160, height: int = 96, seed: int = 0) -> list[np.ndarray]:
+    rng = np.random.default_rng(seed)
+    base = rng.integers(0, 256, size=(height, width + count, 3), dtype=np.uint8)
+    return [np.ascontiguousarray(base[:, index : index + width]) for index in range(count)]
+
+
+# ----- windows ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("frames", "expected"), [(1, 1), (2, 5), (5, 5), (17, 17), (18, 21)])
+def test_model_frame_count_is_the_next_one_plus_four_k(frames, expected):
+    assert model_frame_count(frames) == expected
+
+
+def test_a_clip_shorter_than_a_window_is_one_padded_window():
+    (window,) = plan_windows(20, 33, 8)
+    assert (window.start, window.frames, window.padded) == (0, 20, 21)
+    assert np.all(window.weights == 1.0)
+    (exact,) = plan_windows(17, 33, 8)
+    assert (exact.frames, exact.padded) == (17, 17)
+
+
+@pytest.mark.parametrize("n_frames", [34, 58, 59, 70, 101, 200])
+def test_windows_cover_every_frame_and_their_weights_sum_to_one(n_frames):
+    windows = plan_windows(n_frames, 33, 8)
+    coverage = np.zeros(n_frames)
+    weight = np.zeros(n_frames)
+    for window in windows:
+        assert window.frames <= window.padded <= 33
+        assert (window.padded - 1) % 4 == 0
+        coverage[window.start : window.stop] += 1
+        weight[window.start : window.stop] += window.weights
+    assert np.all((coverage >= 1) & (coverage <= 2))
+    # The first window starts the clip at full weight and the last one ends it at full weight.
+    assert windows[0].start == 0 and windows[0].weights[0] == 1.0
+    assert windows[-1].stop == n_frames and windows[-1].weights[-1] == 1.0
+    np.testing.assert_allclose(weight, 1.0, atol=1e-6)
+
+
+def test_regular_windows_step_by_window_minus_overlap():
+    windows = plan_windows(58, 33, 8)
+    assert [w.start for w in windows] == [0, 25]
+    first, second = windows
+    ramp = (np.arange(8) + 0.5) / 8
+    np.testing.assert_allclose(second.weights[:8], ramp)
+    np.testing.assert_allclose(first.weights[25:], 1 - ramp)
+
+
+@pytest.mark.parametrize(("window", "overlap"), [(32, 8), (33, 17), (33, -1), (10, 2), (0, 0)])
+def test_windows_refuse_lengths_the_model_cannot_take(window, overlap):
+    with pytest.raises(ValueError):
+        plan_windows(100, window, overlap)
+
+
+def test_blend_crossfades_the_overlap_and_passes_the_rest_through():
+    windows = plan_windows(58, 33, 8)
+    values = {0: 40, 25: 200}
+
+    def run(window):
+        return [np.full((2, 2, 3), values[window.start], np.uint8)] * window.frames
+
+    blended = list(blend_windows(58, windows, run))
+    assert len(blended) == 58
+    assert all(int(frame[0, 0, 0]) == 40 for frame in blended[:25])
+    assert all(int(frame[0, 0, 0]) == 200 for frame in blended[33:])
+    ramp = (np.arange(8) + 0.5) / 8
+    expected = np.rint(40 * (1 - ramp) + 200 * ramp)
+    assert [int(frame[0, 0, 0]) for frame in blended[25:33]] == expected.astype(int).tolist()
+
+
+def test_blend_of_identical_windows_is_exact_with_a_short_last_window():
+    frames = _frames(59, 8, 8)
+    windows = plan_windows(59, 33, 8)
+    assert [w.start for w in windows] == [0, 25, 50]
+    assert (windows[-1].frames, windows[-1].padded) == (9, 9)
+    blended = list(blend_windows(59, windows, lambda w: frames[w.start : w.stop]))
+    for got, want in zip(blended, frames, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_crossfade_context_moves_from_the_old_to_the_new_output():
+    old = [np.full((1, 1, 3), 0, np.uint8)] * 4
+    new = [np.full((1, 1, 3), 255, np.uint8)] * 4
+    mixed = [int(f[0, 0, 0]) for f in crossfade_context(old, new)]
+    assert mixed == [32, 96, 159, 223]
+
+
+# ----- settings: size, scale and frame rate ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("short", "target", "scale"),
+    [(180, 360, 2), (480, 720, 2), (480, 1080, 2.25), (180, 405, 2.25), (180, 540, 4),
+     (180, 720, 4), (480, 1000, 2.25), (180, 1080, 4)],
+)  # fmt: skip
+def test_size_choices_map_to_the_smallest_model_scale_that_reaches_them(short, target, scale):
+    width = round(short * 16 / 9)
+    out_w, out_h = output_size(width, short, target)
+    assert resolution_scale_for(width, short, out_w, out_h) == scale
+
+
+def test_output_size_keeps_proportions_like_the_other_temporal_engines():
+    from localsr.video_models.flashvsr.engine import output_size as flash_size
+
+    for width, height, target in [(320, 180, 360), (720, 480, 1080), (853, 480, 1440)]:
+        assert output_size(width, height, target) == flash_size(width, height, target)
+    assert output_size(320, 180, 0) == (640, 360)
+
+
+def test_a_smaller_output_than_the_source_shrinks_the_frames_first():
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    assert KandinskyVSREngine.prepare_frame(frame, 720).shape == (360, 640, 3)
+    small = np.zeros((180, 320, 3), np.uint8)
+    assert KandinskyVSREngine.prepare_frame(small, 360) is small
+
+
+# ----- the model run ---------------------------------------------------------------------------
+
+
+def test_the_window_run_matches_diffusers_pipeline_with_the_same_noise():
+    from diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr import Kandinsky6SRPipeline
+    from diffusers.schedulers.scheduling_piflow import PiflowScheduler
+    from diffusers.utils.torch_utils import randn_tensor
+
+    models, bank = _tiny_models()
+    frames = np.stack(_frames(9, 224, 160))
+    reference_pipe = Kandinsky6SRPipeline(
+        transformer=models.transformer,
+        vae=models.vae,
+        scheduler=PiflowScheduler(**kp.SCHEDULER_CONFIG),
+        latent_upscaler=bank,
+    )
+    for scale in (2, 4):
+        reference = reference_pipe(
+            video=frames.astype(np.float32) / 255.0,
+            resolution_scale=scale,
+            num_inference_steps=2,
+            generator=torch.Generator().manual_seed(0),
+            output_type="np",
+        ).frames[0]
+        reference = (reference * 255).round().astype(np.uint8)
+        kp.use_sdpa_attention(models.transformer, 128)
+        generator = torch.Generator().manual_seed(0)
+        out = kp.run_window(
+            models,
+            frames,
+            scale,
+            padded_frames=9,
+            noise=lambda _i, shape, device, dtype, g=generator: randn_tensor(
+                shape, generator=g, device=device, dtype=dtype
+            ),
+        )
+        assert out.shape == reference.shape
+        difference = np.abs(out.astype(int) - reference.astype(int))
+        assert difference.max() <= 1 and difference.mean() < 1e-3
+        # Restore Diffusers' processor for the next reference pass.
+        from diffusers.models.transformers.transformer_kandinsky6_sr import (
+            Kandinsky6SRAttention,
+            Kandinsky6SRAttnProcessor,
+        )
+
+        for module in models.transformer.modules():
+            if isinstance(module, Kandinsky6SRAttention):
+                module.set_processor(Kandinsky6SRAttnProcessor())
+
+
+def test_the_steps_are_forced_to_the_distilled_two():
+    models, _ = _tiny_models()
+    calls = []
+    original = models.transformer.forward
+    models.transformer.forward = lambda *a, **k: (calls.append(1), original(*a, **k))[1]
+    timesteps = []
+    original_set = models.scheduler.set_timesteps
+
+    def record(steps, device=None, **kwargs):
+        timesteps.append(steps)
+        return original_set(steps, device=device, **kwargs)
+
+    models.scheduler.set_timesteps = record
+    kp.use_sdpa_attention(models.transformer, 128)
+    frames = np.stack(_frames(5, 160, 96))
+    kp.run_window(models, frames, 2, padded_frames=5, noise=kp.seeded_noise(1, 0))
+    tiles = len(kp.plan_tile_grid(96, 160, 2, TINY_TILES).tiles)
+    assert kp.NUM_INFERENCE_STEPS == 2
+    assert timesteps == [2] * tiles
+    assert len(calls) == 2 * tiles
+
+
+def test_sdpa_attention_matches_dense_reference_for_diffusers_nabla_mask():
+    from diffusers.models.transformers.transformer_kandinsky6_sr import (
+        Kandinsky6SRAttention,
+        Kandinsky6SRRoPE3D,
+        _local_patch,
+        apply_rotary,
+        nabla_block_mask,
+        sliding_tile_mask,
+    )
+
+    torch.manual_seed(3)
+    attn = Kandinsky6SRAttention(64, 32).eval()
+    shape = (3, 16, 24)  # a 256 x 384 tile of three latent frames
+    tokens = torch.randn(1, *shape, 64)
+    rope = Kandinsky6SRRoPE3D((8, 12, 12))(tuple(torch.arange(s) for s in shape), (1.0, 2.0, 2.0))
+    group = (1, 8, 8)
+    hidden = _local_patch(tokens, shape, group, dim=1).flatten(1, 2)
+    rope = _local_patch(rope, shape, group, dim=0).flatten(0, 1)
+    sta = sliding_tile_mask(3, 2, 3, (1, 1, 1), torch.device("cpu"))  # a sparse prior
+    params = {"sta_mask": sta, "threshold": 0.8}
+    with torch.no_grad():
+        query = attn.query_norm(attn.to_query(hidden).unflatten(-1, (2, 32)))
+        key = attn.key_norm(attn.to_key(hidden).unflatten(-1, (2, 32)))
+        query = apply_rotary(query, rope).transpose(1, 2)
+        key = apply_rotary(key, rope).transpose(1, 2)
+        value = attn.to_value(hidden).unflatten(-1, (2, 32)).transpose(1, 2)
+        # Eager flex consults mask_mod, while this BlockMask stores the NABLA pattern as
+        # full-block indices for the compiled kernel. Expand those indices for the oracle.
+        blocks = nabla_block_mask(query, key, sta, thr=0.8).to_dense().bool()
+        assert blocks.any() and not blocks.all()
+        allowed = blocks.repeat_interleave(64, dim=-2).repeat_interleave(64, dim=-1)
+        scores = (query @ key.transpose(-1, -2)) / 32**0.5
+        attention = scores.masked_fill(~allowed, -torch.inf).softmax(dim=-1) @ value
+        reference = attn.out_layer(attention.transpose(1, 2).flatten(2, 3))
+        for chunk in (64, 256, 4096):
+            ours = kp.NablaSDPAttention(chunk)(attn, hidden, rope, params)
+            torch.testing.assert_close(ours, reference, atol=2e-5, rtol=1e-4)
+
+
+def test_nabla_mask_equals_diffusers_block_mask():
+    from diffusers.models.transformers.transformer_kandinsky6_sr import nabla_block_mask
+
+    torch.manual_seed(5)
+    q, k = torch.randn(1, 2, 6 * 64, 32), torch.randn(1, 2, 6 * 64, 32)
+    sta = torch.eye(6, dtype=torch.bool)
+    dense = nabla_block_mask(q, k, sta, thr=0.8).to_dense().bool()
+    assert torch.equal(kp.nabla_dense_mask(q, k, sta, 0.8), dense)
+
+
+def test_the_decoder_norms_frame_by_frame_give_the_same_frames():
+    models, _ = _tiny_models()
+    torch.manual_seed(4)
+    latents = torch.randn(1, 4, 5, 6, 8)
+    with torch.no_grad():
+        plain = kp.decode_latents(models.vae, latents, 4)
+        with kp.lean_decoder(models.vae.decoder):
+            lean = kp.decode_latents(models.vae, latents, 4)
+        again = kp.decode_latents(models.vae, latents, 4)
+    # Frame-by-frame norms sum in a different order: float32 rounding moves single values by ~1e-6
+    # (14 Dec CI on macOS: 1.07e-6 at one of 626,688). A real error is orders of magnitude larger.
+    torch.testing.assert_close(lean, plain, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(again, plain, atol=0, rtol=0)  # the patch is undone
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_conv3d_as_conv2d_taps_gives_the_same_kvae_and_upscaler_output(index):
+    models, bank = _tiny_models()
+    torch.manual_seed(6)
+    video = torch.rand(1, 3, 9, 64, 96) * 2 - 1
+    before = {k: v.clone() for k, v in models.vae.state_dict().items()}
+    apple = torch.device("mps")  # the switch only; the tensors stay on the CPU
+    with torch.no_grad():
+        latents = kp.encode_latents(models.vae, video, 4)
+        decoded = kp.decode_latents(models.vae, latents, 4)
+        upscaled = bank._models[index](latents)
+        with kp.conv3d_by_taps(models.vae, apple), kp.conv3d_by_taps(bank, apple):
+            taps_latents = kp.encode_latents(models.vae, video, 4)
+            taps_decoded = kp.decode_latents(models.vae, latents, 4)
+            taps_upscaled = bank._models[index](latents)
+        # Elsewhere than on Apple GPUs nothing is patched.
+        with kp.conv3d_by_taps(models.vae, torch.device("cpu")):
+            assert not any(hasattr(m, "tap_weights") for m in models.vae.modules())
+    torch.testing.assert_close(taps_latents, latents, atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(taps_decoded, decoded, atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(taps_upscaled, upscaled, atol=1e-5, rtol=1e-4)
+    after = models.vae.state_dict()
+    assert set(after) == set(before)
+    for name, tensor in before.items():
+        assert torch.equal(after[name], tensor), name
+
+
+def test_kvae_segments_give_the_single_pass_result():
+    models, _ = _tiny_models()
+    video = torch.rand(1, 3, 17, 64, 64) * 2 - 1
+    with torch.no_grad():
+        whole = kp.encode_latents(models.vae, video, 16)
+        for segment in (4, 8):
+            torch.testing.assert_close(kp.encode_latents(models.vae, video, segment), whole)
+        decoded = kp.decode_latents(models.vae, whole, 16)
+        for segment in (4, 8):
+            torch.testing.assert_close(kp.decode_latents(models.vae, whole, segment), decoded)
+    with pytest.raises(ValueError):
+        kp.encode_latents(models.vae, video, 6)
+
+
+def test_small_frames_are_padded_to_the_tile_and_cropped_back():
+    grid = kp.plan_tile_grid(180, 320, 2, ((512, 512), (512, 768), (768, 512)))
+    assert (grid.base_height, grid.base_width) == (512, 768)
+    assert (grid.padded_height, grid.padded_width) == (256, 384)
+    assert grid.tiles == [(0, 0)]
+    models, _ = _tiny_models()
+    kp.use_sdpa_attention(models.transformer, 128)
+    out = kp.run_window(
+        models, np.stack(_frames(5, 100, 60)), 2, padded_frames=5, noise=kp.seeded_noise(0, 0)
+    )
+    assert out.shape == (5, 120, 200, 3)
+
+
+# ----- the latent upscaler halves ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+def test_only_the_jobs_half_of_the_upscaler_bank_is_read(tmp_path, monkeypatch, scale):
+    from safetensors.torch import save_file
+
+    _, _, bank = _tiny_parts()
+    path = tmp_path / "bank.safetensors"
+    save_file({k: v.contiguous() for k, v in bank.state_dict().items()}, str(path))
+
+    from diffusers.models.latent_upscaler import latent_upscaler_kandinsky6_sr as module
+
+    original = module.Kandinsky6SRLatentUpscaler
+
+    def tiny(**kwargs):
+        kwargs.update(
+            in_channels=4, stage_channels=(16, 8, 8), num_pre_blocks=1, num_mid_blocks=1,
+            num_post_blocks=1, num_x2_adapter_blocks=1,
+        )  # fmt: skip
+        return original(**kwargs)
+
+    monkeypatch.setattr(module, "Kandinsky6SRLatentUpscaler", tiny)
+    read: list[str] = []
+    import safetensors
+
+    real_open = safetensors.safe_open
+
+    class Spy:
+        def __init__(self, *args, **kwargs):
+            self.handle = real_open(*args, **kwargs)
+
+        def __enter__(self):
+            self.inner = self.handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self.handle.__exit__(*exc)
+
+        def keys(self):
+            return self.inner.keys()
+
+        def get_tensor(self, name):
+            read.append(name)
+            return self.inner.get_tensor(name)
+
+    monkeypatch.setattr(safetensors, "safe_open", Spy)
+    half = kp.load_latent_upscaler(path, scale, torch.device("cpu"), torch.float32)
+    index = kp.UPSCALER_INDEX[scale]
+    parts = {
+        2: ("mid_input_proj", "x2_branch"),
+        4: (
+            "input_proj",
+            "pre_blocks",
+            "upsample_1",
+            "mid_blocks",
+            "upsample_2",
+            "post_blocks",
+            "output_proj",
+        ),
+    }
+    prefixes = tuple(f"_models.{index}.{part}." for part in parts[scale])
+    assert read and all(name.startswith(prefixes) for name in read)
+    assert set(read) == {name for name in bank.state_dict() if name.startswith(prefixes)}
+    latents = torch.randn(1, 4, 3, 4, 6)
+    with torch.no_grad():
+        torch.testing.assert_close(half(latents), bank(latents, scale=scale, return_dict=False)[0])
+
+
+def test_the_engine_loads_the_other_half_only_when_the_scale_changes(monkeypatch):
+    models, _ = _tiny_models()
+    models.upscalers = {}
+    models.upscaler_path = Path("bank.safetensors")
+    loaded = []
+    monkeypatch.setattr(
+        kp, "load_latent_upscaler", lambda _p, scale, *_a, **_k: loaded.append(scale) or scale
+    )
+    assert models.upscaler(2) == 2 and models.upscaler(2) == 2
+    assert models.upscaler(4) == 4
+    assert loaded == [2, 4] and list(models.upscalers) == [4]
+
+
+# ----- memory plans ------------------------------------------------------------------------------
+
+
+def test_plans_step_down_the_ladder_as_free_memory_shrinks():
+    for kind in ("cuda", "mps"):
+        ladder = plans.LADDERS[kind]
+        needs = [plans.plan_need_bytes(plan, kind, 2) for plan in ladder]
+        assert needs == sorted(needs, reverse=True)
+        for plan, need in zip(ladder, needs, strict=True):
+            assert plans.choose_plan(need, kind, 2) == (plan, need)
+        assert plans.choose_plan(needs[-1] - 1, kind, 2) == (None, needs[-1])
+    # A 4x job holds the larger upscaler half.
+    assert plans.plan_need_bytes(plans.RESIDENT, "cuda", 4) > plans.plan_need_bytes(
+        plans.RESIDENT, "cuda", 2
+    )
+    # Every window holds 1 + 4k frames and at most half a window of overlap.
+    for plan in {p for ladder in plans.LADDERS.values() for p in ladder}:
+        assert (plan.window - 1) % 4 == 0 and 2 * plan.overlap <= plan.window - 1
+        assert plan.vae_segment % 4 == 0 and plan.attention_chunk % 64 == 0
+    assert not any(plan.offload for plan in plans.LADDERS["mps"])
+
+
+def test_a_16_gb_graphics_card_gets_a_plan_and_an_apple_gpu_too():
+    assert plans.choose_plan(int(14.5 * GIB), "cuda", 2)[0] is not None
+    assert plans.choose_plan(int(14.5 * GIB), "cuda", 4)[0] is not None
+    # A 16 GB Mac with 7 GB to spare (the measured budget of the shared test Mac) runs 2x
+    # stage by stage; its whole bundle at once would not fit.
+    plan, need = plans.choose_plan(7 * 10**9, "mps", 2)
+    assert plan is not None and plan.staged and need <= 7 * 10**9
+    assert plans.plan_need_bytes(plans.RESIDENT, "mps", 2) > 7 * 10**9
+
+
+def _fake_gpu(monkeypatch, kind: str) -> None:
+    """Let the engine believe it has a ``kind`` GPU while its tensors stay on the CPU."""
+    monkeypatch.setattr(kvsr_engine, "resolve_device", lambda _d: torch.device(kind))
+    monkeypatch.setattr(kvsr_engine, "compute_dtype", lambda *_a: torch.float32)
+
+
+def test_mac_uses_staged_weights_even_when_metal_reports_extra_memory(monkeypatch):
+    _fake_gpu(monkeypatch, "mps")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _: (14 * GIB, "measured"))
+    monkeypatch.setattr(KandinskyVSREngine, "_attach", lambda self, models, plan: None)
+    plans_seen = []
+    monkeypatch.setattr(KandinskyVSREngine, "_load", lambda self, plan: plans_seen.append(plan))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    KandinskyVSREngine("", "mps", files=files)
+    assert plans_seen[0].staged
+    with pytest.raises(TemporalEngineUnavailable, match="at most 17 frames"):
+        KandinskyVSREngine("", "mps", files=files, plan=replace(plans.MAC_STAGED, window=33))
+    assert len(plans_seen) == 1
+
+
+def test_mac_refuses_native_4x_before_any_stage_reads_weights(monkeypatch):
+    _fake_gpu(monkeypatch, "mps")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _: (14 * GIB, "measured"))
+    monkeypatch.setattr(KandinskyVSREngine, "_cap_mps", lambda self, scale: None)
+    monkeypatch.setattr(kvsr_engine, "run_windows", lambda *a, **kw: pytest.fail("started stages"))
+    engine = KandinskyVSREngine(
+        "", "mps", files={role: Path(role) for role in kvsr_engine.ROLES}, plan=plans.MAC_STAGED
+    )
+    with pytest.raises(TemporalEngineUnavailable, match="4x.*Apple"):
+        engine.process_frames(_frames(5, 64, 48), resolution=192)
+
+
+def test_no_plan_refuses_with_the_need_and_the_free_memory(monkeypatch):
+    _fake_gpu(monkeypatch, "cuda")
+    with pytest.raises(TemporalEngineUnavailable, match=r"needs about .* GB .* 1\.0 GB is free"):
+        KandinskyVSREngine(
+            "", "cuda", "bf16", files={role: Path(role) for role in kvsr_engine.ROLES},
+            free_bytes=GIB,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", ["mps", "cuda"])
+def test_a_plan_above_the_measured_free_memory_is_refused_not_attempted(monkeypatch, kind):
+    _fake_gpu(monkeypatch, kind)
+    loaded = []
+    monkeypatch.setattr(kvsr_engine, "load_gguf_transformer", lambda *a, **k: loaded.append(a))
+    monkeypatch.setattr(kvsr_engine, "load_vae", lambda *a, **k: loaded.append(a))
+    measured = {"free": 0}
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (measured["free"], "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    for plan in plans.LADDERS[kind]:
+        # Forced or chosen, a plan whose need is above the measured free memory never loads.
+        measured["free"] = plans.plan_need_bytes(plan, kind, 2) - 1
+        with pytest.raises(TemporalEngineUnavailable, match="needs about"):
+            KandinskyVSREngine("", kind, files=files, plan=plan)
+    measured["free"] = plans.plan_need_bytes(plans.LADDERS[kind][-1], kind, 2) - 1
+    with pytest.raises(TemporalEngineUnavailable, match="is free \\(measured\\)"):
+        KandinskyVSREngine("", kind, files=files)
+    assert loaded == []
+
+
+def _staged_engine(monkeypatch, plan: plans.KVSRPlan, free: dict) -> tuple:
+    """An engine on a staged plan whose stages read the tiny models, recording each read."""
+    import copy
+
+    _fake_gpu(monkeypatch, "cpu")
+    transformer, vae, bank = _tiny_parts()
+    reads: list[str] = []
+
+    def read_vae(_path, device, dtype, *, parts, cancel_event=None):
+        reads.append("+".join(parts))
+        return copy.deepcopy(vae)
+
+    def read_transformer(_path, device, dtype, *, cancel_event=None):
+        reads.append("transformer")
+        return copy.deepcopy(transformer)
+
+    def read_upscaler(_path, scale, device, dtype, *, cancel_event=None):
+        reads.append(f"upscaler x{scale}")
+        return copy.deepcopy(bank._models[kp.UPSCALER_INDEX[scale]])
+
+    monkeypatch.setattr(kp, "load_vae", read_vae)
+    monkeypatch.setattr(kp, "load_gguf_transformer", read_transformer)
+    monkeypatch.setattr(kp, "load_latent_upscaler", read_upscaler)
+    monkeypatch.setattr(kp, "_empty_transformer", lambda: transformer)
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (free["bytes"], "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    engine = KandinskyVSREngine("", "cpu", files=files, plan=plan)
+    return engine, reads
+
+
+TINY_STAGED = plans.KVSRPlan(
+    "tiny-staged", window=9, overlap=4, vae_segment=4, attention_chunk=128,
+    staged=True, chunk_windows=3,
+)  # fmt: skip
+
+
+def test_a_staged_plan_reads_each_stage_once_per_call_and_lets_it_go(monkeypatch):
+    free = {"bytes": 10**12}
+    engine, reads = _staged_engine(monkeypatch, TINY_STAGED, free)
+    assert reads == [] and engine.models.transformer is None
+    assert engine.max_temporal_window == 9 + 2 * 5
+    frames = _frames(19, 64, 48)
+    staged = engine.process_frames(frames, resolution=96)
+    # Three windows: every stage's weights are read once for all of them, in stage order.
+    assert len(plan_windows(19, 9, 4)) == 3
+    assert reads == ["encoder", "upscaler x2", "transformer", "decoder"]
+    # The same windows with the models resident give the same frames.
+    resident = KandinskyVSREngine.from_models(
+        _tiny_models()[0],
+        plans.KVSRPlan("tiny", window=9, overlap=4, vae_segment=4, attention_chunk=128),
+    ).process_frames(frames, resolution=96)
+    for got, want in zip(staged, resident, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_staged_weights_are_released_after_their_stage(monkeypatch):
+    free = {"bytes": 10**12}
+    engine, _ = _staged_engine(monkeypatch, TINY_STAGED, free)
+    seen = {}
+    for name in ("encoder_stage", "decoder_stage"):
+        original = getattr(engine.models, name)
+
+        def spy(original=original, name=name):
+            stage = original()
+            vae = stage.__enter__()
+            seen[name] = vae
+            return _Reenter(stage, vae)
+
+        setattr(engine.models, name, spy)
+    engine.process_frames(_frames(9, 64, 48), resolution=96)
+    for vae in seen.values():
+        assert all(t.device.type == "meta" for t in vae.parameters())
+
+
+class _Reenter:
+    def __init__(self, stage, value):
+        self.stage, self.value = stage, value
+
+    def __enter__(self):
+        return self.value
+
+    def __exit__(self, *exc):
+        return self.stage.__exit__(*exc)
+
+
+def test_every_call_is_admitted_again_and_steps_down_or_refuses(monkeypatch):
+    small = plans.KVSRPlan(
+        "tiny-small", window=5, overlap=2, vae_segment=4, attention_chunk=64,
+        staged=True, chunk_windows=2,
+    )  # fmt: skip
+    monkeypatch.setitem(plans.LADDERS, "cuda", (TINY_STAGED, small))
+    monkeypatch.setattr(kvsr_engine, "LADDERS", plans.LADDERS)
+    big = plans.plan_need_bytes(TINY_STAGED, "cuda", 2)
+    little = plans.plan_need_bytes(small, "cuda", 2)
+    assert little < big
+    free = {"bytes": big}
+    engine, reads = _staged_engine(monkeypatch, TINY_STAGED, free)
+    # Other programs took memory since the load: the next call steps down the ladder.
+    free["bytes"] = little
+    out = engine.process_frames(_frames(9, 64, 48), resolution=96)
+    assert engine.plan is small and len(out) == 9
+    # Less than the smallest plan needs: the call is refused before any stage reads weights.
+    free["bytes"] = little - 1
+    reads.clear()
+    with pytest.raises(TemporalEngineUnavailable, match="needs about"):
+        engine.process_frames(_frames(9, 64, 48), resolution=96)
+    assert reads == []
+    # A 4x job needs the larger upscaler half: admitted against its own need.
+    free["bytes"] = plans.plan_need_bytes(small, "cuda", 4) - 1
+    with pytest.raises(TemporalEngineUnavailable, match="for 4x"):
+        engine.process_frames(_frames(5, 64, 48), resolution=192)
+    assert reads == []
+
+
+def test_decoder_pieces_cover_the_tile_and_blend_their_seams():
+    models, _ = _tiny_models()
+    torch.manual_seed(2)
+    latents = torch.randn(1, 4, 3, 10, 14)
+    with torch.no_grad():
+        whole = kp.decode_latents(models.vae, latents, 4)
+        # No pieces, or pieces as large as the tile: the plain decode.
+        torch.testing.assert_close(kp.decode_tiled(models.vae, latents, 4, 0), whole)
+        torch.testing.assert_close(kp.decode_tiled(models.vae, latents, 4, 14), whole)
+        pieces = kp.decode_tiled(models.vae, latents, 4, 8)
+    assert pieces.shape == whole.shape
+    # Away from the seams each pixel is one piece's own decode; at the seams a blend.
+    torch.testing.assert_close(pieces[..., :64, :64], whole[..., :64, :64], atol=0.15, rtol=0)
+    assert (pieces - whole).abs().mean() < 0.05
+    with pytest.raises(ValueError):
+        kp.decode_tiled(models.vae, latents, 4, kp.DECODE_OVERLAP)
+
+
+def test_decoder_blend_preserves_uniform_pixels_at_the_last_tile(monkeypatch):
+    def decode_uniform(_vae, latents, _segment):
+        h, w = latents.shape[-2:]
+        return torch.full((1, 3, 1, h * kp.SPATIAL_FACTOR, w * kp.SPATIAL_FACTOR), 0.5)
+
+    monkeypatch.setattr(kp, "decode_latents", decode_uniform)
+    result = kp.decode_tiled(None, torch.zeros(1, 4, 1, 15, 15), 4, 8)
+    torch.testing.assert_close(result, torch.full_like(result, 0.5))
+
+
+# ----- refusals and the worker ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", ["cpu", "directml:0", "xpu:0", "openvino:GPU"])
+def test_devices_without_a_supported_gpu_backend_are_refused(device):
+    with pytest.raises(TemporalEngineUnavailable, match="Kandinsky VSR 2.0"):
+        KandinskyVSREngine("", device, "bf16")
+
+
+def test_missing_bundle_files_are_named(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf"):
+        kvsr_engine.bundle_paths(tmp_path, "kandinsky_vsr_2_q8")
+
+
+def test_a_gguf_of_another_model_is_refused(tmp_path):
+    import gguf
+
+    path = tmp_path / "other.gguf"
+    writer = gguf.GGUFWriter(str(path), "kandinsky-imagesr")
+    writer.add_tensor("x", np.zeros(4, np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    with pytest.raises(ValueError, match="not a Kandinsky VSR GGUF file"):
+        kp.load_gguf_transformer(path, torch.device("cpu"), torch.float32)
+
+
+def test_cancel_stops_inside_a_window():
+    engine = _tiny_engine()
+    cancel = threading.Event()
+    seen = []
+
+    def progress(stage, done, total):
+        seen.append(stage)
+        if stage == "enhancing":
+            cancel.set()
+
+    with pytest.raises(InterruptedError):
+        engine.process_frames(
+            _frames(9, 64, 48), resolution=96, cancel_event=cancel, progress_callback=progress
+        )
+    assert "decoding" not in seen
+
+
+def test_the_engine_resolves_and_is_listed_when_its_runtime_is_present(monkeypatch):
+    assert resolve_video_engine("kandinsky_vsr") is KandinskyVSREngine
+    assert video_engines.kandinsky_vsr_runtime_issue() is None
+    assert "kandinsky_vsr" in _video_engines()
+    assert "video_kandinsky_vsr" in _engine_features(["spandrel_image", "kandinsky_vsr"])
+    monkeypatch.setattr(video_engines, "kandinsky_vsr_runtime_issue", lambda: "no runtime")
+    with pytest.raises(TemporalEngineUnavailable, match="no runtime"):
+        resolve_video_engine("kandinsky_vsr")
+
+
+def test_a_chunk_that_starts_with_the_last_frames_blends_them():
+    engine = _tiny_engine()
+    frames = _frames(13, 64, 48)
+    first = engine.process_frames(frames[:9], resolution=96)
+    again = engine.process_frames(frames[5:13], resolution=96, temporal_overlap=4)
+    fresh = _tiny_engine().process_frames(frames[5:13], resolution=96)
+    blended = crossfade_context(first[5:9], fresh[:4])
+    for got, want in zip(again[:4], blended, strict=True):
+        np.testing.assert_array_equal(got, want)
+    for got, want in zip(again[4:], fresh[4:], strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def _write_clip(path: Path, frames: list[np.ndarray], fps: int) -> None:
+    height, width = frames[0].shape[:2]
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("libvpx-vp9", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, fps)
+        stream.options = {"lossless": "1", "lag-in-frames": "0"}
+        for index, rgb in enumerate(frames):
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts, frame.time_base = index, Fraction(1, fps)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+@pytest.mark.parametrize(
+    "fps, keep", [(24, False), (25, False), (30, False), (60, False), (24, True)]
+)
+def test_worker_keeps_rate_and_frame_count_and_blends_every_seam(tmp_path, monkeypatch, fps, keep):
+    import localsr.worker.server as server_module
+
+    source = tmp_path / "in.mp4"
+    output = tmp_path / "out.mp4"
+    frames = _frames(21, 64, 48)
+    _write_clip(source, frames, fps)
+    monkeypatch.setattr(server_module, "require_video_room", lambda *_a, **_k: None)
+    cancel_event = threading.Event()
+    completed = []
+
+    def send(message):
+        if keep and isinstance(message, server_module.VideoFrameCompleted):
+            cancel_event.set()
+        if isinstance(message, server_module.VideoJobCompleted):
+            completed.append(message)
+
+    monkeypatch.setattr(server_module, "send_message", send)
+
+    class Memory:
+        latest = SimpleNamespace(clip_frames=9, output_width=0, output_height=0)
+
+        def phase(self, _stage):
+            pass
+
+        def configure(self, width, height, clip_frames):
+            self.latest.output_width, self.latest.output_height = width, height
+
+        def sample(self):
+            pass
+
+    engine = _tiny_engine()
+    calls = []
+    process = engine.process_frames
+
+    def spy(chunk, **kwargs):
+        calls.append(len(chunk))
+        return process(chunk, **kwargs)
+
+    engine.process_frames = spy
+    import localsr.core.video_io as video_io
+
+    written: list[np.ndarray] = []
+    real_encode = video_io.encode_video
+
+    def capture(frames_iter, *args, **kwargs):
+        def record():
+            for frame in frames_iter:
+                written.append(frame.rgb.copy())
+                yield frame
+
+        return real_encode(record(), *args, **kwargs)
+
+    monkeypatch.setattr(video_io, "encode_video", capture)
+    worker = SimpleNamespace(
+        cancel_event=cancel_event,
+        _emit_live_preview=lambda _: None,
+        _keep_partial_for_job=lambda _: keep,
+    )
+
+    def factory(*_args, model_scale):
+        assert model_scale == 2
+        return engine
+
+    WorkerServer._run_temporal_video_job_impl(
+        worker,
+        "kvsr-rate",
+        {
+            "video_path": str(source),
+            "output_video_path": str(output),
+            "model_kind": "kandinsky_vsr",
+            "video_codec": "vp9",
+            "container": "mp4",
+            "target_resolution": 96,
+            "temporal_window": 33,
+            "temporal_overlap": 8,
+            "preview_enabled": False,
+        },
+        factory,
+        Memory(),
+    )
+    (done,) = completed
+    probe = probe_video(done.output_path)
+    assert (probe.width, probe.height) == (128, 96)
+    assert probe.frame_count == (9 if keep else 21)
+    assert abs(probe.fps - fps) < 0.01
+    assert done.partial is keep
+    if keep:
+        assert done.kept_frames == 9
+    # After the first 9 frames, a full chunk has 4 shared and 5 new frames.
+    assert calls == ([9] if keep else [9, 9, 9, 6])
+    # Each chunk's last 4 frames wait for the next chunk, which blends them: the written
+    # frames are the replayed calls' outputs with every shared frame crossfaded.
+    # The lossless VP9 encode preserves YUV samples. Replay from the decoded RGB samples
+    # so the round trip through YUV420 is also identical to the worker's input.
+    decoded = [frame.rgb for frame in video_io.decode_timed_frames(str(source))]
+    replay = _tiny_engine()
+    expected = []
+    chunks = [(0, 9, 9)] if keep else [(0, 9, 5), (5, 14, 5), (10, 19, 5), (15, 21, 6)]
+    for start, stop, take in chunks:
+        expected += replay.process_frames(
+            decoded[start:stop], resolution=96, temporal_overlap=4 if start else 0
+        )[:take]
+    for got, want in zip(written, expected, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+# ----- catalog and licences ----------------------------------------------------------------------
+
+REVISION = "5932d05392420b67c1dac144d74212c442f0079e"
+FILES = {
+    "transformer": (
+        "Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+        1_517_321_824,
+        "c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75",
+    ),
+    "vae": (
+        "kandinsky_vsr_2_kvae_bf16.safetensors",
+        3_477_800_286,
+        "76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e",
+    ),
+    "latent_upscaler": (
+        "kandinsky_vsr_2_latent_upscalers.safetensors",
+        7_308_101_968,
+        "ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91",
+    ),
+}
+
+
+def test_catalog_entry_is_a_pinned_labs_video_model():
+    model = VIDEO_CATALOG_BY_ID["kandinsky_vsr_2_q8"]
+    assert model.name == "Kandinsky VSR 2.0 — Labs"
+    assert (model.author, model.license_name, model.engine_kind) == (
+        "Kandinsky Lab",
+        "MIT",
+        "kandinsky_vsr",
+    )
+    assert {f.role: (f.filename, f.size_bytes, f.sha256) for f in model.files} == FILES
+    for file in model.files:
+        assert f"/resolve/{REVISION}/" in file.download_url
+    assert model.temporal_window == 33 and model.temporal_overlap == 8
+    assert model.min_unified_memory_gb == 16
+    assert 1 <= model.quality_tier <= 4 and model.speed_tier == 0
+
+
+def test_desktop_export_lists_the_model_beside_flashvsr_and_seedvr2():
+    manifest = json.loads(
+        (ROOT / "desktop/src-tauri/resources/model-catalog.json").read_text(encoding="utf-8")
+    )
+    entry = next(m for m in manifest["video_models"] if m["model_id"] == "kandinsky_vsr_2_q8")
+    assert entry["engine_kind"] == "kandinsky_vsr"
+    assert entry["engine_id"] == "localsr.video.kandinsky_vsr"
+    assert {f["sha256"] for f in entry["files"]} == {sha for _, _, sha in FILES.values()}
+
+
+def test_licence_notices_name_every_file_with_its_digest():
+    licences = (ROOT / "docs/model-licenses.md").read_text(encoding="utf-8")
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "Kandinsky VSR 2.0" in licences and "Kandinsky VSR 2.0" in notices
+    for filename, size, sha in FILES.values():
+        assert sha in licences and f"{size:,}" in licences
+        assert filename in licences
+    assert REVISION in licences
+    notice = (ROOT / "src/localsr/video_models/kandinsky_vsr/NOTICE.md").read_text("utf-8")
+    assert "MIT" in notice and "Apache-2.0" in notice

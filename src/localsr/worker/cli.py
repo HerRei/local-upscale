@@ -26,6 +26,10 @@ def main():
         from localsr.worker.edit_guard import main as edit_guard_main
 
         raise SystemExit(edit_guard_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["--kandinsky-i2i"]:
+        from localsr.image_models.kandinsky_i2i.worker import main as kandinsky_i2i_main
+
+        raise SystemExit(kandinsky_i2i_main(sys.argv[2:]))
     if sys.argv[1:2] == ["--gpu-preflight"]:
         from localsr.core.gpu_guard import child_main
 

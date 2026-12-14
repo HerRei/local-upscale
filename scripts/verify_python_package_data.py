@@ -27,6 +27,7 @@ REQUIRED_SUFFIXES = (
     "localsr/image_models/kandinsky_sr/NOTICE.md",
     "localsr/image_models/kandinsky_sr/LICENSE",
     "localsr/video_models/rife/NOTICE.md",
+    "localsr/video_models/kandinsky_vsr/NOTICE.md",
     "localsr/video_models/flashvsr/NOTICE.md",
     "localsr/video_models/flashvsr/LICENSE",
     "localsr/video_models/flashvsr/LICENSES/MLX-MIT.txt",

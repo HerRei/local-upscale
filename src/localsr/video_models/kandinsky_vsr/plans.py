@@ -1,0 +1,207 @@
+"""Memory plans for Kandinsky VSR 2.0.
+
+A plan says how long a window is, how many windows one call takes, how many frames the
+KVAE takes per causal segment, how many queries one attention call takes, how large a
+piece the decoder takes, and where the weights wait between stages. The segments and the
+attention chunks keep the arithmetic (the KVAE carries its causal padding across segments;
+each query row's softmax is the same), so they do not change the result; a shorter window
+moves the temporal seams, and decoder pieces add spatial seams inside a tile.
+
+The load picks the first plan of its device's ladder whose need fits the free memory it
+measures, like Kandinsky ImageSR (``image_models/kandinsky_sr/lowmem.py``), and refuses
+with the numbers when none does. A forced plan is held to the same check: no plan runs
+above the memory measured free.
+
+Apple plans reserve room for Metal's kernel workspace and use disk staging throughout.
+Discrete plans estimate the live tensors and reserve allocator headroom. Installed memory
+in the catalog is a device requirement; admission uses measured available bytes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+_GIB = 2**30
+
+
+@dataclass(frozen=True)
+class KVSRPlan:
+    name: str
+    window: int
+    overlap: int
+    vae_segment: int
+    attention_chunk: int
+    # The models visit the device for their stage only and wait in host memory otherwise.
+    # Only for separate graphics memory: on Apple GPUs the host is the same memory.
+    offload: bool = False
+    # Each stage reads its own weights from the files and lets them go after it.
+    staged: bool = False
+    # The longest side, in latent pixels, the KVAE decoder takes at once (0: a whole tile).
+    decode_tile: int = 0
+    # Windows one call takes, so a staged plan reads each stage's weights once for them all.
+    chunk_windows: int = 1
+
+    def __post_init__(self) -> None:
+        if self.window < 1 or (self.window - 1) % 4 or not 0 <= 2 * self.overlap < self.window:
+            raise ValueError(
+                "Kandinsky VSR needs a 1 + 4k window and overlap of at most half of it."
+            )
+        if self.vae_segment < 4 or self.vae_segment % 4:
+            raise ValueError("The KVAE segment must hold a positive multiple of four frames.")
+        if self.attention_chunk < 64 or self.attention_chunk % 64:
+            raise ValueError("Kandinsky VSR attention chunks must contain whole 64-token blocks.")
+        if self.chunk_windows < 1:
+            raise ValueError("Kandinsky VSR needs at least one window per chunk.")
+        if self.staged and self.offload:
+            raise ValueError("Choose either staged weights or CPU offload for Kandinsky VSR.")
+
+    @property
+    def chunk_frames(self) -> int:
+        """The frames one call takes: ``chunk_windows`` windows sharing their overlaps."""
+        return self.window + (self.chunk_windows - 1) * (self.window - self.overlap)
+
+    def describe(self) -> str:
+        if self.staged:
+            where = "each stage reads its weights when it starts"
+        elif self.offload:
+            where = "models move to the GPU per stage"
+        else:
+            where = "models stay on the GPU"
+        pieces = f", decoder pieces of {self.decode_tile} latent px" if self.decode_tile else ""
+        return (
+            f"{self.name}: windows of {self.window} frames overlapping by {self.overlap}, "
+            f"{self.chunk_windows} per call, KVAE segments of {self.vae_segment} frames, "
+            f"attention in {self.attention_chunk}-query chunks{pieces}, {where}"
+        )
+
+
+RESIDENT = KVSRPlan("resident", window=33, overlap=8, vae_segment=16, attention_chunk=4096)
+LEAN = KVSRPlan("lean", window=33, overlap=8, vae_segment=8, attention_chunk=1024)
+SHORT = KVSRPlan("short", window=17, overlap=4, vae_segment=4, attention_chunk=1024)
+OFFLOAD = KVSRPlan(
+    "offload", window=17, overlap=4, vae_segment=4, attention_chunk=1024, offload=True
+)
+STAGED = KVSRPlan(
+    "staged", window=17, overlap=4, vae_segment=4, attention_chunk=1024,
+    staged=True, decode_tile=24, chunk_windows=3,
+)  # fmt: skip
+STAGED_SMALL = KVSRPlan(
+    "staged-small", window=9, overlap=4, vae_segment=4, attention_chunk=512,
+    staged=True, decode_tile=16, chunk_windows=3,
+)  # fmt: skip
+MAC_MAX_WINDOW = 17
+MAC_STAGED = KVSRPlan(
+    "staged", window=MAC_MAX_WINDOW, overlap=4, vae_segment=4, attention_chunk=512,
+    staged=True, decode_tile=14, chunk_windows=3,
+)  # fmt: skip
+MAC_SHORT = KVSRPlan(
+    "staged-small", window=9, overlap=4, vae_segment=4, attention_chunk=256,
+    staged=True, decode_tile=12, chunk_windows=3,
+)  # fmt: skip
+
+LADDERS: dict[str, tuple[KVSRPlan, ...]] = {
+    "cuda": (RESIDENT, LEAN, SHORT, OFFLOAD, STAGED, STAGED_SMALL),
+    "mps": (MAC_STAGED, MAC_SHORT),
+}
+
+# Weights as they sit in device memory: the Q8_0 transformer (int8 values, FP16 scales, the
+# float32 timestep/modulation path and BF16 rest), the BF16 KVAE and one latent upscaler.
+TRANSFORMER_BYTES = 1_600_000_000
+VAE_ENCODER_BYTES = 551_658_520
+VAE_DECODER_BYTES = 2_926_141_766
+VAE_BYTES = VAE_ENCODER_BYTES + VAE_DECODER_BYTES
+UPSCALER_BYTES: dict[int, int] = {2: 1_525_521_536, 4: 2_887_720_064}
+
+# Per-stage working memory allowances above model weights. The decoder allowance scales
+# with spatial tile area and causal segment size. Attention is bounded by its query chunk.
+# On the M1 Pro the 17-frame encode peaked at 2.786 GB, including 0.384 GB before
+# the stage and 0.552 GB of encoder weights.
+ENCODE_WORKSPACE = 1_900_000_000
+REFINE_WORKSPACE = 1_600_000_000
+DECODE_WORKSPACE = 4_800_000_000
+# The isolated 16-latent-pixel decode peaked at 6.386 GB. A combined process keeps
+# more Metal allocations alive between stages, so its plans use smaller tiles.
+MAC_DECODER_WORKSPACE = 3_000_000_000
+MAC_HOST_BYTES = 500_000_000
+MAC_BUDGET_BYTES = 7_000_000_000
+MAC_METAL_CAP_BYTES = 5_850_000_000
+# Allocator and kernel workspace above the live tensors on separate graphics memory, as
+# Kandinsky ImageSR's lowmem.py counts it.
+DISCRETE_OVERHEAD = 1.17
+
+
+def upscaler_scale(scale: float) -> int:
+    return 2 if scale in (2, 2.25) else 4
+
+
+def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int]:
+    """Bytes each stage holds at its peak: its weights and its tensors."""
+    latent_frames = (plan.window + 3) // 4
+    segment_frames = min(plan.window, plan.vae_segment + 1)
+    piece = plan.decode_tile
+    if device_kind == "mps":
+        # Metal also caches convolution workspace as tile sizes change. Its minimum
+        # remains substantial even with small pieces.
+        decode = MAC_DECODER_WORKSPACE * (0.85 + 0.15 * ((piece or 48) / 16) ** 2)
+    else:
+        decode = DECODE_WORKSPACE * max(0.25, min(1, ((piece or 48) / 40) ** 2))
+        decode *= 0.75 + 0.25 * segment_frames / 5
+    tensors = {
+        "encode": int(ENCODE_WORKSPACE * (0.7 + 0.3 * segment_frames / 5)),
+        "refine": int(REFINE_WORKSPACE * (0.6 + 0.4 * latent_frames / 5))
+        + latent_frames * min(plan.attention_chunk, latent_frames * 1536) * 150_000,
+        "decode": int(decode) + latent_frames * 25_000_000,
+    }
+    upscaler = UPSCALER_BYTES[upscaler_scale(scale)]
+    weights = {
+        "encode": VAE_ENCODER_BYTES,
+        "refine": TRANSFORMER_BYTES + upscaler,
+        "decode": VAE_DECODER_BYTES,
+    }
+    return {stage: weights[stage] + tensors[stage] for stage in weights}
+
+
+def plan_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
+    """The memory a plan needs at its peak on ``device_kind`` for a ``scale`` job."""
+    stages = stage_needs(plan, scale, device_kind)
+    tensors = max(
+        stages["encode"] - VAE_ENCODER_BYTES,
+        stages["refine"] - TRANSFORMER_BYTES - UPSCALER_BYTES[upscaler_scale(scale)],
+        stages["decode"] - VAE_DECODER_BYTES,
+    )
+    if plan.staged:
+        need = max(stages.values())
+    elif plan.offload:
+        # Everything waits in host memory; one stage's weights at a time on the device.
+        need = max(stages.values())
+    else:
+        need = TRANSFORMER_BYTES + VAE_BYTES + UPSCALER_BYTES[upscaler_scale(scale)] + tensors
+    if device_kind == "cuda":
+        return int(need * DISCRETE_OVERHEAD)
+    return need + MAC_HOST_BYTES
+
+
+def choose_plan(
+    free_bytes: int,
+    device_kind: str,
+    scale: float,
+    ladder: tuple[KVSRPlan, ...] | None = None,
+) -> tuple[KVSRPlan | None, int]:
+    """The first plan of the ladder that fits ``free_bytes`` and its need, or ``(None, need
+    of the smallest plan)``."""
+    need = 0
+    for plan in ladder or LADDERS[device_kind]:
+        need = plan_need_bytes(plan, device_kind, scale)
+        if free_bytes >= need and (device_kind != "mps" or need <= MAC_BUDGET_BYTES):
+            return plan, need
+    return None, need
+
+
+def refusal(free_bytes: int, need_bytes: int, device_kind: str, where: str, scale: float) -> str:
+    memory = "graphics memory" if device_kind == "cuda" else "memory"
+    return (
+        f"Kandinsky VSR 2.0 needs about {need_bytes / _GIB:.1f} GB of free {memory} for "
+        f"{scale:g}x with its smallest plan (windows of {LADDERS[device_kind][-1].window} "
+        f"frames); {free_bytes / _GIB:.1f} GB is free ({where}). Close other programs that "
+        "use it, or choose another video model."
+    )

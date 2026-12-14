@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping
@@ -66,7 +67,10 @@ def parse_cpu_times(cpus: Collection[int], stat: str, self_stat: str, when: floa
 
 def read_cpu_times(cpus: Collection[int]) -> CpuTimes | None:
     try:
-        with open("/proc/stat") as stat, open("/proc/self/stat") as self_stat:
+        with (
+            open("/proc/stat", encoding="utf-8", errors="replace") as stat,
+            open("/proc/self/stat", encoding="utf-8", errors="replace") as self_stat,
+        ):
             return parse_cpu_times(cpus, stat.read(), self_stat.read(), time.monotonic())
     except (OSError, ValueError, IndexError):
         return None
@@ -147,7 +151,9 @@ def for_engine(environment: Mapping[str, str] = os.environ) -> CpuThreads | None
     """The engine's :class:`CpuThreads`; None when the user chose the thread count."""
     if any(environment.get(name) for name in USER_SETTINGS):
         return None
-    import torch
+    if sys.platform.startswith("linux"):
+        import torch
 
-    cpus = frozenset(os.sched_getaffinity(0))
-    return CpuThreads(torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"))
+        cpus = frozenset(os.sched_getaffinity(0))
+        return CpuThreads(torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"))
+    return None

@@ -1,5 +1,6 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
 export type ModelAvailability = 'available' | 'coming_soon';
+export type ModelDetail = 'faithful' | 'texture' | 'generative';
 export type SettingsSection =
   'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
@@ -22,6 +23,7 @@ export interface CatalogModel {
   sha256: string;
   download_url: string;
   architecture: string;
+  detail?: ModelDetail;
   native_scale: number;
   purposes: string[];
   quality_tier: number;
@@ -83,6 +85,13 @@ export interface ModelFile {
 /** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
 export type EditSpeed = 'full' | 'lightning';
 
+export interface EditComponentLicense {
+  part: string;
+  license_name: string;
+  holder: string;
+  url: string;
+}
+
 /** An editing bundle, or with `kind` a speed add-on of its family (`EditSetup.addons`). */
 export interface EditModel {
   model_id: string;
@@ -100,6 +109,16 @@ export interface EditModel {
   role?: string;
   description?: string;
   quantization: string;
+  /** Optional engine runtime id (e.g. `kandinsky5_i2i`); absent means native `sd-cli`. */
+  runtime?: string;
+  /** Validation tier (`supported` or `labs`). */
+  support_tier?: 'supported' | 'labs';
+  /** Optional faster step count preset (e.g. 20 steps for Kandinsky 5.0 I2I Lite). */
+  fast_steps?: number;
+  /** ROCm AOTriton flash attention toggle (default false: deterministic math SDPA). */
+  use_flash_attention?: boolean;
+  /** Per-component licence attribution for multi-component bundles. */
+  licenses?: EditComponentLicense[];
   /** The library's name for this size where the quantization gives none (`Small`). */
   variant_name?: string;
   /**
@@ -210,6 +229,7 @@ export interface CatalogVideoModel {
   description: string;
   family: string;
   engine_kind: string;
+  detail?: ModelDetail;
   files: ModelFile[];
   license_name: string;
   license_url: string;
@@ -582,7 +602,7 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
-  suggest_look?: 'natural' | 'more_detail';
+  suggest_look?: 'strict' | 'natural' | 'more_detail';
   /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
   auto_detect_content?: boolean;
   /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
@@ -848,6 +868,9 @@ export interface AutopilotChange {
   upscaler_model_id?: string;
   fixes?: AutopilotFixChange[];
   steps?: StepStageSelection[];
+  remove_fixes?: string[];
+  remove_steps?: string[];
+  look?: 'strict';
   video_deflicker?: boolean;
 }
 
@@ -900,6 +923,8 @@ export interface AutopilotPlan {
   explain?: AutopilotExplainItem[];
   alternatives?: AutopilotAlternative[];
   look_available?: boolean;
+  faithful_available?: boolean;
+  strict_timing?: { strict: Estimate; natural?: Estimate };
   more_detail_too_slow?: Estimate;
   plan_id: string;
   media_id: string;

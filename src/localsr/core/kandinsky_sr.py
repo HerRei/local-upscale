@@ -153,11 +153,13 @@ def empty_device_cache(device: str) -> None:
     """Collect unreachable Python objects and flush PyTorch's allocator cache for ``device``."""
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     gc.collect()
     kind = device.split(":", 1)[0]
     if kind == "cuda" and torch.cuda.is_available():
         _release_cuda_cache(device)
-    elif kind == "mps" and torch.backends.mps.is_available():
+    elif kind == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif kind == "xpu":
         xpu = getattr(torch, "xpu", None)
@@ -201,6 +203,7 @@ def can_keep_resident(
     import torch
 
     from localsr.core.edit_memory import read_host_memory
+    from localsr.core.hardware import mps_usable
     from localsr.core.inference import mps_memory_fraction
     from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
 
@@ -240,7 +243,7 @@ def can_keep_resident(
         return False
 
     if kind == "mps" and preprocess_peak_bytes > 0:
-        if mps_cap_bytes is None:
+        if mps_cap_bytes is None and mps_usable():
             recommended: Callable[[], int] | None = getattr(
                 torch.mps, "recommended_max_memory", None
             )
@@ -374,13 +377,15 @@ def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str
     import psutil
     import torch
 
+    from localsr.core.hardware import mps_usable
+
     kind = device.split(":", 1)[0]
     empty_device_cache(device)
     try:
         if kind == "cuda":
             free = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
             where = f"free on {device}"
-        elif kind == "mps":
+        elif kind == "mps" and mps_usable():
             free = int(torch.mps.recommended_max_memory()) - int(
                 torch.mps.driver_allocated_memory()
             )

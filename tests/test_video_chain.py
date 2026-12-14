@@ -1398,3 +1398,65 @@ def test_resize_stage_with_deflicker_and_ten_bit_sdr_is_byte_identical(
     for expected, actual in zip(f10_ser, f10_par, strict=True):
         np.testing.assert_array_equal(actual, expected)
     assert not _resize_threads()
+
+
+@pytest.mark.parametrize("fixed_shape", [False, True])
+def test_fix_reuses_tiles_only_when_their_halo_also_matches(monkeypatch, fixed_shape):
+    from localsr.core import inference, video_chain
+    from localsr.core.video_io import TimedVideoFrame
+
+    calls = []
+
+    def model(pixels):
+        calls.append(pixels.shape)
+        pooled = torch.nn.functional.avg_pool2d(pixels, 3, stride=1, padding=1)
+        return 0.5 * pooled + 0.5 * pixels.mean(dim=(2, 3), keepdim=True)
+
+    def enable_test_queue(_device):
+        return (lambda: SimpleNamespace(synchronize=lambda: None), lambda: None)
+
+    monkeypatch.setattr(inference, "_queue_backend", enable_test_queue)
+    if fixed_shape:
+        runner = object()
+        model.fixed_input_shape = (80, 80)
+        model.input_device = torch.device("cpu")
+        model.checked_tile_runner = lambda: runner
+    engine = InferenceEngine(SimpleNamespace())
+    engine.keep_loaded("jpeg", model, torch.device("cpu"), torch.float32, "cpu")
+    info = NormalizedModelInfo("FBCNN", 1, 3, 3, True, True, 1, 1, "fbcnn_color.pth", [])
+    fix = VideoFixStage("jpeg", info, model_id="fbcnn_color", step_id="jpeg")
+    shared = SimpleNamespace(
+        config=SimpleNamespace(tile_size=64, halo=8, safe_memory=False),
+        engine=engine,
+        cancel_event=threading.Event(),
+        float_frames=False,
+        working_tensor=lambda item: video_chain.rgb_to_tensor(item.frame.rgb),
+    )
+    step = video_chain.VideoStepContext(
+        shared, stage_index=0, report_tiles=False, is_final_stage=True
+    )
+    original = np.random.default_rng(13).integers(0, 256, (128, 176, 3), dtype=np.uint8)
+    changed = original.copy()
+    if fixed_shape:
+        # The partial right tile's fixed window includes x=110, outside its regular halo.
+        changed[32, 110] ^= 255
+    else:
+        changed[32, 64] ^= 255
+
+    def render():
+        frames = [
+            video_chain.StreamFrame(
+                TimedVideoFrame(i, rgb, Fraction(i, 25), Fraction(1, 25), Fraction(1, 25))
+            )
+            for i, rgb in enumerate((original, original.copy(), changed))
+        ]
+        stage = video_chain.VIDEO_STEP_HANDLERS["jpeg"](fix, step)
+        return [item.frame.rgb for item in stage(iter(frames))]
+
+    reused = render()
+    assert len(calls) == 8
+    monkeypatch.setattr(inference, "_queue_backend", lambda _device: None)
+    if fixed_shape:
+        model.checked_tile_runner = lambda: None
+    reference = render()
+    np.testing.assert_array_equal(reused, reference)

@@ -450,8 +450,8 @@ pub fn request_need(
             let (output_width, output_height) = if kind == "spandrel_image" {
                 (width.saturating_mul(scale), height.saturating_mul(scale))
             } else {
-                // Temporal engines (SeedVR2, FlashVSR) size their output by the shorter edge,
-                // rounded down to even dimensions just like the worker.
+                // Temporal engines (SeedVR2, FlashVSR, Kandinsky VSR) size their output by the
+                // shorter edge, rounded down to even dimensions just like the worker.
                 let shortest = width.min(height);
                 let target = data["target_resolution"].as_u64().unwrap_or(0);
                 let target = if target == 0 { shortest } else { target };
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn temporal_video_uses_target_resolution_for_disk_need() {
-        for kind in ["seedvr2", "flashvsr"] {
+        for kind in ["seedvr2", "flashvsr", "kandinsky_vsr"] {
             let request = json!({"type": "video_job_request", "data": {
                 "output_video_path": "/out/a.mp4", "output_scale": 4,
                 "model_kind": kind, "target_resolution": 1080}});

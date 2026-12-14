@@ -27,6 +27,7 @@ import contextvars
 import statistics
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
@@ -63,8 +64,8 @@ NOISE_CEILING = 40.0
 NOISE_MEMORY = 0.6
 # Frames with a side below this are handed back as they are: the motion search needs room.
 MIN_EDGE = 16
-# Byte budget for cached low-resolution optical flows kept between frames (about 4 MiB each at
-# 4K, where flows are 960 x 540 float32 x 2; 64 MiB holds up to 16 flows, covering MAX_RADIUS=4).
+# Byte budget for cached low-resolution optical flows. For 16:9 video this holds 16 flows at
+# 960 x 540. Completed pairs leave early so they do not displace flows needed by later frames.
 FLOW_CACHE_BUDGET_BYTES = 64 * 1024 * 1024
 # Fixed-point iterations used when inverting a cached forward flow (i -> j) into (j -> i).
 _FLOW_INVERT_ITERS = 2
@@ -219,10 +220,18 @@ class _FlowCache:
         for key in dead:
             self.used_bytes -= self._entries.pop(key).nbytes
 
+    def evict_completed(self, pic_id: int) -> None:
+        """Drop pairs whose two pictures have finished acting as the centre frame."""
+        for key in [key for key in self._entries if max(key) <= pic_id]:
+            self.used_bytes -= self._entries.pop(key).nbytes
+
 
 # Rows per strip for RGB float32 scratch work inside ``_DenoiseWorkspace`` (~6 MB per strip at
 # 4K instead of two 100 MB full-frame 3-channel float32 scratch arrays).
 _DENOISE_STRIP_ROWS = 128
+_SUM_RGB = np.ones((1, 3), dtype=np.float32)
+# From 720p, matching the previous warped neighbour can cover the worker's scheduling cost.
+_MIN_FLOW_LOOKAHEAD_PIXELS = 1280 * 720
 
 
 class _DenoiseWorkspace:
@@ -259,14 +268,13 @@ def _pictures_equal(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def _align_into(
-    src: _Entry,
-    dst: _Entry,
+    rgb: np.ndarray,
+    flow_lr: np.ndarray,
     flow_cache: _FlowCache,
     ws: _DenoiseWorkspace,
 ) -> None:
-    """Warp ``dst.rgb`` into ``ws.aligned`` using the cached or computed flow ``src -> dst``."""
+    """Warp a neighbour into ``ws.aligned`` using the low-resolution flow to it."""
     height, width = ws.shape
-    flow_lr = flow_cache.get(src.pic_id, dst.pic_id, src.grey, dst.grey)
     flow_height, flow_width = flow_lr.shape[:2]
     if flow_width != width or flow_height != height:
         scale_x, scale_y = width / flow_width, height / flow_height
@@ -281,7 +289,7 @@ def _align_into(
     ws.map_x += ws.arange_x
     ws.map_y += ws.arange_y
     cv2.remap(
-        dst.rgb,
+        rgb,
         ws.map_x,
         ws.map_y,
         cv2.INTER_LINEAR,
@@ -310,10 +318,10 @@ def _accumulate_neighbour(
     for row in range(0, height, strip_rows):
         end = min(height, row + strip_rows)
         buf = ws.strip[: end - row]
-        np.subtract(frame[row:end], ws.aligned[row:end], out=buf, dtype=np.float32)
+        cv2.subtract(frame[row:end], ws.aligned[row:end], dst=buf, dtype=cv2.CV_32F)
         cv2.multiply(buf, buf, dst=buf)
-        np.add(buf[:, :, 0], buf[:, :, 1], out=ws.msd[row:end])
-        np.add(ws.msd[row:end], buf[:, :, 2], out=ws.msd[row:end])
+        # The squared 8-bit differences and their RGB sum are exact in float32.
+        cv2.transform(buf, _SUM_RGB, dst=ws.msd[row:end])
     cv2.boxFilter(
         ws.msd,
         -1,
@@ -341,7 +349,7 @@ def _accumulate_neighbour(
 
 
 _ACTIVE_DENOISE_STATE: contextvars.ContextVar[
-    tuple[_FlowCache, _DenoiseWorkspace | None] | None
+    tuple[_FlowCache, _DenoiseWorkspace | None, ThreadPoolExecutor | None] | None
 ] = contextvars.ContextVar("_ACTIVE_DENOISE_STATE", default=None)
 
 
@@ -370,8 +378,7 @@ def _denoise_one(
     if not distinct:
         return entry.rgb, noise
     state = _ACTIVE_DENOISE_STATE.get()
-    cache = state[0] if state is not None else _FlowCache(0)
-    shared_ws = state[1] if state is not None else None
+    cache, shared_ws, flow_worker = state if state is not None else (_FlowCache(0), None, None)
     ws = (
         shared_ws
         if shared_ws is not None and shared_ws.shape == (height, width)
@@ -390,10 +397,23 @@ def _denoise_one(
     level: float | None = None
     inv_3var2 = 0.0
     inv_neg_tol = -1.0 / TOLERANCE
+
+    def flow_to(other: _Entry) -> np.ndarray:
+        return cache.get(entry.pic_id, other.pic_id, entry.grey, other.grey)
+
+    pending = None
     for index, (other, distance) in enumerate(ordered):
         if check_cancelled is not None:
             check_cancelled()
-        _align_into(entry, other, cache, ws)
+        if flow_worker is None:
+            flow = flow_to(other)
+        else:
+            if pending is None:
+                pending = flow_worker.submit(flow_to, other)
+            flow = pending.result()
+            if index + 1 < len(ordered):
+                pending = flow_worker.submit(flow_to, ordered[index + 1][0])
+        _align_into(other.rgb, flow, cache, ws)
         if index == 0:
             measured = measure_noise(entry.rgb, ws.aligned)
             measured = min(max(measured, NOISE_FLOOR), NOISE_CEILING)
@@ -412,9 +432,8 @@ def _denoise_one(
         w_slice = ws.weights[row:end]
         cv2.merge((w_slice, w_slice, w_slice), dst=w_buf)
         cv2.divide(ws.total[row:end], w_buf, dst=buf)
-        np.clip(buf, 0.0, 255.0, out=buf)
-        np.rint(buf, out=buf)
-        out[row:end] = buf.astype(np.uint8)
+        # Both sums have nonnegative terms. Round and saturate into the output strip.
+        cv2.convertScaleAbs(buf, dst=out[row:end])
     return out, level
 
 
@@ -449,6 +468,7 @@ def temporal_denoise_frames(
     gaps: list[float] = []
     flow_cache = _FlowCache(flow_cache_bytes) if strength > 0 else None
     workspace: _DenoiseWorkspace | None = None
+    flow_worker: ThreadPoolExecutor | None = None
     next_pic_id = 0
 
     def distance(index: int, other: int) -> int:
@@ -458,7 +478,7 @@ def temporal_denoise_frames(
         return max(1, round(abs(a - b) / statistics.median(gaps)))
 
     def leave(index: int) -> tuple[K, np.ndarray]:
-        nonlocal workspace
+        nonlocal workspace, flow_worker
         entry = buffer[index]
         if strength <= 0:
             return entry.key, entry.rgb  # type: ignore[return-value]
@@ -472,8 +492,14 @@ def temporal_denoise_frames(
             for j in range(max(0, index - radius), min(len(buffer), index + radius + 1))
             if j != index and buffer[j].shot == entry.shot and distance(index, j) <= radius
         ]
-        token = (
-            _ACTIVE_DENOISE_STATE.set((flow_cache, workspace)) if flow_cache is not None else None
+        look_ahead = height * width >= _MIN_FLOW_LOOKAHEAD_PIXELS and len(neighbours) > 1
+        # With lookahead, only the worker uses DIS during this frame. The caller uses the warp
+        # scratch and waits for the last flow before advancing the cache window.
+        if look_ahead and flow_worker is None:
+            flow_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="localsr-video-flow")
+        assert flow_cache is not None
+        token = _ACTIVE_DENOISE_STATE.set(
+            (flow_cache, workspace, flow_worker if look_ahead else None)
         )
         try:
             rgb, level = _denoise_one(
@@ -484,8 +510,7 @@ def temporal_denoise_frames(
                 check_cancelled=check_cancelled,
             )
         finally:
-            if token is not None:
-                _ACTIVE_DENOISE_STATE.reset(token)
+            _ACTIVE_DENOISE_STATE.reset(token)
         if level is not None:
             levels[entry.shot] = level
         for old in [number for number in levels if number < buffer[0].shot]:
@@ -502,6 +527,12 @@ def temporal_denoise_frames(
                 break
             yield leave(ready)
             ready += 1
+            if (
+                flow_cache is not None
+                and ready < len(buffer)
+                and buffer[ready].pic_id != entry.pic_id
+            ):
+                flow_cache.evict_completed(entry.pic_id)
             surplus = ready - radius
             if surplus > 0:
                 del buffer[:surplus]
@@ -543,6 +574,8 @@ def temporal_denoise_frames(
             yield from drain(False)
         yield from drain(True)
     finally:
+        if flow_worker is not None:
+            flow_worker.shutdown(wait=True, cancel_futures=True)
         buffer.clear()
         workspace = None
         flow_cache = None

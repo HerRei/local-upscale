@@ -29,6 +29,7 @@ from localsr.core.edit_memory import (
     PLACEMENT_CHOICES,
     EditMemory,
     EditPlan,
+    is_kandinsky_i2i,
     mapped_size,
     minimum_unified_memory_gb,
     minimum_vram_gb,
@@ -807,6 +808,31 @@ def build_edit_command(
     return args
 
 
+def build_kandinsky_command(spec_path: Path) -> list[str]:
+    """The disposable Python child command that runs Kandinsky 5.0 I2I Lite under edit_guard."""
+    command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        command += ["-m", "localsr.worker"]
+    command += ["--kandinsky-i2i", str(spec_path)]
+    return command
+
+
+def _kandinsky_worker_files(files: dict[str, Path]) -> dict[str, Any]:
+    shards = [
+        str(files[role]) for role in sorted(k for k in files if k.startswith("text_encoder_"))
+    ]
+    return {
+        "diffusion": str(files["diffusion"]),
+        "text_encoder_shards": shards,
+        "qwen_vocab": str(files["qwen_vocab"]),
+        "qwen_merges": str(files["qwen_merges"]),
+        "clip_text_encoder": str(files["clip_text_encoder"]),
+        "clip_vocab": str(files["clip_vocab"]),
+        "clip_merges": str(files["clip_merges"]),
+        "vae": str(files["vae"]),
+    }
+
+
 def run_guarded(
     command: list[str],
     plan: EditPlan,
@@ -1025,9 +1051,12 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
     require_output_name(data["output_path"])
-    runtime = check_runtime(str(data.get("runtime_path", "")))
-    if addon:
-        require_lora_support(runtime)
+    kandinsky_i2i = is_kandinsky_i2i(model)
+    runtime: Path | None = None
+    if not kandinsky_i2i:
+        runtime = check_runtime(str(data.get("runtime_path", "")))
+        if addon:
+            require_lora_support(runtime)
     job_id = str(data["job_id"])
     emit(StageStarted(job_id, 0, 1, "edit", model["name"]))
     tracker = EditProgress(steps)
@@ -1150,32 +1179,60 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                         small_ref.close()
                 finally:
                     ref_img.close()
-            metadata = runtime.parent / "runtime.json"
-            backend = (
-                json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
-                if metadata.is_file()
-                else ""
-            )
-            command = build_edit_command(
-                runtime,
-                model,
-                files,
-                reference,
-                result,
-                prompt,
-                plan,
-                device,
-                steps,
-                data.get("seed", 42),
-                dimensions,
-                backend=backend,
-                # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
-                gpu_override=(
-                    None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
-                ),
-                cfg_scale=addon["cfg_scale"] if addon else None,
-                extra_references=extra_references,
-            )
+            if kandinsky_i2i:
+                spec_path = work / "kandinsky_spec.json"
+                spec_path.write_text(
+                    json.dumps(
+                        {
+                            "image_path": str(reference),
+                            "output_path": str(result),
+                            "prompt": prompt,
+                            "negative_prompt": "",
+                            "files": _kandinsky_worker_files(files),
+                            "device": device,
+                            "steps": steps,
+                            "cfg_scale": float(model.get("cfg_scale", 3.5)),
+                            "seed": int(data.get("seed", 42)),
+                            "width": int(dimensions[0]),
+                            "height": int(dimensions[1]),
+                            "quantize_dit_int8": True,
+                            "stream_text_encoder": bool(plan.stream_text_encoder),
+                            "stream_dit_blocks": bool(plan.stream_dit_blocks),
+                            "vae_tiling": bool(plan.vae_tiling),
+                            "use_flash_attention": bool(plan.use_flash_attention),
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                command = build_kandinsky_command(spec_path)
+            else:
+                assert runtime is not None
+                metadata = runtime.parent / "runtime.json"
+                backend = (
+                    json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
+                    if metadata.is_file()
+                    else ""
+                )
+                command = build_edit_command(
+                    runtime,
+                    model,
+                    files,
+                    reference,
+                    result,
+                    prompt,
+                    plan,
+                    device,
+                    steps,
+                    data.get("seed", 42),
+                    dimensions,
+                    backend=backend,
+                    # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
+                    gpu_override=(
+                        None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+                    ),
+                    cfg_scale=addon["cfg_scale"] if addon else None,
+                    extra_references=extra_references,
+                )
             run_guarded(
                 command,
                 plan,

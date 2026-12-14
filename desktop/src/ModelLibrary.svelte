@@ -702,7 +702,10 @@
   }
 
   $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
-  $: seedVrModels = videoModels.filter((model) => model.engine_kind !== 'flashvsr');
+  $: kandinskyVsrModels = videoModels.filter((model) => model.engine_kind === 'kandinsky_vsr');
+  $: seedVrModels = videoModels.filter(
+    (model) => model.engine_kind !== 'flashvsr' && model.engine_kind !== 'kandinsky_vsr',
+  );
   $: videoFamilies = groupVideoFamilies(videoModels);
   $: seedVrFamilies = groupVideoFamilies(seedVrModels);
   $: jobVideoFamilies = groupVideoFamilies(jobVideoModels);
@@ -2032,6 +2035,14 @@
               {@render videoRow(model)}
             {/each}
           {/if}
+          {#if kandinskyVsrModels.length}
+            <div class="list-head">
+              Kandinsky VSR · Labs<span>two-step diffusion upscaler</span>
+            </div>
+            {#each kandinskyVsrModels as model (model.model_id)}
+              {@render videoRow(model)}
+            {/each}
+          {/if}
           {#if seedVrFamilies.length}
             <div class="list-head">
               SeedVR2 · Labs<span
@@ -2162,9 +2173,10 @@
                       {/each}
                     </div>
                   {/if}
-                  {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required}
+                  {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                     <div class="pills">
                       {#if isChosen}<span class="pill quick">Chosen</span>{/if}
+                      {#if rep.support_tier === 'labs'}<span class="pill labs">Labs</span>{/if}
                       {#if family.addons.length > 0}<span class="pill">4-step Lightning</span>{/if}
                       {#if rep.terms_acceptance_required}<span class="pill warn"
                           >{rep.family === 'flux-3-image-klein'
@@ -2337,7 +2349,7 @@
           {/each}
           {#if strictFaithfulRows.length}
             <div class="list-head">
-              Strict faithful<span>non-inventing transformers · zero hallucination</span>
+              Strict faithful<span>non-inventing transformers · no added texture</span>
             </div>
             {#each strictFaithfulRows as model (model.model_id)}
               {@render catalogRow(model, false, true)}
@@ -3174,7 +3186,9 @@
                 )} · add-on{:else}{editFamilyLabel(selectedEdit.family)} · {selectedEdit.files
                   .length} components{/if}
             </div>
-            {#if isReflection}<div class="pills"><span class="pill labs">Labs</span></div>{/if}
+            {#if isReflection || selectedEdit.support_tier === 'labs'}<div class="pills">
+                <span class="pill labs">Labs</span>
+              </div>{/if}
           </div>
           {@render sizesOfModel()}
           {#if !isCustomEdit}{@render exampleOf(subjectOfEdit(selectedEdit, reflectionSizes))}{/if}

@@ -760,7 +760,7 @@ test('Look is hidden for old host, measured no-rule, and video', async ({ page }
   await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
 });
 
-test('Look negatives from the host report hide Look and offer no More detail row', async ({
+test('Look negatives keep the remembered choice without offering a More detail plan', async ({
   page,
 }) => {
   const negativeNotes = [
@@ -787,7 +787,12 @@ test('Look negatives from the host report hide Look and offer no More detail row
     },
   });
   await suggestButton(page).click();
-  await expect(card(page).getByRole('radiogroup', { name: 'Look' })).toHaveCount(0);
+  const look = card(page).getByRole('radiogroup', { name: 'Look' });
+  await expect(look.getByRole('radio')).toHaveText(['Natural', 'More detail']);
+  await expect(look.getByRole('radio', { name: 'More detail' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await expect(
     card(page).getByRole('button', { name: 'Use the plan with more detail' }),
   ).toHaveCount(0);
@@ -860,7 +865,7 @@ test('Look More detail at Best remembers setting, shows Updating…, Labs warnin
   await card(page).getByRole('button', { name: 'Use the plan with more detail' }).click();
   expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('more-detail-1');
   expect(await hostCalls(page, 'download_model')).toHaveLength(0);
-  await expect(card(page).getByText('In use')).toBeVisible();
+  await expect(card(page).getByText('In use', { exact: true })).toBeVisible();
   await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
   await expect(
     page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw' }),
@@ -1034,7 +1039,79 @@ test('Look keyboard navigation switches options with arrow keys and reaches More
   await expect(card(page).getByText('More detail in use · redraws fine detail')).toBeVisible();
 });
 
+test('Strict Look is available without More detail and survives a re-check', async ({ page }) => {
+  await open(page, scenario({ faithfulAvailable: true, lookAvailable: false, delayMs: 300 }));
+  await suggestButton(page).click();
+  const look = card(page).getByRole('radiogroup', { name: 'Look' });
+  await expect(look.getByRole('radio')).toHaveText(['Strict', 'Natural']);
+  await look.getByRole('radio', { name: 'Strict' }).click();
+  await expect(look.getByRole('radio', { name: 'Strict' })).toHaveAttribute('aria-checked', 'true');
+  const [check] = await hostCalls(page, 'request_diagnosis');
+  await page.evaluate(
+    (args) => window.__TAURI_INTERNALS__.invoke('request_diagnosis', args),
+    check.args,
+  );
+  await expect(look).toHaveCount(0);
+  await expect(look.getByRole('radio', { name: 'Strict' })).toHaveAttribute('aria-checked', 'true');
+  expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(2);
+});
+
+test('Strict Look keyboard navigation wraps through all three choices', async ({ page }) => {
+  await open(page, scenario({ faithfulAvailable: true, lookAvailable: true }));
+  await suggestButton(page).click();
+  const look = card(page).getByRole('radiogroup', { name: 'Look' });
+  await expect(look.getByRole('radio')).toHaveText(['Strict', 'Natural', 'More detail']);
+  await look.getByRole('radio', { name: 'Natural' }).focus();
+  for (const name of ['Strict', 'More detail', 'Natural']) {
+    await page.keyboard.press('ArrowLeft');
+    const radio = look.getByRole('radio', { name });
+    await expect(radio).toBeFocused();
+    await expect(radio).toHaveAttribute('aria-checked', 'true');
+  }
+});
+
+test('Strict Look renders its time comparison and damaged-photo copy, then applies and undoes', async ({
+  page,
+}) => {
+  const { quicker, slowMoreDetail } = await import('./apx-fixture');
+  await open(
+    page,
+    scenario({
+      faithfulAvailable: true,
+      strictTiming: { strict: slowMoreDetail, natural: quicker.estimate },
+    }),
+  );
+  await suggestButton(page).click();
+  const look = card(page).getByRole('radiogroup', { name: 'Look' });
+  await look.getByRole('radio', { name: 'Strict' }).click();
+  await expect(card(page).getByText('Slower · about 42 min instead of 2 min')).toBeVisible();
+  await expect(
+    card(page).getByText(/Strict leaves damaged photos softer than Natural/),
+  ).toBeVisible();
+  await expect(card(page).getByText('Look: Strict. The suggestion was updated.')).toBeAttached();
+  await card(page).getByRole('button', { name: 'Use', exact: true }).click();
+  await expect(card(page).getByText('Strict in use · no added texture')).toBeVisible();
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(look.getByRole('radio', { name: 'Strict' })).toHaveAttribute('aria-checked', 'true');
+});
+
 for (const appearance of ['light', 'dark'] as const) {
+  test(`Strict Look segment in ${appearance} @visual`, async ({ page }, testInfo) => {
+    await open(page, {
+      ...scenario({ faithfulAvailable: true, lookAvailable: true }),
+      settings: { ...ready.settings, quality: 'best', suggestions: true, appearance },
+    });
+    await suggestButton(page).click();
+    const segment = card(page).getByRole('radiogroup', { name: 'Look' });
+    await expect(segment.getByRole('radio')).toHaveText(['Strict', 'Natural', 'More detail']);
+    await expect(segment).toHaveScreenshot(`suggest-look-strict-${appearance}.png`);
+    if (SHOTS) {
+      await segment.screenshot({
+        path: `${SHOTS}/suggest-look-strict-${appearance}-${testInfo.project.name}.png`,
+      });
+    }
+  });
+
   test(`Why and Quicker in ${appearance} @visual`, async ({ page }, testInfo) => {
     const { explanation, quicker } = await import('./apx-fixture');
     await open(page, {

@@ -582,3 +582,64 @@ def test_flow_cache_evicts_past_shots_and_unused_frames(monkeypatch):
     assert len(out) == 10
     assert seen_caches
     assert seen_caches[-1].used_bytes == 0
+
+
+def test_denoise_writes_rounded_strips_to_final_buffer(monkeypatch):
+    frames = [with_noise(scene(145, 96), 10, seed) for seed in range(5)]
+    write_strips = []
+    convert = cv2.convertScaleAbs
+
+    def record_strip(source, dst=None):
+        expected = np.rint(source).clip(0, 255).astype(np.uint8)
+        converted = convert(source, dst=dst)
+        np.testing.assert_array_equal(converted, expected)
+        write_strips.append(converted)
+        return converted
+
+    monkeypatch.setattr(cv2, "convertScaleAbs", record_strip)
+    outputs = denoised(frames, 75)
+
+    assert len(write_strips) == 2 * len(outputs)
+    for frame, first, last in zip(outputs, write_strips[::2], write_strips[1::2], strict=True):
+        assert np.shares_memory(frame[:128], first)
+        assert np.shares_memory(frame[128:], last)
+
+
+def test_video_denoise_starts_next_flow_while_accumulating(monkeypatch):
+    from localsr.core import temporal_denoise
+
+    next_flow_started = threading.Event()
+    calls = []
+    get_flow = temporal_denoise._FlowCache.get
+    accumulate = temporal_denoise._accumulate_neighbour
+
+    def get(self, src_id, dst_id, src_grey, dst_grey):
+        calls.append((src_id, dst_id))
+        if len(calls) == 2:
+            next_flow_started.set()
+        return get_flow(self, src_id, dst_id, src_grey, dst_grey)
+
+    def check_overlap(*args):
+        assert next_flow_started.wait(5), "the next flow did not start during accumulation"
+        return accumulate(*args)
+
+    monkeypatch.setattr(temporal_denoise._FlowCache, "get", get)
+    monkeypatch.setattr(temporal_denoise, "_accumulate_neighbour", check_overlap)
+    base = scene(720, 1280)
+    outputs = denoised([with_noise(base, 10, seed) for seed in range(4)], 75)
+    assert len(outputs) == 4
+
+
+def test_full_strength_keeps_needed_flows_with_space_for_16_pairs(monkeypatch):
+    calls = _count_dis_calls(monkeypatch)
+    base = scene(96, 128)
+    frames = [with_noise(base, 10, seed) for seed in range(20)]
+    bytes_per_flow = base.shape[0] * base.shape[1] * 2 * np.dtype(np.float32).itemsize
+
+    list(
+        temporal_denoise_frames(
+            enumerate(frames), strength=100, flow_cache_bytes=16 * bytes_per_flow
+        )
+    )
+
+    assert calls["calls"] == sum(len(frames) - gap for gap in range(1, MAX_RADIUS + 1))

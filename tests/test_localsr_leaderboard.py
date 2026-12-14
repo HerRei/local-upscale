@@ -575,6 +575,38 @@ def test_handlers_are_bounded_and_extra_connections_get_a_quick_503(tmp_path):
         srv.server_close()
 
 
+def test_overflow_delivers_the_full_503_with_unread_request_bytes(tmp_path, monkeypatch):
+    app = lb.App(lb.Store(tmp_path / "b.sqlite3"))
+    with lb.Server(("127.0.0.1", 0), lb.make_handler(app), max_handlers=1) as srv, srv.slots:
+        unread_at_close = []
+        close_request = srv.close_request
+
+        def observe_close(request):
+            # Some TCP stacks deliver the full reply even when close discards unread bytes.
+            try:
+                request.settimeout(2)
+                unread_at_close.append(request.recv(1, socket.MSG_PEEK))
+            finally:
+                close_request(request)
+
+        monkeypatch.setattr(srv, "close_request", observe_close)
+        with socket.create_connection(srv.server_address, timeout=2) as client:
+            request, address = srv.get_request()
+            with request:
+                client.sendall(
+                    b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Length: 8192\r\n\r\n"
+                    + b"x" * 8192
+                )
+                client.shutdown(socket.SHUT_WR)
+                # Queue bytes before dispatch without consuming them or racing the accept loop.
+                request.settimeout(2)
+                assert request.recv(1, socket.MSG_PEEK) == b"P"
+                srv.process_request(request, address)
+                with client.makefile("rb") as response:
+                    assert response.read() == lb.BUSY_RESPONSE
+                assert unread_at_close == [b""]
+
+
 def test_a_trickling_request_is_cut_at_the_deadline(served, monkeypatch):
     monkeypatch.setattr(lb, "REQUEST_DEADLINE", 1.0, raising=False)
     _, base = served

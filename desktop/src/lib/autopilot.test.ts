@@ -102,6 +102,37 @@ describe('the words of a finding', () => {
 });
 
 describe('Found and Suggested (4.1)', () => {
+  it('shows a Strict upscaler with no confident defects', () => {
+    const view = suggestionView(
+      plan({
+        findings: [noise('none')],
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          look: 'strict',
+          upscaler_model_id: 'hat_s_x4',
+        },
+      }),
+      context(),
+    );
+    expect(view?.suggested).toMatchObject({ change: 'Upscaler: hat_s_x4', use: true });
+  });
+
+  it('shows temporal denoise when the only reading is strong, unsure video noise', () => {
+    const view = suggestionView(
+      plan({
+        findings: [noise('strong', false)],
+        reason: { code: 'recipe', args: {} },
+        change: { fix: '', model_id: '', strength: 0, steps: [{ step: 'temporal_denoise' }] },
+      }),
+      context({ isVideo: true }),
+    );
+    expect(view?.found.text).toMatch(/strong noise/i);
+    expect(view?.suggested).toMatchObject({ change: 'Tick Temporal denoise', use: true });
+  });
+
   it('shows nothing while Suggestions are off, and for no photo', () => {
     expect(suggestionView(undefined, context())).toBeNull();
     expect(

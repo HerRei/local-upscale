@@ -536,3 +536,86 @@ pub(super) fn offer(
         ],
     });
 }
+
+pub(super) const STRICT_LARGE: &str = "hat_l_x4_imagenet";
+const STRICT_SMALL: &str = "hat_s_x4";
+pub(super) const STRICT_FIX_STRENGTH: f64 = 0.7;
+
+pub(super) fn strict_upscaler<'a>(inputs: &Inputs<'a>, fast: bool) -> Option<&'a CatalogModel> {
+    let device = inputs.settings.device_id.as_str();
+    let info = inputs
+        .capabilities
+        .devices
+        .iter()
+        .find(|entry| entry.id == device);
+    let cpu = device.is_empty()
+        || crate::speeds::backend_for_device(device) == "cpu"
+        || info.is_some_and(|entry| entry.device_type == "cpu");
+    let available = info.map_or(0, |entry| entry.free_memory);
+    let eligible = |id| {
+        stock_upscaler(inputs.catalog, id).filter(|model| {
+            model.detail == crate::types::ModelDetail::Faithful
+                && model_refusal(model, inputs, false, true).is_none()
+        })
+    };
+    if fast || cpu {
+        eligible(STRICT_SMALL)
+    } else {
+        eligible(STRICT_LARGE)
+            .filter(|model| available == 0 || available >= model.vram_estimate_mb * MIB)
+            .or_else(|| eligible(STRICT_SMALL))
+    }
+}
+
+pub(super) fn strict_too_slow(estimate: &Estimate) -> bool {
+    estimate.seconds > MAX_SECONDS
+}
+
+pub(super) fn strict_model(catalog: &CatalogManifest, id: &str) -> bool {
+    catalog
+        .models
+        .iter()
+        .any(|model| model.model_id == id && model.detail == crate::types::ModelDetail::Faithful)
+        || crate::catalog::bundles(catalog).any(|model| {
+            model.model_id == id && model.detail == crate::types::ModelDetail::Faithful
+        })
+}
+
+pub(super) fn strict_step(catalog: &CatalogManifest, step: &StepStageSelection) -> bool {
+    matches!(
+        step.step.as_str(),
+        "dehalo"
+            | "deinterlace"
+            | "stabilise"
+            | "deflicker"
+            | "temporal_denoise"
+            | "sdr_to_hdr"
+            | "audio_denoise"
+            | "sharpen"
+    ) && step
+        .chosen_model()
+        .is_none_or(|id| strict_model(catalog, id))
+}
+
+pub(super) fn strict_fix<'a>(
+    inputs: &Inputs<'a>,
+    name: &str,
+    quality: &str,
+) -> Option<(&'a CatalogModel, bool)> {
+    let eligible = |model: &CatalogModel, preset| {
+        model.detail == crate::types::ModelDetail::Faithful
+            && model_refusal(model, inputs, preset, true).is_none()
+    };
+    if let Some(pin) = pinned_model(inputs.catalog, inputs.settings, name, quality)
+        .filter(|pin| eligible(pin, false))
+    {
+        return Some((pin, true));
+    }
+    inputs
+        .catalog
+        .models
+        .iter()
+        .filter(|model| model.fixes.iter().any(|fix| fix == name) && eligible(model, true))
+        .min_by(|a, b| rank_quality_cmp(a, b, quality))
+        .map(|model| (model, false))
+}

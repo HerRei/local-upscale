@@ -38,7 +38,7 @@ use crate::{
         AutopilotApplied, AutopilotChange, AutopilotExplainItem, AutopilotFinding,
         AutopilotFixChange, AutopilotGenerative, AutopilotPlan, AutopilotReason, AutopilotRegion,
         CapabilityInfo, CatalogManifest, CatalogModel, EngineInfo, FixStageSelection, MediaItem,
-        StartBatchInput, StepStageSelection, UiSettings, WorkerEnvelope,
+        StartBatchInput, StepStageSelection, SuggestLook, UiSettings, WorkerEnvelope,
     },
     worker::send,
 };
@@ -46,6 +46,7 @@ use crate::{
 mod explain;
 mod look;
 mod quicker;
+mod rules;
 
 /// The engine feature that answers `diagnose_request`.
 pub(crate) const FEATURE: &str = "diagnosis";
@@ -337,6 +338,8 @@ struct Applied {
     primary: Option<(String, String)>,
     creativity: Option<(u32, Option<serde_json::Map<String, Value>>)>,
     deflicker: Option<(bool, bool)>,
+    removed_fixes: Vec<(usize, FixStageSelection, Option<usize>)>,
+    removed_steps: Vec<(usize, StepStageSelection)>,
     look_card: Option<(FileIdentity, Box<AutopilotPlan>)>,
 }
 
@@ -831,7 +834,9 @@ pub(crate) fn settings_revision(settings: &UiSettings) -> String {
     let pins: BTreeMap<&String, &String> = settings
         .preset_pins
         .iter()
-        .filter(|(slot, _)| slot.starts_with("fix/") || slot.starts_with("upscale/"))
+        .filter(|(slot, _)| {
+            slot.starts_with("fix/") || slot.starts_with("upscale/") || slot.starts_with("video/")
+        })
         .collect();
     let mut read = json!({
         "suggestions": settings.suggestions,
@@ -852,7 +857,7 @@ pub(crate) fn settings_revision(settings: &UiSettings) -> String {
         "fix_pins": pins,
         "device_id": settings.device_id,
     });
-    if settings.suggest_look.is_more_detail() {
+    if settings.suggest_look != SuggestLook::Natural {
         read["suggest_look"] = json!(settings.suggest_look);
     }
     hex(read.to_string().as_bytes())[..16].to_owned()
@@ -1114,16 +1119,14 @@ fn rank_quality_cmp(a: &CatalogModel, b: &CatalogModel, quality: &str) -> std::c
 }
 
 fn upscale_model(model: &CatalogModel) -> bool {
-    model.native_scale > 1 && model.purposes.iter().any(|p| p == "upscale")
+    model.native_scale > 1 && model.stage == "upscale"
 }
 
 fn stock_upscaler<'a>(catalog: &'a CatalogManifest, id: &str) -> Option<&'a CatalogModel> {
-    catalog.models.iter().find(|model| {
-        model.model_id == id
-            && !model.is_coming_soon()
-            && model.native_scale > 1
-            && (model.stage == "upscale" || upscale_model(model))
-    })
+    catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == id && !model.is_coming_soon() && upscale_model(model))
 }
 
 fn model_refusal(
@@ -1547,10 +1550,17 @@ fn table_fix_change(candidate: &Candidate, strength: f64) -> AutopilotFixChange 
     }
 }
 
-fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &str) -> Decision {
+fn decide_full_recipe(
+    inputs: &Inputs,
+    findings: &[AutopilotFinding],
+    quality: &str,
+    strict: bool,
+    strict_fast: bool,
+) -> Decision {
     let settings = inputs.settings;
     let media = inputs.selected[0];
     let is_video = media.kind == "video";
+    let rules = rules::bundled();
     let megapixels = f64::from(media.width) * f64::from(media.height) / 1_000_000.0;
     let find = |name: &str| findings.iter().find(|f| f.defect == name);
     let sure_active = |name: &str| {
@@ -1571,6 +1581,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     let mut film_grain = false;
     let mut monochrome = false;
     let mut old_scan = false;
+    let mut seen_content = "";
+    let mut subkind = "";
     if let Some(cf) = find("content") {
         film_grain = cf
             .evidence
@@ -1582,11 +1594,17 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             .get("monochrome")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        old_scan = cf
+        subkind = cf
             .evidence
             .get("subkind")
             .and_then(Value::as_str)
-            .is_some_and(|s| s == "old_scan");
+            .unwrap_or_default();
+        old_scan = subkind == "old_scan";
+        seen_content = cf
+            .evidence
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if cf.sure {
             if let Some(kind) = cf.evidence.get("kind").and_then(Value::as_str) {
                 if matches!(kind, "photo" | "illustration" | "film" | "old_video") {
@@ -1599,6 +1617,7 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             }
         }
     }
+    let screen_recording = [seen_content, subkind].contains(&"screen_recording");
     if target_content == "film" {
         film_grain = true;
     }
@@ -1615,7 +1634,17 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
                 .map(|v| v as u32)
             {
                 if matches!(rec, 1 | 2 | 4) {
-                    target_scale = rec;
+                    let side = uf
+                        .evidence
+                        .get("long_side")
+                        .and_then(Value::as_u64)
+                        .and_then(|pixels| u32::try_from(pixels).ok())
+                        .unwrap_or_else(|| media.width.max(media.height));
+                    target_scale = if is_video {
+                        rec
+                    } else {
+                        rules.scale(uf, side, rec)
+                    };
                 }
             }
         }
@@ -1625,11 +1654,20 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         2 => 2,
         _ => 4,
     };
-    let keeps_upscaler = keeps_catalog_upscaler(inputs);
+    let keeps_upscaler = !strict && keeps_catalog_upscaler(inputs);
     if keeps_upscaler && target_scale == 1 && current_scale > 1 {
         target_scale = current_scale;
     }
-    let (chosen_upscaler, mut upscale_explanation) = if target_scale > 1 && !keeps_upscaler {
+    let (chosen_upscaler, mut upscale_explanation) = if target_scale > 1 && strict {
+        let Some(model) = look::strict_upscaler(inputs, strict_fast) else {
+            return Decision::nothing("none", reason("no_model", &[]));
+        };
+        let because = explain::model_reasons(model, inputs, quality, None);
+        (
+            Some(model),
+            explain::item("upscaler", "keep", Some(&model.model_id), because),
+        )
+    } else if target_scale > 1 && !keeps_upscaler {
         choose_preset_upscaler(inputs, quality, &target_content)
     } else {
         (
@@ -1680,6 +1718,18 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             ));
             continue;
         }
+        let blur_strength = rules.blur_strength(&found.level, level_of("noise"));
+        if (name == "blur" && (blur_strength.is_none() || !strength_runs))
+            || (strict && !strength_runs)
+        {
+            explanations.push(explain::fix_item(
+                settings,
+                found,
+                None,
+                vec![explain::finding(found)],
+            ));
+            continue;
+        }
         if name == "noise" && film_grain && found.level != "strong" {
             notes.push(reason("film_grain_kept", &[]));
             explanations.push(explain::fix_item(
@@ -1690,14 +1740,35 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             ));
             continue;
         }
-        let (picked, explanation) = if name == "blur" {
+        let (picked, explanation) = if strict {
+            let selected = look::strict_fix(inputs, name, quality);
+            let picked = selected.map(|(model, pinned)| {
+                (
+                    AutopilotFixChange {
+                        fix: name.into(),
+                        model_id: model.model_id.clone(),
+                        strength: look::STRICT_FIX_STRENGTH,
+                        held_by: pinned.then(|| "pin".into()),
+                    },
+                    model,
+                    model.relative_time * megapixels,
+                )
+            });
+            let because = selected.map_or_else(
+                || vec![reason("no_model", &[])],
+                |(model, _)| explain::model_reasons(model, inputs, quality, None),
+            );
+            let item = explain::fix_item(
+                settings,
+                found,
+                picked.as_ref().map(|(fix, _, _)| fix),
+                because,
+            );
+            (picked, item)
+        } else if name == "blur" {
             let options = blur_options(inputs, quality);
             let (picked, because) = if let Some((model, pinned)) = options.chosen {
-                let strength = if found.level == "strong" || !strength_runs {
-                    1.0
-                } else {
-                    0.7
-                };
+                let strength = blur_strength.expect("guarded blur strength");
                 let cost = model.relative_time * megapixels;
                 if quality != "best" && cost > 18.0 {
                     skipped_for_time = Some(name.into());
@@ -1814,7 +1885,7 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     let mut steps: Vec<StepStageSelection> = Vec::new();
     let mut video_deflicker: Option<bool> = None;
 
-    if sure_active("faces") && has_feature(inputs.features, "image_faces") {
+    if !strict && sure_active("faces") && has_feature(inputs.features, "image_faces") {
         if let Some(face_model) = inputs.catalog.models.iter().find(|m| {
             !m.is_coming_soon()
                 && m.purposes.iter().any(|p| p == "face_recovery")
@@ -1842,7 +1913,12 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         }
     }
 
-    if !is_video && sure_active("lowlight") && has_feature(inputs.features, "image_lowlight") {
+    if !strict
+        && !is_video
+        && sure_active("lowlight")
+        && has_feature(inputs.features, "image_lowlight")
+        && rules.suggests_lowlight(seen_content, subkind)
+    {
         if let Some(ll_model) = inputs.catalog.models.iter().find(|m| {
             !m.is_coming_soon()
                 && m.purposes.iter().any(|p| p == "lowlight")
@@ -1872,7 +1948,10 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         }
     }
 
-    if sure_active("halos") && has_feature(inputs.features, "image_dehalo") {
+    if sure_active("halos")
+        && rules.suggests_dehalo("halos")
+        && has_feature(inputs.features, "image_dehalo")
+    {
         let strength = if level_of("halos") == "strong" {
             1.0
         } else {
@@ -1891,7 +1970,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         });
     }
 
-    if !is_video
+    if !strict
+        && !is_video
         && target_scale > 1
         && sure_active("text")
         && has_feature(inputs.features, "image_text")
@@ -1909,7 +1989,9 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     }
 
     if is_video && sure_active("scan") && has_feature(inputs.features, "video_deinterlace") {
-        if let Some(sf) = find("scan") {
+        if let Some(sf) = find("scan").filter(|scan| {
+            !screen_recording || scan.evidence.get("scan").and_then(Value::as_str) == Some("film")
+        }) {
             let scan_kind = sf
                 .evidence
                 .get("scan")
@@ -1943,19 +2025,42 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         }
     }
 
-    if is_video && sure_active("shake") && has_feature(inputs.features, "video_stabilise") {
-        let smoothing = find("shake")
-            .and_then(|f| f.evidence.get("smoothing"))
-            .and_then(Value::as_str)
-            .unwrap_or("medium");
-        let mut params = serde_json::Map::new();
-        params.insert("smoothing".into(), json!(smoothing));
-        steps.push(StepStageSelection {
-            step: "stabilise".into(),
-            model_id: None,
-            params: Some(params),
-            mask_path: None,
-        });
+    if is_video
+        && !screen_recording
+        && sure_active("shake")
+        && has_feature(inputs.features, "video_stabilise")
+    {
+        if let Some(smoothing) = find("shake").and_then(|found| rules.stabilise(found, subkind)) {
+            steps.push(StepStageSelection {
+                step: "stabilise".into(),
+                model_id: None,
+                params: Some(serde_json::Map::from_iter([(
+                    "smoothing".into(),
+                    json!(smoothing),
+                )])),
+                mask_path: None,
+            });
+        }
+    }
+
+    if is_video
+        && matches!(
+            settings.selected_video_model_id.as_str(),
+            "" | "frame_by_frame"
+        )
+        && has_feature(inputs.features, "video_temporal_denoise")
+    {
+        if let Some(strength) = rules.temporal_denoise(level_of("noise"), level_of("jpeg")) {
+            steps.push(StepStageSelection {
+                step: "temporal_denoise".into(),
+                model_id: None,
+                params: Some(serde_json::Map::from_iter([(
+                    "strength".into(),
+                    json!(strength),
+                )])),
+                mask_path: None,
+            });
+        }
     }
 
     if is_video && sure_active("flicker") && settings.video_bit_depth == 8 {
@@ -1993,7 +2098,13 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             "lowlight" => explain::evidence("lowlight_seen", found, &["median_luma", "dark_share"]),
             "text" => explain::evidence("text_seen", found, &["line_count", "source"]),
             "deinterlace" => explain::evidence("scan_seen", found, &["scan", "field_order"]),
-            "stabilise" => explain::evidence("shake_seen", found, &["smoothing"]),
+            "stabilise" => selected
+                .and_then(|step| step.params.as_ref())
+                .and_then(|params| params.get("smoothing"))
+                .map_or_else(
+                    || explain::finding(found),
+                    |smoothing| reason("shake_seen", &[("smoothing", smoothing.clone())]),
+                ),
             _ => explain::finding(found),
         };
         let current = settings.step_stages.iter().find(|stage| stage.step == step);
@@ -2082,7 +2193,7 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         ));
     }
 
-    if monochrome {
+    if monochrome && !strict {
         notes.push(reason("colour_offer", &[]));
     }
     if old_scan {
@@ -2192,18 +2303,44 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     });
     let deflicker_matches = video_deflicker.is_none_or(|want| settings.deflicker == want);
 
+    let (remove_fixes, remove_steps): (Vec<_>, Vec<_>) = if strict {
+        (
+            settings
+                .fix_stages
+                .iter()
+                .filter(|stage| {
+                    !look::strict_model(inputs.catalog, &stage.model_id)
+                        && !fixes.iter().any(|fix| fix.fix == stage.fix)
+                })
+                .map(|stage| stage.fix.clone())
+                .collect(),
+            settings
+                .step_stages
+                .iter()
+                .filter(|stage| !look::strict_step(inputs.catalog, stage))
+                .map(|stage| stage.step.clone())
+                .collect(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     let all_match = !content_differs
         && !scale_differs
         && !upscaler_differs
         && fixes_match
         && steps_match
-        && deflicker_matches;
+        && deflicker_matches
+        && remove_fixes.is_empty()
+        && remove_steps.is_empty();
 
     let no_issues_found = fixes.is_empty()
         && steps.is_empty()
         && video_deflicker.is_none()
         && !old_scan
         && !monochrome
+        && remove_fixes.is_empty()
+        && remove_steps.is_empty()
         && target_content == "photo";
 
     if no_issues_found && (all_match || target_scale <= 1) {
@@ -2249,6 +2386,9 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         fixes: fixes.clone(),
         steps: steps.clone(),
         video_deflicker: video_deflicker.filter(|&want| settings.deflicker != want),
+        remove_fixes,
+        remove_steps,
+        look: strict.then_some(SuggestLook::Strict),
     };
 
     let chosen_sig = format!(
@@ -2259,11 +2399,15 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
             .map(|f| format!("{}={}:{:.2}", f.fix, f.model_id, f.strength))
             .collect::<Vec<_>>()
             .join(","),
-        steps
-            .iter()
-            .map(|s| s.step.as_str())
-            .collect::<Vec<_>>()
-            .join(","),
+        if is_video {
+            serde_json::to_string(&steps).expect("serializable video steps")
+        } else {
+            steps
+                .iter()
+                .map(|s| s.step.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        },
         video_deflicker.unwrap_or(false),
     );
 
@@ -2293,8 +2437,13 @@ fn decide(
     quality: &str,
     as_if_pressed: bool,
 ) -> Decision {
-    if has_extended_signals(findings) {
-        return decide_full_recipe(inputs, findings, quality);
+    let video_noise = inputs.selected[0].kind == "video"
+        && has_feature(inputs.features, "video_temporal_denoise")
+        && findings
+            .iter()
+            .any(|found| found.defect == "noise" && found.level == "strong");
+    if has_extended_signals(findings) || video_noise {
+        return decide_full_recipe(inputs, findings, quality, false, false);
     }
     let settings = inputs.settings;
     let table = inputs.table;
@@ -2525,7 +2674,7 @@ pub(crate) fn plan_for(
     book: &mut AutopilotBook,
     identity: Option<&FileIdentity>,
 ) -> Option<AutopilotPlan> {
-    let mut plan = plan_for_with_model(inputs, book, identity, None)?;
+    let mut plan = plan_for_with_model(inputs, book, identity, None, false)?;
     look::with_table(|table| bind_look_revision(&mut plan, table));
     Some(plan)
 }
@@ -2535,6 +2684,7 @@ fn plan_for_with_model(
     book: &mut AutopilotBook,
     identity: Option<&FileIdentity>,
     local_model_sha256: Option<&str>,
+    strict_fast: bool,
 ) -> Option<AutopilotPlan> {
     let settings = inputs.settings;
     if !settings.suggestions {
@@ -2636,8 +2786,16 @@ fn plan_for_with_model(
         } else {
             &settings.quality
         };
-        let mut decision = decide(inputs, &plan.findings, quality, false);
-        if decision.state == "nothing_at_quality" && settings.quality == "quick" {
+        plan.faithful_available = media.kind == "image"
+            && matches!(settings.quality.as_str(), "quick" | "best")
+            && look::strict_upscaler(inputs, strict_fast).is_some();
+        let strict = media.kind == "image" && settings.suggest_look == SuggestLook::Strict;
+        let mut decision = if strict {
+            decide_full_recipe(inputs, &plan.findings, quality, true, strict_fast)
+        } else {
+            decide(inputs, &plan.findings, quality, false)
+        };
+        if !strict && decision.state == "nothing_at_quality" && settings.quality == "quick" {
             let best = decide(inputs, &plan.findings, "best", true);
             if let Some(change) = best.change.filter(|_| best.state != "nothing_at_quality") {
                 decision
@@ -2690,7 +2848,7 @@ fn plan_for_with_model(
 }
 
 fn bind_look_revision(plan: &mut AutopilotPlan, table: &look::LookTable) {
-    let entry = json!([plan.plan_id, table.version()]);
+    let entry = json!([plan.plan_id, table.version(), rules::bundled().version()]);
     plan.plan_id = hex(entry.to_string().as_bytes())[..32].to_owned();
 }
 
@@ -2754,13 +2912,45 @@ fn status_with_identity(
                 return Some((applied, identity));
             }
         }
-        plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)?
+        plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha, false)?
     };
+    if let [photo] = inputs.selected.as_slice() {
+        let strict_large = settings.suggest_look == SuggestLook::Strict
+            && photo.kind == "image"
+            && plan.explain.iter().flatten().any(|item| {
+                item.element == "upscaler" && item.chosen.as_deref() == Some(look::STRICT_LARGE)
+            });
+        if strict_large && look::strict_upscaler(&inputs, true).is_some() {
+            let mut proposed = settings.clone();
+            if let Some(change) = &plan.change {
+                write_change(&mut proposed, change, &plan.media_id, &plan.plan_id);
+            }
+            if estimate_for(state, photo, &proposed)
+                .as_ref()
+                .is_some_and(look::strict_too_slow)
+            {
+                let mut book = lock(&state.autopilot).ok()?;
+                plan = plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha, true)?;
+            }
+        }
+    }
     look::with_table(|table| {
         bind_look_revision(&mut plan, table);
         add_estimates_and_alternatives(state, &inputs, table, &mut plan);
     });
     Some((plan, identity))
+}
+
+fn estimate_for(
+    state: &AppState,
+    photo: &MediaItem,
+    settings: &UiSettings,
+) -> Option<crate::estimate::Estimate> {
+    let input =
+        crate::commands::preview_batch_input(state, settings, Some(photo), &settings.task).ok()?;
+    crate::commands::estimate_start_answer(state, vec![photo.id.clone()], input)
+        .ok()
+        .flatten()
 }
 
 fn add_estimates_and_alternatives(
@@ -2775,19 +2965,15 @@ fn add_estimates_and_alternatives(
         if let Some(change) = &plan.change {
             write_change(&mut proposed, change, &plan.media_id, &plan.plan_id);
         }
-        let estimate = |settings: &UiSettings| -> Option<crate::estimate::Estimate> {
-            let input =
-                crate::commands::preview_batch_input(state, settings, Some(photo), &settings.task)
-                    .ok()?;
-            crate::commands::estimate_start_answer(state, vec![photo.id.clone()], input)
-                .ok()
-                .flatten()
-        };
+        let estimate = |settings: &UiSettings| estimate_for(state, photo, settings);
+        let strict = photo.kind == "image" && settings.suggest_look == SuggestLook::Strict;
         let timed = plan.change.is_some()
             || plan.explain.iter().flatten().any(|item| {
-                item.because
-                    .iter()
-                    .any(|why| matches!(why.code.as_str(), "time" | "quick_time_gate"))
+                (strict && item.element == "upscaler" && item.chosen.is_some())
+                    || item
+                        .because
+                        .iter()
+                        .any(|why| matches!(why.code.as_str(), "time" | "quick_time_gate"))
             });
         let total = timed.then(|| estimate(&proposed)).flatten();
         if plan.state == "suggest" {
@@ -2795,11 +2981,39 @@ fn add_estimates_and_alternatives(
                 .clone()
                 .and_then(|after| after.added_after(estimate(settings)));
         }
-        if let Some(total) = &total {
-            let alternative = quicker::offer(inputs, plan, &proposed, total, estimate);
-            plan.alternatives.extend(alternative);
+        if strict {
+            if let Some(strict) = total.clone().filter(quicker::comparable_time) {
+                let comparison = decide(inputs, &plan.findings, &settings.quality, false);
+                let mut natural = settings.clone();
+                if let Some(change) = &comparison.change {
+                    write_change(&mut natural, change, &plan.media_id, "");
+                }
+                if let Some(model) = comparison
+                    .explain
+                    .iter()
+                    .find(|item| item.element == "upscaler")
+                    .and_then(|item| item.chosen.as_ref())
+                {
+                    natural.selected_model_id.clone_from(model);
+                } else if size_of(&natural, photo) > 1 && !keeps_catalog_upscaler(inputs) {
+                    if let (Some(model), _) =
+                        choose_preset_upscaler(inputs, &settings.quality, &natural.content)
+                    {
+                        natural.selected_model_id.clone_from(&model.model_id);
+                    }
+                }
+                plan.strict_timing = Some(crate::types::AutopilotStrictTiming {
+                    strict,
+                    natural: estimate(&natural).filter(quicker::comparable_time),
+                });
+            }
+        } else {
+            if let Some(total) = &total {
+                let alternative = quicker::offer(inputs, plan, &proposed, total, estimate);
+                plan.alternatives.extend(alternative);
+            }
+            look::offer(table, inputs, plan, &proposed, total.as_ref(), estimate);
         }
-        look::offer(table, inputs, plan, &proposed, total.as_ref(), estimate);
         if let Some(explain) = &mut plan.explain {
             explain::add_estimates(explain, settings, &proposed, total.as_ref(), estimate);
         }
@@ -2880,10 +3094,11 @@ fn plan_choice<'a>(
             .as_ref()
             .is_some_and(|applied| applied.kind.is_some() && applied.media_id == plan.media_id)
     {
+        let change = plan.change.as_ref()?;
         return Some(PlanChoice {
-            change: plan.change.as_ref()?,
+            change,
             sets_preset: None,
-            kind: None,
+            kind: (change.look == Some(SuggestLook::Strict)).then_some("strict"),
             generative: None,
         });
     }
@@ -3073,6 +3288,30 @@ fn write_change_with_generative(
     plan_id: &str,
     generative: Option<&AutopilotGenerative>,
 ) -> Applied {
+    let mut removed_fixes = Vec::new();
+    for index in (0..settings.fix_stages.len()).rev() {
+        if change
+            .remove_fixes
+            .contains(&settings.fix_stages[index].fix)
+        {
+            let stage = settings.fix_stages.remove(index);
+            let listed = settings.fixes.iter().position(|fix| *fix == stage.fix);
+            if let Some(listed) = listed {
+                settings.fixes.remove(listed);
+            }
+            removed_fixes.push((index, stage, listed));
+        }
+    }
+    let mut removed_steps = Vec::new();
+    for index in (0..settings.step_stages.len()).rev() {
+        if change
+            .remove_steps
+            .contains(&settings.step_stages[index].step)
+        {
+            removed_steps.push((index, settings.step_stages.remove(index)));
+        }
+    }
+
     let mut applied_fixes = Vec::new();
     for item in effective_fixes(change) {
         let before = apply_fix_item(&mut settings.fix_stages, &item);
@@ -3188,6 +3427,8 @@ fn write_change_with_generative(
         primary,
         creativity,
         deflicker,
+        removed_fixes,
+        removed_steps,
         look_card: None,
     }
 }
@@ -3243,6 +3484,30 @@ fn revert(settings: &mut UiSettings, applied: &Applied) {
                     }
                 }
             }
+        }
+    }
+
+    for (index, stage, listed) in applied.removed_fixes.iter().rev() {
+        if !settings.fix_stages.iter().any(|have| have.fix == stage.fix) {
+            settings
+                .fix_stages
+                .insert((*index).min(settings.fix_stages.len()), stage.clone());
+            if let Some(listed) = listed.filter(|_| !settings.fixes.contains(&stage.fix)) {
+                settings
+                    .fixes
+                    .insert(listed.min(settings.fixes.len()), stage.fix.clone());
+            }
+        }
+    }
+    for (index, stage) in applied.removed_steps.iter().rev() {
+        if !settings
+            .step_stages
+            .iter()
+            .any(|have| have.step == stage.step)
+        {
+            settings
+                .step_stages
+                .insert((*index).min(settings.step_stages.len()), stage.clone());
         }
     }
 
@@ -3423,6 +3688,12 @@ pub(crate) fn apply_alternative(
         return Err(changed());
     }
     let change = choice.change;
+    input
+        .fix_stages
+        .retain(|stage| !change.remove_fixes.contains(&stage.fix));
+    input
+        .step_stages
+        .retain(|stage| !change.remove_steps.contains(&stage.step));
     for item in effective_fixes(change) {
         apply_fix_item(&mut input.fix_stages, &item);
     }

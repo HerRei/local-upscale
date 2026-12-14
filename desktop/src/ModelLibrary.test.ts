@@ -1174,7 +1174,9 @@ describe('Examples', () => {
       'dpdfnet8_48khz_hr', // audio
       'flux3_image_klein_q4_k_m', // new 0.7.0 opt-in FLUX.3 Image Klein: no own picture yet
       'flux3_image_klein_q8_0',
+      'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
       'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture
       'localsr_illustration_x4_v1',
@@ -1201,6 +1203,8 @@ describe('Examples', () => {
       'dpdfnet8_48khz_hr',
       'flux3_image_klein_q4_k_m',
       'flux3_image_klein_q8_0',
+      'kandinsky_5_i2i_lite_int8',
+      'kandinsky_vsr_2_q8',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
       'localsr_illustration_x4_v1',
@@ -1374,7 +1378,7 @@ describe('Examples', () => {
     );
   });
 
-  it('shows the example of every video model and of frame interpolation', () => {
+  it('shows each bundled video example and the frame interpolation example', () => {
     const picture = (id: string) => {
       cleanup();
       renderLibrary(undefined, { select: id });
@@ -1394,7 +1398,7 @@ describe('Examples', () => {
     const detail = picture('rife_4_26');
     expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
     expect(within(detail).getByRole('img')).toBeTruthy();
-    for (const id of ['seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']) {
+    for (const id of ['seedvr2_7b_q4', 'seedvr2_7b_sharp_q4', 'kandinsky_vsr_2_q8']) {
       const none = picture(id);
       expect(within(none).queryByRole('img')).toBeNull();
       expect(within(none).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
@@ -2131,9 +2135,10 @@ describe('Sizes', () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
     const videoRail = screen.getByRole('button', { name: /^Video \(Labs\)/ });
-    expect(videoRail.textContent).toBe('Video (Labs)4');
+    expect(videoRail.textContent).toBe('Video (Labs)5');
     await user.click(videoRail);
     const list = within(screen.getByLabelText('Models'));
+    expect(list.getAllByRole('button', { name: /^Kandinsky VSR 2\.0/ })).toHaveLength(1);
     expect(list.getAllByRole('button', { name: /^SeedVR2-3B/ })).toHaveLength(1);
     expect(list.getAllByRole('button', { name: /^SeedVR2-7B/ })).toHaveLength(1);
 
