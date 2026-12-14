@@ -1,9 +1,11 @@
+import contextlib
 import functools
 import gc
 import json
 import logging
 import math
 import os
+import platform
 import sys
 import threading
 import time
@@ -1247,6 +1249,25 @@ def _stop(writer, finished, total: int, keep_partial) -> InterruptedError:
     return InterruptedError("Cancelled")
 
 
+_X86_MACHINES = frozenset({"x86_64", "amd64", "i386", "i686"})
+_REALPLKSR_ARCHS = frozenset({"plksr", "realplksr"})
+
+
+def _tile_mkldnn_context(architecture: str, device: torch.device, torch_route: bool):
+    """Disable oneDNN for RealPLKSR on x86 CPU where im2col<float> segfaults in torch 2.13."""
+    if (
+        torch_route
+        and architecture in _REALPLKSR_ARCHS
+        and device.type == "cpu"
+        and platform.machine().lower() in _X86_MACHINES
+    ):
+        mkldnn = getattr(torch.backends, "mkldnn", None)
+        flags = getattr(mkldnn, "flags", None)
+        if callable(flags):
+            return flags(enabled=False)
+    return contextlib.nullcontext()
+
+
 class InferenceEngine:
     def __init__(self, model_adapter):
         self.model_adapter = model_adapter
@@ -2228,7 +2249,10 @@ class InferenceEngine:
 
             hook = raw_model.register_forward_hook(validate_raw)
         try:
-            with torch.no_grad():
+            with (
+                torch.no_grad(),
+                _tile_mkldnn_context(architecture, device, self._torch_route),
+            ):
                 out_device = model(tile_input_device)
         finally:
             if hook is not None:

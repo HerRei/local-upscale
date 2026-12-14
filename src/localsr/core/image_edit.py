@@ -688,9 +688,14 @@ def apply_edit_mask(
 
     left, top, right, bottom = box
     win_w, win_h = right - left, bottom - top
-    keep_alpha = original.mode == "RGBA"
-    base_rgb = original.convert("RGB")
-    orig_u8 = np.asarray(base_rgb, dtype=np.uint8)
+    if original.has_transparency_data:
+        rgba_orig = original if original.mode == "RGBA" else original.convert("RGBA")
+        orig_rgba_u8 = np.asarray(rgba_orig, dtype=np.uint8)
+        orig_u8 = orig_rgba_u8[..., :3]
+        alpha = orig_rgba_u8[..., 3]
+    else:
+        orig_u8 = np.asarray(original.convert("RGB"), dtype=np.uint8)
+        alpha = None
     picture = orig_u8.astype(np.float32) / 255.0
     fill_raw = np.asarray(edited_window.convert("RGB"), dtype=np.float32) / 255.0
     fill = resize(fill_raw, win_w, win_h)
@@ -699,8 +704,7 @@ def apply_edit_mask(
     out_u8 = np.rint(np.clip(picture, 0.0, 1.0) * 255.0).astype(np.uint8)
     outside = mask <= 0
     out_u8[outside] = orig_u8[outside]
-    if keep_alpha:
-        alpha = np.asarray(original.getchannel("A"), dtype=np.uint8)
+    if alpha is not None:
         return Image.fromarray(np.dstack((out_u8, alpha)), mode="RGBA")
     return Image.fromarray(out_u8, mode="RGB")
 
