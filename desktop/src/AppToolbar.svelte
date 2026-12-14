@@ -1,0 +1,49 @@
+<script lang="ts">
+  import { detectPlatform } from './lib/platform';
+  import type { AppSnapshot, SettingsSection } from './lib/types';
+
+  export let snapshot: AppSnapshot;
+  export let page: 'media' | 'preview' | 'enhance';
+  export let compactLayout: boolean;
+  export let openSettings: (
+    section?: SettingsSection,
+    focusTarget?: 'hardware' | 'ffmpeg' | null,
+  ) => void;
+</script>
+
+<!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
+<header class="toolbar" data-tauri-drag-region>
+  <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
+    <button class:active={page === 'media'} on:click={() => (page = 'media')}
+      >Media <span>{snapshot.media.length}</span></button
+    >
+    <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
+    <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
+  </nav>
+  {#if compactLayout}
+    <button
+      type="button"
+      class="button icon-only top-settings-btn toolbar-settings-btn"
+      aria-label="Settings"
+      aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
+      title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
+      on:click={() => openSettings('general')}
+    >
+      <svg
+        aria-hidden="true"
+        xmlns="http://www.w3.org/2000/svg"
+        width="15"
+        height="15"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        ><circle cx="12" cy="12" r="3" /><path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+        /></svg
+      >
+    </button>
+  {/if}
+</header>
