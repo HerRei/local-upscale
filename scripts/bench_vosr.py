@@ -13,7 +13,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from localsr.core.rocm_env import configure_rocm_env
-from localsr.core.vosr_sr import GIB, MODEL_ID, VAE_TILE, Plan, choose_plan, configure_device
+from localsr.core.vosr_sr import (
+    DEFAULT_VAE_TILE,
+    GIB,
+    MODEL_ID,
+    VAE_TILE,
+    Plan,
+    choose_plan,
+    configure_device,
+)
 
 
 def measure(args: argparse.Namespace) -> dict:
@@ -135,7 +143,13 @@ def main() -> None:
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--scale", type=int, choices=(2, 4), default=4)
-    parser.add_argument("--vae-tile", type=int, choices=(0, VAE_TILE), default=VAE_TILE)
+    parser.add_argument(
+        "--vae-tile",
+        type=int,
+        choices=(0, VAE_TILE),
+        default=DEFAULT_VAE_TILE,
+        help="VAE tile edge in output pixels. Use 0 for a whole-image VAE pass.",
+    )
     parser.add_argument("--budget-gib", type=float)
     parser.add_argument("--precision", choices=("bfloat16", "float16", "float32"))
     parser.add_argument("--reference", type=Path)
