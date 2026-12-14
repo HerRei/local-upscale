@@ -110,11 +110,7 @@ const api = vi.hoisted(() => ({
   setRunLowPriority: vi.fn(async () => undefined),
   chooseMediaFiles: vi.fn(async (): Promise<string[]> => []),
   chooseMediaFolder: vi.fn(
-    async (): Promise<{
-      paths: string[];
-      outputDirectory?: string;
-      resultsLeftOut?: number;
-    } | null> => null,
+    async (): ReturnType<typeof import('./lib/api').chooseMediaFolder> => null,
   ),
   chooseOutputDirectory: vi.fn(async (): Promise<string | null> => null),
   previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
@@ -152,7 +148,9 @@ const api = vi.hoisted(() => ({
   removeMedia: vi.fn(async () => undefined),
   clearMedia: vi.fn(async () => undefined),
   clearResults: vi.fn(async () => undefined),
-  saveSettings: vi.fn(async (_settings: UiSettings): Promise<void> => undefined),
+  saveSettings: vi.fn(
+    async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
+  ),
   planJob: vi.fn(async () => []),
   systemAccent: vi.fn(async () => null),
   recordFrontendError: vi.fn(async (_message: string, _stack: string): Promise<void> => undefined),
@@ -2062,6 +2060,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({ batch_mode: true, output_directory: '/Scans/LocalSR Results' }),
+        true,
       ),
     );
   });
@@ -2072,6 +2071,28 @@ describe('LocalSR desktop interface', () => {
     api.saveSettings.mockClear();
     await user.click(screen.getByRole('button', { name: 'Add folder…' }));
     expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('adds a folder during a run without saving new settings', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.output_directory = '/stored';
+    snapshot.runtime.active_job_id = 'photo-job';
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockClear();
+    api.chooseMediaFolder.mockResolvedValueOnce({ paths: ['/Scans/a.png'], queueRunning: true });
+    api.addMedia.mockImplementationOnce(async () => {
+      const after = structuredClone(snapshot);
+      after.media.push({ ...image('a'), path: '/Scans/a.png' });
+      api.refreshSnapshot.mockResolvedValue(after);
+      return ['a'];
+    });
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    await screen.findByTitle('a.png');
+    expect(api.addMedia).toHaveBeenCalledWith(['/Scans/a.png'], false);
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
 
@@ -3816,7 +3837,7 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
       false,
     );
-    expect(screen.getByRole('button', { name: 'Add Media…' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Add Media…' }).matches(':disabled')).toBe(false);
     // The Add button is in the bar for the whole run.
     expect(screen.getByRole('button', { name: 'Add to queue' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: /^Best/ }));
@@ -24469,7 +24490,7 @@ describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
     api.startJobs.mockRejectedValueOnce('This file is already in the queue with these settings.');
     await user.click(add());
     await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
-    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1']);
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({ media_ids: ['p1'], append: true });
     await waitFor(() =>
       expect(document.querySelector('.status-note')?.textContent).toContain(
         'This file is already in the queue with these settings.',
@@ -24707,6 +24728,7 @@ describe('Save to Ask', () => {
       await waitFor(() =>
         expect(api.saveSettings).toHaveBeenCalledWith(
           expect.objectContaining({ batch_mode: true, output_directory: '/stored' }),
+          true,
         ),
       );
       expect(screen.getByText('2 LocalSR results in this folder were left out.')).toBeTruthy();

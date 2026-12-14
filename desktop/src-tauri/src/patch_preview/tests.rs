@@ -185,6 +185,7 @@ fn a_patch_is_refused_while_a_job_runs_or_waits_and_nothing_is_sent() {
         .unwrap()
         .admit_jobs(|_| {
             Ok(vec![NewJob {
+                chained_from: None,
                 id: "queued".into(),
                 media_id: "media".into(),
                 request_json: "{}".into(),

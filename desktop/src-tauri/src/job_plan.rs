@@ -1111,6 +1111,7 @@ pub fn build_start_input(
         && settings.video_av1_film_grain
         && step_stages.iter().any(|stage| stage.step == "grain");
     StartBatchInput {
+        append: false,
         name_by_model: false,
         ui: Some(ResultUi {
             quality: settings.quality.clone(),

@@ -5002,24 +5002,30 @@
 
   let folderScanNote = '';
   async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
     try {
-      await settleSettingsForDestination();
+      if (!duringRun) await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
       if (!folder) return;
       folderScanNote = folder.resultsLeftOut
         ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
         : '';
       if (!folder.paths.length) return;
+      duringRun ||= Boolean(folder.queueRunning) || runBusy;
       await api.addMedia(folder.paths, false);
-      await api.saveSettings({
-        ...snapshot.settings,
-        batch_mode: true,
-        ...(!runBusy &&
-        (settings.output_location ?? 'folder') === 'folder' &&
-        folder.outputDirectory
-          ? { output_directory: folder.outputDirectory }
-          : {}),
-      });
+      duringRun ||= runBusy;
+      if (!duringRun) {
+        await api.saveSettings(
+          {
+            ...snapshot.settings,
+            batch_mode: true,
+            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+              ? { output_directory: folder.outputDirectory }
+              : {}),
+          },
+          true,
+        );
+      }
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
       return;
@@ -5027,7 +5033,7 @@
     mainTab = 'preview';
     page = 'preview';
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
@@ -7530,6 +7536,7 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
     rememberedFailureIds = [];
@@ -8818,6 +8825,7 @@
 
   async function removeMedia(id: string): Promise<void> {
     if (
+      inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
       showModal('Could not remove the item', CANNOT_REMOVE);
@@ -9317,7 +9325,7 @@
       {selectQueueMedia}
       {addFiles}
       {addFolder}
-      locked={workLocked}
+      locked={settingsLocked}
       {removeMedia}
       clearMedia={askClearMedia}
     />

@@ -2588,6 +2588,15 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'save_settings': {
         if (
+          args.onlyIfQueueIdle &&
+          (snapshot.runtime.active_job_id ||
+            snapshot.jobs.some((job) =>
+              ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
+            ))
+        ) {
+          return null;
+        }
+        if (
           scenario.suggestions?.lookDelayMs &&
           args.settings?.suggest_look !== snapshot.settings.suggest_look
         ) {

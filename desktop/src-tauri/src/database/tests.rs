@@ -160,6 +160,7 @@ fn only_the_newest_damaged_copies_are_kept() {
 
 fn job(id: &str, media: &str, request: &str, ui: &str) -> NewJob {
     NewJob {
+        chained_from: None,
         id: id.into(),
         media_id: media.into(),
         request_json: request.into(),
@@ -965,12 +966,15 @@ fn queue_of_four(db: &Database) {
 }
 
 #[test]
-fn removing_a_queued_picture_takes_its_job_out_of_the_next_dispatch() {
+fn a_waiting_picture_stays_until_its_job_is_taken_out_of_the_queue() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(&directory.path().join("queue.db")).unwrap();
     queue_of_four(&db);
     db.insert_job("j4", "m4", "{}").unwrap();
-    db.remove_media_guarded("m3", &[]).unwrap();
+    assert!(db.remove_media_guarded("m3", &[]).is_err());
+    assert_eq!(db.next_queued_job().unwrap().unwrap().id, "j3");
+    assert!(db.remove_waiting_job("j3").unwrap());
+    assert!(db.get_media("m3").unwrap().is_some());
     assert_eq!(db.next_queued_job().unwrap().unwrap().id, "j4");
     assert!(!db.list_jobs().unwrap().iter().any(|job| job.id == "j3"));
 }
@@ -1021,6 +1025,7 @@ fn removal_never_leaves_a_job_for_a_missing_picture_and_selects_the_running_one(
     let db = Database::open(&directory.path().join("queue.db")).unwrap();
     queue_of_four(&db);
     db.select_media("m3").unwrap();
+    assert!(db.remove_waiting_job("j3").unwrap());
     db.remove_media_guarded("m3", &[]).unwrap();
     let orphans: i64 = db
         .connection
@@ -1845,6 +1850,7 @@ fn admit(db: &Database, ids: &[&str]) -> Vec<String> {
                 let id = format!("job-{media}-{}", uuid::Uuid::new_v4());
                 jobs.push(id.clone());
                 NewJob {
+                    chained_from: None,
                     id,
                     media_id: (*media).to_owned(),
                     request_json: r#"{"type":"job_request","data":{}}"#.into(),
@@ -2304,6 +2310,7 @@ fn only_the_writes_that_must_survive_a_power_cut_ask_for_a_full_sync() {
             Box::new(|db| {
                 db.admit_jobs(|_| {
                     Ok(vec![NewJob {
+                        chained_from: None,
                         id: "j2".into(),
                         media_id: "m".into(),
                         request_json: request.into(),
