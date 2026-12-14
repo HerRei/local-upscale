@@ -24,6 +24,8 @@
     { "$ref": "#/$defs/scanCheckRequest" },
     { "$ref": "#/$defs/dustFindRequest" },
     { "$ref": "#/$defs/textDetectRequest" },
+    { "$ref": "#/$defs/findStampsRequest" },
+    { "$ref": "#/$defs/sequenceProxyRequest" },
     { "$ref": "#/$defs/workerReady" },
     { "$ref": "#/$defs/engineInfo" },
     { "$ref": "#/$defs/workerResponse" }
@@ -315,6 +317,57 @@
                 "request_id": { "type": "integer", "minimum": 1 },
                 "image_path": { "type": "string", "minLength": 1 },
                 "sensitivity": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "findStampsRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "find_stamps_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "image_path", "kinds"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "image_path": { "type": "string", "minLength": 1 },
+                "kinds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 2,
+                  "items": { "enum": ["text", "date"] }
+                },
+                "sensitivity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "media_id": { "type": ["string", "null"], "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "sequenceProxyRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "sequence_proxy_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "media_path", "output_path"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "media_path": { "type": "string", "minLength": 1 },
+                "output_path": { "type": "string", "minLength": 1 },
+                "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
+                "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
+                "external_ffmpeg": { "type": ["string", "null"] },
+                "media_id": { "type": ["string", "null"], "minLength": 1 }
               },
               "additionalProperties": false
             }
@@ -778,6 +831,11 @@
                 "dust_find_failed",
                 "text_detected",
                 "text_detect_failed",
+                "stamps_found",
+                "find_stamps_failed",
+                "sequence_proxy_progress",
+                "sequence_proxy_ready",
+                "sequence_proxy_failed",
                 "region_ready",
                 "region_failed",
                 "patch_started",

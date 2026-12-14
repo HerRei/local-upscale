@@ -261,6 +261,8 @@ _PREPARE_SPEC = _compile_request_spec(_SCHEMA, "prepareRequest")
 _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
 _TEXT_DETECT_SPEC = _compile_request_spec(_SCHEMA, "textDetectRequest")
+_FIND_STAMPS_SPEC = _compile_request_spec(_SCHEMA, "findStampsRequest")
+_SEQUENCE_PROXY_SPEC = _compile_request_spec(_SCHEMA, "sequenceProxyRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
 _DIAGNOSE_SPEC = _compile_request_spec(_SCHEMA, "diagnoseRequest")
@@ -533,6 +535,27 @@ def validate_text_detect_request(data: Any) -> None:
     except ValueError as error:
         raise InvalidRequest(str(error)) from None
     if "\0" in data["image_path"]:
+        raise InvalidRequest("A path holds a NUL character.")
+
+
+def validate_find_stamps_request(data: Any) -> None:
+    _validate_object(data, _FIND_STAMPS_SPEC, "find stamps request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+    if "\0" in data["image_path"]:
+        raise InvalidRequest("A path holds a NUL character.")
+
+
+def validate_sequence_proxy_request(data: Any) -> None:
+    _validate_object(data, _SEQUENCE_PROXY_SPEC, "sequence proxy request")
+    try:
+        require_ordinary_source(data["media_path"])
+        require_output_name(data["output_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+    if "\0" in data["media_path"] or "\0" in data["output_path"]:
         raise InvalidRequest("A path holds a NUL character.")
 
 
