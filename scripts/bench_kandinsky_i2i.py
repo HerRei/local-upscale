@@ -28,8 +28,6 @@ import localsr  # noqa: E402
 from localsr.core import image_edit  # noqa: E402
 from localsr.core.edit_memory import EditMemory, read_edit_memory  # noqa: E402
 
-DEFAULT_GUIDE_RESULTS = Path("/Users/hermesheiniger/Projects/LocalSR/Notes/080-work/guide/results")
-
 
 @dataclass(frozen=True)
 class BenchCase:
@@ -243,7 +241,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--sd-cli", default="", help="Path to native sd-cli runtime (for Qwen / FLUX.2)."
     )
-    parser.add_argument("--guide-results", type=Path, default=DEFAULT_GUIDE_RESULTS)
+    parser.add_argument(
+        "--guide-results",
+        type=Path,
+        required=True,
+        help="Folder with the upscaler guide's result photos (the benchmark inputs).",
+    )
     parser.add_argument("--out-dir", type=Path, default=Path("bench_kandinsky_i2i_out"))
     parser.add_argument(
         "--output-json", type=Path, default=None, help="Write JSON report here (also printed)."
