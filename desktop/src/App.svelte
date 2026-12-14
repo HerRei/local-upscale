@@ -74,9 +74,7 @@
   import {
     CANNOT_REMOVE,
     beingWorkedOn,
-    interruptedReason,
     isSaving,
-    keptPartialLabel,
     photoRuns,
     plainFailureReason,
   } from './lib/rowRun';
@@ -240,7 +238,6 @@
   import { FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
   import {
     applyWorkerEnvelope,
-    formatEngineStatus,
     resultPreviewForSelectedMedia,
     withFinishedTiles,
     withoutProbeJob,
@@ -257,11 +254,7 @@
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
   import { setErrorContext } from './lib/errorContext';
-  import {
-    choosePhotoBundleForPreset,
-    chooseVideoBundleForPreset,
-    planHardwareTag,
-  } from './lib/hardwarePreset';
+  import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
     guessContentFromMetadata,
@@ -279,7 +272,7 @@
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
-  import { cpuHint, groupedHardware } from './lib/hardwareRoutes';
+  import { groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
     AutopilotChange,
@@ -318,7 +311,8 @@
     WorkerEnvelope,
   } from './lib/types';
   import { errorMessageText } from './lib/plainError';
-  import { resultKindMatchesTask } from './lib/statusText';
+  import * as statusText from './lib/statusText';
+  import * as startReasons from './lib/startReasons';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -2596,34 +2590,21 @@
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   let lastCompletedMediaId = '';
   let lastFailureMediaId = '';
-  $: selectedLatestJob = selectedMedia
-    ? snapshot.jobs
-        .filter((job) => job.media_id === selectedMedia?.id)
-        .reduce<JobRecord | undefined>(
-          (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
-          undefined,
-        )
-    : undefined;
-  $: completedMediaId =
-    lastCompletedMediaId ||
-    (snapshot.runtime.last_output_path
-      ? (snapshot.jobs.find((job) => job.output_path === snapshot.runtime.last_output_path)
-          ?.media_id ?? '')
-      : '');
-  $: completeBelongsElsewhere =
-    (snapshot.runtime.status_title === 'Complete' ||
-      snapshot.runtime.status_title.startsWith('Stopped, kept ')) &&
-    !selectedOutputPath &&
-    (!selectedMedia || selectedMedia.id !== completedMediaId);
-  $: idleHardwareTag =
-    settings.task === 'edit' && !editingDevice
-      ? 'no supported GPU'
-      : planHardwareTag(
-          plan,
-          settings,
-          snapshot.capabilities,
-          settings.task === 'edit' ? editingDevice : activeDevice,
-        ) || 'detecting hardware';
+  $: selectedLatestJob = statusText.selectedLatestJob({ selectedMedia, snapshot });
+  $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
+  $: completeBelongsElsewhere = statusText.completeBelongsElsewhere({
+    snapshot,
+    selectedOutputPath,
+    selectedMedia,
+    completedMediaId,
+  });
+  $: idleHardwareTag = statusText.idleHardwareTag({
+    settings,
+    editingDevice,
+    plan,
+    snapshot,
+    activeDevice,
+  });
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
   // the status line moves on to "Starting engine" and "Ready".
@@ -2644,43 +2625,26 @@
       ? engineDisplayName(snapshot.engines.active_backend)
       : '',
   });
-  $: failedMediaId =
-    lastFailureMediaId ||
-    (lastFailureJobId
-      ? snapshot.jobs.find((job) => job.id === lastFailureJobId)?.media_id
-      : undefined) ||
-    snapshot.jobs
-      .filter((job) => job.status === 'failed')
-      .reduce<JobRecord | undefined>(
-        (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
-        undefined,
-      )?.media_id ||
-    '';
+  $: failedMediaId = statusText.failedMediaId({ lastFailureMediaId, lastFailureJobId, snapshot });
+  // The job-kind fallback reads the current catalog without making snapshot a dependency.
   function jobOutcomeKind(job: JobRecord | undefined): string | undefined {
-    if (!job) return undefined;
-    if (job.media_kind === 'video') return 'video';
-    if (job.work_key?.includes('"edit_job_request"')) return 'edit';
-    if (job.work_key?.includes('"job_request"')) return 'upscale';
-    if (job.model_id && snapshot.edit.models.some((model) => model.model_id === job.model_id))
-      return 'edit';
-    if (job.model_id && snapshot.catalog.models.some((model) => model.model_id === job.model_id))
-      return 'upscale';
-    return undefined;
+    return statusText.jobOutcomeKind({ job, snapshot });
   }
   $: shownOutcomeKind =
-    (selectedMedia?.kind === 'video' ? videoResult?.kind : showingRow?.kind) ||
+    statusText.shownOutcomeKind({ selectedMedia, videoResult, showingRow }) ||
     jobOutcomeKind(selectedLatestJob);
-  $: outcomeFromOtherTask = Boolean(
-    selectedMedia?.kind === 'image' &&
-    !selectedPinned &&
-    settings.task &&
-    shownOutcomeKind &&
-    !resultKindMatchesTask(shownOutcomeKind, settings.task),
-  );
-  $: failureBelongsElsewhere =
-    outcomeFromOtherTask ||
-    Boolean(failedMediaId && (!selectedMedia || selectedMedia.id !== failedMediaId)) ||
-    Boolean(selectedLatestJob && selectedLatestJob.status !== 'failed');
+  $: outcomeFromOtherTask = statusText.outcomeFromOtherTask({
+    selectedMedia,
+    selectedPinned,
+    settings,
+    shownOutcomeKind,
+  });
+  $: failureBelongsElsewhere = statusText.failureBelongsElsewhere({
+    outcomeFromOtherTask,
+    failedMediaId,
+    selectedMedia,
+    selectedLatestJob,
+  });
   let resumedQueueNote = '';
   let savingResultCopy = false;
   let savedCopyNote = '';
@@ -2718,343 +2682,251 @@
   ) {
     resumedQueueNote = '';
   }
-  $: batchFailureTitle = /^\d+ of \d+ could not be saved$/.test(snapshot.runtime.status_title);
-  $: selectedPinned = Boolean(
-    selectedMedia?.kind === 'video'
-      ? videoChoice.pinned
-      : selectedMedia && pairChoices[selectedMedia.id]?.pinned,
-  );
-  $: selectedCancelled = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'cancelled' &&
-    !selectedPinned &&
-    !outcomeFromOtherTask,
-  );
-  $: latestJobFailed = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'failed' &&
-    !pairChoices[selectedLatestJob.media_id]?.pinned,
-  );
-  $: selectedFailed = Boolean(
-    latestJobFailed &&
-    !outcomeFromOtherTask &&
-    (snapshot.runtime.status_title === 'Could not finish' || batchFailureTitle),
-  );
-  $: selectedInterrupted = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'interrupted' &&
-    !selectedPinned &&
-    !outcomeFromOtherTask &&
-    snapshot.runtime.worker === 'ready' &&
-    snapshot.runtime.status_title !== 'Warning',
-  );
-  $: statusOutcomeElsewhere =
-    completeBelongsElsewhere ||
-    (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere) ||
-    (snapshot.runtime.status_title === 'Cancelled' && !selectedCancelled);
-  $: selectedKeptTitle =
-    selectedOutputPath && !outcomeFromOtherTask
-      ? keptPartialLabel(videoResult?.notes) ||
-        keptPartialLabel(showingRow?.notes) ||
-        keptPartialLabel(selectedLatestJob?.error)
-      : '';
-  $: outcomeTitleOnRuntime =
-    snapshot.runtime.status_title === 'Complete' ||
-    snapshot.runtime.status_title.startsWith('Stopped, kept ') ||
-    snapshot.runtime.status_title === 'Could not finish' ||
-    snapshot.runtime.status_title === 'Cancelled';
-  $: effectiveStatusTitle = selectedCancelled
-    ? 'Cancelled'
-    : selectedInterrupted
-      ? 'Interrupted'
-      : selectedFailed
-        ? batchFailureTitle
-          ? snapshot.runtime.status_title
-          : 'Could not finish'
-        : outcomeFromOtherTask
-          ? outcomeTitleOnRuntime || batchFailureTitle
-            ? 'Ready'
-            : snapshot.runtime.status_title
-          : batchFailureTitle
-            ? snapshot.runtime.status_title
-            : selectedKeptTitle &&
-                (statusOutcomeElsewhere ||
-                  (snapshot.runtime.last_output_path &&
-                    selectedOutputPath !== snapshot.runtime.last_output_path) ||
-                  snapshot.runtime.status_title === 'Complete')
-              ? selectedKeptTitle
-              : statusOutcomeElsewhere
-                ? selectedOutputPath
-                  ? 'Complete'
-                  : 'Ready'
-                : snapshot.runtime.status_title;
-  $: effectiveStatusDetail = selectedCancelled
-    ? selectedLatestJob?.error || 'Cancelled.'
-    : selectedInterrupted
-      ? interruptedReason(selectedLatestJob?.error)
-      : selectedFailed
-        ? plainFailureReason(selectedLatestJob?.error || snapshot.runtime.status_detail) ||
-          'Could not finish the job.'
-        : outcomeFromOtherTask
-          ? outcomeTitleOnRuntime ||
-            batchFailureTitle ||
-            (selectedOutputPath &&
-              snapshot.runtime.last_output_path &&
-              selectedOutputPath !== snapshot.runtime.last_output_path)
-            ? snapshot.runtime.worker === 'ready'
-              ? 'The isolated inference engine is ready.'
-              : ''
-            : runningStatusDetail
-          : batchFailureTitle
-            ? plainFailureReason(snapshot.runtime.status_detail) ||
-              'One or more items could not be saved.'
-            : statusOutcomeElsewhere
-              ? selectedOutputPath
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-                : snapshot.runtime.worker === 'ready'
-                  ? 'The isolated inference engine is ready.'
-                  : ''
-              : selectedOutputPath &&
-                  snapshot.runtime.last_output_path &&
-                  selectedOutputPath !== snapshot.runtime.last_output_path &&
-                  (effectiveStatusTitle === 'Complete' ||
-                    effectiveStatusTitle.startsWith('Stopped, kept '))
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-                : effectiveStatusTitle === 'Could not finish'
-                  ? plainFailureReason(runningStatusDetail)
-                  : runningStatusDetail;
+  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot });
+  $: selectedPinned = statusText.selectedPinned({ selectedMedia, videoChoice, pairChoices });
+  $: selectedCancelled = statusText.selectedCancelled({
+    snapshot,
+    selectedLatestJob,
+    selectedPinned,
+    outcomeFromOtherTask,
+  });
+  $: latestJobFailed = statusText.latestJobFailed({ snapshot, selectedLatestJob, pairChoices });
+  $: selectedFailed = statusText.selectedFailed({
+    latestJobFailed,
+    outcomeFromOtherTask,
+    snapshot,
+    batchFailureTitle,
+  });
+  $: selectedInterrupted = statusText.selectedInterrupted({
+    snapshot,
+    selectedLatestJob,
+    selectedPinned,
+    outcomeFromOtherTask,
+  });
+  $: statusOutcomeElsewhere = statusText.statusOutcomeElsewhere({
+    completeBelongsElsewhere,
+    snapshot,
+    failureBelongsElsewhere,
+    selectedCancelled,
+  });
+  $: selectedKeptTitle = statusText.selectedKeptTitle({
+    selectedOutputPath,
+    outcomeFromOtherTask,
+    videoResult,
+    showingRow,
+    selectedLatestJob,
+  });
+  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot });
+  $: effectiveStatusTitle = statusText.effectiveStatusTitle({
+    selectedCancelled,
+    selectedInterrupted,
+    selectedFailed,
+    batchFailureTitle,
+    snapshot,
+    outcomeFromOtherTask,
+    outcomeTitleOnRuntime,
+    selectedKeptTitle,
+    statusOutcomeElsewhere,
+    selectedOutputPath,
+  });
+  $: effectiveStatusDetail = statusText.effectiveStatusDetail({
+    selectedCancelled,
+    selectedLatestJob,
+    selectedInterrupted,
+    selectedFailed,
+    snapshot,
+    outcomeFromOtherTask,
+    outcomeTitleOnRuntime,
+    batchFailureTitle,
+    selectedOutputPath,
+    runningStatusDetail,
+    statusOutcomeElsewhere,
+    showingRow,
+    videoResult,
+    effectiveStatusTitle,
+  });
   // A finished job keeps its own message while its result is selected.
-  $: idleSummary =
-    selectedMedia &&
-    (['Ready', 'Model ready', 'Download paused', 'Download stopped', 'Cancelled'].includes(
-      effectiveStatusTitle,
-    ) ||
-      (effectiveStatusTitle === 'Complete' && !selectedOutputPath)) &&
-    !activeDownload &&
-    !preparing &&
-    !booting
-      ? selectedMedia.probe_status === 'failed' && selectedMedia.error
-        ? selectedMedia.error
-        : sizeProblem
-          ? selectedMedia.width > 0 && selectedMedia.height > 0
-            ? `${selectedMedia.width} × ${selectedMedia.height} → Invalid size · ${sizeProblem}`
-            : `Invalid size · ${sizeProblem}`
-          : canStart || canPrepare
-            ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
-            : ''
-      : '';
-  $: failedJobIdForRetry =
-    lastFailureJobId || snapshot.jobs.find((job) => job.status === 'failed')?.id || '';
+  $: idleSummary = statusText.idleSummary({
+    selectedMedia,
+    effectiveStatusTitle,
+    selectedOutputPath,
+    activeDownload,
+    preparing,
+    booting,
+    sizeProblem,
+    canStart,
+    canPrepare,
+    outputDimensions,
+    idleHardwareTag,
+  });
+  $: failedJobIdForRetry = startReasons.failedJobIdForRetry({ lastFailureJobId, snapshot });
   // A GPU or NPU that failed (a rejected check, a driver reset) can be retried once on the CPU;
   // editing needs a GPU, so it gets no such button.
-  $: acceleratorFailure =
-    settings.task !== 'edit' &&
-    settings.device_id !== 'cpu' &&
-    Boolean(failedJobIdForRetry) &&
-    /\b[GN]PU\b|graphics driver/.test(lastFailureRaw);
+  $: acceleratorFailure = startReasons.acceleratorFailure({
+    settings,
+    failedJobIdForRetry,
+    lastFailureRaw,
+  });
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
-  $: formattedHardwareNote =
-    snapshot.runtime.active_job_id && snapshot.runtime.hardware_note
-      ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot) ?? '')
-      : '';
-  $: hardwareNote =
-    formattedHardwareNote && formattedHardwareNote !== snapshot.runtime.status_detail
-      ? formattedHardwareNote
-      : '';
+  $: formattedHardwareNote = startReasons.formattedHardwareNote({ snapshot });
+  $: hardwareNote = startReasons.hardwareNote({ formattedHardwareNote, snapshot });
   // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
-  $: cudaUnavailableReason = snapshot.engines?.recommendation.cuda_unavailable_reason;
-  $: hardwareHint =
-    snapshot.runtime.worker === 'ready' &&
-    !snapshot.runtime.active_job_id &&
-    !activeDownload &&
-    !preparing &&
-    !booting &&
-    !lastFailure &&
-    !downloadFailureLine &&
-    snapshot.runtime.status_title !== 'Warning'
-      ? cudaUnavailableReason
-        ? engineOffer || snapshot.gpu_download_notice
-          ? null
-          : { text: cudaUnavailableReason, downloads: false }
-        : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
-          ? cpuHint(snapshot.capabilities, detectPlatform())
-          : null
-      : null;
-  $: unreadyMedia = queueSelection.find((media) => media.probe_status !== 'ready');
-  const preparingNote = (media: MediaItem): string =>
-    media.probe_status === 'failed'
-      ? `“${media.name}” cannot be processed: ${media.error}`
-      : `Preparing preview… Wait for “${media.name}” before starting.`;
-  $: incompatibleNote =
-    settings.task && taskMedia.length < snapshot.media.length
-      ? `${queueableMedia.length} ${settings.task === 'video' ? 'video' : 'image'} item${queueableMedia.length === 1 ? '' : 's'} can be queued with this setup; select the other media type to configure it separately.`
-      : '';
+  $: cudaUnavailableReason = startReasons.cudaUnavailableReason({ snapshot });
+  $: hardwareHint = startReasons.hardwareHint({
+    snapshot,
+    activeDownload,
+    preparing,
+    booting,
+    lastFailure,
+    downloadFailureLine,
+    cudaUnavailableReason,
+    engineOffer,
+    settings,
+    get platform() {
+      return detectPlatform();
+    },
+  });
+  $: unreadyMedia = startReasons.unreadyMedia({ media: queueSelection });
+  const preparingNote = (media: MediaItem): string => startReasons.preparingNote({ media });
+  $: incompatibleNote = startReasons.incompatibleNote({
+    settings,
+    taskMedia,
+    snapshot,
+    queueableMedia,
+  });
   // What the choice alone does not say; empty when there is nothing to explain.
-  $: scopeHint = unreadyMedia
-    ? preparingNote(unreadyMedia)
-    : settings.batch_mode
-      ? queueableMedia.length === 0 && runnableMedia.length > 0
-        ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-        : incompatibleNote
-      : selectedMedia && !mediaMatchesTask
-        ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
-        : '';
-  $: mismatchNote =
-    selectedMedia && !mediaMatchesTask
-      ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
-      : '';
+  $: scopeHint = startReasons.scopeHint({
+    unreadyMedia,
+    settings,
+    queueableMedia,
+    runnableMedia,
+    incompatibleNote,
+    selectedMedia,
+    mediaMatchesTask,
+  });
+  $: mismatchNote = startReasons.mismatchNote({ selectedMedia, mediaMatchesTask, settings });
   // The lone start button of several inputs says what limits it; with a choice of two
   // buttons each carries its own note.
-  $: singleHint =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : sizeProblemQueue
-        ? sizeProblemQueue
-        : hasNothingToRun
-          ? nothingToRunReason
-          : anyDownloadBlockingStart
-            ? 'Wait for the download to finish.'
-            : snapshot.media.length < 2
-              ? ''
-              : unreadyMedia
-                ? preparingNote(unreadyMedia)
-                : mismatchNote ||
-                  (queueableMedia.length === 0 && runnableMedia.length > 0
-                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                    : canStart || canPrepare
-                      ? incompatibleNote
-                      : '');
-  $: oneUnready = selectedOnly.find((media) => media.probe_status !== 'ready');
-  $: allUnready = queueableMedia.find((media) => media.probe_status !== 'ready');
-  $: oneTitle =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : sizeProblemOne
-          ? sizeProblemOne
-          : oneUnready
-            ? preparingNote(oneUnready)
-            : hasNothingToRun
-              ? nothingToRunReason
-              : mismatchNote ||
-                (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
-  $: skippedUnreadableNote =
-    snapshot.media.length > 1 &&
-    !snapshot.runtime.active_job_id &&
-    unreadableTaskMedia.length > 0 &&
-    queueableMedia.length > 0
-      ? unreadableTaskMedia.length === 1
-        ? "1 file can't be read and is skipped."
-        : `${unreadableTaskMedia.length} files can't be read and are skipped.`
-      : '';
-  $: hasReadableTaskMedia = taskMedia.some((media) => media.probe_status !== 'failed');
-  $: allTitle =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : sizeProblemAll
-          ? sizeProblemAll
-          : allUnready
-            ? preparingNote(allUnready)
-            : queueHasNothingToRun && hasReadableTaskMedia
-              ? nothingToRunReason
-              : !queueableMedia.length && unreadableTaskMedia.length
-                ? preparingNote(unreadableTaskMedia[0])
-                : queueHasNothingToRun
-                  ? nothingToRunReason
-                  : canStartAll || canPrepareAll
-                    ? skippedUnreadableNote ||
-                      incompatibleNote ||
-                      (settings.task === 'edit'
-                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                        : '')
-                    : queueableMedia.length === 0 && runnableMedia.length > 0
-                      ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                      : '';
+  $: singleHint = startReasons.singleHint({
+    planState: $planState,
+    sizeProblemQueue,
+    hasNothingToRun,
+    nothingToRunReason,
+    anyDownloadBlockingStart,
+    snapshot,
+    unreadyMedia,
+    mismatchNote,
+    queueableMedia,
+    runnableMedia,
+    canStart,
+    canPrepare,
+    incompatibleNote,
+  });
+  $: oneUnready = startReasons.unreadyMedia({ media: selectedOnly });
+  $: allUnready = startReasons.unreadyMedia({ media: queueableMedia });
+  $: oneTitle = startReasons.oneTitle({
+    planState: $planState,
+    anyDownloadBlockingStart,
+    sizeProblemOne,
+    oneUnready,
+    hasNothingToRun,
+    nothingToRunReason,
+    mismatchNote,
+    canPrepareOne,
+    downloads,
+  });
+  $: skippedUnreadableNote = startReasons.skippedUnreadableNote({
+    snapshot,
+    unreadableTaskMedia,
+    queueableMedia,
+  });
+  $: hasReadableTaskMedia = startReasons.hasReadableTaskMedia({ taskMedia });
+  $: allTitle = startReasons.allTitle({
+    planState: $planState,
+    anyDownloadBlockingStart,
+    sizeProblemAll,
+    allUnready,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    queueableMedia,
+    unreadableTaskMedia,
+    canStartAll,
+    canPrepareAll,
+    skippedUnreadableNote,
+    incompatibleNote,
+    settings,
+    runnableMedia,
+  });
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
-  $: allPhrase = `${
-    startVerb === 'start video' ? 'start' : startVerb
-  } all ${queueableMedia.length}${
-    settings.task === 'video' ? (queueableMedia.length === 1 ? ' video' : ' videos') : ''
-  }`;
-  $: lockReason = cancelling
-    ? 'Stopping your queue… Controls unlock when processing has stopped and temporary output is removed.'
-    : 'Finish or cancel the run to change settings.';
-  $: headBlockReason = snapshot.runtime.active_job_id
-    ? 'Wait for the current job to finish.'
-    : movingModels
-      ? 'Wait for models to finish moving.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : $planState.status === 'error'
-          ? 'Could not work out the plan. Try again.'
-          : $planState.status === 'loading' && $planState.first
-            ? 'Working out the plan…'
-            : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-              ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
-              : snapshot.runtime.worker !== 'ready'
-                ? 'The processing engine is not ready yet.'
-                : !settings.task
-                  ? 'Choose a task before starting.'
-                  : '';
-  $: tailBlockReason =
-    editBlockReason ||
-    editReferenceReason ||
-    videoFormatBlockReason ||
-    (settings.task === 'edit' && !editInstructionReady
-      ? 'Write what to change first.'
-      : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-        ? 'Choose or download the required models before starting.'
-        : 'The current settings are not ready to start.');
-  $: startBlockReason =
-    headBlockReason ||
-    (!queueSelection.length
-      ? hasNothingToRun &&
-        (settings.batch_mode ? hasReadableTaskMedia : selectedMedia?.probe_status !== 'failed')
-        ? nothingToRunReason
-        : unreadableTaskMedia.length
-          ? preparingNote(unreadableTaskMedia[0])
-          : 'Select a compatible item before starting.'
-      : unreadyMedia
-        ? scopeHint
-        : sizeProblemQueue || (hasNothingToRun ? nothingToRunReason : tailBlockReason));
-  $: allBlockReason =
-    headBlockReason ||
-    (!queueableMedia.length
-      ? queueHasNothingToRun && hasReadableTaskMedia
-        ? nothingToRunReason
-        : unreadableTaskMedia.length
-          ? preparingNote(unreadableTaskMedia[0])
-          : queueHasNothingToRun
-            ? nothingToRunReason
-            : 'Select a compatible item before starting.'
-      : allUnready
-        ? preparingNote(allUnready)
-        : sizeProblemAll || (queueHasNothingToRun ? nothingToRunReason : tailBlockReason));
+  $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
+  $: lockReason = startReasons.lockReason({ cancelling });
+  $: headBlockReason = startReasons.headBlockReason({
+    snapshot,
+    movingModels,
+    anyDownloadBlockingStart,
+    planState: $planState,
+    settings,
+  });
+  $: tailBlockReason = startReasons.tailBlockReason({
+    editBlockReason,
+    editReferenceReason,
+    videoFormatBlockReason,
+    settings,
+    editInstructionReady,
+    modelReady,
+    fixesReady,
+    interpolationReady,
+    stepsReady,
+  });
+  $: startBlockReason = startReasons.startBlockReason({
+    headBlockReason,
+    queueSelection,
+    hasNothingToRun,
+    settings,
+    hasReadableTaskMedia,
+    selectedMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    unreadyMedia,
+    scopeHint,
+    sizeProblemQueue,
+    tailBlockReason,
+  });
+  $: allBlockReason = startReasons.allBlockReason({
+    headBlockReason,
+    queueableMedia,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    allUnready,
+    sizeProblemAll,
+    tailBlockReason,
+  });
   // Show why the all-button is disabled in the status bar whenever nothing runs and the reason
   // is not already shown in the status detail or panel foot (e.g. another photo in the batch
   // exceeds the output format limit while a smaller photo is selected).
-  $: allBlockedCandidate =
-    scopeChoice &&
-    !canStartAll &&
-    !canPrepareAll &&
-    !booting &&
-    !activeDownload &&
-    !preparing &&
-    !downloadStatus &&
-    !downloadFailureLine
-      ? allTitle || allBlockReason
-      : '';
-  $: allBlockedNote =
-    allBlockedCandidate &&
-    !(idleSummary && idleSummary.includes(allBlockedCandidate)) &&
-    allBlockedCandidate !== effectiveStatusDetail &&
-    !(hasNothingToRun && allBlockedCandidate === nothingToRunReason)
-      ? allBlockedCandidate
-      : '';
+  $: allBlockedCandidate = startReasons.allBlockedCandidate({
+    scopeChoice,
+    canStartAll,
+    canPrepareAll,
+    booting,
+    activeDownload,
+    preparing,
+    downloadStatus,
+    downloadFailureLine,
+    allTitle,
+    allBlockReason,
+  });
+  $: allBlockedNote = startReasons.allBlockedNote({
+    allBlockedCandidate,
+    idleSummary,
+    effectiveStatusDetail,
+    hasNothingToRun,
+    nothingToRunReason,
+  });
 
   let themeForRefresh: (
     settings: Pick<
