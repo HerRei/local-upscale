@@ -3136,6 +3136,30 @@ class WorkerServer:
             lambda: load_denoiser(model.engine_kind, bundle_dir, filenames=filenames),
         )
 
+    def _resolve_video_noise_fallback(self):
+        """Return SCUNet (scunet_color_real_psnr) if installed locally, for NAFNet clip fallback."""
+        from localsr.core.video_pipeline import VideoFixStage
+
+        scunet = CATALOG_BY_ID.get("scunet_color_real_psnr")
+        if scunet is None or not self.model_store.is_installed(scunet):
+            return None
+        scunet_path = str(self.model_store.path_for(scunet))
+        try:
+            scunet_info = self.model_adapter.inspect(scunet_path)
+        except InterruptedError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable fallback checkpoint -> skip noise stage
+            return None
+        return VideoFixStage(
+            model_path=scunet_path,
+            model_info=scunet_info,
+            model_id=scunet.model_id,
+            halo=scunet.recommended_halo,
+            fix="noise",
+            time_factor=scunet.time_factor,
+            step_id="noise",
+        )
+
     def _run_video_job(self, job_id, data):
         # Temporal engines route before the Spandrel inspect: their bundles
         # are not single-image checkpoints. An engine this build cannot
@@ -3494,6 +3518,9 @@ class WorkerServer:
             audio_denoise_bundle_dir=data.get("audio_denoise_bundle_dir"),
             audio_denoiser=audio_denoiser,
             sdr_to_hdr=dict(sdr_to_hdr.params) if sdr_to_hdr is not None else None,
+            primary_model_id=pipeline.primary.model_id if pipeline.primary is not None else "",
+            primary_fix=pipeline.primary.fix if pipeline.primary is not None else None,
+            noise_fallback=self._resolve_video_noise_fallback,
         )
 
         preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(
