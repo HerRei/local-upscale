@@ -377,7 +377,11 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('realplksr_nomoswebphoto_x4');
   });
 
-  it('keeps CPU Best noise fix responsive instead of picking heavy NAFNet-SIDD', () => {
+  it('picks SCUNet for Best noise on every device and keeps RealPLKSR for Quick', () => {
+    // GD-3 b1 + 13 Dec real-photo check: NAFNet SIDD blows up out of its smartphone-noise
+    // domain (-166..+156 on sigma-25; -5195..+4095 on night_01, refused 3/8 real photos)
+    // and scores below SCUNet where it completes (+4.1-4.9 dB PSNR-Y on noise, +1.5-3.4 dB
+    // on JPEG; SCUNet won 6/7 real pairs). Best noise therefore picks SCUNet on all devices.
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'noise', 'quick', {}, CPU)?.model_id).toBe(
       'denoise_realplksr_1x',
@@ -386,10 +390,10 @@ describe('hardware-aware Quick and Best presets', () => {
       'scunet_color_real_psnr',
     );
     expect(chooseFixModel(snapshot, 'noise', 'best', {}, MAC_16GB)?.model_id).toBe(
-      'nafnet_sidd_width64',
+      'scunet_color_real_psnr',
     );
     expect(chooseFixModel(snapshot, 'noise', 'best', {}, DGPU_16GB)?.model_id).toBe(
-      'nafnet_sidd_width64',
+      'scunet_color_real_psnr',
     );
   });
 

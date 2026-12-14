@@ -423,8 +423,9 @@ MODEL_CATALOG = (
         name="NAFNet SIDD Width64 — Large",
         filename="NAFNet-SIDD-width64.pth",
         description=(
-            "The official NAFNet Width64 checkpoint trained for real camera noise in SIDD. "
-            "Highest-fidelity denoising preset, but substantially larger and slower to download."
+            "The official NAFNet Width64 checkpoint trained on real smartphone camera noise "
+            "(SIDD). Can produce unstable output on other noise types and heavy JPEG compression; "
+            "large download."
         ),
         size_bytes=464_154_961,
         sha256="cd685efaae01f7c4e9951f2deab05780079c8eb1e49ed664b72f6db04dabb445",
@@ -436,7 +437,10 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DENOISE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
+        # Lower than SCUNet so Best noise picks scunet_color_real_psnr on every device:
+        # GD-3 b1 and the 13 Dec real-photo check showed NAFNet SIDD blows up out of domain
+        # and scores below SCUNet where it completes.
+        quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -935,7 +939,9 @@ MODEL_CATALOG = (
         architecture="SCUNet",
         native_scale=1,
         purposes=(ModelPurpose.DENOISE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
+        # Best noise default on every device (GD-3 b1: +4.1-4.9 dB PSNR-Y on noise,
+        # +1.5-3.4 dB on JPEG, lower LPIPS; won 6/7 runnable pairs in 13 Dec real-photo check).
+        quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=16,
         source_url="https://github.com/cszn/SCUNet",

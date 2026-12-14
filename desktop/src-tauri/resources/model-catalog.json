@@ -279,7 +279,7 @@
       "content": [
         "photo"
       ],
-      "description": "The official NAFNet Width64 checkpoint trained for real camera noise in SIDD. Highest-fidelity denoising preset, but substantially larger and slower to download.",
+      "description": "The official NAFNet Width64 checkpoint trained on real smartphone camera noise (SIDD). Can produce unstable output on other noise types and heavy JPEG compression; large download.",
       "display_name": "NAFNet SIDD Width64",
       "download_url": "https://huggingface.co/spaces/chuxiaojie/NAFNet/resolve/5964ed4955416df99210106b708e4a2df9e9eca0/NAFNet-SIDD-width64.pth?download=true",
       "engine_id": "localsr.pytorch-spandrel",
@@ -300,7 +300,7 @@
         "denoise",
         "photo"
       ],
-      "quality_tier": 3,
+      "quality_tier": 2,
       "recommended_halo": 32,
       "redistribution_allowed": false,
       "relative_time": 6.6,
@@ -1090,7 +1090,7 @@
         "denoise",
         "photo"
       ],
-      "quality_tier": 2,
+      "quality_tier": 3,
       "recommended_halo": 16,
       "redistribution_allowed": false,
       "relative_time": 6.7,

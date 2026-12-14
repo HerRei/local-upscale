@@ -387,34 +387,33 @@ describe('model library resolution', () => {
     expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_reds_deblur');
     expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_reds_deblur');
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
-    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
+    // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
+    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
   });
 
   it('reads a remembered fix model first, but only one that fits that problem', () => {
     const snapshot = demoSnapshot();
-    const pins = { 'fix/noise/best': 'scunet_color_real_psnr' };
-    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe(
-      'scunet_color_real_psnr',
-    );
+    const pins = { 'fix/noise/best': 'nafnet_sidd_width64' };
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
     // Quick keeps its own default; the choice was made for Best.
     expect(chooseFixModel(snapshot, 'noise', 'quick', pins)?.model_id).toBe('denoise_realplksr_1x');
     // A pin naming no model, a model for another problem, or an upscaler falls back.
     for (const id of ['gone', 'fbcnn_color', 'span_photo_x4']) {
       expect(chooseFixModel(snapshot, 'noise', 'best', { 'fix/noise/best': id })?.model_id).toBe(
-        'nafnet_sidd_width64',
+        'scunet_color_real_psnr',
       );
     }
-    const scunet = snapshot.catalog.models.find(
-      (model) => model.model_id === 'scunet_color_real_psnr',
+    const nafnet = snapshot.catalog.models.find(
+      (model) => model.model_id === 'nafnet_sidd_width64',
     )!;
-    scunet.commercial_use_allowed = false;
-    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
-    // Kept out of the automatic choice, but the user chose it.
-    scunet.commercial_use_allowed = true;
-    scunet.preset_eligible = false;
+    nafnet.commercial_use_allowed = false;
     expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe(
       'scunet_color_real_psnr',
     );
+    // Kept out of the automatic choice, but the user chose it.
+    nafnet.commercial_use_allowed = true;
+    nafnet.preset_eligible = false;
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
   });
 
   it('every fix chip has a model in the bundled catalog for Quick and Best', () => {
@@ -430,7 +429,8 @@ describe('model library resolution', () => {
   it('picks the expected bundled defaults for every fix in Quick and Best', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
-    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
+    // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
+    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
     for (const quality of ['quick', 'best'] as const) {
       expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
       expect(
@@ -531,11 +531,12 @@ describe('model library resolution', () => {
 
     snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = true;
     expect(presetDownload('quick', snapshot, ui)).toBe('301 MB download');
-    expect(presetDownload('best', snapshot, ui)).toBe('766 MB download');
+    // Best noise defaults to SCUNet (72 MB) instead of NAFNet SIDD (464 MB).
+    expect(presetDownload('best', snapshot, ui)).toBe('373 MB download');
 
     const sameSize = { ...ui, task: 'denoise' as const, output_scale: 1 };
     expect(presetDownload('quick', snapshot, sameSize)).toBe('301 MB download');
-    expect(presetDownload('best', snapshot, sameSize)).toBe('736 MB download');
+    expect(presetDownload('best', snapshot, sameSize)).toBe('344 MB download');
 
     const noFixSameSize = { ...sameSize, fix_stages: [], fixes: [] };
     expect(presetDownload('quick', snapshot, noFixSameSize)).toBe('');
@@ -543,12 +544,12 @@ describe('model library resolution', () => {
 
     const pinnedNoise = {
       ...sameSize,
-      fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+      fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
       fixes: ['noise' as const],
-      preset_pins: { 'fix/noise/quick': 'scunet_color_real_psnr' },
+      preset_pins: { 'fix/noise/quick': 'nafnet_sidd_width64' },
     };
-    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('72 MB download');
-    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('464 MB download');
+    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('464 MB download');
+    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('72 MB download');
   });
 
   it('labels Same size plan rows by fix, Fix for own file, Colour for colour, and omits a catalog primary without fixes', () => {
