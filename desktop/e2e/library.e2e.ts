@@ -238,6 +238,13 @@ test.describe('Compare', () => {
     await expect(page.getByRole('slider')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(3);
 
+    // W-19 starts with the Media list hidden below 1100 px when Compare opens with 3+ slots.
+    const mediaBtn = page
+      .locator('.compare-pane')
+      .getByRole('button', { name: 'Media', exact: true });
+    if ((await mediaBtn.count()) > 0 && (await mediaBtn.getAttribute('aria-pressed')) === 'false')
+      await mediaBtn.click();
+
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
