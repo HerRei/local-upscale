@@ -38,12 +38,13 @@ class Attention(nn.Module):
         self.head_dim = dim // num_heads
         self.qkv = nn.Linear(dim, dim * 3, bias=True)
         self.proj = nn.Linear(dim, dim, bias=True)
+        self.attend = F.scaled_dot_product_attention
 
     def forward(self, x):
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.unbind(0)
-        x = F.scaled_dot_product_attention(q, k, v)
+        x = self.attend(q, k, v)
         x = x.transpose(1, 2).reshape(B, N, C)
         return self.proj(x)
 
@@ -77,7 +78,13 @@ class Block(nn.Module):
 
 class DinoVisionTransformer(nn.Module):
     def __init__(
-        self, img_size=518, patch_size=14, embed_dim=1024, depth=18, num_heads=16, mlp_ratio=4.0
+        self,
+        img_size=518,
+        patch_size=14,
+        embed_dim=1024,
+        depth=18,
+        num_heads=16,
+        mlp_ratio=4.0,
     ):
         super().__init__()
         self.patch_size = patch_size
