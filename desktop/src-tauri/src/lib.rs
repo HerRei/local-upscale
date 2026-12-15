@@ -43,6 +43,8 @@ mod hand_off;
 mod headless_smoke;
 #[cfg(test)]
 mod host_contracts_a_tests;
+#[cfg(test)]
+mod host_contracts_b_tests;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -75,6 +77,7 @@ mod repair_mask;
 mod results;
 mod run_report;
 mod scan_check;
+mod sequence_proxy;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
@@ -522,9 +525,13 @@ fn build_application(
                 commands::approve_untrusted_launch_request,
                 commands::dismiss_untrusted_launch_request,
                 commands::scan_media_folder,
+                commands::add_folder,
+                commands::add_folder_as,
                 commands::add_media,
                 commands::import_image_sequence,
                 commands::set_image_sequence_fps,
+                sequence_proxy::make_sequence_proxy,
+                sequence_proxy::cancel_sequence_proxy,
                 commands::choose_media_files,
                 commands::choose_media_folder,
                 commands::choose_output_directory,

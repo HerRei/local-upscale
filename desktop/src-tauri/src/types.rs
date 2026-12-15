@@ -240,6 +240,17 @@ pub struct RemoveGenerativeLimit {
     pub limit: f64,
 }
 
+/// Playback proxy status for an image sequence (C16).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct SequenceProxyStatus {
+    pub state: String,
+    pub progress: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MediaItem {
     pub id: String,
@@ -314,6 +325,12 @@ pub struct MediaItem {
     /// Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_generative: Option<RemoveGenerativeLimit>,
+    /// Low-resolution playback copy status for an image sequence (C16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<SequenceProxyStatus>,
+    /// Coded probe error when `probe_status == "failed"` (`no_video`, `video_as_image`, etc., C20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_error_code: Option<String>,
     pub error: String,
     pub selected: bool,
 }
@@ -407,6 +424,15 @@ pub struct DeviceInfo {
     pub neural_engine: bool,
 }
 
+/// Automatic default device choice and why it landed there (C24).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DeviceChoice {
+    pub device_id: String,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slower_name: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct CapabilityInfo {
     pub system_ram_total: u64,
@@ -427,6 +453,12 @@ pub struct CapabilityInfo {
     /// An Intel NPU the machine has but cannot use yet (its compiler is missing).
     #[serde(default)]
     pub npu_hint: serde_json::Value,
+    /// Model architectures the detected NPU supports, in display order (C24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npu_architectures: Option<Vec<String>>,
+    /// Automatic default device choice and why it landed there (C24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_choice: Option<DeviceChoice>,
 }
 
 impl CapabilityInfo {
@@ -676,6 +708,16 @@ pub struct UiSettings {
     #[serde(default = "default_accent", deserialize_with = "deserialize_accent")]
     pub accent: String,
     pub interface_scale: u32,
+    #[serde(
+        default = "default_interface_font",
+        deserialize_with = "deserialize_interface_font"
+    )]
+    pub interface_font: String,
+    #[serde(
+        default = "default_folder_frames",
+        deserialize_with = "deserialize_folder_frames"
+    )]
+    pub folder_frames: String,
     pub batch_mode: bool,
     pub task: String,
     #[serde(default = "default_video_task")]
@@ -966,6 +1008,36 @@ fn default_fits_stretch() -> String {
     "auto".into()
 }
 
+fn default_interface_font() -> String {
+    "plex".into()
+}
+
+fn default_folder_frames() -> String {
+    "ask".into()
+}
+
+fn deserialize_interface_font<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(if matches!(value.as_str(), "plex" | "legible") {
+        value
+    } else {
+        default_interface_font()
+    })
+}
+
+fn deserialize_folder_frames<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(if matches!(value.as_str(), "ask" | "sequence" | "photos") {
+        value
+    } else {
+        default_folder_frames()
+    })
+}
+
 fn deserialize_stopped_job_result<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -982,7 +1054,10 @@ fn deserialize_appearance<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     Ok(
-        if matches!(value.as_str(), "dark" | "light" | "system" | "christmas") {
+        if matches!(
+            value.as_str(),
+            "dark" | "black" | "light" | "system" | "christmas"
+        ) {
             value
         } else {
             default_appearance()
@@ -1054,6 +1129,8 @@ impl Default for UiSettings {
             viewer_background: default_viewer_background(),
             accent: default_accent(),
             interface_scale: 100,
+            interface_font: default_interface_font(),
+            folder_frames: default_folder_frames(),
             batch_mode: false,
             task: String::new(),
             video_task: default_video_task(),
@@ -2247,6 +2324,96 @@ pub struct EngineManagerSnapshot {
     pub offer_after_move: Option<String>,
 }
 
+/// About dialog text for Windows and Linux, shared with macOS's About panel (C21).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AboutInfo {
+    pub version: String,
+    pub licence_line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_line: Option<String>,
+}
+
+/// Build architecture, Labs build marker (`LOCALSR_BUILD_LABS`), and Windows ARM64 emulation flag (C25).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BuildInfo {
+    pub arch: String,
+    pub labs: bool,
+    pub emulated: bool,
+}
+
+impl BuildInfo {
+    pub fn current() -> Self {
+        Self::from_parts(
+            std::env::consts::ARCH,
+            option_env!("LOCALSR_BUILD_LABS"),
+            windows_arm64_emulated(),
+        )
+    }
+
+    pub(crate) fn from_parts(rust_arch: &str, labs_env: Option<&str>, emulated: bool) -> Self {
+        let arch = match rust_arch {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            other => other,
+        };
+        let labs = labs_env.is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
+        Self {
+            arch: arch.into(),
+            labs,
+            emulated,
+        }
+    }
+}
+
+/// Returns true when an x64 build runs under Windows on ARM64 emulation (IMAGE_FILE_MACHINE_ARM64 = 0xAA64).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_arm64_emulated(rust_arch: &str, native_machine: Option<u16>) -> bool {
+    const IMAGE_FILE_MACHINE_ARM64: u16 = 0xAA64;
+    rust_arch == "x86_64" && native_machine == Some(IMAGE_FILE_MACHINE_ARM64)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_arm64_emulated() -> bool {
+    use std::ffi::c_void;
+
+    type IsWow64Process2Fn = unsafe extern "system" fn(*mut c_void, *mut u16, *mut u16) -> i32;
+
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetModuleHandleA(lp_module_name: *const u8) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+    }
+
+    let native_machine = unsafe {
+        let kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        if kernel32.is_null() {
+            None
+        } else {
+            let proc = GetProcAddress(kernel32, b"IsWow64Process2\0".as_ptr());
+            if proc.is_null() {
+                None
+            } else {
+                let func: IsWow64Process2Fn = std::mem::transmute(proc);
+                let mut process_machine: u16 = 0;
+                let mut native: u16 = 0;
+                if func(GetCurrentProcess(), &mut process_machine, &mut native) != 0 {
+                    Some(native)
+                } else {
+                    None
+                }
+            }
+        }
+    };
+    is_arm64_emulated(std::env::consts::ARCH, native_machine)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_arm64_emulated() -> bool {
+    false
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AppSnapshot {
     pub app_version: String,
@@ -2284,6 +2451,12 @@ pub struct AppSnapshot {
     /// space on its drive. Null for an installed copy.
     #[serde(default)]
     pub portable: Option<crate::portable_copy::PortableInfo>,
+    /// About dialog copy for Windows and Linux (C21).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<AboutInfo>,
+    /// Build architecture, Labs marker, and Windows ARM emulation flag (C25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildInfo>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

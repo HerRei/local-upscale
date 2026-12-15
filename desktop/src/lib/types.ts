@@ -367,6 +367,15 @@ export interface MediaItem {
   fits?: FitsInfo;
   /** Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12). */
   remove_generative?: RemoveGenerativeLimit | null;
+  /** Low-resolution playback proxy state for an image sequence (C16). */
+  proxy?: {
+    state: 'none' | 'making' | 'ready' | 'failed';
+    progress: number;
+    url?: string;
+    message?: string;
+  };
+  /** Coded probe failure for tailored UI wording (C20). */
+  probe_error_code?: 'no_video' | 'video_as_image' | string;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -482,6 +491,14 @@ export interface CapabilityInfo {
   gpu_suggestion?: { name: string; download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver' } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
   npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
+  /** Model architectures the detected NPU supports, in display order (C24). */
+  npu_architectures?: string[];
+  /** Automatic default device choice and why it landed there (C24). */
+  device_choice?: {
+    device_id: string;
+    code: 'cpu_faster' | 'only_device' | 'picked';
+    slower_name?: string;
+  };
 }
 
 export interface EngineInfo {
@@ -626,10 +643,14 @@ export interface RecipeStage {
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
 export interface UiSettings {
-  appearance: 'dark' | 'light' | 'system' | 'christmas';
+  appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
   contrast?: 'system' | 'standard' | 'high';
   viewer_background?: 'checker' | 'black' | 'grey' | 'white';
+  /** Interface typeface choice: IBM Plex Sans or Atkinson Hyperlegible (C22). */
+  interface_font?: 'plex' | 'legible';
+  /** How folders of >= 8 consecutive numbered frames are imported (C17). */
+  folder_frames?: 'ask' | 'sequence' | 'photos';
   /** When the preview patch updates; host-owned like `viewer_background`. */
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */
@@ -650,7 +671,7 @@ export interface UiSettings {
   /** Show subtle falling snow while the Christmas theme is active. */
   festive_snow?: boolean;
   accent?: 'system' | 'localsr';
-  interface_scale: 100 | 110 | 125;
+  interface_scale: 100 | 110 | 125 | 150;
   output_name_pattern?: string;
   batch_mode: boolean;
   task: TaskKind | '';
@@ -1447,6 +1468,10 @@ export interface AppSnapshot {
   engines?: EngineManagerSnapshot;
   /** A portable copy: its data folder beside the app. Null or absent for an installed copy. */
   portable?: PortableInfo | null;
+  /** About dialog copy for Windows and Linux (C21). */
+  about?: { version: string; licence_line: string; portable_line?: string };
+  /** Build architecture, Labs marker, and Windows ARM emulation flag (C25). */
+  build?: { arch: 'x64' | 'arm64'; labs: boolean; emulated: boolean };
 }
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
@@ -1682,6 +1707,8 @@ export interface Estimate {
   measured_at: number | null;
   parts: EstimatePart[];
   whole_job?: boolean;
+  /** True when a marginal estimate is known to add 0 extra seconds (distinct from absent = unknown). */
+  zero_extra?: boolean;
   device_name?: string;
   class_name?: string;
   shared_count?: number;

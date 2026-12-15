@@ -470,12 +470,21 @@ fn video_timing(request: &Value, source_fps: f64, source_duration: f64) -> (f64,
     } else {
         source_duration
     };
-    let output_fps = match data["interpolation"].as_str().unwrap_or("off") {
-        "x2" => fps * 2.0,
-        "x4" => fps * 4.0,
-        "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
-        "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
-        _ => fps,
+    let slow_motion = data["slow_motion"].as_bool().unwrap_or(false);
+    let interpolation = data["interpolation"].as_str().unwrap_or("off");
+    let (duration, output_fps) = if slow_motion && matches!(interpolation, "x2" | "x4") {
+        // Slow motion writes the extra frames at the source frame rate (080-list.md:113).
+        let factor = if interpolation == "x4" { 4.0 } else { 2.0 };
+        (duration * factor, fps)
+    } else {
+        let output_fps = match interpolation {
+            "x2" => fps * 2.0,
+            "x4" => fps * 4.0,
+            "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
+            "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
+            _ => fps,
+        };
+        (duration, output_fps)
     };
     (duration.max(0.0), output_fps.max(0.0))
 }

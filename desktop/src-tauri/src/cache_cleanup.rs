@@ -119,6 +119,11 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
         if local_children.contains(&sections) {
             section_paths.extend(children(&sections)?);
         }
+        // Low-resolution playback proxies of image sequences (C16).
+        let sequence_proxies = localsr.join("sequence-proxies");
+        if local_children.contains(&sequence_proxies) {
+            section_paths.extend(children(&sequence_proxies)?);
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -236,6 +241,11 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
         if clear { 0 } else { MAX_SECTION_SIZE },
     )?;
     crate::preview_cache::prune_missing_references(state)?;
+    if clear {
+        if let Ok(mut proxies) = lock(&state.sequence_proxies) {
+            proxies.clear_ready();
+        }
+    }
     let mut remaining = 0u64;
     for base in bases {
         remaining = remaining.saturating_add(entries(base)?.iter().map(|entry| entry.size).sum());

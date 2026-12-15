@@ -193,9 +193,19 @@ pub(crate) fn blocked(state: &AppState) -> AppResult<Option<Block>> {
     Ok(None)
 }
 
+/// `speed_probe_v1` measures photo units (`tile1024`, `out_mp`, `run`) only. Video/interpolation
+/// (`frame`) and image editing (`edit`) scopes are intentionally excluded until engine probe
+/// support exists (080-list.md:275).
+pub(crate) fn is_probeable_unit(unit: &str) -> bool {
+    matches!(unit, "tile1024" | "out_mp" | "run")
+}
+
 /// The engine validates these paths against its local model store again. The host never
 /// enqueues a download as part of preparing or running the probe.
 pub(crate) fn request_item(catalog: &CatalogManifest, work: &Work) -> Option<Value> {
+    if !is_probeable_unit(work.unit) {
+        return None;
+    }
     let (kind, path_key, path) = match work.unit {
         "tile1024" => {
             let model = crate::catalog::photo_model(catalog, &work.model_id)
@@ -330,6 +340,11 @@ pub(crate) fn start_checked(state: &AppState, scope: &Scope) -> Result<String, P
     }
     let catalog = lock(&state.catalog)?.clone();
     let work = scope_work(state, &catalog, scope)?;
+    if !work.is_empty() && work.iter().all(|item| !is_probeable_unit(item.unit)) {
+        return Err(ProbeError::Other(
+            "Speed measurement is currently supported for photo models only.".into(),
+        ));
+    }
     let id = format!("speed-probe-{}", Uuid::new_v4());
     let mut request = Vec::new();
     let mut progress = ProbeProgress {

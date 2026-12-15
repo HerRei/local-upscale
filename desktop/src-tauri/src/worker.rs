@@ -3149,7 +3149,7 @@ pub(crate) fn apply_job_envelope(
             // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
             // job on the CPU and the interface shows the CPU.
             if state.choose_device.swap(false, Ordering::SeqCst) {
-                if let Some(replacement) = first_run_device(&capabilities.devices) {
+                if let Some(replacement) = first_run_device_for(&capabilities) {
                     let mut settings = lock(&state.settings)?;
                     if settings.device_id == "cpu" {
                         settings.device_id = replacement;
@@ -3278,13 +3278,28 @@ pub(crate) fn apply_job_envelope(
         "media_probe_failed" => {
             let path = string(data, "media_path");
             let error_message = string(data, "error_message");
-            lock(&state.database)?.fail_media_probe(&path, &error_message)?;
+            let explicit_code = data
+                .get("probe_error_code")
+                .or_else(|| data.get("error_code"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let probe_error_code =
+                explicit_code.or_else(|| classify_probe_error_code(&path, &error_message, data));
+            lock(&state.database)?.fail_media_probe_with_code(
+                &path,
+                &error_message,
+                probe_error_code.as_deref(),
+            )?;
             for entry in lock(&state.edit_references)?.iter_mut() {
                 if entry.path == path {
                     entry.status = "failed".into();
                     entry.error = error_message.clone();
                 }
             }
+        }
+        "sequence_proxy_progress" | "sequence_proxy_ready" | "sequence_proxy_failed" => {
+            crate::sequence_proxy::apply_message(state, envelope)?;
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
@@ -3722,7 +3737,8 @@ pub(crate) fn apply_job_envelope(
                     "ETA: measuring first clip…".into()
                 };
                 runtime.status_detail = format!("{steps}{frames}{eta}");
-                if string(data, "stage") == "audio_denoise" {
+                let stage = string(data, "stage");
+                if stage == "audio_denoise" {
                     let done = integer(data, "completed");
                     let total = integer(data, "total");
                     if total > 0 {
@@ -3738,8 +3754,12 @@ pub(crate) fn apply_job_envelope(
                     runtime.status_detail = format!("{chunks}{suffix}");
                     runtime.throughput_unit = String::new();
                 } else {
-                    if string(data, "stage") == "saving" {
-                        runtime.status_detail = "Finalizing video timing and audio…".into();
+                    if stage == "saving" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the result…".into();
+                    } else if stage == "partial_finalizing" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the finished part…".into();
                     }
                     runtime.throughput_unit = "frames/s".into();
                 }
@@ -4971,6 +4991,9 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     state
         .stamps_find
         .fail_all("The engine stopped before it answered.");
+    if let Ok(mut proxies) = state.sequence_proxies.lock() {
+        proxies.fail_active("The engine stopped while making a playback copy.");
+    }
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
     crate::speed_probe::engine_exited(state);
@@ -5558,6 +5581,106 @@ fn completion_preview_request(state: &AppState, envelope: &WorkerEnvelope) -> Op
         "video_job_completed" => Some(media_probe_request(state, &output_path)),
         _ => None,
     }
+}
+
+/// Classify a probe failure into a stable UI code (`no_video` or `video_as_image`, C20).
+pub(crate) fn classify_probe_error_code(
+    path: &str,
+    error_message: &str,
+    data: &Value,
+) -> Option<String> {
+    let reason = data.get("reason").and_then(Value::as_str).unwrap_or("");
+    let lower = error_message.to_ascii_lowercase();
+    if reason == "no_video"
+        || lower.contains("has no video")
+        || lower.contains("has no picture, only sound")
+        || lower.contains("no video stream")
+        || lower.contains("no video track")
+    {
+        return Some("no_video".into());
+    }
+    if reason == "video_as_image"
+        || (lower.contains("not a picture") && looks_like_video_container(Path::new(path)))
+    {
+        return Some("video_as_image".into());
+    }
+    None
+}
+
+/// Sniff the first bytes of a file to tell whether a video container was renamed with a picture
+/// extension (C20 / W-22). Never treats HEIF/HEIC/AVIF ISO BMFF images as video.
+fn looks_like_video_container(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    if read < 12 {
+        return false;
+    }
+    // ISO BMFF (`ftyp` at offset 4): MP4/MOV/M4V/3GP brands (excluding HEIF/HEIC/AVIF images).
+    if &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        let image_brand = matches!(
+            brand,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"mif1"
+                | b"msf1"
+                | b"avif"
+                | b"avis"
+        );
+        return !image_brand;
+    }
+    // Matroska / WebM EBML header.
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return true;
+    }
+    // AVI (`RIFF....AVI `).
+    if &header[0..4] == b"RIFF" && &header[8..12] == b"AVI " {
+        return true;
+    }
+    // FLV (`FLV\x01`).
+    if header.starts_with(b"FLV\x01") {
+        return true;
+    }
+    // Ogg container (`OggS`).
+    if header.starts_with(b"OggS") {
+        return true;
+    }
+    // ASF / WMV GUID.
+    if header.starts_with(&[
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA,
+    ]) {
+        return true;
+    }
+    false
+}
+
+/// Choose the first-run device, honouring C24 `device_choice` when the engine reports it.
+fn first_run_device_for(capabilities: &CapabilityInfo) -> Option<String> {
+    if let Some(choice) = &capabilities.device_choice {
+        if choice.code == "cpu_faster" || choice.device_id == "cpu" {
+            return None;
+        }
+        if !choice.device_id.is_empty()
+            && capabilities
+                .devices
+                .iter()
+                .any(|device| device.id == choice.device_id)
+        {
+            return Some(choice.device_id.clone());
+        }
+    }
+    first_run_device(&capabilities.devices)
 }
 
 /// The device a new installation starts on. DirectML adapters are ranked by

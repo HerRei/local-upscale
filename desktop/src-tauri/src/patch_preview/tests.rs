@@ -1210,6 +1210,8 @@ fn sample_media() -> crate::types::MediaItem {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: false,
