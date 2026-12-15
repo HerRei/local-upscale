@@ -7,7 +7,10 @@ import { demoSnapshot } from './lib/demo';
 import { FACE_TEST_MODEL_ID, facesModel } from './lib/faceTestModel';
 import type { StepStageSelection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const FEATURES = ['image_dehalo', 'image_sharpen'];
 const WITH_GRAIN = [...FEATURES, 'film_grain'];
@@ -325,6 +328,26 @@ describe('FinishList', () => {
       expect(screen.getByRole('button', { name: 'See it on this frame' })).toBeTruthy();
       await view.rerender({ preservingHdr: true });
       expect(screen.queryByRole('button', { name: /^Film grain options/ })).toBeNull();
+    });
+
+    it('Film grain comes back with its last amount and size', async () => {
+      const user = userEvent.setup();
+      const custom = { strength: 60, size: 2.5, colour: true };
+      const start = props('image', grain(custom), { features: WITH_GRAIN });
+      const view = render(FinishList, start);
+
+      await user.click(screen.getByRole('checkbox', { name: 'Film grain' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
+      expect(JSON.parse(localStorage.getItem('localsr.stepParams.v1') ?? '{}')).toMatchObject({
+        grain: custom,
+      });
+
+      await view.rerender({ settings: { ...start.settings, step_stages: [] } });
+      await user.click(screen.getByRole('button', { name: 'More (3)' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Film grain' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: custom }],
+      });
     });
   });
 

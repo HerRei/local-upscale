@@ -112,6 +112,50 @@ export function stepModelSelection(
 /** The registry id of the step the Backgr. row stores. */
 export const BACKGROUND_STEP = 'remove_background';
 
+/** Storage key for step parameters remembered across untick/tick cycles. */
+export const STEP_PARAMS_KEY = 'localsr.stepParams.v1';
+
+function readStepParamsMap(): Record<string, Record<string, unknown>> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STEP_PARAMS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, Record<string, unknown>> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        result[key] = value as Record<string, unknown>;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** Remember a step stage's parameters when unticked so re-ticking restores them. */
+export function rememberStepParams(
+  step: string,
+  params: Record<string, unknown> | undefined,
+): void {
+  if (!params || Object.keys(params).length === 0) return;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const map = readStepParamsMap();
+    map[step] = { ...params };
+    localStorage.setItem(STEP_PARAMS_KEY, JSON.stringify(map));
+  } catch {
+    /* Defaults still work without storage. */
+  }
+}
+
+/** Last remembered parameters for `step`, or undefined when none were stored. */
+export function recalledStepParams(step: string): Record<string, unknown> | undefined {
+  const stored = readStepParamsMap()[step];
+  return stored ? { ...stored } : undefined;
+}
+
 /** `stages` with the entry of `step` replaced by `entry`, appended, or removed (`null`). */
 export function withStepStage(
   stages: readonly StepStageSelection[] | undefined,

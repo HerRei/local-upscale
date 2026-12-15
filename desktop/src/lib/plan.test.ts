@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import type { Recipe, UiSettings } from './types';
+import type { CatalogModel, Recipe, UiSettings } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 import { chooseFixModel } from './fixStages';
 import {
@@ -1253,5 +1253,60 @@ describe('the Quick add-on stage of an Edit', () => {
       flickerModel.model_id,
     );
     expect(pendingDownloads(stages).bytes).toBe(38_000_000);
+  });
+
+  it('Temporal denoise has a detail', () => {
+    const base = demoSnapshot();
+    const template = base.catalog.models[0];
+    const vdModel: CatalogModel = {
+      ...structuredClone(template),
+      model_id: 'localsr_video_denoise',
+      name: 'LocalSR Video Denoise — Labs',
+      display_name: 'LocalSR Video Denoise',
+      purposes: ['video_denoise'],
+      preset_eligible: false,
+      installed: true,
+    };
+    const snapshot = {
+      ...base,
+      catalog: {
+        ...base.catalog,
+        models: [...base.catalog.models, vdModel],
+      },
+    };
+    const primary = snapshot.catalog.models.find((m) => m.native_scale === 4)!;
+    const standardStages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 60 } }],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(standardStages.find((stage) => stage.kind === 'temporal_denoise')?.detail).toBe(
+      '60% · Standard',
+    );
+
+    const modelStages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        step_stages: [
+          { step: 'temporal_denoise', params: { strength: 75 }, model_id: vdModel.model_id },
+        ],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(modelStages.find((stage) => stage.kind === 'temporal_denoise')?.detail).toBe(
+      '75% · LocalSR Video Denoise',
+    );
   });
 });

@@ -1784,6 +1784,7 @@ afterEach(() => {
   updateState.set(emptyUpdateStatus);
   updateDialogOpen.set(false); // the dialog's store outlives each test's window
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -2896,6 +2897,7 @@ describe('LocalSR desktop interface', () => {
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
     const name = screen.getByRole('textbox', { name: 'Recipe name' });
     expect(document.activeElement).toBe(name);
+    await user.clear(name);
     await user.type(name, 'Portrait cleanup');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -3152,7 +3154,9 @@ describe('LocalSR desktop interface', () => {
       await user.type(field(), `  ${instruction}`);
       await openMenu(user);
       await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-      await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Colourise prints');
+      const nameField = screen.getByRole('textbox', { name: 'Recipe name' });
+      await user.clear(nameField);
+      await user.type(nameField, 'Colourise prints');
       await user.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
       const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
@@ -7688,7 +7692,9 @@ describe('Several fixes in one pass', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Two fixes');
+    const twoFixesField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(twoFixesField);
+    await user.type(twoFixesField, 'Two fixes');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const recipe = api.saveRecipe.mock.calls[0][0];
@@ -10211,7 +10217,9 @@ describe('crash reports', () => {
     api.refreshSnapshot.mockResolvedValue(toggledSnap);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByPlaceholderText('Name this setup'), 'Clean Speech');
+    const speechField = screen.getByPlaceholderText('Name this setup');
+    await user.clear(speechField);
+    await user.type(speechField, 'Clean Speech');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(
@@ -10787,7 +10795,9 @@ describe('video Same size, Fix, and Output resolution', () => {
     // Save recipe as a video same-size recipe.
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Video Restore Fix');
+    const videoField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(videoField);
+    await user.type(videoField, 'Video Restore Fix');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const savedRecipe = api.saveRecipe.mock.calls.at(-1)![0] as Recipe;
@@ -13664,6 +13674,7 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
 
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
     nameField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(nameField);
     await user.type(nameField, 'Crisp 4x{Enter}');
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(expect.objectContaining({ name: 'Crisp 4x' })),
@@ -13695,7 +13706,9 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
     const trigger = screen.getByRole('button', { name: 'Recipes' });
     await user.click(trigger);
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Portraits 2x{Enter}');
+    const portraitsField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(portraitsField);
+    await user.type(portraitsField, 'Portraits 2x{Enter}');
 
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(
@@ -17481,7 +17494,7 @@ describe('Backgr.', () => {
     expect(screen.queryByRole('checkbox', { name: 'Remove background' })).toBeNull();
   });
 
-  it('Remove stores the step, names it first on the plan line and says PNG · transparent', async () => {
+  it('Remove stores the step, names it first on the plan line and says PNG, not JPEG · transparent', async () => {
     const user = await mountWith(cutoutSnapshot());
     await user.click(screen.getByRole('checkbox', { name: 'Remove background' }));
     await waitFor(() =>
@@ -17492,7 +17505,7 @@ describe('Backgr.', () => {
       ),
     );
     await waitFor(() => expect(green2PlanLine()).toBe('Background → Upscale 4×'));
-    expect(within(foot()).getByText('PNG · transparent · Desktop')).toBeTruthy();
+    expect(within(foot()).getByText('PNG, not JPEG · transparent')).toBeTruthy();
   });
 
   it('a missing model shows its size on the cost line, Start and the segment', async () => {
@@ -17517,9 +17530,9 @@ describe('Backgr.', () => {
     const snapshot = cutoutSnapshot();
     snapshot.settings.step_stages = [{ step: 'remove_background', model_id: 'birefnet_general' }];
     const user = await mountWith(snapshot);
-    const line = within(foot()).getByText('PNG · transparent · Desktop');
+    const line = within(foot()).getByText('PNG, not JPEG · transparent');
     expect(line.closest('button')?.getAttribute('title')).toBe(
-      'PNG · transparent · Desktop · Saved as PNG to keep the transparent background.',
+      'PNG, not JPEG · transparent · Desktop · Saved as PNG to keep the transparent background.',
     );
     await user.click(line);
     const format = (await screen.findByLabelText('Format')) as HTMLSelectElement;
@@ -18568,14 +18581,14 @@ describe('Low light', () => {
     expect(value()!.textContent?.trim()).toBe('50%');
   });
 
-  it('unticking forgets the strength, ticking again starts at 50 %', async () => {
+  it('unticking remembers the strength, ticking again brings it back', async () => {
     const snapshot = dimSnapshot(true);
     snapshot.settings.step_stages = [stored(0.8)];
     const user = await mountWith(snapshot);
     await user.click(box()!);
     await waitFor(() => expect(lastSteps()).toEqual([]));
     await user.click(box()!);
-    await waitFor(() => expect(lastSteps()).toEqual([stored(0.5)]));
+    await waitFor(() => expect(lastSteps()).toEqual([stored(0.8)]));
   });
 
   it('leaves a stored repair and background alone and plans Dust & scratches → Low light → Background', async () => {
@@ -20664,7 +20677,9 @@ describe('Custom size', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Print 20x30');
+    const printField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(printField);
+    await user.type(printField, 'Print 20x30');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const saved = api.saveRecipe.mock.calls[0][0] as Recipe;

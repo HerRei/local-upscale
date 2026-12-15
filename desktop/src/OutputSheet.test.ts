@@ -183,7 +183,7 @@ describe('DNG output line', () => {
 
   it('a cut-out still wins: it is saved as PNG', () => {
     const cutOut = { ...dngSettings, step_stages: [{ step: 'remove_background' }] };
-    expect(outputSummary(cutOut, { photoName: 'a.jpg' })).toBe('PNG · transparent · Desktop');
+    expect(outputSummary(cutOut, { photoName: 'a.jpg' })).toBe('PNG, not DNG · transparent');
   });
 });
 

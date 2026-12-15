@@ -83,6 +83,8 @@
   import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
   import { FINISH_ENGINE_REASON } from './lib/finishRows';
   import {
+    recalledStepParams,
+    rememberStepParams,
     repairModel,
     STEP_MODEL_TIPS,
     stepModels as stepModelsFor,
@@ -518,32 +520,38 @@
       return;
     }
     if (row.source === 'step_stage') {
+      if (!checked) {
+        const current = (settings.step_stages ?? []).find((selection) => selection.step === row.id);
+        rememberStepParams(row.id, current?.params);
+      }
+      const base: StepStageSelection | null = !checked
+        ? null
+        : row.id === TEMPORAL_STEP && row.amount
+          ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
+          : row.id === REMOVE_STEP
+            ? { step: row.id, params: { remove_method: 'auto' } }
+            : row.id === RAW_DENOISE_STEP && rawModel
+              ? { step: row.id, model_id: rawModel.model_id }
+              : row.id === ANALOG_CLEANUP_STEP
+                ? {
+                    step: row.id,
+                    ...(analogModel ? { model_id: analogModel.model_id } : {}),
+                    params: { strength: ANALOG_CLEANUP_DEFAULT },
+                  }
+                : row.choice
+                  ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                  : row.amount && lowModel
+                    ? lowLightStage(lowModel, row.amount.fallback)
+                    : row.sizes
+                      ? reflectionTick()
+                      : { step: row.id };
+      const remembered = checked ? recalledStepParams(row.id) : undefined;
+      const entry: StepStageSelection | null =
+        base && remembered && base.params
+          ? { ...base, params: { ...base.params, ...remembered } }
+          : base;
       updateSettings({
-        step_stages: withStepStage(
-          settings.step_stages,
-          row.id,
-          !checked
-            ? null
-            : row.id === TEMPORAL_STEP && row.amount
-              ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
-              : row.id === REMOVE_STEP
-                ? { step: row.id, params: { remove_method: 'auto' } }
-                : row.id === RAW_DENOISE_STEP && rawModel
-                  ? { step: row.id, model_id: rawModel.model_id }
-                  : row.id === ANALOG_CLEANUP_STEP
-                    ? {
-                        step: row.id,
-                        ...(analogModel ? { model_id: analogModel.model_id } : {}),
-                        params: { strength: ANALOG_CLEANUP_DEFAULT },
-                      }
-                    : row.choice
-                      ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-                      : row.amount && lowModel
-                        ? lowLightStage(lowModel, row.amount.fallback)
-                        : row.sizes
-                          ? reflectionTick()
-                          : { step: row.id },
-        ),
+        step_stages: withStepStage(settings.step_stages, row.id, entry),
       });
       // Ticking opens painting on an open photo that has no paint yet.
       if (row.id === REPAIR_STEP && checked && mediaFacts.open && mediaFacts.marks === 0) {
