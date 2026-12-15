@@ -25598,7 +25598,7 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
       trigger: async (user) => {
         await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
         const popover = await openGreen2FixTray(user, 'Noise');
-        await user.click(within(popover).getByRole('button', { name: 'See on photo' }));
+        await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
       },
     },
   ];

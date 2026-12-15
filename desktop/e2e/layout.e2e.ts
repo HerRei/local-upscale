@@ -1005,6 +1005,14 @@ test('the interface scale grows text set with the size tokens', async ({ page })
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
   page,
 }) => {
+  // Constrain the scroll region itself so WebKit reserves the classic gutter in the wide layout.
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '.inspector-scroll { max-height: 240px; }';
+      document.head.append(style);
+    });
+  });
   const scenario = { ...ready, settings: { ...ready.settings, interface_scale: 125 } };
   const contentWidth = () =>
     page.locator('.inspector-scroll').evaluate((el) => (el as HTMLElement).clientWidth);

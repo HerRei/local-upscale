@@ -673,7 +673,7 @@ for (const scale of [100, 125]) {
     await page.getByRole('button', { name: 'Not now' }).click();
     for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
     // At Full, each row shows its model's name; Colour has no strength.
-    const names = ['NAFNet REDS Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
+    const names = ['NAFNet GoPro Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
     const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
     for (const [i, name] of rowNames.entries()) {
       await expect(value(page, name)).toHaveText(names[i]);
