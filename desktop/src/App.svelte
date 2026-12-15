@@ -96,13 +96,11 @@
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
-  import PerformanceDialog from './PerformanceDialog.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
   import TopNotices from './TopNotices.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
-  import SettingsSheet from './SettingsSheet.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { createCrashReports } from './lib/crashReports';
@@ -110,8 +108,6 @@
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
-  import ModelLibrary from './ModelLibrary.svelte';
-  import RecipesLibrary from './RecipesLibrary.svelte';
   import {
     editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
@@ -226,7 +222,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
+  import { createEngineManager } from './lib/engineManager';
   import { setErrorContext } from './lib/errorContext';
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
@@ -259,7 +256,6 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
-    EngineDownloadStatus,
     FixKind,
     IntegrationStatus,
     JobRecord,
@@ -285,6 +281,12 @@
   import { errorMessageText } from './lib/plainError';
   import * as statusText from './lib/statusText';
   import * as startReasons from './lib/startReasons';
+  import {
+    readBenchmarkAdded,
+    readBenchmarkRunPrefs,
+    writeBenchmarkAdded,
+  } from './lib/benchmarkPrefs';
+  import { createHostNotices } from './lib/hostNotices';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -294,30 +296,15 @@
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
   let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
-  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
   let benchmarkAddedIds: string[] = readBenchmarkAdded();
   let benchmarkDownloadId = '';
   let benchmarkCancelled = false;
   let benchmarkRemovalMessage = '';
   let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function readBenchmarkAdded(): string[] {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
-      return Array.isArray(value)
-        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
-        : [];
-    } catch {
-      return [];
-    }
-  }
   function setBenchmarkAdded(ids: string[]): void {
     benchmarkAddedIds = ids;
-    try {
-      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
-    } catch {
-      /* Keep in memory. */
-    }
+    writeBenchmarkAdded(ids);
   }
   function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
     if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
@@ -753,6 +740,62 @@
   let settingsOpen = false;
   let settingsSection: SettingsSection = 'general';
   let settingsFocusTarget: 'hardware' | 'ffmpeg' | null = null;
+  let modelLibraryComponent: typeof import('./ModelLibrary.svelte').default | null = null;
+  let recipesLibraryComponent: typeof import('./RecipesLibrary.svelte').default | null = null;
+  let settingsSheetComponent: typeof import('./SettingsSheet.svelte').default | null = null;
+  let performanceDialogComponent: typeof import('./PerformanceDialog.svelte').default | null = null;
+
+  function createLazyDialog<T>(
+    name: string,
+    load: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+    onFail: () => void,
+  ): () => Promise<boolean> {
+    let loaded = false;
+    let pending: Promise<boolean> | null = null;
+    return () => {
+      if (loaded) return Promise.resolve(true);
+      pending ??= load()
+        .then((mod) => {
+          loaded = true;
+          assign(mod.default);
+          return true;
+        })
+        .catch((error) => {
+          pending = null;
+          onFail();
+          showModal(`Could not open ${name}`, String(error));
+          return false;
+        });
+      return pending;
+    };
+  }
+
+  const ensureModelLibrary = createLazyDialog(
+    'Model library',
+    () => import('./ModelLibrary.svelte'),
+    (component) => (modelLibraryComponent = component),
+    () => (libraryOpen = false),
+  );
+  const ensureRecipesLibrary = createLazyDialog(
+    'Recipes',
+    () => import('./RecipesLibrary.svelte'),
+    (component) => (recipesLibraryComponent = component),
+    () => (recipesLibraryOpen = false),
+  );
+  const ensureSettingsSheet = createLazyDialog(
+    'Settings',
+    () => import('./SettingsSheet.svelte'),
+    (component) => (settingsSheetComponent = component),
+    () => (settingsOpen = false),
+  );
+  const ensurePerformanceDialog = createLazyDialog(
+    'Performance & Diagnostics',
+    () => import('./PerformanceDialog.svelte'),
+    (component) => (performanceDialogComponent = component),
+    () => {},
+  );
+
   function openSettings(
     section: SettingsSection = 'general',
     focusTarget: 'hardware' | 'ffmpeg' | null = null,
@@ -760,6 +803,7 @@
     settingsSection = section;
     settingsFocusTarget = focusTarget;
     settingsOpen = true;
+    ensureSettingsSheet();
   }
   let startingJob = false;
   let requestingCancel = false;
@@ -3892,6 +3936,7 @@
     trialMedia =
       trialBase && selectedImage ? { id: selectedImage.id, name: selectedImage.name } : undefined;
     libraryOpen = true;
+    ensureModelLibrary();
   }
 
   let trialBase: StartBatchInput | undefined;
@@ -4136,7 +4181,10 @@
     }
   }
 
-  async function prepareAndStart(thenText?: string): Promise<void> {
+  async function prepareAndStart(
+    thenText?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+  ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4162,7 +4210,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4188,6 +4236,7 @@
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
   async function startScope(batch: boolean): Promise<void> {
+    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4198,8 +4247,8 @@
     const settledAfter = await planClient.settled();
     if (settledAfter.status === 'error') return;
     await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb);
-    else await start();
+    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -4720,24 +4769,30 @@
 
   let folderScanNote = '';
   async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
     try {
-      await settleSettingsForDestination();
+      if (!duringRun) await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
       if (!folder) return;
       folderScanNote = folder.resultsLeftOut
         ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
         : '';
       if (!folder.paths.length) return;
+      duringRun ||= Boolean(folder.queueRunning) || runBusy;
       await api.addMedia(folder.paths, false);
-      await api.saveSettings({
-        ...snapshot.settings,
-        batch_mode: true,
-        ...(!runBusy &&
-        (settings.output_location ?? 'folder') === 'folder' &&
-        folder.outputDirectory
-          ? { output_directory: folder.outputDirectory }
-          : {}),
-      });
+      duringRun ||= runBusy;
+      if (!duringRun) {
+        await api.saveSettings(
+          {
+            ...snapshot.settings,
+            batch_mode: true,
+            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+              ? { output_directory: folder.outputDirectory }
+              : {}),
+          },
+          true,
+        );
+      }
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
       return;
@@ -4745,7 +4800,7 @@
     mainTab = 'preview';
     page = 'preview';
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
@@ -4823,249 +4878,45 @@
   }
 
   let updateNoticeVisible = false;
-  let engineDialogOpen = false;
-  let engineActionBusy = false;
-  let engineRefreshingCatalog = false;
-  let engineError = '';
-  let engineErrorBackend = '';
-  let engineErrorAction: 'download' | 'use' | 'remove' | 'verify' | '' = '';
-  let engineVerifiedBackend = '';
+  const {
+    engineDialogOpen,
+    engineActionBusy,
+    engineRefreshingCatalog,
+    engineError,
+    engineVerifiedBackend,
+    handleEngineStatus,
+    refreshEngineCatalogList,
+    openEngineManager,
+    closeEngineManager,
+    downloadEngine,
+    cancelEngineDownload,
+    activateEngine,
+    verifyInstalledEngine,
+    deleteEngine,
+    importEngineFromFile,
+  } = createEngineManager({
+    api,
+    getSnapshot: () => snapshot,
+    refresh,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+  });
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
 
-  function clearEngineError(): void {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-  }
-
-  function handleEngineStatus(status: EngineDownloadStatus): void {
-    if (!snapshot.engines) return;
-    snapshot = {
-      ...snapshot,
-      engines: {
-        ...snapshot.engines,
-        download: status,
-      },
-    };
-    if (status.stage === 'error') {
-      engineError = status.error ? plainEngineError(status.error) : 'Engine installation failed.';
-      engineErrorBackend = status.backend;
-      engineErrorAction = 'download';
-    } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      clearEngineError();
-    } else if (status.stage === 'installed') {
-      clearEngineError();
-      void refresh();
-    }
-  }
-
-  async function refreshEngineCatalogList(): Promise<void> {
-    if (engineRefreshingCatalog) return;
-    engineRefreshingCatalog = true;
-    clearEngineError();
-    try {
-      const catalog = await api.refreshEngineCatalog();
-      if (snapshot.engines) {
-        snapshot = {
-          ...snapshot,
-          engines: {
-            ...snapshot.engines,
-            catalog,
-            catalog_error: null,
-          },
-        };
-      }
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineRefreshingCatalog = false;
-    }
-  }
-
-  async function openEngineManager(): Promise<void> {
-    clearEngineError();
-    engineVerifiedBackend = '';
-    engineDialogOpen = true;
-    if (
-      snapshot.engines?.supported &&
-      snapshot.engines.configured &&
-      !snapshot.engines.catalog.length
-    ) {
-      await refreshEngineCatalogList();
-    }
-  }
-
-  function closeEngineManager(): void {
-    engineDialogOpen = false;
-    clearEngineError();
-    engineVerifiedBackend = '';
-  }
-
-  async function downloadEngine(backend: string): Promise<void> {
-    clearEngineError();
-    try {
-      await api.installEngine(backend);
-      await refresh();
-    } catch (error) {
-      if (snapshot.engines?.download.stage !== 'cancelled' && !/cancelled/i.test(String(error))) {
-        engineError = plainEngineError(error);
-        engineErrorBackend = backend;
-        engineErrorAction = 'download';
-      }
-      await refresh().catch(() => undefined);
-    }
-  }
-
-  async function cancelEngineDownload(): Promise<void> {
-    try {
-      await api.cancelEngineInstall();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    }
-  }
-
-  async function activateEngine(backend: string): Promise<void> {
-    if (engineActionBusy) return;
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.useEngine(backend);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = backend;
-      engineErrorAction = 'use';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function verifyInstalledEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.verifyEngine(id);
-      engineVerifiedBackend = targetBackend;
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'verify';
-      await refresh().catch(() => undefined);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function deleteEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.removeEngine(id);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'remove';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function importEngineFromFile(): Promise<void> {
-    if (engineActionBusy) return;
-    clearEngineError();
-    let path: string | null = null;
-    try {
-      path = await api.chooseEngineManifest();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      return;
-    }
-    if (!path) return;
-    engineActionBusy = true;
-    try {
-      await api.importEngine(path);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  let linuxMenuBusy = false;
-
-  async function acceptLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.installLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_offer: false,
-        linux_menu_installed: true,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not add to applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function removeLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.uninstallLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_installed: false,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not remove from applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function dismissLinuxMenu(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      linux_menu_offer: false,
-      settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissLinuxMenuPrompt()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
-
-  async function dismissGpuDownloadNotice(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      settings: { ...snapshot.settings, gpu_download_notice_dismissed: true },
-      gpu_download_notice: null,
-      // Not now also turns down the engine a moved portable folder is offered.
-      engines: snapshot.engines && { ...snapshot.engines, offer_after_move: null },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissGpuDownloadNotice()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
+  const {
+    linuxMenuBusy,
+    acceptLinuxMenu,
+    removeLinuxMenu,
+    dismissLinuxMenu,
+    dismissGpuDownloadNotice,
+  } = createHostNotices({
+    getSnapshot: () => snapshot,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+    showModal,
+  });
 
   let consentPath = '';
   let consentRequest = 0;
@@ -6636,6 +6487,7 @@
     expectedSettings?: UiSettings,
     adding = false,
     chosenFolder?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
@@ -6670,6 +6522,7 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
     rememberedFailureIds = [];
@@ -6682,7 +6535,8 @@
     try {
       measurementAnnouncement.set('');
       await settleSettingsForDestination();
-      await api.startJobs(input);
+      if (pressedAt === undefined) await api.startJobs(input);
+      else await api.startJobs(input, pressedAt);
       keepBenchmarkModelsUsed([
         input.model_id,
         input.video_model_id,
@@ -7360,11 +7214,19 @@
 
   function showPerformance(): void {
     void refreshCrashReports();
-    showModal(
-      'Performance & Diagnostics',
-      'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
-      'performance',
-    );
+    const openPerformanceModal = () =>
+      showModal(
+        'Performance & Diagnostics',
+        'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
+        'performance',
+      );
+    if (performanceDialogComponent) {
+      openPerformanceModal();
+      return;
+    }
+    void ensurePerformanceDialog().then((ready) => {
+      if (ready) openPerformanceModal();
+    });
   }
 
   async function showIntegrations(): Promise<void> {
@@ -7387,7 +7249,7 @@
 
   async function copyDiagnostics(): Promise<void> {
     try {
-      diagnostics = await api.diagnosticSummary();
+      diagnostics = await api.diagnosticSummary(true);
       await navigator.clipboard.writeText(diagnostics);
       showModal(
         'Diagnostics copied',
@@ -7457,14 +7319,7 @@
       )
         return;
       benchmarkSetup = 'starting';
-      let modelSpeeds = true;
-      let kandinsky = false;
-      try {
-        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
-        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
-      } catch {
-        /* Use the defaults when storage is unavailable. */
-      }
+      const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
         model_speeds: modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
@@ -7709,6 +7564,7 @@
 
   async function removeMedia(id: string): Promise<void> {
     if (
+      inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
       showModal('Could not remove the item', CANNOT_REMOVE);
@@ -7797,11 +7653,13 @@
   function openRecipesLibrary(): void {
     recipesLibraryGroup = undefined;
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function openWorkflows(): void {
     recipesLibraryGroup = 'recommended';
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function closeRecipesLibrary(): void {
@@ -8212,8 +8070,8 @@
     busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
     bind:updateNoticeVisible
     {engineOffer}
-    {engineError}
-    {linuxMenuBusy}
+    engineError={$engineError.message}
+    linuxMenuBusy={$linuxMenuBusy}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -8261,7 +8119,7 @@
       {selectQueueMedia}
       {addFiles}
       {addFolder}
-      locked={workLocked}
+      locked={settingsLocked}
       {removeMedia}
       clearMedia={askClearMedia}
     />
@@ -8493,8 +8351,9 @@
   {@render statusBar()}
 </div>
 
-{#if libraryOpen}
-  <ModelLibrary
+{#if libraryOpen && modelLibraryComponent}
+  <svelte:component
+    this={modelLibraryComponent}
     {snapshot}
     {settings}
     context={{
@@ -8558,8 +8417,9 @@
   />
 {/if}
 
-{#if recipesLibraryOpen}
-  <RecipesLibrary
+{#if recipesLibraryOpen && recipesLibraryComponent}
+  <svelte:component
+    this={recipesLibraryComponent}
     {snapshot}
     {settings}
     {activeRecipeIds}
@@ -8579,8 +8439,9 @@
   />
 {/if}
 
-{#if settingsOpen}
-  <SettingsSheet
+{#if settingsOpen && settingsSheetComponent}
+  <svelte:component
+    this={settingsSheetComponent}
     {snapshot}
     settings={defaultSettings}
     capabilities={snapshot.capabilities}
@@ -8613,7 +8474,7 @@
     linuxMenuAvailable={Boolean(snapshot.linux_menu_available)}
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
-    {linuxMenuBusy}
+    linuxMenuBusy={$linuxMenuBusy}
     portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
@@ -8696,16 +8557,16 @@
   />
 {/if}
 
-{#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
+{#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
     processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    actionBusy={engineActionBusy}
-    refreshingCatalog={engineRefreshingCatalog}
-    errorMessage={engineError}
-    errorBackend={engineErrorBackend}
-    errorAction={engineErrorAction}
-    verifiedBackend={engineVerifiedBackend}
+    actionBusy={$engineActionBusy}
+    refreshingCatalog={$engineRefreshingCatalog}
+    errorMessage={$engineError.message}
+    errorBackend={$engineError.backend}
+    errorAction={$engineError.action}
+    verifiedBackend={$engineVerifiedBackend}
     onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
@@ -8767,8 +8628,9 @@
           {/each}
         </ul>
       {/if}
-      {#if modalKind === 'performance'}
-        <PerformanceDialog
+      {#if modalKind === 'performance' && performanceDialogComponent}
+        <svelte:component
+          this={performanceDialogComponent}
           {snapshot}
           {settings}
           {cancelling}

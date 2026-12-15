@@ -110,11 +110,7 @@ const api = vi.hoisted(() => ({
   setRunLowPriority: vi.fn(async () => undefined),
   chooseMediaFiles: vi.fn(async (): Promise<string[]> => []),
   chooseMediaFolder: vi.fn(
-    async (): Promise<{
-      paths: string[];
-      outputDirectory?: string;
-      resultsLeftOut?: number;
-    } | null> => null,
+    async (): ReturnType<typeof import('./lib/api').chooseMediaFolder> => null,
   ),
   chooseOutputDirectory: vi.fn(async (): Promise<string | null> => null),
   previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
@@ -152,7 +148,9 @@ const api = vi.hoisted(() => ({
   removeMedia: vi.fn(async () => undefined),
   clearMedia: vi.fn(async () => undefined),
   clearResults: vi.fn(async () => undefined),
-  saveSettings: vi.fn(async (_settings: UiSettings): Promise<void> => undefined),
+  saveSettings: vi.fn(
+    async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
+  ),
   planJob: vi.fn(async () => []),
   systemAccent: vi.fn(async () => null),
   recordFrontendError: vi.fn(async (_message: string, _stack: string): Promise<void> => undefined),
@@ -1080,7 +1078,7 @@ describe('Edit task', () => {
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('Choosing for Edit')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
     expect(
@@ -1106,7 +1104,7 @@ describe('Edit task', () => {
   it('offers no Faces group in the model library', async () => {
     await mountWith(readySnapshot([image('photo', true)]));
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByRole('button', { name: /^Edit with a prompt/ })).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: /^Faces/ })).toBeNull();
   });
@@ -1114,7 +1112,7 @@ describe('Edit task', () => {
   it('shows Mac and Windows/Linux memory needs in the library and removes a bundle', async () => {
     const user = await mountWith(editSnapshot(26));
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Edit with a prompt/ }));
     const heavyFamily = within(dialog).getByRole('button', { name: /^Qwen Image Edit 2511/ });
     await user.click(heavyFamily);
@@ -1135,7 +1133,7 @@ describe('Edit task', () => {
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
 
     const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
@@ -1277,7 +1275,7 @@ describe('Edit task', () => {
     // 1. Choosing custom Qwen 2.1 Q4_K_S (29B-class) files in the modal flags system memory before saving.
     const user = await mountWith(laptopSnapshot());
     await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
     const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
 
@@ -1370,7 +1368,7 @@ describe('Edit task', () => {
 
     // Re-opening the custom modal pre-populates the saved file sizes and memory warning.
     await userBlocked.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library2 = screen.getByRole('dialog', { name: 'Model library' });
+    const library2 = await screen.findByRole('dialog', { name: 'Model library' });
     await userBlocked.click(within(library2).getByRole('button', { name: 'Choose files…' }));
     const modal2 = screen.getByRole('dialog', { name: 'Use your own edit model' });
     expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
@@ -1672,7 +1670,7 @@ describe('Edit Lightning toggle', () => {
   it('opens the licence and source of the Lightning add-on through the edit link command', async () => {
     const user = await mountWith(qualitySnapshot(16, ['model', 'file']));
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Installed/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Lightning 4-step/ }));
     await user.click(within(dialog).getByRole('button', { name: 'LightX2V · model source' }));
@@ -2062,6 +2060,7 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({ batch_mode: true, output_directory: '/Scans/LocalSR Results' }),
+        true,
       ),
     );
   });
@@ -2072,6 +2071,28 @@ describe('LocalSR desktop interface', () => {
     api.saveSettings.mockClear();
     await user.click(screen.getByRole('button', { name: 'Add folder…' }));
     expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('adds a folder during a run without saving new settings', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.output_directory = '/stored';
+    snapshot.runtime.active_job_id = 'photo-job';
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockClear();
+    api.chooseMediaFolder.mockResolvedValueOnce({ paths: ['/Scans/a.png'], queueRunning: true });
+    api.addMedia.mockImplementationOnce(async () => {
+      const after = structuredClone(snapshot);
+      after.media.push({ ...image('a'), path: '/Scans/a.png' });
+      api.refreshSnapshot.mockResolvedValue(after);
+      return ['a'];
+    });
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    await screen.findByTitle('a.png');
+    expect(api.addMedia).toHaveBeenCalledWith(['/Scans/a.png'], false);
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
 
@@ -2274,7 +2295,7 @@ describe('LocalSR desktop interface', () => {
     )!.installed = false;
     const user = await mountWith(snapshot);
     await chooseMenuItem('view.performance');
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(
       (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
         .disabled,
@@ -2293,7 +2314,7 @@ describe('LocalSR desktop interface', () => {
     )!.installed = false;
     await mountWith(snapshot);
     await chooseMenuItem('view.performance');
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(
       (dialog.getByRole('button', { name: /^Download .+, then run$/ }) as HTMLButtonElement)
         .disabled,
@@ -2337,7 +2358,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.runtime.download_model_id = 'seedvr2_3b_fp8';
     const user = await mountWith(snapshot);
     await chooseMenuItem('view.performance');
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(
       dialog.getByText('Wait for the current model download to finish before benchmarking.'),
     ).toBeTruthy();
@@ -2351,7 +2372,7 @@ describe('LocalSR desktop interface', () => {
     api.startBenchmark.mockRejectedValueOnce(new Error('selected device unavailable'));
     const user = await mountWith(readySnapshot());
     await chooseMenuItem('view.performance');
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('selected device unavailable');
     expect(
@@ -2367,6 +2388,7 @@ describe('LocalSR desktop interface', () => {
       clipboard: { writeText: vi.fn(async () => undefined) },
     });
     await chooseMenuItem('view.performance');
+    const dialog = await screen.findByRole('dialog');
     const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
 
     callback({
@@ -2374,9 +2396,7 @@ describe('LocalSR desktop interface', () => {
       data: { job_id: 'benchmark-1', warmup_count: 1, measured_frame_count: 5 },
     });
     expect(
-      await within(screen.getByRole('dialog')).findByText(
-        'Warming up 1 iteration · then measuring 5 frames',
-      ),
+      await within(dialog).findByText('Warming up 1 iteration · then measuring 5 frames'),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cancel Benchmark' })).toBeTruthy();
 
@@ -2774,7 +2794,7 @@ describe('LocalSR desktop interface', () => {
     rowName: RegExp,
   ): Promise<void> {
     await openFromUpscalerRow(user);
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
@@ -3816,7 +3836,7 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
       false,
     );
-    expect(screen.getByRole('button', { name: 'Add Media…' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Add Media…' }).matches(':disabled')).toBe(false);
     // The Add button is in the bar for the whole run.
     expect(screen.getByRole('button', { name: 'Add to queue' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: /^Best/ }));
@@ -6817,7 +6837,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(stages).getByText('Noise')).toBeTruthy();
     await openFixOptions(user, 'Noise');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // Only models that fix noise; the JPEG model is not offered for this job.
     expect(within(library).queryByRole('button', { name: /FBCNN/ })).toBeNull();
@@ -7073,7 +7093,7 @@ describe('LocalSR desktop interface', () => {
     mac.capabilities.devices[0].neural_engine = true;
     const user = await mountWith(mac);
     await chooseMenuItem('view.models');
-    let library = screen.getByRole('dialog', { name: 'Model library' });
+    let library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^Upscale photos/ }));
     expect(
       within(library).getByRole('button', { name: /SPAN ×4.*Runs well here · Neural Engine/ }),
@@ -7109,7 +7129,7 @@ describe('LocalSR desktop interface', () => {
     pc.settings.device_id = 'openvino:80d1';
     const user2 = await mountWith(pc);
     await chooseMenuItem('view.models');
-    library = screen.getByRole('dialog', { name: 'Model library' });
+    library = await screen.findByRole('dialog', { name: 'Model library' });
     await user2.click(within(library).getByRole('button', { name: /^Upscale photos/ }));
     expect(
       within(library).getByRole('button', { name: /SPAN ×4.*Runs well here · NPU/ }),
@@ -7422,7 +7442,7 @@ describe('Several fixes in one pass', () => {
 
     await openFixOptions(user, 'Noise');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
-    let library = screen.getByRole('dialog', { name: 'Model library' });
+    let library = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // The library opens on the model this fix uses now.
     expect(within(library).getByRole('heading', { name: 'SCUNet Color' })).toBeTruthy();
@@ -7549,7 +7569,7 @@ describe('Several fixes in one pass', () => {
     // A fix before the model is chosen like one before an upscale; the model stays.
     await openFixOptions(user, 'JPEG artifacts');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
-    const fixLibrary = screen.getByRole('dialog', { name: 'Model library' });
+    const fixLibrary = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(fixLibrary).getByText('Choosing for Same size · JPEG artifacts')).toBeTruthy();
     await user.click(
       within(fixLibrary).getByRole('button', { name: 'Use for JPEG artifacts · Quick' }),
@@ -7853,7 +7873,7 @@ describe('Several fixes in one pass', () => {
     await openFixOptions(user, 'Blur');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     expect(
-      within(screen.getByRole('dialog', { name: 'Model library' })).getByText(
+      within(await screen.findByRole('dialog', { name: 'Model library' })).getByText(
         'Choosing for Upscale · Blur',
       ),
     ).toBeTruthy();
@@ -7928,7 +7948,7 @@ describe('Several fixes in one pass', () => {
 
     await openFixOptions(user, 'JPEG artifacts');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('checkbox', { name: /reviewed.*license/i }));
     await user.click(within(library).getByRole('button', { name: /^Download/ }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('fbcnn_color', true));
@@ -9077,7 +9097,7 @@ describe('Comparing saved results', () => {
     await user.click(
       await screen.findByRole('button', { name: 'Try other upscalers on this photo' }),
     );
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText(/Comparing needs at least 2 installed models/)).toBeTruthy();
   });
 
@@ -9097,7 +9117,7 @@ describe('Comparing saved results', () => {
     await user.click(
       await screen.findByRole('button', { name: 'Try other upscalers on this photo' }),
     );
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('Try other upscalers on photo.png')).toBeTruthy();
     const boxes = within(dialog)
       .getAllByRole('checkbox')
@@ -9435,7 +9455,7 @@ describe('Dialogs and refused host calls', () => {
       const user = await mountWith(snapshot);
       await user.click(screen.getByRole('button', { name: 'Recipes' }));
       await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-      const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+      const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
 
       api.deleteRecipe.mockRejectedValueOnce(refusal);
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
@@ -10292,7 +10312,7 @@ describe('Concurrent model downloads in the Model Library', () => {
       return undefined;
     });
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
 
     const clickRowAndDownload = async (rowPattern: RegExp) => {
@@ -10424,7 +10444,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     const user = await mountWith(snapshot);
     const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
     await user.click(within(dialog).getByRole('button', { name: /HAT-S ×4/ }));
     await user.click(within(dialog).getByRole('checkbox', { name: /reviewed.*license/i }));
@@ -10481,7 +10501,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     };
 
     await chooseMenuItem('view.models');
-    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
     await user.click(within(dialog).getByRole('button', { name: /SPAN ×4/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Download / }));
@@ -13013,7 +13033,7 @@ describe('Size decides', () => {
 
   async function useInLibrary(user: ReturnType<typeof userEvent.setup>, rowName: RegExp) {
     await openFromUpscalerRow(user);
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
   }
@@ -13766,7 +13786,7 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
 
     await user.click(within(menu).getByRole('button', { name: 'Browse recipes…' }));
     expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull();
-    expect(screen.getByRole('dialog', { name: 'Recipes' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Recipes' })).toBeTruthy();
   });
 
   it('opens the Recipes library, applies with ↓ ↓ Enter recording recipe_recent, and supports Pin, Duplicate, and Rename', async () => {
@@ -13810,7 +13830,7 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
 
     await user.click(trigger);
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    expect(screen.getByRole('dialog', { name: 'Recipes' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Recipes' })).toBeTruthy();
 
     await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Recipes' })).toBeNull());
@@ -13827,7 +13847,7 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
 
     await user.click(trigger);
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
 
     await user.click(within(dialog).getByRole('button', { name: 'Pin' }));
     await waitFor(() =>
@@ -16273,7 +16293,7 @@ describe('Workflows in the library', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     expect(
       within(dialog)
         .getAllByRole('button', { pressed: true })
@@ -16301,7 +16321,7 @@ describe('Workflows in the library', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
     expect(
       within(dialog).getByText(
@@ -16330,7 +16350,7 @@ describe('Workflows in the library', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     const before = api.saveSettings.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: /^Old scan/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Duplicate to My recipes' }));
@@ -16410,7 +16430,7 @@ describe('Empty screen', () => {
     expect(link.closest('button.well')).toBeNull();
     expect(link.parentElement?.querySelector('button.well')).toBeTruthy();
     await user.click(link);
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     expect(dialog.querySelectorAll('button.row')).toHaveLength(4);
     await user.click(within(dialog).getByRole('button', { name: /^Old scan/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
@@ -18687,7 +18707,7 @@ describe('Low light', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
     expect(
       within(dialog).getByText('Too dark as well? Tick Low light (Labs) afterwards.'),
@@ -19155,7 +19175,7 @@ describe('Reflections', () => {
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
-    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    const dialog = await screen.findByRole('dialog', { name: 'Recipes' });
     await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
     await waitFor(() =>
@@ -19817,7 +19837,7 @@ describe('Kandinsky ImageSR', () => {
     user: ReturnType<typeof userEvent.setup>,
   ): Promise<HTMLElement> {
     await openFromUpscalerRow(user);
-    return screen.getByRole('dialog', { name: 'Model library' });
+    return await screen.findByRole('dialog', { name: 'Model library' });
   }
 
   async function takeQ8(user: ReturnType<typeof userEvent.setup>, id = Q8): Promise<void> {
@@ -19826,7 +19846,7 @@ describe('Kandinsky ImageSR', () => {
     } else {
       await openRestoreModel(user);
     }
-    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
     const name = id === Q8 ? /^Kandinsky ImageSR 2\.0 Q8 — Labs/ : /^Kandinsky ImageSR 2\.0 BF16/;
     await user.click(within(library).getByRole('button', { name }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -21871,7 +21891,7 @@ describe('Text lines and sensitivity', () => {
     expect(row.querySelector('.upscale-model-name-text')?.textContent).toBe('LocalSR Photo S');
     expect(row.querySelector('.plan-note')?.textContent).toContain('Installed');
     await user.click(within(row).getByRole('button', { name: 'Choose others…' }));
-    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
 
     cleanup();
     const same = readySnapshot([image('photo', true)]);
@@ -21894,7 +21914,7 @@ describe('Text lines and sensitivity', () => {
       'Several frames at once · Labs',
     );
     await videoUser.click(within(videoRow).getByRole('button', { name: 'Choose others…' }));
-    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
   it('does not show Split view or Complete over a photo without jobs right after a video run finished', async () => {
@@ -24469,7 +24489,7 @@ describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
     api.startJobs.mockRejectedValueOnce('This file is already in the queue with these settings.');
     await user.click(add());
     await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
-    expect(api.startJobs.mock.calls[0][0].media_ids).toEqual(['p1']);
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({ media_ids: ['p1'], append: true });
     await waitFor(() =>
       expect(document.querySelector('.status-note')?.textContent).toContain(
         'This file is already in the queue with these settings.',
@@ -24707,6 +24727,7 @@ describe('Save to Ask', () => {
       await waitFor(() =>
         expect(api.saveSettings).toHaveBeenCalledWith(
           expect.objectContaining({ batch_mode: true, output_directory: '/stored' }),
+          true,
         ),
       );
       expect(screen.getByText('2 LocalSR results in this folder were left out.')).toBeTruthy();

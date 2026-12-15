@@ -1,0 +1,563 @@
+//! Native OS Trash helpers for C26 (`#248`).
+//!
+//! No code path in this module ever permanently deletes a user file: if the system
+//! Trash rejects the move or is unavailable on the volume, the file stays where it is.
+
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TrashOutcome {
+    Moved,
+    NoTrash,
+    InUse,
+    Failed(String),
+}
+
+/// Move a regular file or image-sequence folder to the operating system's Trash / Recycle Bin.
+/// Never falls back to permanent deletion.
+pub(crate) fn move_to_trash(path: &Path) -> TrashOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        macos::move_to_trash(path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::move_to_trash(path)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::move_to_trash(path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = path;
+        TrashOutcome::NoTrash
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_macos_error(domain: &str, code: isize, description: &str) -> TrashOutcome {
+    // NSCocoaErrorDomain NSFeatureUnsupportedError (3328) is returned by NSFileManager
+    // trashItemAtURL: when the volume has no Trash.
+    if domain == "NSCocoaErrorDomain" && code == 3328 {
+        return TrashOutcome::NoTrash;
+    }
+    // NSPOSIXErrorDomain: ENOTSUP (45), EXDEV (18), EROFS (30), EBUSY (16).
+    if domain == "NSPOSIXErrorDomain" {
+        match code {
+            45 | 18 | 30 => return TrashOutcome::NoTrash,
+            16 => return TrashOutcome::InUse,
+            _ => {}
+        }
+    }
+    let message = if description.trim().is_empty() {
+        format!("macOS Trash failed ({domain} {code})")
+    } else {
+        description.trim().to_owned()
+    };
+    TrashOutcome::Failed(message)
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::path::Path;
+
+    use objc2::{
+        msg_send,
+        rc::autoreleasepool,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+    use objc2_foundation::NSString;
+
+    use super::{classify_macos_error, TrashOutcome};
+
+    pub(super) fn move_to_trash(path: &Path) -> TrashOutcome {
+        let Some(raw_path) = path.to_str() else {
+            return TrashOutcome::Failed("output path is not valid UTF-8".into());
+        };
+        autoreleasepool(|_| {
+            let ns_path = NSString::from_str(raw_path);
+            // SAFETY: NSURL and NSFileManager are thread-safe Foundation classes; `ns_path`
+            // stays alive for the duration of `fileURLWithPath:`, and autoreleased return values
+            // are drained by the enclosing `autoreleasepool`.
+            unsafe {
+                let Some(url_cls) = AnyClass::get(c"NSURL") else {
+                    return TrashOutcome::Failed("NSURL class is unavailable".into());
+                };
+                let url: *mut AnyObject = msg_send![url_cls, fileURLWithPath: &*ns_path];
+                if url.is_null() {
+                    return TrashOutcome::Failed("could not build file URL for Trash".into());
+                }
+                let Some(fm_cls) = AnyClass::get(c"NSFileManager") else {
+                    return TrashOutcome::Failed("NSFileManager class is unavailable".into());
+                };
+                let fm: *mut AnyObject = msg_send![fm_cls, defaultManager];
+                if fm.is_null() {
+                    return TrashOutcome::Failed(
+                        "NSFileManager.defaultManager is unavailable".into(),
+                    );
+                }
+                let mut err: *mut AnyObject = std::ptr::null_mut();
+                let ok: Bool = msg_send![
+                    fm,
+                    trashItemAtURL: url,
+                    resultingItemURL: std::ptr::null_mut::<*mut AnyObject>(),
+                    error: &mut err
+                ];
+                if ok.as_bool() {
+                    return TrashOutcome::Moved;
+                }
+                if err.is_null() {
+                    return TrashOutcome::Failed("macOS Trash failed with no error details".into());
+                }
+                let domain_ptr: *const NSString = msg_send![err, domain];
+                let code: isize = msg_send![err, code];
+                let desc_ptr: *const NSString = msg_send![err, localizedDescription];
+                let domain = if domain_ptr.is_null() {
+                    String::new()
+                } else {
+                    (*domain_ptr).to_string()
+                };
+                let description = if desc_ptr.is_null() {
+                    String::new()
+                } else {
+                    (*desc_ptr).to_string()
+                };
+                classify_macos_error(&domain, code, &description)
+            }
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod freedesktop {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::MetadataExt,
+        path::Path,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use super::TrashOutcome;
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn home_trash_dir() -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            let base = PathBuf::from(xdg);
+            if base.is_absolute() {
+                return Some(base.join("Trash"));
+            }
+        }
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("Trash")
+            })
+    }
+
+    pub(super) fn encode_trashinfo_path(path: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        let mut out = String::new();
+        for &byte in path.as_os_str().as_bytes() {
+            let safe =
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~');
+            if safe {
+                out.push(byte as char);
+            } else {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "%{byte:02X}");
+            }
+        }
+        out
+    }
+
+    fn format_deletion_date(now: SystemTime) -> String {
+        // UTC civil date/time (Howard Hinnant's algorithm), avoiding external date crates.
+        let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let days = (secs / 86_400) as i64;
+        let rem = secs % 86_400;
+        let hour = rem / 3600;
+        let minute = (rem % 3600) / 60;
+        let second = rem % 60;
+
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = if m <= 2 { y + 1 } else { y };
+        format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}")
+    }
+
+    fn ensure_real_dir(dir: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let meta = fs::symlink_metadata(dir)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "trash folder is not a real directory",
+            ));
+        }
+        Ok(())
+    }
+
+    fn candidate_name(base: &str, attempt: u32) -> String {
+        if attempt == 0 {
+            return base.to_owned();
+        }
+        match base.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+                format!("{stem}.{attempt}.{ext}")
+            }
+            _ => format!("{base}.{attempt}"),
+        }
+    }
+
+    /// Move `path` into `trash_dir` following the FreeDesktop.org Trash 1.0 layout (`files/`
+    /// and `info/<name>.trashinfo`). Refuses cross-device moves with `NoTrash` so nothing is
+    /// ever copied and unlinked.
+    pub(super) fn move_into_trash_dir(path: &Path, trash_dir: &Path) -> TrashOutcome {
+        let src_meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) => return TrashOutcome::Failed(error.to_string()),
+        };
+        let files_dir = trash_dir.join("files");
+        let info_dir = trash_dir.join("info");
+        if ensure_real_dir(trash_dir).is_err()
+            || ensure_real_dir(&files_dir).is_err()
+            || ensure_real_dir(&info_dir).is_err()
+        {
+            return TrashOutcome::NoTrash;
+        }
+        let files_meta = match fs::symlink_metadata(&files_dir) {
+            Ok(meta) => meta,
+            Err(_) => return TrashOutcome::NoTrash,
+        };
+        if src_meta.dev() != files_meta.dev() {
+            return TrashOutcome::NoTrash;
+        }
+        let base_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+            .unwrap_or("item");
+
+        let info_body = format!(
+            "[Trash Info]\nPath={}\nDeletionDate={}\n",
+            encode_trashinfo_path(path),
+            format_deletion_date(SystemTime::now())
+        );
+
+        // Atomically reserve `<candidate>.trashinfo` before renaming the payload so two
+        // concurrent moves never collide.
+        for attempt in 0..10_000u32 {
+            let name = candidate_name(base_name, attempt);
+            let info_path = info_dir.join(format!("{name}.trashinfo"));
+            let dest_path = files_dir.join(&name);
+            if dest_path.exists() {
+                continue;
+            }
+            let mut info_file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&info_path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return TrashOutcome::Failed(error.to_string()),
+            };
+            if let Err(error) = info_file.write_all(info_body.as_bytes()) {
+                drop(info_file);
+                let _ = fs::remove_file(&info_path);
+                return TrashOutcome::Failed(error.to_string());
+            }
+            drop(info_file);
+            match fs::rename(path, &dest_path) {
+                Ok(()) => return TrashOutcome::Moved,
+                Err(error) => {
+                    // Clean up only the .trashinfo metadata we created; never touch `path`.
+                    let _ = fs::remove_file(&info_path);
+                    return match error.raw_os_error() {
+                        Some(libc::EXDEV | libc::ENOTSUP | libc::EROFS) => TrashOutcome::NoTrash,
+                        Some(libc::EBUSY) => TrashOutcome::InUse,
+                        _ => TrashOutcome::Failed(error.to_string()),
+                    };
+                }
+            }
+        }
+        TrashOutcome::Failed("could not allocate a free name in the Trash".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{path::Path, process::Command};
+
+    use super::{freedesktop, TrashOutcome};
+
+    pub(super) fn move_to_trash(path: &Path) -> TrashOutcome {
+        match Command::new("gio").args(["trash", "--"]).arg(path).output() {
+            Ok(output) if output.status.success() => return TrashOutcome::Moved,
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                let lower = stderr.to_ascii_lowercase();
+                if lower.contains("not supported")
+                    || lower.contains("unable to find or create trash")
+                {
+                    if let Some(trash_dir) = freedesktop::home_trash_dir() {
+                        return freedesktop::move_into_trash_dir(path, &trash_dir);
+                    }
+                    return TrashOutcome::NoTrash;
+                }
+                // Try the FreeDesktop Trash v1.0 fallback when gio cannot reach a session/gvfs.
+                if let Some(trash_dir) = freedesktop::home_trash_dir() {
+                    let fallback = freedesktop::move_into_trash_dir(path, &trash_dir);
+                    if !matches!(fallback, TrashOutcome::Failed(_)) {
+                        return fallback;
+                    }
+                }
+                return TrashOutcome::Failed(if stderr.is_empty() {
+                    format!("gio trash exited with {}", output.status)
+                } else {
+                    stderr
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return TrashOutcome::Failed(error.to_string()),
+        }
+        let Some(trash_dir) = freedesktop::home_trash_dir() else {
+            return TrashOutcome::NoTrash;
+        };
+        freedesktop::move_into_trash_dir(path, &trash_dir)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_windows_error(code: i32, aborted: bool) -> TrashOutcome {
+    if code == 0 && !aborted {
+        return TrashOutcome::Moved;
+    }
+    match code {
+        // ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+        32 | 33 => TrashOutcome::InUse,
+        // ERROR_NOT_SUPPORTED (50)
+        50 => TrashOutcome::NoTrash,
+        _ if aborted => TrashOutcome::Failed("Recycle Bin operation was aborted".into()),
+        _ => TrashOutcome::Failed(format!("Windows Recycle Bin failed (code 0x{code:x})")),
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path};
+
+    use super::{classify_windows_error, TrashOutcome};
+
+    const FO_DELETE: u32 = 0x0003;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+    const DRIVE_FIXED: u32 = 3;
+
+    #[repr(C)]
+    #[cfg_attr(target_pointer_width = "32", repr(packed(1)))]
+    struct ShFileOpStructW {
+        hwnd: *mut c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[repr(C)]
+    struct ShQueryRbInfo {
+        cb_size: u32,
+        i64_size: i64,
+        i64_num_items: i64,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+        fn SHQueryRecycleBinW(
+            psz_root_path: *const u16,
+            p_sh_query_rb_info: *mut ShQueryRbInfo,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    pub(super) fn move_to_trash(path: &Path) -> TrashOutcome {
+        let raw = path.to_string_lossy();
+        // UNC shares have no Recycle Bin; refuse before calling SHFileOperationW so it can
+        // never fall back to permanent deletion.
+        if raw.starts_with(r"\\?\UNC\") || (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\")) {
+            return TrashOutcome::NoTrash;
+        }
+        let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let Some(drive_letter) = cleaned.as_bytes().first().copied() else {
+            return TrashOutcome::NoTrash;
+        };
+        if !drive_letter.is_ascii_alphabetic() || cleaned.as_bytes().get(1) != Some(&b':') {
+            return TrashOutcome::NoTrash;
+        }
+        let root_str = format!("{}:\\", drive_letter as char);
+        let root_wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `root_wide` is NUL-terminated UTF-16; `rb_info` is initialized with its size.
+        unsafe {
+            if GetDriveTypeW(root_wide.as_ptr()) != DRIVE_FIXED {
+                return TrashOutcome::NoTrash;
+            }
+            let mut rb_info = ShQueryRbInfo {
+                cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+                i64_size: 0,
+                i64_num_items: 0,
+            };
+            if SHQueryRecycleBinW(root_wide.as_ptr(), &mut rb_info) != 0 {
+                return TrashOutcome::NoTrash;
+            }
+        }
+
+        let mut from_wide: Vec<u16> = Path::new(cleaned).as_os_str().encode_wide().collect();
+        from_wide.push(0);
+        from_wide.push(0);
+
+        let mut op = ShFileOpStructW {
+            hwnd: std::ptr::null_mut(),
+            w_func: FO_DELETE,
+            p_from: from_wide.as_ptr(),
+            p_to: std::ptr::null(),
+            f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+            f_any_operations_aborted: 0,
+            h_name_mappings: std::ptr::null_mut(),
+            lpsz_progress_title: std::ptr::null(),
+        };
+        // SAFETY: `from_wide` is double-NUL terminated UTF-16 and outlives `SHFileOperationW`.
+        let rc = unsafe { SHFileOperationW(&mut op) };
+        classify_windows_error(rc, op.f_any_operations_aborted != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_classifiers_map_no_trash_and_in_use_consistently() {
+        assert_eq!(
+            classify_macos_error("NSCocoaErrorDomain", 3328, "not supported"),
+            TrashOutcome::NoTrash
+        );
+        assert_eq!(
+            classify_macos_error("NSPOSIXErrorDomain", 45, "ENOTSUP"),
+            TrashOutcome::NoTrash
+        );
+        assert_eq!(
+            classify_macos_error("NSPOSIXErrorDomain", 16, "EBUSY"),
+            TrashOutcome::InUse
+        );
+        assert!(matches!(
+            classify_macos_error("NSCocoaErrorDomain", 513, "Permission denied"),
+            TrashOutcome::Failed(msg) if msg.contains("Permission denied")
+        ));
+
+        assert_eq!(classify_windows_error(0, false), TrashOutcome::Moved);
+        assert_eq!(classify_windows_error(32, false), TrashOutcome::InUse);
+        assert_eq!(classify_windows_error(33, false), TrashOutcome::InUse);
+        assert_eq!(classify_windows_error(50, false), TrashOutcome::NoTrash);
+        assert!(matches!(
+            classify_windows_error(0, true),
+            TrashOutcome::Failed(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freedesktop_trash_moves_files_and_folders_with_valid_trashinfo_and_collision_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let trash_dir = root.join("Trash");
+
+        let file1 = root.join("my photo.png");
+        std::fs::write(&file1, b"first-copy").unwrap();
+        assert_eq!(
+            freedesktop::move_into_trash_dir(&file1, &trash_dir),
+            TrashOutcome::Moved
+        );
+        assert!(!file1.exists());
+        assert_eq!(
+            std::fs::read(trash_dir.join("files/my photo.png")).unwrap(),
+            b"first-copy"
+        );
+        let info1 = std::fs::read_to_string(trash_dir.join("info/my photo.png.trashinfo")).unwrap();
+        assert!(info1.starts_with("[Trash Info]\nPath="), "{info1}");
+        assert!(info1.contains("my%20photo.png"), "{info1}");
+        assert!(info1.contains("\nDeletionDate="), "{info1}");
+
+        // Trashing another file with the same name keeps both copies in Trash.
+        std::fs::write(&file1, b"second-copy").unwrap();
+        assert_eq!(
+            freedesktop::move_into_trash_dir(&file1, &trash_dir),
+            TrashOutcome::Moved
+        );
+        assert!(!file1.exists());
+        assert_eq!(
+            std::fs::read(trash_dir.join("files/my photo.png")).unwrap(),
+            b"first-copy"
+        );
+        assert_eq!(
+            std::fs::read(trash_dir.join("files/my photo.1.png")).unwrap(),
+            b"second-copy"
+        );
+        assert!(trash_dir.join("info/my photo.1.png.trashinfo").is_file());
+
+        // Image sequence folder moves intact as a single Trash entry.
+        let seq = root.join("clip_4x.frames");
+        std::fs::create_dir(&seq).unwrap();
+        std::fs::write(seq.join("frame_000001.png"), b"frame1").unwrap();
+        assert_eq!(
+            freedesktop::move_into_trash_dir(&seq, &trash_dir),
+            TrashOutcome::Moved
+        );
+        assert!(!seq.exists());
+        assert_eq!(
+            std::fs::read(trash_dir.join("files/clip_4x.frames/frame_000001.png")).unwrap(),
+            b"frame1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freedesktop_trash_refuses_symlinked_trash_dir_and_leaves_source_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let real_target = root.join("elsewhere");
+        std::fs::create_dir(&real_target).unwrap();
+        let fake_trash = root.join("Trash");
+        std::os::unix::fs::symlink(&real_target, &fake_trash).unwrap();
+
+        let src = root.join("keep.png");
+        std::fs::write(&src, b"untouched").unwrap();
+        assert_eq!(
+            freedesktop::move_into_trash_dir(&src, &fake_trash),
+            TrashOutcome::NoTrash
+        );
+        assert_eq!(std::fs::read(&src).unwrap(), b"untouched");
+    }
+}

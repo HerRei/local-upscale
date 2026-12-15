@@ -19,7 +19,7 @@ export async function openAdvancedSettings(user: User): Promise<HTMLElement> {
 /** Opens the Model library from `Choose others…` on the Upscale section's model line. */
 export async function openUpscalerLibrary(user: User): Promise<HTMLElement> {
   await user.click(await screen.findByRole('button', { name: 'Choose others…' }));
-  return screen.getByRole('dialog', { name: 'Model library' });
+  return await screen.findByRole('dialog', { name: 'Model library' });
 }
 
 /** Takes a model for this job from the library opened by `Choose others…`. */
@@ -87,14 +87,14 @@ export async function openRestoreLibrary(user: User): Promise<HTMLElement> {
   const own = screen.queryByRole('button', { name: 'Choose others…' });
   if (own) {
     await user.click(own);
-    return screen.getByRole('dialog', { name: 'Model library' });
+    return await screen.findByRole('dialog', { name: 'Model library' });
   }
   const ticked = [...cleanUpGroup().querySelectorAll<HTMLInputElement>('input:checked')];
   const name = ticked.at(-1)?.closest('label')?.textContent?.trim();
   if (!name) throw new Error('No selected fix for the restore model');
   const options = await openFixOptions(user, name);
   await user.click(within(options).getByRole('button', { name: LIBRARY_LINK }));
-  return screen.getByRole('dialog', { name: 'Model library' });
+  return await screen.findByRole('dialog', { name: 'Model library' });
 }
 
 /** Picks Kandinsky ImageSR 2.0 Q8 from either Upscale's `Choose others…` or Same size's restore library. */

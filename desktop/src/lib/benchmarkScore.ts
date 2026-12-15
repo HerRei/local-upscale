@@ -980,6 +980,27 @@ const BUCKET_LABEL: Record<LeaderboardBucket, string> = {
   npu: 'NPU',
 };
 
+export function boardVersionFor(
+  summary: Pick<FairBenchmarkSummary, 'benchmarkVersion'> | null,
+  communityEntries: Pick<LeaderboardEntry, 'benchmarkVersion'>[],
+): string {
+  return (
+    summary?.benchmarkVersion ??
+    (communityEntries.some((entry) => entry.benchmarkVersion === 'localsr-benchmark-v3.1')
+      ? 'localsr-benchmark-v3.1'
+      : 'localsr-benchmark-v3')
+  );
+}
+
+export function comparableBoardEntries<T extends Pick<LeaderboardEntry, 'benchmarkVersion'>>(
+  communityEntries: T[],
+  version: string,
+): T[] {
+  return communityEntries.filter(
+    (entry) => (entry.benchmarkVersion || 'localsr-benchmark-v3') === version,
+  );
+}
+
 export function computePlacement(
   summary: FairBenchmarkSummary | null,
   bucket: LeaderboardBucket = 'overall',
@@ -1029,14 +1050,8 @@ export function computePlacement(
       : null;
   const currentKey = currentDraft ? normalizeHardwareKey(currentDraft) : '';
 
-  const comparisonVersion =
-    summary?.benchmarkVersion ??
-    (communityEntries.some((entry) => entry.benchmarkVersion === 'localsr-benchmark-v3.1')
-      ? 'localsr-benchmark-v3.1'
-      : 'localsr-benchmark-v3');
-  const comparable = communityEntries.filter(
-    (entry) => (entry.benchmarkVersion || 'localsr-benchmark-v3') === comparisonVersion,
-  );
+  const comparisonVersion = boardVersionFor(summary, communityEntries);
+  const comparable = comparableBoardEntries(communityEntries, comparisonVersion);
   const listed = rankEntries(
     comparable.filter((entry) => osFilter === 'all' || entry.os === osFilter),
     bucket,

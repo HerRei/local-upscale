@@ -560,7 +560,7 @@
       "media": [
         "video"
       ],
-      "model_task": null,
+      "model_task": "flicker",
       "native_bundle": false,
       "needs_model": false,
       "order": 10,
@@ -701,7 +701,7 @@
       "media": [
         "video"
       ],
-      "model_task": null,
+      "model_task": "deinterlace",
       "native_bundle": false,
       "needs_model": false,
       "order": 10,
@@ -1168,7 +1168,7 @@
       "media": [
         "video"
       ],
-      "model_task": null,
+      "model_task": "video_denoise",
       "native_bundle": false,
       "needs_model": false,
       "order": 7,
@@ -1219,7 +1219,7 @@
       "media": [
         "image"
       ],
-      "model_task": null,
+      "model_task": "text",
       "native_bundle": false,
       "needs_model": false,
       "order": 1,

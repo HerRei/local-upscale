@@ -301,6 +301,10 @@ pub struct EditSetup {
 
 #[derive(Clone, Deserialize)]
 pub struct StartEditInput {
+    #[serde(default)]
+    pub then_upscale: bool,
+    #[serde(default)]
+    pub then_scale: Option<u32>,
     pub media_id: String,
     /// The photos of a batch, edited one after another in this order with the same request.
     /// Absent or empty means `[media_id]`.
@@ -1705,6 +1709,8 @@ mod tests {
         let model = &mut models[0];
         model.terms_acceptance_required = true;
         let mut input = StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: "image".into(),
             media_ids: Vec::new(),
             launch_ids: Vec::new(),

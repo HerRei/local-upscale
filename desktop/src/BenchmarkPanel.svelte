@@ -7,9 +7,12 @@
   import { choosePresetModel, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
+  import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
   import { modal } from './lib/modal';
   import {
+    boardVersionFor,
     buildLeaderboardSubmission,
+    comparableBoardEntries,
     computePlacement,
     extractHardwareCombo,
     formatEntryHardware,
@@ -110,12 +113,7 @@
   let liveAnnouncement = '';
   let frozenOrder: string[] = [];
   function saveTicks(): void {
-    try {
-      localStorage.setItem('localsr.benchmark.model-speeds', String(modelSpeeds));
-      localStorage.setItem('localsr.benchmark.kandinsky', String(kandinsky));
-    } catch {
-      /* Defaults still work without storage. */
-    }
+    writeBenchmarkRunPrefs({ modelSpeeds, kandinsky });
   }
   async function refreshPlan(): Promise<void> {
     const request = ++planRequest;
@@ -385,12 +383,7 @@
 
   onMount(() => {
     persistedUpload = readPersistedUpload();
-    try {
-      modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
-      kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
-    } catch {
-      /* Use defaults. */
-    }
+    ({ modelSpeeds, kandinsky } = readBenchmarkRunPrefs());
     void refreshPlan();
     void refreshRows();
     let disposed = false;
@@ -509,14 +502,8 @@
     serverRank: activeServerRank,
     serverTotal: activeServerTotal,
   });
-  $: boardVersion =
-    summary?.benchmarkVersion ??
-    (communityEntries.some((entry) => entry.benchmarkVersion === 'localsr-benchmark-v3.1')
-      ? 'localsr-benchmark-v3.1'
-      : 'localsr-benchmark-v3');
-  $: comparableEntries = communityEntries.filter(
-    (entry) => (entry.benchmarkVersion || 'localsr-benchmark-v3') === boardVersion,
-  );
+  $: boardVersion = boardVersionFor(summary, communityEntries);
+  $: comparableEntries = comparableBoardEntries(communityEntries, boardVersion);
   $: totalCommunityRuns = comparableEntries.reduce(
     (sum, entry) => sum + Math.max(1, entry.runs ?? 1),
     0,

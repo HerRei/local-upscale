@@ -154,7 +154,7 @@ def test_text_is_a_photo_step_after_the_main_model_that_edits_its_mask() -> None
 
     step = STEPS_BY_ID["text"]
     assert step.media == ("image",) and step.in_image_pipeline and not step.is_fix_stage
-    assert not step.needs_model and step.model_task is None
+    assert not step.needs_model and step.model_task == "text"
     assert step.supports_mask and step.mask_edits_detection and not step.requires_mask
     assert step.required_feature == "image_text" and not step.dev_only
     assert PHASES.index(step.phase) > PHASES.index("face")
