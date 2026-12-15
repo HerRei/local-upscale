@@ -251,6 +251,7 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2318,6 +2319,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2491,6 +2493,7 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2805,6 +2808,7 @@ fn video_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 2.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -3666,6 +3670,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -4043,6 +4048,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         sequence_fps: None,
         duration_seconds: 0.4,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         has_audio: true,
@@ -6943,6 +6949,7 @@ fn photo_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -7416,6 +7423,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -8068,6 +8076,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -17957,4 +17966,5 @@ fn apxh_13_model_probe_clamps_the_reference_tile() {
     assert_eq!(request["data"]["items"][0]["tile"], 64);
 }
 
+mod c26_trash;
 mod c27_save_destinations;

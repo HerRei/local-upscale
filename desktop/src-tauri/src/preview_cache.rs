@@ -19,6 +19,7 @@ use crate::{
 const PREVIEW_EXTENSION: &str = ".jpg";
 /// The preview patch's pictures are lossless, so they are PNG files in the same folder.
 const PATCH_EXTENSION: &str = ".png";
+pub(crate) const THUMBNAIL_MAX_DIMENSION: u32 = crate::thumbnail::THUMBNAIL_MAX_DIMENSION;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ASSET_PREFIXES: [&str; 3] = [
     "asset://localhost/",
@@ -72,6 +73,31 @@ pub(crate) fn save_jpeg_bytes(preview_root: &Path, bytes: &[u8]) -> AppResult<St
         PREVIEW_EXTENSION
     };
     save_bytes(preview_root, bytes, extension)
+}
+
+/// Decodes an image buffer (PNG or baseline JPEG), downscales it to fit within
+/// `THUMBNAIL_MAX_DIMENSION` (96 px), and stores the resulting JPEG in `preview_root`.
+pub(crate) fn save_thumbnail_bytes(preview_root: &Path, bytes: &[u8]) -> AppResult<String> {
+    let thumb = crate::thumbnail::make_thumbnail_jpeg(bytes, THUMBNAIL_MAX_DIMENSION)?;
+    save_bytes(preview_root, &thumb, PREVIEW_EXTENSION)
+}
+
+/// Base64 variant of `save_thumbnail_bytes` for engine `media_info` preview payloads.
+pub(crate) fn save_thumbnail_base64(preview_root: &Path, encoded: &str) -> AppResult<String> {
+    if encoded.is_empty() {
+        return Ok(String::new());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| AppError::Validation(format!("Invalid preview image data: {error}")))?;
+    save_thumbnail_bytes(preview_root, &bytes)
+}
+
+/// Reads an image file from disk and writes a <= 96 px JPEG thumbnail into `preview_root`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn save_thumbnail_from_file(preview_root: &Path, path: &Path) -> AppResult<String> {
+    let bytes = fs::read(path)?;
+    save_thumbnail_bytes(preview_root, &bytes)
 }
 
 fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<String> {
@@ -245,6 +271,11 @@ pub(crate) fn referenced_paths_with_extras(
             referenced.insert(path);
         }
     }
+    for (_, url) in db.list_media_thumbnails()? {
+        if let Some(path) = confined_preview_path(preview_root, &url) {
+            referenced.insert(path);
+        }
+    }
     if let Some(runtime) = runtime {
         for url in runtime_preview_urls(runtime) {
             if let Some(path) = confined_preview_path(preview_root, url) {
@@ -345,6 +376,13 @@ pub(crate) fn prune_missing_references(state: &AppState) -> AppResult<()> {
         if let Some(path) = confined_preview_path(preview_root, &url) {
             if !path.is_file() {
                 database.clear_media_preview(&id)?;
+            }
+        }
+    }
+    for (id, url) in database.list_media_thumbnails()? {
+        if let Some(path) = confined_preview_path(preview_root, &url) {
+            if !path.is_file() {
+                database.clear_media_thumbnail(&id)?;
             }
         }
     }
@@ -911,5 +949,89 @@ mod tests {
         assert!(runtime.preview_original.region.is_none());
         assert!(runtime.comparison_pair.showing.region.is_some());
         assert!(runtime.compare.slots[0].region.is_some());
+    }
+
+    #[test]
+    fn thumbnail_generator_produces_at_most_96px_jpeg_and_handles_corrupt_and_missing_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+
+        // Build a valid 240x120 RGB PNG on disk (width > 96, 2:1 aspect ratio).
+        let src_png = dir.path().join("wide.png");
+        fs::write(&src_png, test_png_rgb(240, 120)).unwrap();
+
+        let thumb_url = save_thumbnail_from_file(&preview_root, &src_png).unwrap();
+        assert!(thumb_url.ends_with(".jpg"), "{thumb_url}");
+        let thumb_path = confined_preview_path(&preview_root, &thumb_url).unwrap();
+        let thumb_bytes = fs::read(&thumb_path).unwrap();
+        assert!(thumb_bytes.starts_with(&[0xFF, 0xD8]), "expected JPEG SOI");
+        let (w, h) = crate::thumbnail::jpeg_dimensions(&thumb_bytes).unwrap();
+        assert!(
+            w <= THUMBNAIL_MAX_DIMENSION && h <= THUMBNAIL_MAX_DIMENSION,
+            "{w}x{h}"
+        );
+        assert_eq!((w, h), (96, 48));
+
+        // Corrupt bytes and missing files fail cleanly without panicking or leaving temp files.
+        let corrupt = dir.path().join("corrupt.jpg");
+        fs::write(&corrupt, b"\xff\xd8\xff\xc0truncated-garbage").unwrap();
+        assert!(save_thumbnail_from_file(&preview_root, &corrupt).is_err());
+
+        let missing = dir.path().join("does-not-exist.png");
+        assert!(save_thumbnail_from_file(&preview_root, &missing).is_err());
+
+        let entries: Vec<_> = fs::read_dir(&preview_root).unwrap().collect();
+        assert_eq!(entries.len(), 1, "only the valid thumbnail should remain");
+
+        // Saving the same image via base64 deduplicates to the exact same cache entry.
+        let encoded = base64::engine::general_purpose::STANDARD.encode(fs::read(&src_png).unwrap());
+        let again = save_thumbnail_base64(&preview_root, &encoded).unwrap();
+        assert_eq!(again, thumb_url);
+        assert!(save_thumbnail_base64(&preview_root, "").unwrap().is_empty());
+        assert_eq!(fs::read_dir(&preview_root).unwrap().count(), 1);
+    }
+
+    fn test_png_rgb(width: u32, height: u32) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+        let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
+        for y in 0..height {
+            raw.push(0); // filter: None
+            for x in 0..width {
+                raw.push(((x * 255) / width.max(1)) as u8);
+                raw.push(((y * 255) / height.max(1)) as u8);
+                raw.push(128);
+            }
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in kind.iter().chain(data.iter()) {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+        }
+
+        let mut png = Vec::from(PNG_SIGNATURE);
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        push_chunk(&mut png, b"IDAT", &compressed);
+        push_chunk(&mut png, b"IEND", &[]);
+        png
     }
 }

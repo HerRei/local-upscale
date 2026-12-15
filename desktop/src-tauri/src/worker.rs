@@ -3170,6 +3170,12 @@ pub(crate) fn apply_job_envelope(
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded)
                     .unwrap_or_default()
             };
+            let thumbnail = if encoded.is_empty() {
+                String::new()
+            } else {
+                crate::preview_cache::save_thumbnail_base64(&state.paths.preview_root, &encoded)
+                    .unwrap_or_default()
+            };
             let mut stale = Vec::new();
             let old_media_preview = lock(&state.database)?.get_media_preview_by_path(&path)?;
             if let Some(old) = old_media_preview {
@@ -3177,22 +3183,32 @@ pub(crate) fn apply_job_envelope(
                     stale.push(old);
                 }
             }
-            lock(&state.database)?.update_media_probe(
-                &path,
-                &media_kind,
-                width,
-                height,
-                integer(data, "frame_count"),
-                number(data, "fps"),
-                number(data, "duration_seconds"),
-                &preview,
-                &string(data, "hdr_format"),
-                &string(data, "audio_warning"),
-                data.get("has_audio")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                &string(data, "field_order"),
-            )?;
+            let old_media_thumbnail = lock(&state.database)?.get_media_thumbnail_by_path(&path)?;
+            if let Some(old) = old_media_thumbnail {
+                if !old.is_empty() && old != thumbnail {
+                    stale.push(old);
+                }
+            }
+            {
+                let db = lock(&state.database)?;
+                db.update_media_probe(
+                    &path,
+                    &media_kind,
+                    width,
+                    height,
+                    integer(data, "frame_count"),
+                    number(data, "fps"),
+                    number(data, "duration_seconds"),
+                    &preview,
+                    &string(data, "hdr_format"),
+                    &string(data, "audio_warning"),
+                    data.get("has_audio")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    &string(data, "field_order"),
+                )?;
+                db.set_media_thumbnail(&path, &thumbnail)?;
+            }
             let mut used_by_ref = false;
             {
                 let mut edit_refs = lock(&state.edit_references)?;
