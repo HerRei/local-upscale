@@ -37,6 +37,30 @@ describe('mediaFacts', () => {
     expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('1600 × 1067 · WebP');
     expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('1600 × 1067 · HEIC');
     expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('1600 × 1067 · BMP');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 32,
+          fits: { linear: true, mono: false },
+        }),
+      ),
+    ).toBe('4144 × 2822 · FITS · 32-bit');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31_Ha.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 16,
+          fits: { linear: true, mono: true },
+        }),
+      ),
+    ).toBe('4144 × 2822 · FITS · 16-bit · mono');
   });
 
   it('formats video dimensions, rate, duration and optional HDR format', () => {
@@ -100,16 +124,24 @@ describe('outputSummary and slow motion', () => {
 });
 
 describe('outputSummary', () => {
-  it('adds transparent and explains a replaced format in the title', () => {
+  it('with Remove background and JPEG the Output row says PNG, not JPEG', () => {
     const { settings } = demoSnapshot();
     settings.task = 'upscale';
     settings.output_directory = '/tmp/Desktop';
     settings.step_stages = [{ step: 'remove_background', model_id: 'birefnet_general' }];
     settings.output_format = 'jpg';
-    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputSummary(settings)).toBe('PNG, not JPEG · transparent');
     expect(outputTitle(settings)).toBe(
-      'PNG · transparent · Desktop · Saved as PNG to keep the transparent background.',
+      'PNG, not JPEG · transparent · Desktop · Saved as PNG to keep the transparent background.',
     );
+    settings.output_format = 'heic';
+    expect(outputSummary(settings)).toBe('PNG, not HEIC · transparent');
+    expect(outputTitle(settings)).toBe(
+      'PNG, not HEIC · transparent · Desktop · Saved as PNG to keep the transparent background.',
+    );
+    settings.output_format = 'png';
+    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputTitle(settings)).toBe('PNG · transparent · Desktop');
     settings.output_format = 'tif';
     expect(outputSummary(settings)).toBe('TIFF · transparent · Desktop');
     expect(outputTitle(settings)).toBe('TIFF · transparent · Desktop');
@@ -124,5 +156,59 @@ describe('outputSummary', () => {
     settings.output_directory = '/tmp/Results';
     expect(outputSummary(settings)).toBe('PNG · Results');
     expect(outputSummary(settings, { includeFolder: false })).toBe('PNG');
+  });
+
+  it('the Output row says 16-bit when the open photo keeps it', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_directory = '/Users/hermes/Desktop';
+    settings.output_format = 'tif';
+    settings.photo_bit_depth = 'auto';
+
+    expect(outputSummary(settings, { photoBits: 16 })).toBe('TIFF · 16-bit · Desktop');
+    expect(outputSummary({ ...settings, output_format: 'png' }, { photoBits: 32 })).toBe(
+      'PNG · 16-bit · Desktop',
+    );
+    expect(outputSummary(settings, { photoBits: 8 })).toBe('TIFF · Desktop');
+    expect(outputSummary({ ...settings, photo_bit_depth: '8' }, { photoBits: 16 })).toBe(
+      'TIFF · Desktop',
+    );
+    expect(
+      outputSummary({ ...settings, output_format: 'png', photo_bit_depth: '16' }, { photoBits: 8 }),
+    ).toBe('PNG · 16-bit · Desktop');
+    expect(
+      outputSummary(
+        { ...settings, output_format: 'jpg', photo_bit_depth: '16' },
+        { photoBits: 16 },
+      ),
+    ).toBe(`JPEG ${settings.jpeg_quality} · Desktop`);
+    expect(
+      outputSummary(
+        {
+          ...settings,
+          output_format: 'png',
+          step_stages: [{ step: 'remove_background', model_id: 'birefnet_general' }],
+        },
+        { photoBits: 16 },
+      ),
+    ).toBe('PNG · 16-bit · transparent · Desktop');
+  });
+
+  it('a JPEG under FITS output is noted as 16-bit TIFF', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_format = 'fits';
+    settings.output_directory = '/Users/hermes/Desktop';
+
+    expect(outputSummary(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputTitle(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputSummary(settings, { photoName: 'photo.jpg' })).toBe('TIFF 16-bit · Desktop');
+    expect(outputTitle(settings, { photoName: 'photo.jpg' })).toBe(
+      'TIFF 16-bit · Desktop · This photo is not a FITS file, so it is saved as a 16-bit TIFF.',
+    );
   });
 });

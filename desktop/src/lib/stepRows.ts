@@ -2,7 +2,9 @@ import { available, comingSoon } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
 import { displayName, optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS, type StepDefinition } from './steps';
-import type { CatalogModel, StepStageSelection, UiSettings } from './types';
+import type { CatalogModel, ScanChoice, StepStageSelection, UiSettings } from './types';
+
+export type { ScanChoice } from './types';
 
 /** Stored `model_id` when the user picks Standard over a preset-eligible step model. */
 export const STANDARD_STEP_MODEL = 'standard';
@@ -92,7 +94,7 @@ export function stepModelSelection(
     if (!existing) return [...(settings.step_stages ?? [])];
     const { model_id: dropped, ...rest } = existing;
     void dropped;
-    if (step === 'deflicker' && !rest.params && !rest.mask_path) {
+    if ((step === 'deflicker' || step === SCAN_STEP) && !rest.params && !rest.mask_path) {
       return withStepStage(settings.step_stages, step, null);
     }
     return withStepStage(settings.step_stages, step, rest);
@@ -109,6 +111,50 @@ export function stepModelSelection(
 
 /** The registry id of the step the Backgr. row stores. */
 export const BACKGROUND_STEP = 'remove_background';
+
+/** Storage key for step parameters remembered across untick/tick cycles. */
+export const STEP_PARAMS_KEY = 'localsr.stepParams.v1';
+
+function readStepParamsMap(): Record<string, Record<string, unknown>> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STEP_PARAMS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, Record<string, unknown>> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        result[key] = value as Record<string, unknown>;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** Remember a step stage's parameters when unticked so re-ticking restores them. */
+export function rememberStepParams(
+  step: string,
+  params: Record<string, unknown> | undefined,
+): void {
+  if (!params || Object.keys(params).length === 0) return;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const map = readStepParamsMap();
+    map[step] = { ...params };
+    localStorage.setItem(STEP_PARAMS_KEY, JSON.stringify(map));
+  } catch {
+    /* Defaults still work without storage. */
+  }
+}
+
+/** Last remembered parameters for `step`, or undefined when none were stored. */
+export function recalledStepParams(step: string): Record<string, unknown> | undefined {
+  const stored = readStepParamsMap()[step];
+  return stored ? { ...stored } : undefined;
+}
 
 /** `stages` with the entry of `step` replaced by `entry`, appended, or removed (`null`). */
 export function withStepStage(
@@ -150,8 +196,6 @@ export function backgroundRowShown(o: {
 export const SCAN_STEP = 'deinterlace';
 
 /** `mode:parity` of the stored step; `auto` is no step at all (the decoder's own behaviour). */
-export type ScanChoice =
-  'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}` | 'film:auto' | 'detect:auto';
 
 /** The engine lists inverse telecine and the scan check (`video_inverse_telecine`). */
 export const SCAN_FILM_FEATURE = 'video_inverse_telecine';
@@ -175,6 +219,7 @@ const SCAN_CHOICES: ReadonlySet<string> = new Set([
 export function scanChoice(settings: Pick<UiSettings, 'step_stages'>): ScanChoice {
   const stored = (settings.step_stages ?? []).find((selection) => selection.step === SCAN_STEP);
   if (!stored) return 'auto';
+  if (!stored.params?.mode && !stored.params?.parity) return 'auto';
   const stored_mode = stored.params?.mode;
   const mode =
     stored_mode === 'field' || stored_mode === 'film' || stored_mode === 'detect'
@@ -198,6 +243,14 @@ export function scanApplies(choice: ScanChoice, fieldOrder: string | undefined):
   // Film and the scan check run whatever the file says.
   if (choice === 'film:auto' || choice === 'detect:auto') return true;
   return !(choice.endsWith(':auto') && fieldOrder === 'progressive');
+}
+
+/** True when this clip will be deinterlaced: explicit `scanApplies`, or Automatic on an interlaced clip. */
+export function deinterlaceApplies(choice: ScanChoice, fieldOrder: string | undefined): boolean {
+  return (
+    scanApplies(choice, fieldOrder) ||
+    (choice === 'auto' && (fieldOrder === 'tff' || fieldOrder === 'bff'))
+  );
 }
 
 /**

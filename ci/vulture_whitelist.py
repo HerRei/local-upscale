@@ -304,3 +304,5 @@ media_id
 
 # Invoked from src/localsr/video_models/seedvr2/vendor/core/generation_phases.py (excluded by vulture).
 convert_runner_dit_to_mlx
+# On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
+describe_mlx_runtime

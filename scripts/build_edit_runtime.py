@@ -59,6 +59,61 @@ SOURCE_PATCH = ROOT / "packaging/patches/stable-diffusion-cpp-cond-file-one-step
 SOURCE_PATCH_SHA256 = "2061a14b6d419482559b378ddd77eb18a8796859f43e83ebd76ea45e8ce2684b"
 
 
+def _is_runtime_library(filename: str) -> bool:
+    return filename.endswith((".dll", ".dylib", ".so", ".metallib")) or ".so." in filename
+
+
+def cmake_options(
+    backend: str,
+    *,
+    platform_name: str | None = None,
+    arch: str | None = None,
+    osx_sysroot: str | None = None,
+) -> list[str]:
+    """Return CMake flags for building sd-cli without host-native CPU tuning."""
+    resolved_platform = sys.platform if platform_name is None else platform_name
+    is_darwin = resolved_platform == "darwin"
+    options = [
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DSD_BUILD_SHARED_LIBS={'OFF' if is_darwin else 'ON'}",
+        f"-DSD_BUILD_SHARED_GGML_LIB={'OFF' if is_darwin else 'ON'}",
+        "-DGGML_NATIVE=OFF",
+        "-DSD_WEBP=OFF",
+        "-DSD_WEBM=OFF",
+        "-DSD_OPENSSL=OFF",
+        "-DGGML_METAL_EMBED_LIBRARY=ON",
+    ]
+    if not is_darwin:
+        # In pinned ggml, GGML_NATIVE=OFF alone turns INS_ENB=ON and bakes AVX2/FMA/F16C
+        # into a static ggml-cpu. Dynamic backends + all variants ship pre-AVX2 baselines
+        # (x64, sse42) alongside AVX2/AVX-512 variants and select the best match at runtime.
+        options += [
+            "-DGGML_BACKEND_DL=ON",
+            "-DGGML_CPU_ALL_VARIANTS=ON",
+        ]
+        if resolved_platform.startswith("linux"):
+            options += [
+                "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+                "-DCMAKE_INSTALL_RPATH=$ORIGIN",
+            ]
+    flag = {
+        "MPS": "SD_METAL",
+        "CUDA": "SD_CUDA",
+        "ROCM": "SD_HIPBLAS",
+        "XPU": "SD_SYCL",
+        "VULKAN": "SD_VULKAN",
+    }.get(backend)
+    if flag:
+        options += [f"-D{flag}=ON"]
+    if arch and is_darwin:
+        options += [f"-DCMAKE_OSX_ARCHITECTURES={arch}"]
+    if is_darwin:
+        options += ["-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"]
+        if osx_sysroot:
+            options += [f"-DCMAKE_OSX_SYSROOT={osx_sysroot}"]
+    return options
+
+
 def unpack_verified_release(asset, destination: Path):
     name, expected = asset
     cache = ROOT / ".cache" / name
@@ -88,11 +143,7 @@ def unpack_verified_release(asset, destination: Path):
             if entry.is_dir():
                 continue
             filename = path.name
-            wanted = (
-                filename in {"sd-cli", "sd-cli.exe"}
-                or filename.endswith((".dll", ".dylib", ".so"))
-                or ".so." in filename
-            )
+            wanted = filename in {"sd-cli", "sd-cli.exe"} or _is_runtime_library(filename)
             if wanted:
                 if filename in extracted:
                     raise ValueError("Duplicate native runtime archive filename")
@@ -195,16 +246,6 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         return
     patch_digest = apply_source_patch(source)
     build_dir = ROOT / ".cache" / f"sd-build-{backend.lower()}"
-    options = [
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DSD_BUILD_SHARED_LIBS=OFF",
-        "-DSD_BUILD_SHARED_GGML_LIB=OFF",
-        "-DGGML_NATIVE=OFF",
-        "-DSD_WEBP=OFF",
-        "-DSD_WEBM=OFF",
-        "-DSD_OPENSSL=OFF",
-        "-DGGML_METAL_EMBED_LIBRARY=ON",
-    ]
     # Linux CUDA/ROCm editions use the native Vulkan backend, built here like the CPU edition: the
     # project's own Linux builds need Ubuntu 24.04's C library (glibc 2.38), and the AppImages must run on
     # the oldest supported LTS. Vulkan needs only glslc and headers (a Vulkan SDK), no GPU compiler; the
@@ -213,27 +254,18 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         raise RuntimeError(
             "Building the Vulkan editing runtime needs glslc: install a Vulkan SDK and set VULKAN_SDK"
         )
-    flag = {
-        "MPS": "SD_METAL",
-        "CUDA": "SD_CUDA",
-        "ROCM": "SD_HIPBLAS",
-        "XPU": "SD_SYCL",
-        "VULKAN": "SD_VULKAN",
-    }.get(actual_backend)
-    if flag:
-        options += [f"-D{flag}=ON"]
-    if arch and sys.platform == "darwin":
-        options += [f"-DCMAKE_OSX_ARCHITECTURES={arch}"]
+    osx_sysroot: str | None = None
+    cache = build_dir / "CMakeCache.txt"
     if sys.platform == "darwin":
-        options += ["-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"]
         # Link against the SDK of the selected toolchain. A build directory configured against
         # a newer Xcode SDK fails at link time ("tapi error: unknown
         # architecture"), so a changed SDK starts a fresh build directory.
-        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-        cache = build_dir / "CMakeCache.txt"
-        if cache.is_file() and f"CMAKE_OSX_SYSROOT:STRING={sdk}\n" not in cache.read_text():
+        osx_sysroot = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
+        if cache.is_file() and f"CMAKE_OSX_SYSROOT:STRING={osx_sysroot}\n" not in cache.read_text():
             shutil.rmtree(build_dir)
-        options += [f"-DCMAKE_OSX_SYSROOT={sdk}"]
+    elif cache.is_file() and "GGML_CPU_ALL_VARIANTS:BOOL=ON\n" not in cache.read_text():
+        shutil.rmtree(build_dir)
+    options = cmake_options(actual_backend, arch=arch, osx_sysroot=osx_sysroot)
     run(["cmake", "-S", source, "-B", build_dir, *options])
     # Bound compilation concurrency on both developer machines and release runners.
     run(
@@ -257,9 +289,9 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
     if executable is None:
         raise RuntimeError("The native editing executable was not built")
     shutil.copy2(executable, destination / name)
-    # Copy backend runtime libraries emitted beside the binary, when applicable.
+    # Copy backend runtime libraries (including versioned .so.* SONAMEs) emitted beside the binary.
     for file in executable.parent.iterdir():
-        if file.suffix in {".dll", ".dylib", ".so", ".metallib"}:
+        if _is_runtime_library(file.name):
             shutil.copy2(file, destination / file.name)
     write_notices(source, destination, revision, actual_backend, patch_digest)
     print(f"Built editing runtime ({actual_backend}); no models were loaded.")

@@ -161,6 +161,9 @@ export function planHardwareDetails(
   }
   if (unitOrder.length === 1) {
     const tag = unitOrder[0];
+    if (tag === 'CPU' && device?.type.toLowerCase() === 'npu') {
+      return { tag, title: 'Runs on the CPU: the NPU does not take this model.' };
+    }
     return {
       tag,
       title: device ? `${device.name} (${device.type.toUpperCase()})` : tag,

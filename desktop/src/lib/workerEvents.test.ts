@@ -457,6 +457,49 @@ describe('desktop state', () => {
     expect(snapshot.runtime.status_detail).toBe(beforeStale);
   });
 
+  it('shows Preparing {model} for the NPU… without ETA for NPU preparation events', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+    snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+    snapshot.runtime.estimated_remaining_seconds = 45;
+
+    // Plain QNN confirmation is suppressed.
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message: 'PULSE runs on Snapdragon X Elite NPU (QNN).' },
+    });
+    expect(snapshot.runtime.hardware_note).toBe('');
+
+    // Engine preparation status on a QNN NPU becomes "Preparing {model} for the NPU…" with no ETA.
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: {
+        job_id: 'job-1',
+        message:
+          'Preparing the model for Snapdragon X Elite NPU (QNN). 0 s so far; the job stops in 300 s if it is not ready.',
+      },
+    });
+    expect(snapshot.runtime.status_detail).toBe('Preparing LocalSR Photo M for the NPU…');
+    expect(snapshot.runtime.estimated_remaining_seconds).toBe(0);
+
+    // Next progress tick clears the preparation note.
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: { job_id: 'job-1', percentage: 10, completed_tiles: 1, total_tiles: 10 },
+    });
+    expect(snapshot.runtime.hardware_note).toBe('');
+    expect(snapshot.runtime.status_detail).toBe('1 of 10 tiles');
+
+    // Dedicated npu_preparing worker event uses its model_id when provided.
+    snapshot.runtime.estimated_remaining_seconds = 30;
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'npu_preparing',
+      data: { job_id: 'job-1', model_id: 'span_photo_x4' },
+    });
+    expect(snapshot.runtime.status_detail).toBe('Preparing SPAN ×4 NomosUni for the NPU…');
+    expect(snapshot.runtime.estimated_remaining_seconds).toBe(0);
+  });
+
   it('keeps the route note after a progress tick replaces the detail line', () => {
     let snapshot = demoSnapshot();
     snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });

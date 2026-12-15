@@ -154,4 +154,41 @@ describe('hardware routes', () => {
       'Runs on the CPU. The NPU (Intel AI Boost) can run models once the current Intel NPU driver is installed.',
     );
   });
+
+  it('a QNN device is labelled without its route', () => {
+    const qnn = device('qnn:0', 'Snapdragon X Elite NPU (QNN)', 'npu');
+    const adreno = device('directml:0', 'Qualcomm Adreno X1-85 GPU (DirectML)', 'directml');
+    expect(routeOf(qnn)).toBe('QNN');
+    expect(cleanDeviceName(qnn.name)).toBe('Snapdragon X Elite NPU');
+    const groups = groupedHardware([qnn, adreno, cpu]);
+    expect(groups.map((group) => group.options)).toEqual([
+      [{ id: 'qnn:0', label: 'Snapdragon X Elite NPU' }],
+      [{ id: 'directml:0', label: 'Qualcomm Adreno X1-85 GPU' }],
+      [{ id: 'cpu', label: 'CPU' }],
+    ]);
+    // A GPU reachable through two routes still pairs beside a QNN NPU.
+    const mixed = groupedHardware([qnn, dml, ov, cpu]);
+    expect(mixed[1].name).toBe('Intel UHD Graphics 620');
+    expect(mixed[1].options).toEqual([
+      { id: 'directml:0', label: 'Intel UHD Graphics 620 · DirectML' },
+      { id: 'openvino:8680', label: 'Intel UHD Graphics 620 · OpenVINO' },
+    ]);
+    // Windows on ARM has no other download to point to: cpuHint returns null.
+    const armCaps = demoSnapshot({ armQnn: true }).capabilities;
+    armCaps.gpu_suggestion = { name: 'Qualcomm Adreno X1-85 GPU', download: 'DirectML' };
+    expect(cpuHint(armCaps, 'windows')).toBeNull();
+    const armNoQnn = demoSnapshot().capabilities;
+    armNoQnn.gpu_suggestion = { name: 'Qualcomm Adreno X1-85 GPU', download: 'DirectML' };
+    expect(cpuHint(armNoQnn, 'windows', { arch: 'arm64', labs: true, emulated: false })).toBeNull();
+  });
+
+  it('explains the missing libnpu_driver_compiler.so on Fedora regardless of distro casing', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.gpu_suggestion = null;
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'Fedora' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
+      downloads: false,
+    });
+  });
 });

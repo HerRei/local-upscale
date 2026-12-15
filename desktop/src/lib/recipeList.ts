@@ -465,6 +465,16 @@ export function sortRecipes<T extends { id: string; name: string }>(
   });
 }
 
+/** Default name when opening the recipe save field: `My Recipe 1`, `My Recipe 2`, ... */
+export function nextRecipeName(existing: readonly (string | { name: string })[]): string {
+  const used = new Set(
+    existing.map((item) => (typeof item === 'string' ? item : item.name).trim().toLowerCase()),
+  );
+  let count = existing.length + 1;
+  while (used.has(`my recipe ${count}`)) count += 1;
+  return `My Recipe ${count}`;
+}
+
 /** Generate "<name> copy", "<name> copy 2", ... capped to the host's 60-character limit. */
 export function duplicateName(
   name: string,

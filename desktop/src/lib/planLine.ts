@@ -106,6 +106,7 @@ function stageStepName(
   if (stage.kind === 'remove_background') return 'Background';
   if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
   if (stage.kind === 'stabilise') return 'Stabilise';
+  if (stage.kind === 'analog_cleanup') return 'VHS clean-up';
   if (stage.kind === 'repair') return 'Dust & scratches';
   if (stage.kind === 'dereflect') return 'Reflections';
   if (stage.kind === 'lowlight') {

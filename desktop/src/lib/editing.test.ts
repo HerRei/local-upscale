@@ -922,7 +922,7 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
         sysState: sysOk,
       }),
     ).toEqual({
-      text: 'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      text: 'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     });
 
     // Owner decision: no Case 5 note for a GPU-limited size let through by Allow any edit size.

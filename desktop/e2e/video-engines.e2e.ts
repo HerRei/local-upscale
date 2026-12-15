@@ -412,3 +412,143 @@ test('the view switch appears with the first result', async ({ page }) => {
   await expect(views).toBeVisible();
   await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
 });
+
+test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }) => {
+  await openApp(page, {
+    photos: 0,
+    video: true,
+    videoFieldOrder: 'tff',
+    worker: 'ready',
+    features: [
+      'image_multi_fix',
+      'video_deinterlace',
+      'video_interpolation',
+      'video_temporal_denoise',
+      'fix_strength',
+    ],
+    videoEngines: ['spandrel_image', 'localsr_vsr', 'flashvsr'],
+    extraModels: [
+      {
+        model_id: 'localsr_deint_clean',
+        name: 'Deint Clean',
+        display_name: 'Deint Clean',
+        native_scale: 1,
+        purposes: ['deinterlace'],
+        availability: 'coming_soon',
+        installed: false,
+        size_bytes: 0,
+      },
+      {
+        model_id: 'localsr_analog_vhs',
+        name: 'Analog VHS-DVD',
+        display_name: 'Analog VHS-DVD',
+        native_scale: 1,
+        purposes: ['analog_cleanup'],
+        availability: 'available',
+        installed: true,
+        size_bytes: 48_000_000,
+      },
+    ],
+    extraVideoModels: [
+      {
+        model_id: 'localsr_vsr_2x',
+        name: 'LocalSR Video Upscale 2× — Labs',
+        engine_kind: 'localsr_vsr',
+        keeps_steps: true,
+        scales: [2],
+        parameters: ['vsr_tuning'],
+        installed: true,
+        min_unified_memory_gb: 8,
+        min_vram_gb: 6,
+      },
+    ],
+    settings: {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'localsr_vsr_2x',
+      output_scale: 2,
+    },
+  });
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  // Content is hidden under Video AI, while Size is limited to the model's scales (2×).
+  await expect(page.locator('#upscale-content')).toHaveCount(0);
+  const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
+  await expect(sizeGroup.getByRole('radio', { name: '2×' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(sizeGroup.getByRole('radio', { name: '4×' })).toBeDisabled();
+
+  // Motion & timing (Scan, Deinterlacer, Frames) and Clean up & detail (VHS clean-up) stay visible.
+  await expect(page.locator('#scan')).toBeVisible();
+  await expect(page.locator('#frame-rate')).toBeVisible();
+  const deintBtn = page.getByRole('button', { name: /^Deinterlacer/ });
+  await expect(deintBtn).toHaveText('Standard');
+  await deintBtn.click();
+  const deintMenu = page.getByRole('menu', { name: 'Deinterlacer' });
+  await expect(deintMenu.locator('.picker-name')).toHaveText(['Standard', 'Deint Clean · soon']);
+  await expect(deintMenu.getByRole('menuitemradio', { name: /Deint Clean/ })).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  // VHS clean-up row is shown and saves Light / Medium / Full strength.
+  const vhsCheck = page.getByRole('checkbox', { name: 'VHS clean-up' });
+  await expect(vhsCheck).toBeVisible();
+  await vhsCheck.check();
+  const vhsTrigger = page.getByRole('button', { name: /^VHS clean-up options/ });
+  await expect(vhsTrigger).toHaveText('Medium');
+  await vhsTrigger.click();
+  await page
+    .getByRole('group', { name: 'VHS clean-up options' })
+    .getByRole('radio', { name: 'Light' })
+    .click();
+  await expect(vhsTrigger).toHaveText('Light');
+  await page.keyboard.press('Escape');
+
+  // VideoTuning: Automatic hides sliders; By hand shows 4 sliders and writes vsr_auto: false.
+  const tuning = page.getByRole('radiogroup', { name: 'Tuning' });
+  await expect(tuning.getByRole('radio', { name: 'Automatic' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(page.getByRole('slider', { name: 'Compression' })).toHaveCount(0);
+
+  await tuning.getByRole('radio', { name: 'By hand' }).click();
+  const compSlider = page.getByRole('slider', { name: 'Compression' });
+  await expect(compSlider).toHaveValue('40');
+  await expect(page.getByRole('slider', { name: 'Detail' })).toHaveValue('50');
+  await expect(page.getByRole('slider', { name: 'Sharpen' })).toHaveValue('30');
+  await expect(page.getByRole('slider', { name: 'Noise' })).toHaveValue('20');
+
+  await compSlider.evaluate((input: HTMLInputElement) => {
+    input.value = '70';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { primary_params?: Record<string, unknown> };
+          }
+        )?.settings?.primary_params,
+    )
+    .toMatchObject({ vsr_auto: false, vsr_compression: 0.7 });
+
+  // Automatic writes vsr_auto: true while keeping stored amounts.
+  await tuning.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(page.getByRole('slider', { name: 'Compression' })).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { primary_params?: Record<string, unknown> };
+          }
+        )?.settings?.primary_params,
+    )
+    .toMatchObject({ vsr_auto: true, vsr_compression: 0.7 });
+});

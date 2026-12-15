@@ -27,6 +27,7 @@
   import { displayName } from './lib/plan';
   import { strengthLabel, strengthOf } from './lib/fixRows';
   import { FIX_LABELS } from './lib/steps';
+  import { keepsSteps } from './lib/videoEngines';
   import type {
     AppSnapshot,
     AutopilotAlternative,
@@ -673,6 +674,10 @@
     const { code, args } = plan.reason;
     if (code === 'main_model') {
       if (isVideo) {
+        const chosenVideo = snapshot.catalog.video_models?.find(
+          (entry) => entry.model_id === String(args.model_id ?? settings.selected_video_model_id),
+        );
+        if (keepsSteps(chosenVideo)) return null;
         return {
           body: 'Redraw enhances the whole clip on its own, without per-frame clean-up steps.',
           actionLabel: 'Switch to Per frame & suggest',
@@ -690,6 +695,7 @@
       };
     }
     if (code === 'not_photo') {
+      if (args.content === 'astro') return null;
       const currentKind = contentDisplayName(String(args.content ?? ''), isVideo);
       return {
         body: `Content is set to ${currentKind}. Suggestions are tuned for ${isVideo ? 'camera footage' : 'photos'}.`,
@@ -722,6 +728,9 @@
     }
     if (code === 'too_small') {
       return `Under ${Number(args.minimum)} px on one side, too small to inspect reliably.`;
+    }
+    if ((code === 'not_photo' && args.content === 'astro') || code === 'astro') {
+      return 'Not offered: astro photos are not checked.';
     }
     return (view?.found.text ?? '').replace(/^Not offered:\s*/i, '');
   })();

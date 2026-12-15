@@ -170,6 +170,25 @@ describe('guessContentFromMetadata', () => {
       }),
     ).toMatchObject({ content: 'photo', confidence: 'default' });
   });
+
+  it('a FITS file reads as Astro when an astro model is available', () => {
+    const fits = {
+      name: 'M31.fits',
+      path: '/astro/M31.fits',
+      kind: 'image' as const,
+      width: 4144,
+      height: 2822,
+      fps: 0,
+      source_format: 'fits',
+    };
+    const astroAvailable = [{ content: ['astro' as const], availability: 'available' as const }];
+    const astroStandInOnly = [
+      { content: ['astro' as const], availability: 'coming_soon' as const },
+    ];
+    expect(guessContentFromMetadata(fits, { models: astroAvailable }).content).toBe('astro');
+    expect(guessContentFromMetadata(fits, { models: astroStandInOnly }).content).toBe('photo');
+    expect(guessContentFromMetadata(fits).content).toBe('photo');
+  });
 });
 
 describe('guessContentFromPixels', () => {

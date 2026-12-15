@@ -26,7 +26,7 @@ export const EDIT_FAMILIES: { id: string; label: string; summary: string }[] = [
   {
     id: 'flux2-klein-4b',
     label: 'FLUX.2 klein 4B',
-    summary: 'Fast 4-step editor for 16 GB computers · Apache-2.0',
+    summary: 'Fast 4-step editor · Apache-2.0',
   },
   {
     id: 'mage-flow-edit-turbo',
@@ -1140,7 +1140,7 @@ export function editStartNote(params: {
         const need = editNeededMemory(model!, device, capabilities, expert);
         const cardGb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
         return {
-          text: `Larger than this GPU: needs ${need.gb} GB, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
+          text: `Larger than this GPU: needs ${need.gb} GB of GPU memory, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
         };
       },
     },

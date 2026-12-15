@@ -368,7 +368,7 @@ test.describe('Edit memory notes', () => {
       'Compact · Larger than this GPU · Expert settings',
     );
     await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
-      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
 
     await page.getByRole('button', { name: /^Advanced/ }).click();
@@ -391,7 +391,7 @@ test.describe('Edit memory notes', () => {
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.locator('.detail .fit')).toHaveText(
-      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+      'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
     const quantisations = library.getByRole('list', { name: 'Quantisations' });
     await expect(quantisations.getByRole('button', { name: /Q2_K,/ })).toContainText(

@@ -1,3 +1,4 @@
+import { generativeLimitPercent, REMOVE_GENERATIVE_LIMIT } from './fixRows';
 import { STEPS, type StepDefinition } from './steps';
 import type { Size } from './viewport';
 
@@ -119,11 +120,19 @@ export function repairTip(model: boolean, missingSize: string): string {
 }
 
 /** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
-export function removeTip(missingSize: string, preview = false): string {
+export function removeTip(
+  missingSize: string,
+  preview = false,
+  generativeLimit = REMOVE_GENERATIVE_LIMIT,
+): string {
   const previewSentence = preview
     ? ' Preview ends painting and shows the fill on a square of the photo.'
     : '';
-  return `Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented.${previewSentence} ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
+  const generativeSentence =
+    generativeLimit > 0
+      ? ` Generative is for small objects: up to ${generativeLimitPercent(generativeLimit)} % of the photo each.`
+      : '';
+  return `Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented.${previewSentence} ${REPAIR_TIP_END}${generativeSentence}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
 }
 
 /** The `?` of the bar while the area of a step is painted. */

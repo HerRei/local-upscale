@@ -147,6 +147,8 @@ def _ensure_engine_chunks_binary(cargo_target: Path) -> Path:
             "--manifest-path",
             str(ROOT / "desktop/src-tauri/Cargo.toml"),
             "--release",
+            "--features",
+            "release-tools",
             "--bin",
             "engine-chunks",
         ],

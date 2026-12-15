@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import { dereflectModels } from './dereflect';
+import { WORKFLOWS } from './workflows';
 import type { CatalogModel } from './types';
 import {
   EXAMPLES,
@@ -124,6 +125,16 @@ describe('example captions', () => {
     expect(
       caption({ kind: 'edit', fix: undefined, made: { ...noise.made, prompt_title: 'Colour' } }),
     ).toBe('Example · “Colour” prompt');
+  });
+
+  it('the Old scan caption says 2×', () => {
+    const oldScan = WORKFLOWS.find((workflow) => workflow.id === 'workflow.old-scan')!;
+    const example = exampleForModel(oldScan.example)!;
+    const catalogModels = demoSnapshot().catalog.models;
+    expect(
+      exampleCaption({ example, borrowed: false }, catalogModels, { scale: oldScan.output_scale }),
+    ).toBe('Example · 2×');
+    expect(exampleCaption({ example, borrowed: false }, catalogModels)).toBe('Example · 4×');
   });
 });
 

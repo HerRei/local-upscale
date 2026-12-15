@@ -167,3 +167,109 @@ export function unscroll(event: Event): void {
     box.scrollLeft = 0;
   }
 }
+
+/** Minimum screen width (px) at which opening the preview square keeps the current zoom (W-18 #2). */
+export const SQUARE_KEEP_ZOOM_PX = 240;
+/** Minimum margin (px) kept between the preview square + pill and the viewer edges (W-18 #3). */
+export const SQUARE_VIEW_MARGIN = 12;
+
+export interface SquareRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Zoom for opening the preview square (relative to Fit, where 1 is 100 %).
+ * Opening the square never zooms in: if the square is at least 240 screen px wide at the
+ * current zoom, the zoom stays; otherwise the view goes to 100 % (Fit = 1), still never
+ * zooming in above `currentZoom`.
+ */
+export function squareOpeningZoom(
+  image: Size,
+  fitted: Size,
+  square: number,
+  currentZoom: number,
+): number {
+  const zoom = positive(currentZoom);
+  const screenWidth = (positive(square) / positive(image.width)) * positive(fitted.width) * zoom;
+  if (screenWidth >= SQUARE_KEEP_ZOOM_PX) return zoom;
+  return Math.min(zoom, 1);
+}
+
+/**
+ * Pan that scrolls the viewer so the whole preview square and its pill above it stay inside
+ * `canvas` with `margin` px to spare (default 12 px). When `centre` is true, starts centred on
+ * the square; otherwise keeps `pan` and shifts only as far as needed.
+ */
+export function panSquareIntoView(options: {
+  region: SquareRect;
+  image: Size;
+  fitted: Size;
+  zoom: number;
+  canvas: Size;
+  pan: Point;
+  pillHeight?: number;
+  pillWidth?: number;
+  margin?: number;
+  centre?: boolean;
+}): Point {
+  const margin = options.margin ?? SQUARE_VIEW_MARGIN;
+  const pillHeight = Math.max(0, options.pillHeight ?? 32);
+  const pillWidth = Math.max(0, options.pillWidth ?? 0);
+  const cw = positive(options.canvas.width);
+  const ch = positive(options.canvas.height);
+  const iw = positive(options.image.width);
+  const ih = positive(options.image.height);
+  const scaledW = positive(options.fitted.width) * positive(options.zoom);
+  const scaledH = positive(options.fitted.height) * positive(options.zoom);
+
+  const sqLeftRel = (options.region.x / iw - 0.5) * scaledW;
+  const sqRightRel = ((options.region.x + options.region.width) / iw - 0.5) * scaledW;
+  const sqTopRel = (options.region.y / ih - 0.5) * scaledH;
+  const sqBottomRel = ((options.region.y + options.region.height) / ih - 0.5) * scaledH;
+  const sqCenterXRel = (sqLeftRel + sqRightRel) / 2;
+  const sqCenterYRel = (sqTopRel + sqBottomRel) / 2;
+
+  const boxLeftRel = Math.min(sqLeftRel, sqCenterXRel - pillWidth / 2);
+  const boxRightRel = Math.max(sqRightRel, sqCenterXRel + pillWidth / 2);
+  const boxTopRel = sqTopRel - pillHeight;
+  const boxBottomRel = sqBottomRel;
+
+  let x = options.centre ? -sqCenterXRel : options.pan.x;
+  let y = options.centre ? -sqCenterYRel + pillHeight / 2 : options.pan.y;
+
+  const mx = cw > 2 * margin ? margin : 0;
+  const my = ch > 2 * margin ? margin : 0;
+
+  const availW = cw - 2 * mx;
+  if (availW <= 0 || boxRightRel - boxLeftRel >= availW) {
+    x = -(boxLeftRel + boxRightRel) / 2;
+  } else {
+    const left = cw / 2 + x + boxLeftRel;
+    const right = cw / 2 + x + boxRightRel;
+    if (left < mx) x += mx - left;
+    else if (right > cw - mx) x -= right - (cw - mx);
+  }
+
+  const availH = ch - 2 * my;
+  if (ch <= pillHeight + 2 * my) {
+    y = -sqCenterYRel + pillHeight / 2;
+  } else if (boxBottomRel - boxTopRel >= availH) {
+    y = my - ch / 2 - boxTopRel;
+  } else {
+    const top = ch / 2 + y + boxTopRel;
+    const bottom = ch / 2 + y + boxBottomRel;
+    if (top < my) y += my - top;
+    else if (bottom > ch - my) y -= bottom - (ch - my);
+  }
+
+  const maxX = Math.max(0, (scaledW - cw) / 2 + mx);
+  const minY = -Math.max(0, (scaledH - ch) / 2 + my);
+  const maxY = Math.max(0, (scaledH - ch) / 2 + pillHeight + my);
+  return {
+    x: Math.max(-maxX, Math.min(maxX, x)),
+    y: Math.max(minY, Math.min(maxY, y)),
+  };
+}

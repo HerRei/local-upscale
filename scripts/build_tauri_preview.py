@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -12,6 +16,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -1042,7 +1048,277 @@ def supports_edit_runtime(platform_name: str | None = None, arch: str | None = N
     return not (resolved_platform == "win32" and resolved_arch == "arm64")
 
 
-def build_worker(target: str | None = None, private_preview_media: bool = False) -> None:
+MLX_COMPONENT_SCHEMA = 1
+MLX_EXCLUDED_PREFIXES = ("include/", "lib/cmake/", "share/")
+_MACHO_MAGICS = {
+    bytes.fromhex(value)
+    for value in ("cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "cafebabf")
+}
+
+
+def _is_macho_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(4) in _MACHO_MAGICS
+
+
+def _ensure_mlx_rpaths(stage_root: Path) -> None:
+    """Ensure libmlx.dylib resolves sibling libraries (e.g. libjaccl.dylib) via @loader_path."""
+    if sys.platform != "darwin":
+        return
+    libmlx = stage_root / "mlx" / "lib" / "libmlx.dylib"
+    if not _is_macho_file(libmlx):
+        return
+    deps = subprocess.run(
+        ["otool", "-L", str(libmlx)], capture_output=True, text=True, check=True
+    ).stdout
+    if "@rpath/" not in deps:
+        return
+    load_cmds = subprocess.run(
+        ["otool", "-l", str(libmlx)], capture_output=True, text=True, check=True
+    ).stdout
+    if "path @loader_path " in load_cmds:
+        return
+    subprocess.run(
+        ["install_name_tool", "-add_rpath", "@loader_path", str(libmlx)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _sign_mlx_stage(stage_root: Path, signing_identity: str | None) -> int:
+    """Code-sign every Mach-O binary inside the staged MLX runtime tree."""
+    if sys.platform != "darwin":
+        return 0
+    macho_files = sorted(path for path in stage_root.rglob("*") if _is_macho_file(path))
+    if not macho_files:
+        return 0
+    identity = signing_identity.strip() if signing_identity else "-"
+    if identity != "-":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from sign_macos_keychain import sign as sign_developer_id
+
+        for path in macho_files:
+            sign_developer_id(path, identity)
+    else:
+        for path in macho_files:
+            subprocess.run(
+                ["codesign", "--force", "--sign", "-", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+    return len(macho_files)
+
+
+def _discover_mlx_sources() -> tuple[Path, list[Path], str]:
+    spec = importlib.util.find_spec("mlx")
+    locations = spec.submodule_search_locations if spec is not None else None
+    if not locations:
+        raise RuntimeError("MLX is not installed in the build Python environment")
+    mlx_dir = Path(locations[0]).resolve(strict=True)
+    mlx_version = importlib.metadata.version("mlx")
+    dist_infos: list[Path] = []
+    for dist_name in ("mlx", "mlx-metal"):
+        try:
+            dist = importlib.metadata.distribution(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        dist_path = getattr(dist, "_path", None)
+        if dist_path is not None and Path(dist_path).is_dir():
+            dist_infos.append(Path(dist_path).resolve())
+    return mlx_dir, dist_infos, mlx_version
+
+
+def _stage_mlx_tree(stage_root: Path, mlx_package_dir: Path, dist_info_dirs: list[Path]) -> None:
+    mlx_root = mlx_package_dir.resolve(strict=True)
+    for src in sorted(mlx_root.rglob("*")):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(mlx_root).as_posix()
+        if rel.startswith(MLX_EXCLUDED_PREFIXES):
+            continue
+        parts = rel.split("/")
+        if "__pycache__" in parts or src.suffix in (".pyc", ".pyo") or src.name == ".DS_Store":
+            continue
+        if src.is_symlink():
+            target = src.resolve(strict=True)
+            if not target.is_relative_to(mlx_root) or not target.is_file():
+                raise ValueError(f"unsafe symlink in mlx package: {rel}")
+            src = target
+        elif not src.is_file():
+            continue
+        dst = stage_root / "mlx" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    for dist_dir in dist_info_dirs:
+        dist_root = dist_dir.resolve(strict=True)
+        for src in sorted(dist_root.rglob("*")):
+            if src.is_dir() or src.is_symlink() or not src.is_file():
+                continue
+            rel = src.relative_to(dist_root).as_posix()
+            if "/licenses/third_party" in rel or rel.startswith("licenses/third_party"):
+                continue
+            if src.name == ".DS_Store":
+                continue
+            dst = stage_root / dist_root.name / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    required = (
+        stage_root / "mlx" / "lib" / "libmlx.dylib",
+        stage_root / "mlx" / "lib" / "mlx.metallib",
+    )
+    missing = [str(p.relative_to(stage_root)) for p in required if not p.is_file()]
+    if missing:
+        raise RuntimeError(f"MLX component is missing required runtime files: {missing}")
+
+
+def build_mlx_component_archive(
+    output_dir: Path,
+    *,
+    prefix: str | None = None,
+    mlx_package_dir: Path | None = None,
+    dist_info_dirs: list[Path] | None = None,
+    version: str | None = None,
+    mlx_version: str | None = None,
+    python_abi: str | None = None,
+    protocol_version: int | None = None,
+    target_arch: str | None = None,
+    signing_identity: str | None = None,
+    verify_deployment: bool = True,
+) -> Path:
+    """Package the macOS MLX runtime into a separate verifiable tar.gz archive + manifest."""
+    if mlx_package_dir is None or dist_info_dirs is None or mlx_version is None:
+        discovered_dir, discovered_dists, discovered_ver = _discover_mlx_sources()
+        mlx_package_dir = mlx_package_dir or discovered_dir
+        dist_info_dirs = discovered_dists if dist_info_dirs is None else dist_info_dirs
+        mlx_version = mlx_version or discovered_ver
+
+    resolved_version = version or appimage_build_version()
+    resolved_abi = python_abi or f"cp{sys.version_info.major}{sys.version_info.minor}"
+    if protocol_version is None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from release_targets import protocol_version as current_protocol_version
+
+        resolved_protocol = current_protocol_version()
+    else:
+        resolved_protocol = protocol_version
+
+    resolved_prefix = prefix or f"LocalSR-v{resolved_version}-macOS-arm64-mlx"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", resolved_prefix):
+        raise ValueError(f"invalid MLX component prefix: {resolved_prefix!r}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    archive_name = f"{resolved_prefix}.tar.gz"
+    manifest_name = f"{resolved_prefix}.mlx-component.json"
+    archive_path = output_dir / archive_name
+    manifest_path = output_dir / manifest_name
+
+    with tempfile.TemporaryDirectory(prefix="localsr-mlx-stage-") as temp_name:
+        stage_root = Path(temp_name)
+        _stage_mlx_tree(stage_root, mlx_package_dir, dist_info_dirs)
+        if target_arch and sys.platform == "darwin":
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "thin_macho_binaries.py"),
+                    str(stage_root),
+                    target_arch,
+                ]
+            )
+        _ensure_mlx_rpaths(stage_root)
+        if verify_deployment and sys.platform == "darwin":
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "verify_macos_deployment.py"),
+                    "--minimum",
+                    "14.0",
+                    "--tree",
+                    str(stage_root),
+                ]
+            )
+        signed_count = _sign_mlx_stage(stage_root, signing_identity)
+        if signed_count:
+            print(
+                f"Signed {signed_count} MLX Mach-O binary file(s) with "
+                f"{signing_identity or 'ad-hoc identity'}.",
+                flush=True,
+            )
+
+        staged_files = sorted(
+            (path for path in stage_root.rglob("*") if path.is_file() and not path.is_symlink()),
+            key=lambda p: p.relative_to(stage_root).as_posix().encode("utf-8"),
+        )
+        listed_files: list[dict[str, object]] = []
+        unpacked_bytes = 0
+        with (
+            archive_path.open("wb") as raw_out,
+            gzip.GzipFile(fileobj=raw_out, mode="wb", compresslevel=6, mtime=0) as gz_out,
+            tarfile.open(fileobj=gz_out, mode="w|", format=tarfile.PAX_FORMAT) as archive,
+        ):
+            for path in staged_files:
+                rel = path.relative_to(stage_root).as_posix()
+                data = path.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                info = archive.gettarinfo(str(path), arcname=rel)
+                info.uid = info.gid = info.mtime = 0
+                info.uname = info.gname = ""
+                with path.open("rb") as src_stream:
+                    archive.addfile(info, src_stream)
+                unpacked_bytes += len(data)
+                listed_files.append({"path": rel, "size": len(data), "sha256": digest})
+
+    archive_digest = hashlib.sha256()
+    with archive_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            archive_digest.update(chunk)
+    archive_sha256 = archive_digest.hexdigest()
+    archive_size = archive_path.stat().st_size
+
+    safe_mlx_ver = re.sub(r"[^A-Za-z0-9_-]", "", mlx_version) or "0"
+    component_id = f"mlx-{safe_mlx_ver}-{resolved_abi}-macos-aarch64-{archive_sha256[:12]}"
+    manifest = {
+        "schema_version": MLX_COMPONENT_SCHEMA,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": resolved_version,
+        "mlx_version": mlx_version,
+        "python_abi": resolved_abi,
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": resolved_protocol,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_size,
+            "sha256": archive_sha256,
+        },
+        "file_count": len(listed_files),
+        "unpacked_bytes": unpacked_bytes,
+        "files": listed_files,
+    }
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(
+        f"Built separate MLX component archive {archive_name} "
+        f"({archive_size / 1e6:.1f} MB compressed, {unpacked_bytes / 1e6:.1f} MB unpacked).",
+        flush=True,
+    )
+    return manifest_path
+
+
+def build_worker(
+    target: str | None = None,
+    private_preview_media: bool = False,
+    *,
+    separate_mlx: bool = False,
+) -> None:
     if shutil.which("pyinstaller") is None:
         try:
             import PyInstaller  # noqa: F401
@@ -1074,6 +1350,8 @@ def build_worker(target: str | None = None, private_preview_media: bool = False)
     environment = os.environ.copy()
     if private_preview_media:
         environment["LOCALSR_PRIVATE_PREVIEW_MEDIA"] = "1"
+    if separate_mlx and sys.platform == "darwin":
+        environment["LOCALSR_SEPARATE_MLX"] = "1"
     target_arch = worker_target_arch(target)
     resolved_arch = effective_target_arch(target)
     if target_arch:
@@ -1389,6 +1667,16 @@ def main() -> int:
     parser.add_argument(
         "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
     )
+    parser.add_argument(
+        "--separate-mlx",
+        action="store_true",
+        help="Omit MLX from the macOS worker and package it as a separate verifiable on-demand component archive",
+    )
+    parser.add_argument(
+        "--mlx-output",
+        type=Path,
+        help="Output directory for the separate MLX component archive and manifest",
+    )
     bundle_mode = parser.add_mutually_exclusive_group()
     bundle_mode.add_argument(
         "--bundles",
@@ -1401,10 +1689,28 @@ def main() -> int:
     if args.private_preview_media and args.require_signing:
         parser.error("--private-preview-media can never be combined with a signed release build")
 
+    separate_mlx = args.separate_mlx or os.environ.get("LOCALSR_SEPARATE_MLX") == "1"
+    if separate_mlx and sys.platform != "darwin":
+        parser.error("--separate-mlx is only supported on macOS")
+
     run([sys.executable, str(ROOT / "scripts" / "export_desktop_catalog.py")])
     run([sys.executable, str(ROOT / "scripts" / "export_desktop_steps.py")])
     if not args.skip_worker:
-        build_worker(args.target, args.private_preview_media)
+        build_worker(args.target, args.private_preview_media, separate_mlx=separate_mlx)
+    if separate_mlx:
+        signing_identity = os.environ.get("APPLE_SIGNING_IDENTITY", "").strip() or None
+        if args.require_signing and not (
+            signing_identity and signing_identity.startswith("Developer ID Application:")
+        ):
+            raise SystemExit(
+                "APPLE_SIGNING_IDENTITY (Developer ID Application) is required to sign the separate MLX component"
+            )
+        mlx_out = args.mlx_output or (BUILD_ROOT / "mlx-component")
+        build_mlx_component_archive(
+            mlx_out,
+            target_arch=worker_target_arch(args.target),
+            signing_identity=signing_identity,
+        )
     payload = None
     if args.external_engine_prefix:
         if os.name != "nt" or args.bundles != "nsis":

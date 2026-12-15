@@ -6,7 +6,10 @@ import FixList from './FixList.svelte';
 import { demoSnapshot } from './lib/demo';
 import type { UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 // The Fix list by itself: popovers that must close when their row goes away.
 function props(mediaKind: 'image' | 'video', settings: Partial<UiSettings>, features: string[]) {
@@ -857,5 +860,69 @@ describe('FixList', () => {
     expect(start.updateSettings).toHaveBeenLastCalledWith({
       step_stages: [{ step: 'temporal_denoise', params: { strength: 45 }, model_id: 'vd_avail' }],
     });
+  });
+
+  it('Blur shows Amount only for a model that takes it', async () => {
+    const user = userEvent.setup();
+    const base = demoSnapshot().catalog.models[0];
+    const astroDeconv = {
+      ...structuredClone(base),
+      model_id: 'localsr_astro_deconv_x1',
+      name: 'AstroDeconv',
+      display_name: 'AstroDeconv',
+      native_scale: 1,
+      purposes: ['deblur'],
+      fixes: ['blur' as const],
+      content: ['astro' as const],
+      parameters: ['amount'],
+      installed: true,
+      availability: 'available' as const,
+    };
+
+    // Parameterised blur model: value button reads "{model} · 50%", popover has Amount slider (0-100).
+    const withAmount = props(
+      'image',
+      {
+        content: 'astro',
+        fix_stages: [{ fix: 'blur', model_id: 'localsr_astro_deconv_x1' }],
+        fixes: ['blur'],
+      },
+      ['fix_strength'],
+    );
+    render(FixList, {
+      ...withAmount,
+      models: [
+        ...withAmount.models.filter((m) => m.model_id !== astroDeconv.model_id),
+        astroDeconv,
+      ],
+    });
+    const trigger = screen.getByRole('button', { name: /^AstroDeconv/ });
+    expect(trigger.textContent?.trim()).toBe('AstroDeconv · 50%');
+    await user.click(trigger);
+    const pop = screen.getByRole('group', { name: 'Blur options' });
+    const slider = within(pop).getByRole('slider', { name: 'Amount' }) as HTMLInputElement;
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('100');
+    expect(slider.value).toBe('50');
+    await fireEvent.change(slider, { target: { value: '75' } });
+    expect(withAmount.updateSettings).toHaveBeenLastCalledWith({
+      fix_stages: [{ fix: 'blur', model_id: 'localsr_astro_deconv_x1', params: { amount: 0.75 } }],
+    });
+    cleanup();
+
+    // Non-parameterised blur model: no Amount slider, keeps today's popover.
+    const normalBlur = props(
+      'image',
+      {
+        content: 'photo',
+        fix_stages: [{ fix: 'blur', model_id: 'nafnet_gopro_deblur' }],
+        fixes: ['blur'],
+      },
+      ['fix_strength'],
+    );
+    render(FixList, normalBlur);
+    await user.click(screen.getByRole('button', { name: /^NAFNet GoPro/ }));
+    const normalPop = screen.getByRole('group', { name: 'Blur options' });
+    expect(within(normalPop).queryByRole('slider', { name: 'Amount' })).toBeNull();
   });
 });

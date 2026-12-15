@@ -1204,6 +1204,7 @@ fn sample_media() -> crate::types::MediaItem {
         remove_rev: 0,
         step_areas: Default::default(),
         own_settings: None,
+        scan: None,
         skip_reason: None,
         source_format: None,
         bits: None,

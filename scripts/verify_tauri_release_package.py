@@ -5,15 +5,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import plistlib
+import shlex
+import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 from verify_macho_tree import inspect as inspect_macho_tree
 
 ELF_ARCHES = {62: "x86_64", 183: "arm64"}
 PE_ARCHES = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "arm64"}
+FORBIDDEN_DEB_BINARIES = frozenset({"engine-chunks"})
+BASELINE_PRE_AVX2_CPU_BACKENDS = {
+    "linux": frozenset({"libggml-cpu-x64.so", "libggml-cpu-sse42.so"}),
+    "windows": frozenset({"ggml-cpu-x64.dll", "ggml-cpu-sse42.dll"}),
+}
 
 
 def read_elf_arch(path: Path) -> str:
@@ -78,6 +87,115 @@ def verify_macos(path: Path, architecture: str) -> dict[str, object]:
         subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
 
 
+def verify_edit_runtime_inventory(
+    platform: str,
+    architecture: str,
+    executable_name: str | None,
+    executable_arch: str | None,
+    libraries: dict[str, str],
+) -> dict[str, object]:
+    """Verify that a packaged edit runtime matches architecture and includes a pre-AVX2 x86_64 backend."""
+    expected_exe = "sd-cli.exe" if platform == "windows" else "sd-cli"
+    if executable_name != expected_exe or not executable_arch:
+        raise ValueError(f"{platform} edit runtime is missing {expected_exe}")
+    if executable_arch != architecture:
+        raise ValueError(f"{expected_exe} is {executable_arch}, expected {architecture}")
+
+    normalized = (
+        {name.lower(): (name, arch) for name, arch in libraries.items()}
+        if platform == "windows"
+        else {name: (name, arch) for name, arch in libraries.items()}
+    )
+    cpu_backends = sorted(
+        orig_name
+        for key, (orig_name, _) in normalized.items()
+        if key.startswith(("libggml-cpu-", "ggml-cpu-"))
+    )
+    for key, (orig_name, lib_arch) in normalized.items():
+        if key.startswith(("libggml-cpu-", "ggml-cpu-")) and lib_arch != architecture:
+            raise ValueError(f"{orig_name} is {lib_arch}, expected {architecture}")
+
+    baseline_found: list[str] = []
+    if architecture == "x86_64" and platform in BASELINE_PRE_AVX2_CPU_BACKENDS:
+        candidates = BASELINE_PRE_AVX2_CPU_BACKENDS[platform]
+        baseline_found = sorted(
+            orig_name for key, (orig_name, _) in normalized.items() if key in candidates
+        )
+        if not baseline_found:
+            raise ValueError(
+                f"x86_64 {platform} edit runtime is missing a baseline pre-AVX2 ggml-cpu library "
+                f"(expected one of {sorted(candidates)}; found CPU backends: {cpu_backends})"
+            )
+
+    return {
+        "executable": executable_name,
+        "architecture": executable_arch,
+        "cpu_backends": cpu_backends,
+        "baseline_pre_avx2_backends": baseline_found,
+        "result": "PASS",
+    }
+
+
+def verify_edit_runtime(edit_dir: Path, platform: str, architecture: str) -> dict[str, object]:
+    """Verify an extracted or staged edit runtime directory on disk."""
+    expected_exe = "sd-cli.exe" if platform == "windows" else "sd-cli"
+    exe_path = edit_dir / expected_exe
+    if not exe_path.is_file():
+        raise ValueError(f"edit runtime in {edit_dir} is missing {expected_exe}")
+    read_arch = read_pe_arch if platform == "windows" else read_elf_arch
+    exe_arch = read_arch(exe_path)
+    libraries: dict[str, str] = {}
+    for item in sorted(edit_dir.iterdir()):
+        if not item.is_file():
+            continue
+        lower = item.name.lower()
+        is_cpu_lib = (
+            platform == "windows" and lower.startswith("ggml-cpu-") and lower.endswith(".dll")
+        ) or (
+            platform == "linux"
+            and item.name.startswith("libggml-cpu-")
+            and item.name.endswith(".so")
+        )
+        if is_cpu_lib:
+            libraries[item.name] = read_arch(item)
+    return verify_edit_runtime_inventory(platform, architecture, expected_exe, exe_arch, libraries)
+
+
+def _find_edit_runtimes_in_tree(tree: Path, platform: str) -> tuple[list[Path], bool]:
+    exe_name = "sd-cli.exe" if platform == "windows" else "sd-cli"
+    edit_dirs: list[Path] = []
+    seen: set[Path] = set()
+    has_internal = False
+    for path in sorted(tree.rglob("*")):
+        if path.is_dir() and path.name == "_internal":
+            has_internal = True
+        elif path.is_file() and path.name == exe_name:
+            resolved = path.parent.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                edit_dirs.append(path.parent)
+        elif path.is_dir() and path.name == "edit" and path.parent.name == "_internal":
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                edit_dirs.append(path)
+    return edit_dirs, has_internal
+
+
+def _verify_tree_edit_runtimes(
+    tree: Path, platform: str, architecture: str
+) -> dict[str, object] | None:
+    edit_dirs, has_internal = _find_edit_runtimes_in_tree(tree, platform)
+    if not edit_dirs:
+        if architecture == "x86_64" and has_internal:
+            raise ValueError(
+                f"x86_64 {platform} package contains a frozen worker (_internal) without an edit runtime"
+            )
+        return None
+    reports = [verify_edit_runtime(edit_dir, platform, architecture) for edit_dir in edit_dirs]
+    return reports[0]
+
+
 def verify_windows(path: Path, architecture: str, smoke_report: Path | None) -> dict[str, object]:
     container_architecture = read_pe_arch(path)
     if smoke_report is None or not smoke_report.is_file():
@@ -110,7 +228,24 @@ def verify_windows(path: Path, architecture: str, smoke_report: Path | None) -> 
     ]
     if missing:
         mismatches.append({"missing_roles": missing})
-    report = {
+    edit_report: dict[str, object] | None = None
+    if architecture == "x86_64" and "edit_runtime" in evidence:
+        raw_edit = evidence.get("edit_runtime")
+        if not isinstance(raw_edit, dict) or raw_edit.get("present") is False:
+            raise ValueError("Windows x86_64 package is missing its edit runtime")
+        libraries = raw_edit.get("libraries")
+        if not isinstance(libraries, dict):
+            raise ValueError(
+                "Windows x86_64 edit runtime evidence is missing library architectures"
+            )
+        edit_report = verify_edit_runtime_inventory(
+            "windows",
+            architecture,
+            raw_edit.get("executable"),
+            raw_edit.get("executable_architecture"),
+            {str(k): str(v) for k, v in libraries.items()},
+        )
+    report: dict[str, object] = {
         "schema_version": 1,
         "artifact": path.name,
         "container": "NSIS PE installer",
@@ -122,9 +257,150 @@ def verify_windows(path: Path, architecture: str, smoke_report: Path | None) -> 
         "mismatches": mismatches,
         "result": "PASS" if not mismatches else "FAIL",
     }
+    if edit_report is not None:
+        report["edit_runtime"] = edit_report
     if mismatches:
         raise ValueError(f"Windows NSIS payload architecture verification failed: {mismatches}")
     return report
+
+
+def _desktop_exec_program(desktop_path: Path) -> str:
+    in_entry = False
+    for raw_line in desktop_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if in_entry and line.startswith("Exec="):
+            value = line.split("=", 1)[1].strip()
+            parts = shlex.split(value)
+            if not parts:
+                raise ValueError(f"{desktop_path.name} has an empty Exec= entry")
+            return parts[0]
+    raise ValueError(f"{desktop_path.name} is missing Exec= in [Desktop Entry]")
+
+
+def verify_deb_tree(
+    tree: Path, architecture: str, *, artifact_name: str | None = None
+) -> dict[str, object]:
+    usr_bin = tree / "usr" / "bin"
+    if not usr_bin.is_dir():
+        raise ValueError("the .deb tree has no /usr/bin directory")
+    entries = sorted(path for path in usr_bin.iterdir() if path.is_symlink() or path.is_file())
+    forbidden = [path for path in entries if path.name in FORBIDDEN_DEB_BINARIES]
+    if forbidden:
+        names = ", ".join(f"/usr/bin/{path.name}" for path in forbidden)
+        raise ValueError(f"the .deb must not ship release tool(s): {names}")
+    programs = [path for path in entries if os.access(path, os.X_OK)]
+    if len(programs) != 1:
+        names = [f"/usr/bin/{path.name}" for path in programs]
+        raise ValueError(f"the .deb must install one executable in /usr/bin, not {names}")
+    host = programs[0]
+    actual = read_elf_arch(host)
+    applications_dir = tree / "usr" / "share" / "applications"
+    desktop_files = sorted(applications_dir.glob("*.desktop")) if applications_dir.is_dir() else []
+    if not desktop_files:
+        raise ValueError("the .deb installs no .desktop entry under /usr/share/applications")
+    expected_execs = {host.name, f"/usr/bin/{host.name}"}
+    desktop_execs: dict[str, str] = {}
+    for desktop_file in desktop_files:
+        exec_program = _desktop_exec_program(desktop_file)
+        if exec_program not in expected_execs:
+            raise ValueError(
+                f"{desktop_file.name} Exec={exec_program!r} does not point at host {host.name!r}"
+            )
+        desktop_execs[desktop_file.name] = exec_program
+    mismatches = [] if actual == architecture else [{"actual": actual, "expected": architecture}]
+    edit_report = _verify_tree_edit_runtimes(tree, "linux", architecture)
+    report: dict[str, object] = {
+        "schema_version": 1,
+        "artifact": artifact_name or tree.name,
+        "container": "Debian package",
+        "required_architectures": [architecture],
+        "native_binary_count": 1,
+        "main": {"path": f"/usr/bin/{host.name}", "architectures": [actual]},
+        "desktop_exec": desktop_execs,
+        "mismatches": mismatches,
+        "result": "PASS" if not mismatches else "FAIL",
+    }
+    if edit_report is not None:
+        report["edit_runtime"] = edit_report
+    if mismatches:
+        raise ValueError(f"/usr/bin/{host.name} is {actual}, expected {architecture}")
+    return report
+
+
+def verify_deb(path: Path, architecture: str, deb_tree: Path | None = None) -> dict[str, object]:
+    if deb_tree is not None:
+        return verify_deb_tree(deb_tree, architecture, artifact_name=path.name)
+    with tempfile.TemporaryDirectory(prefix="localsr-verify-deb-") as temporary:
+        extracted = Path(temporary) / "tree"
+        extracted.mkdir()
+        subprocess.run(["dpkg-deb", "-x", str(path), str(extracted)], check=True)
+        return verify_deb_tree(extracted, architecture, artifact_name=path.name)
+
+
+def _find_squashfs_offset(path: Path) -> int | None:
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(16 * 1024 * 1024)
+    except OSError:
+        return None
+    idx = head.find(b"hsqs")
+    return None if idx == -1 else idx
+
+
+def _verify_appimage_edit_runtime(path: Path, architecture: str) -> dict[str, object] | None:
+    offset = _find_squashfs_offset(path)
+    if offset is None:
+        return None
+    unsquashfs = shutil.which("unsquashfs")
+    if not unsquashfs:
+        raise RuntimeError(f"unsquashfs is required to verify edit runtime inside {path.name}")
+    listing = subprocess.run(
+        [unsquashfs, "-l", "-o", str(offset), str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    edit_paths: list[str] = []
+    has_internal = False
+    for raw_line in listing.stdout.splitlines():
+        line = raw_line.strip()
+        if "/_internal/" in line or line.endswith("/_internal"):
+            has_internal = True
+        if "/_internal/edit/" in line or line.endswith("/sd-cli"):
+            # unsquashfs -l prefixes entries with "squashfs-root/"
+            rel = line.split("/", 1)[1] if "/" in line else line
+            if rel:
+                edit_paths.append(rel)
+    if not edit_paths:
+        if architecture == "x86_64" and has_internal:
+            raise ValueError(
+                f"x86_64 AppImage {path.name} contains a frozen worker (_internal) without an edit runtime"
+            )
+        return None
+    with tempfile.TemporaryDirectory(prefix="localsr-verify-appimage-") as temporary:
+        extracted = Path(temporary) / "tree"
+        extracted.mkdir()
+        subprocess.run(
+            [
+                unsquashfs,
+                "-n",
+                "-f",
+                "-q",
+                "-d",
+                str(extracted),
+                "-o",
+                str(offset),
+                str(path),
+                *edit_paths,
+            ],
+            check=True,
+        )
+        return _verify_tree_edit_runtimes(extracted, "linux", architecture)
 
 
 def verify(
@@ -132,7 +408,13 @@ def verify(
     platform: str,
     architecture: str,
     smoke_report: Path | None = None,
+    deb_tree: Path | None = None,
+    *,
+    app_tree: Path | None = None,
+    edit_runtime: Path | None = None,
 ) -> dict[str, object]:
+    if edit_runtime is not None:
+        return verify_edit_runtime(edit_runtime, platform, architecture)
     if platform == "macos":
         report = verify_macos(path, architecture)
         if report.get("result") != "PASS":
@@ -141,11 +423,19 @@ def verify(
     if platform == "windows":
         return verify_windows(path, architecture, smoke_report)
     elif platform == "linux":
+        if deb_tree is not None or path.suffix.lower() == ".deb":
+            return verify_deb(path, architecture, deb_tree)
         actual = read_elf_arch(path)
         container = "ELF"
     else:
         raise ValueError(f"unsupported platform: {platform}")
-    report = {
+    edit_report: dict[str, object] | None = None
+    if actual == architecture:
+        if app_tree is not None:
+            edit_report = _verify_tree_edit_runtimes(app_tree, "linux", architecture)
+        else:
+            edit_report = _verify_appimage_edit_runtime(path, architecture)
+    report: dict[str, object] = {
         "schema_version": 1,
         "artifact": path.name,
         "container": container,
@@ -155,6 +445,8 @@ def verify(
         "mismatches": [] if actual == architecture else [{"actual": actual}],
         "result": "PASS" if actual == architecture else "FAIL",
     }
+    if edit_report is not None:
+        report["edit_runtime"] = edit_report
     if report["result"] != "PASS":
         raise ValueError(f"{path.name} is {actual}, expected {architecture}")
     return report
@@ -166,9 +458,20 @@ def main() -> int:
     parser.add_argument("--platform", choices=("linux", "windows", "macos"), required=True)
     parser.add_argument("--architecture", choices=("x86_64", "arm64"), required=True)
     parser.add_argument("--smoke-report", type=Path)
+    parser.add_argument("--deb-tree", type=Path)
+    parser.add_argument("--app-tree", type=Path)
+    parser.add_argument("--edit-runtime", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    report = verify(args.artifact.resolve(), args.platform, args.architecture, args.smoke_report)
+    report = verify(
+        args.artifact.resolve(),
+        args.platform,
+        args.architecture,
+        args.smoke_report,
+        args.deb_tree.resolve() if args.deb_tree else None,
+        app_tree=args.app_tree.resolve() if args.app_tree else None,
+        edit_runtime=args.edit_runtime.resolve() if args.edit_runtime else None,
+    )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2, sort_keys=True))

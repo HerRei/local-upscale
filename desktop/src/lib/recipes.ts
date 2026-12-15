@@ -1,6 +1,7 @@
 import { available, isComingSoon } from './comingSoon';
 import { strengthOf, withStrength } from './fixRows';
 import { chooseFixModel, fixStageKind } from './fixStages';
+import { settingsPhotoBitDepth, type PhotoBitDepth } from './outputFormats';
 import {
   CREATIVITY_DEFAULT,
   CREATIVITY_MAX,
@@ -73,6 +74,30 @@ function editRecipePatch(
   };
 }
 
+function supportsSixteenBitFormat(format: UiSettings['output_format']): boolean {
+  return format === 'png' || format === 'tif' || format === 'dng' || format === 'fits';
+}
+
+/**
+ * Photo bit depth recorded on a recipe: `photo_bit_depth` when present, legacy
+ * `output_bit_depth: 16` as `'16'`, `output_bit_depth: 8` as `'auto'`, or `undefined` on older
+ * recipes that did not record depth.
+ */
+export function recipePhotoBitDepth(
+  recipe: Pick<Recipe, 'photo_bit_depth' | 'output_bit_depth'>,
+): PhotoBitDepth | undefined {
+  if (
+    recipe.photo_bit_depth === 'auto' ||
+    recipe.photo_bit_depth === '8' ||
+    recipe.photo_bit_depth === '16'
+  ) {
+    return recipe.photo_bit_depth;
+  }
+  if (recipe.output_bit_depth === 16) return '16';
+  if (recipe.output_bit_depth === 8) return 'auto';
+  return undefined;
+}
+
 /** Build the UiSettings patch applied when activating a saved recipe. */
 export function recipeSettingsPatch(
   recipe: Recipe,
@@ -123,6 +148,8 @@ export function recipeSettingsPatch(
 
   const recipeTarget =
     targetTask === 'upscale' && !targetRestoring ? (recipe.target_size ?? null) : null;
+  const outputFormat = recipe.output_format ?? current.output_format;
+  const recipeDepth = recipePhotoBitDepth(recipe);
   return {
     task: targetTask,
     ...(targetTask === 'video' ? { video_task: targetVideoTask } : {}),
@@ -140,8 +167,18 @@ export function recipeSettingsPatch(
     // A photo's output size (a recipe without one clears the current one); the factor above
     // stays for when it is cleared.
     ...(recipeTarget || current.target_size ? { target_size: recipeTarget } : {}),
-    output_format: recipe.output_format ?? current.output_format,
-    output_bit_depth: recipe.output_bit_depth ?? current.output_bit_depth,
+    output_format: outputFormat,
+    output_bit_depth:
+      recipeDepth === '16' && supportsSixteenBitFormat(outputFormat)
+        ? 16
+        : recipeDepth !== undefined
+          ? 8
+          : current.output_bit_depth,
+    ...(recipeDepth !== undefined
+      ? { photo_bit_depth: recipeDepth }
+      : current.photo_bit_depth !== undefined
+        ? { photo_bit_depth: current.photo_bit_depth }
+        : {}),
     preserve_metadata: recipe.preserve_metadata ?? current.preserve_metadata,
     jpeg_quality: recipe.jpeg_quality ?? current.jpeg_quality,
     tile_size: recipe.tile_size,
@@ -314,6 +351,7 @@ export function buildRecipe({
       ? { params: structuredClone(selection.params) }
       : {}),
   }));
+  const photoBitDepth = settingsPhotoBitDepth(settings);
   return {
     id,
     name,
@@ -335,7 +373,9 @@ export function buildRecipe({
         ? settings.custom_model_path
         : '',
     output_format: settings.output_format,
-    output_bit_depth: settings.output_bit_depth ?? 8,
+    output_bit_depth:
+      photoBitDepth === '16' && supportsSixteenBitFormat(settings.output_format) ? 16 : 8,
+    ...(photoBitDepth !== 'auto' ? { photo_bit_depth: photoBitDepth } : {}),
     preserve_metadata: settings.preserve_metadata,
     jpeg_quality: settings.jpeg_quality,
     deflicker: settings.deflicker,
@@ -637,6 +677,7 @@ export function recipeMatches(
     ({ selection }) => selection,
   );
   const expectedSteps = recipeStepStages(recipe);
+  const expectedDepth = recipePhotoBitDepth(recipe);
   return (
     current.selected_model_id === expectedModelId &&
     (!bundleRecipe ||
@@ -649,8 +690,7 @@ export function recipeMatches(
     current.safe_memory === recipe.safe_memory &&
     // Older recipes did not record the output; they match whatever it is.
     (!recipe.output_format || current.output_format === recipe.output_format) &&
-    (recipe.output_bit_depth === undefined ||
-      (current.output_bit_depth ?? 8) === recipe.output_bit_depth) &&
+    (expectedDepth === undefined || settingsPhotoBitDepth(current) === expectedDepth) &&
     sameFixStages(current.fix_stages, fixes) &&
     sameStepStages(currentSteps, expectedSteps) &&
     (current.quality || 'custom') === (recipe.quality || 'custom') &&

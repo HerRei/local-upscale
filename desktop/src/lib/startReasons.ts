@@ -74,7 +74,7 @@ export function hardwareHint({
   settings,
   platform,
 }: {
-  snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice'>;
+  snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice' | 'build'>;
   activeDownload: string;
   preparing: boolean;
   booting: boolean;
@@ -98,7 +98,7 @@ export function hardwareHint({
         ? null
         : { text: cudaUnavailableReason, downloads: false }
       : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
-        ? cpuHint(snapshot.capabilities, platform)
+        ? cpuHint(snapshot.capabilities, platform, snapshot.build)
         : null
     : null;
 }
@@ -174,6 +174,7 @@ export function mismatchNote({
 export function singleHint({
   planState,
   sizeProblemQueue,
+  removeProblemQueue = '',
   hasNothingToRun,
   nothingToRunReason,
   anyDownloadBlockingStart,
@@ -188,6 +189,7 @@ export function singleHint({
 }: {
   planState: PlanState;
   sizeProblemQueue: string;
+  removeProblemQueue?: string;
   hasNothingToRun: boolean;
   nothingToRunReason: string;
   anyDownloadBlockingStart: boolean;
@@ -204,26 +206,29 @@ export function singleHint({
     ? 'Could not work out the plan. Try again.'
     : sizeProblemQueue
       ? sizeProblemQueue
-      : hasNothingToRun
-        ? nothingToRunReason
-        : anyDownloadBlockingStart
-          ? 'Wait for the download to finish.'
-          : snapshot.media.length < 2
-            ? ''
-            : unreadyMedia
-              ? preparingNote({ media: unreadyMedia })
-              : mismatchNote ||
-                (queueableMedia.length === 0 && runnableMedia.length > 0
-                  ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                  : canStart || canPrepare
-                    ? incompatibleNote
-                    : '');
+      : removeProblemQueue
+        ? removeProblemQueue
+        : hasNothingToRun
+          ? nothingToRunReason
+          : anyDownloadBlockingStart
+            ? 'Wait for the download to finish.'
+            : snapshot.media.length < 2
+              ? ''
+              : unreadyMedia
+                ? preparingNote({ media: unreadyMedia })
+                : mismatchNote ||
+                  (queueableMedia.length === 0 && runnableMedia.length > 0
+                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                    : canStart || canPrepare
+                      ? incompatibleNote
+                      : '');
 }
 
 export function oneTitle({
   planState,
   anyDownloadBlockingStart,
   sizeProblemOne,
+  removeProblemOne = '',
   oneUnready,
   hasNothingToRun,
   nothingToRunReason,
@@ -234,6 +239,7 @@ export function oneTitle({
   planState: PlanState;
   anyDownloadBlockingStart: boolean;
   sizeProblemOne: string;
+  removeProblemOne?: string;
   oneUnready: ProbeMedia | undefined;
   hasNothingToRun: boolean;
   nothingToRunReason: string;
@@ -247,12 +253,14 @@ export function oneTitle({
       ? 'Wait for the download to finish.'
       : sizeProblemOne
         ? sizeProblemOne
-        : oneUnready
-          ? preparingNote({ media: oneUnready })
-          : hasNothingToRun
-            ? nothingToRunReason
-            : mismatchNote ||
-              (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
+        : removeProblemOne
+          ? removeProblemOne
+          : oneUnready
+            ? preparingNote({ media: oneUnready })
+            : hasNothingToRun
+              ? nothingToRunReason
+              : mismatchNote ||
+                (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
 }
 
 export function skippedUnreadableNote({
@@ -282,6 +290,7 @@ export function allTitle({
   planState,
   anyDownloadBlockingStart,
   sizeProblemAll,
+  removeProblemAll = '',
   allUnready,
   queueHasNothingToRun,
   hasReadableTaskMedia,
@@ -298,6 +307,7 @@ export function allTitle({
   planState: PlanState;
   anyDownloadBlockingStart: boolean;
   sizeProblemAll: string;
+  removeProblemAll?: string;
   allUnready: ProbeMedia | undefined;
   queueHasNothingToRun: boolean;
   hasReadableTaskMedia: boolean;
@@ -317,23 +327,25 @@ export function allTitle({
       ? 'Wait for the download to finish.'
       : sizeProblemAll
         ? sizeProblemAll
-        : allUnready
-          ? preparingNote({ media: allUnready })
-          : queueHasNothingToRun && hasReadableTaskMedia
-            ? nothingToRunReason
-            : !queueableMedia.length && unreadableTaskMedia.length
-              ? preparingNote({ media: unreadableTaskMedia[0] })
-              : queueHasNothingToRun
-                ? nothingToRunReason
-                : canStartAll || canPrepareAll
-                  ? skippedUnreadableNote ||
-                    incompatibleNote ||
-                    (settings.task === 'edit'
-                      ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                      : '')
-                  : queueableMedia.length === 0 && runnableMedia.length > 0
-                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                    : '';
+        : removeProblemAll
+          ? removeProblemAll
+          : allUnready
+            ? preparingNote({ media: allUnready })
+            : queueHasNothingToRun && hasReadableTaskMedia
+              ? nothingToRunReason
+              : !queueableMedia.length && unreadableTaskMedia.length
+                ? preparingNote({ media: unreadableTaskMedia[0] })
+                : queueHasNothingToRun
+                  ? nothingToRunReason
+                  : canStartAll || canPrepareAll
+                    ? skippedUnreadableNote ||
+                      incompatibleNote ||
+                      (settings.task === 'edit'
+                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                        : '')
+                    : queueableMedia.length === 0 && runnableMedia.length > 0
+                      ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                      : '';
 }
 
 export function allPhrase({
@@ -433,6 +445,7 @@ export function startBlockReason({
   unreadyMedia,
   scopeHint,
   sizeProblemQueue,
+  removeProblemQueue = '',
   tailBlockReason,
 }: {
   headBlockReason: string;
@@ -446,6 +459,7 @@ export function startBlockReason({
   unreadyMedia: ProbeMedia | undefined;
   scopeHint: string;
   sizeProblemQueue: string;
+  removeProblemQueue?: string;
   tailBlockReason: string;
 }) {
   return (
@@ -459,7 +473,9 @@ export function startBlockReason({
           : 'Select a compatible item before starting.'
       : unreadyMedia
         ? scopeHint
-        : sizeProblemQueue || (hasNothingToRun ? nothingToRunReason : tailBlockReason))
+        : sizeProblemQueue ||
+          removeProblemQueue ||
+          (hasNothingToRun ? nothingToRunReason : tailBlockReason))
   );
 }
 
@@ -472,6 +488,7 @@ export function allBlockReason({
   unreadableTaskMedia,
   allUnready,
   sizeProblemAll,
+  removeProblemAll = '',
   tailBlockReason,
 }: {
   headBlockReason: string;
@@ -482,6 +499,7 @@ export function allBlockReason({
   unreadableTaskMedia: readonly MediaItem[];
   allUnready: ProbeMedia | undefined;
   sizeProblemAll: string;
+  removeProblemAll?: string;
   tailBlockReason: string;
 }) {
   return (
@@ -496,7 +514,9 @@ export function allBlockReason({
             : 'Select a compatible item before starting.'
       : allUnready
         ? preparingNote({ media: allUnready })
-        : sizeProblemAll || (queueHasNothingToRun ? nothingToRunReason : tailBlockReason))
+        : sizeProblemAll ||
+          removeProblemAll ||
+          (queueHasNothingToRun ? nothingToRunReason : tailBlockReason))
   );
 }
 

@@ -1056,7 +1056,7 @@ test.describe('screens @visual', () => {
     const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
-    await expect(quants.nth(1)).toContainText('needs 16 GB');
+    await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
     await expect(
       library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeVisible();
@@ -1189,7 +1189,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'recipes-library-edit');
   });
 
-  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }) => {
+  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }, testInfo) => {
     await openApp(page, editRecipes);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -1205,6 +1205,10 @@ test.describe('screens @visual', () => {
       'true',
     );
     await page.mouse.move(0, 0);
+    // The wide WebKit baseline includes the debounced Edit estimate.
+    if (testInfo.project.name === 'webkit-1440') {
+      await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
+    }
     await shoot(page, 'recipes-menu-edit');
   });
 

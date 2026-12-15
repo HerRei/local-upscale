@@ -13,14 +13,22 @@ export const NEURAL_ENGINE_ID = 'neural-engine';
 // `RealESRGAN` are one (`_GATE_ARCH_ALIASES`); the catalog uses both names.
 const NEURAL_ENGINE_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'PULSE']);
 const CORE_ML_GPU_ARCHITECTURES = new Set(['RealPLKSR']);
-// Catalog architectures an Intel NPU runs, mirroring NPU_ARCHITECTURES in
-// src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py and engineParity.test.ts
-// check it).
+// Default catalog architectures an NPU runs when the engine does not report `npu_architectures`,
+// mirroring NPU_ARCHITECTURES in src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py
+// and engineParity.test.ts check it).
 const NPU_ARCHITECTURES = new Set(['SPAN', 'PULSE', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
 
-/** Whether a model runs on an Intel NPU; a custom model (no architecture) may. */
-function npuRuns(architecture?: string): boolean {
-  return architecture === undefined || NPU_ARCHITECTURES.has(architecture);
+/** Whether a model runs on the detected NPU; a custom model (no architecture) may. */
+function npuRuns(capabilities: CapabilityInfo, architecture?: string): boolean {
+  if (architecture === undefined) return true;
+  const listed = capabilities.npu_architectures;
+  if (listed && listed.length > 0) {
+    if (listed.includes(architecture)) return true;
+    if (architecture === 'RealESRGAN' && listed.includes('ESRGAN')) return true;
+    if (architecture === 'ESRGAN' && listed.includes('RealESRGAN')) return true;
+    return false;
+  }
+  return NPU_ARCHITECTURES.has(architecture);
 }
 
 function isNpu(capabilities: CapabilityInfo, deviceId: string): boolean {
@@ -37,7 +45,7 @@ export function acceleratorFor(
     return 'Neural Engine';
   if (
     capabilities.devices.some((device) => device.type === 'npu') &&
-    NPU_ARCHITECTURES.has(architecture)
+    npuRuns(capabilities, architecture)
   )
     return 'NPU';
   return undefined;
@@ -56,7 +64,7 @@ export function neuralEngineAvailable(capabilities: CapabilityInfo): boolean {
  *  only for a model it runs; for the others the Apple GPU is the Apple entry. */
 export function hardwareChoices(capabilities: CapabilityInfo, architecture?: string): DeviceInfo[] {
   // An NPU is listed only for a model it runs; the engine runs the others on the CPU.
-  const devices = npuRuns(architecture)
+  const devices = npuRuns(capabilities, architecture)
     ? capabilities.devices
     : capabilities.devices.filter((device) => device.type !== 'npu');
   const mps = devices.find((device) => device.id === 'mps');
@@ -89,7 +97,7 @@ export function selectedHardware(
   capabilities: CapabilityInfo,
   architecture?: string,
 ): string {
-  if (isNpu(capabilities, settings.device_id) && !npuRuns(architecture)) return 'cpu';
+  if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architecture)) return 'cpu';
   return settings.device_id === 'mps' &&
     settings.neural_engine !== false &&
     neuralEngineAvailable(capabilities) &&
@@ -117,7 +125,7 @@ export function engineLabel(
   architecture: string | undefined,
   fallback: string,
 ): string {
-  if (isNpu(capabilities, settings.device_id) && !npuRuns(architecture))
+  if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architecture))
     return 'CPU · this model does not run on the NPU';
   if (architecture === 'DDColor' && /^(directml|openvino|qnn)(:|$)/.test(settings.device_id))
     return 'CPU · DDColor runs on the CPU';
@@ -167,7 +175,7 @@ export function fitLine(
   // An NPU or ONNX route that does not run this model leaves it to the CPU.
   const cpuFallback =
     device &&
-    ((isNpu(capabilities, device.id) && !npuRuns(model.architecture)) ||
+    ((isNpu(capabilities, device.id) && !npuRuns(capabilities, model.architecture)) ||
       (model.architecture === 'DDColor' && /^(directml|openvino|qnn)(:|$)/.test(device.id)));
   const used = cpuFallback
     ? (capabilities.devices.find((entry) => entry.id === 'cpu') ?? device)

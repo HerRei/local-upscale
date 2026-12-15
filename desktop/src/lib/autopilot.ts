@@ -271,7 +271,10 @@ function notOffered(reason: AutopilotReason, context: SuggestionContext): string
     case 'task':
       return 'only in Upscale & restore';
     case 'not_photo':
+      if (args.content === 'astro') return 'astro photos are not checked.';
       return `Content is ${capital(String(args.content ?? ''))}`.trim();
+    case 'astro':
+      return 'astro photos are not checked.';
     case 'quality':
       return 'only at Quick or Best';
     case 'size':

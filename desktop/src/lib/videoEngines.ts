@@ -57,6 +57,63 @@ export function videoModelSummary(
   return sentence ? sentence[0] : description;
 }
 
+export const VSR_TUNING_PARAM = 'vsr_tuning';
+
+export const VSR_TUNING_DEFAULTS = {
+  vsr_compression: 0.4,
+  vsr_detail: 0.5,
+  vsr_sharpen: 0.3,
+  vsr_noise: 0.2,
+} as const;
+
+export type VsrTuningParam = keyof typeof VSR_TUNING_DEFAULTS;
+
+export const VSR_TUNING_SLIDERS: readonly {
+  key: VsrTuningParam;
+  id: string;
+  label: string;
+  defaultValue: number;
+}[] = [
+  { key: 'vsr_compression', id: 'vsr-compression', label: 'Compression', defaultValue: 0.4 },
+  { key: 'vsr_detail', id: 'vsr-detail', label: 'Detail', defaultValue: 0.5 },
+  { key: 'vsr_sharpen', id: 'vsr-sharpen', label: 'Sharpen', defaultValue: 0.3 },
+  { key: 'vsr_noise', id: 'vsr-noise', label: 'Noise', defaultValue: 0.2 },
+];
+
+/** Whether a multi-frame video model keeps Motion & timing and Clean up & detail visible (C7). */
+export function keepsSteps(model: Pick<CatalogVideoModel, 'keeps_steps'> | undefined): boolean {
+  return model?.keeps_steps === true;
+}
+
+/** Whether a multi-frame video model declares `vsr_tuning` controls (C7). */
+export function takesTuning(model: Pick<CatalogVideoModel, 'parameters'> | undefined): boolean {
+  return Boolean(model?.parameters?.includes(VSR_TUNING_PARAM));
+}
+
+/** Whether the active temporal video model hides the Motion & timing and Clean up & detail sections. */
+export function hidesVideoSteps(
+  usingTemporalVideo: boolean,
+  model: Pick<CatalogVideoModel, 'keeps_steps'> | undefined,
+): boolean {
+  return usingTemporalVideo && !keepsSteps(model);
+}
+
+/** Whether VSR tuning is in Automatic mode (default true). */
+export function vsrAutoOf(primaryParams: Record<string, number | boolean> | undefined): boolean {
+  return primaryParams?.vsr_auto !== false;
+}
+
+/** Stored 0..1 amount for a VSR tuning slider, falling back to its spec default. */
+export function vsrAmountOf(
+  primaryParams: Record<string, number | boolean> | undefined,
+  key: VsrTuningParam,
+): number {
+  const value = primaryParams?.[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : VSR_TUNING_DEFAULTS[key];
+}
+
 /** Temporal video models offered alongside frame-by-frame models in video Upscale. */
 export function videoModelsForJob(
   catalog: Pick<CatalogManifest, 'video_models'>,
@@ -108,7 +165,7 @@ export function videoModelUnavailable(
         if (installed > 0 && installed < needed)
           return unavailable(
             `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-            `Needs ${needed} GB`,
+            `Needs ${needed} GB memory`,
           );
         return unavailable(
           'FlashVSR needs the MLX runtime, which this installation does not have.',
@@ -124,7 +181,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
       return undefined;
     }
@@ -135,7 +192,7 @@ export function videoModelUnavailable(
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB GPU`,
         );
       return undefined;
     }
@@ -145,7 +202,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
     }
     return unavailable(
@@ -164,7 +221,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `Kandinsky VSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
       return undefined;
     }
@@ -175,7 +232,7 @@ export function videoModelUnavailable(
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
           `Kandinsky VSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB GPU`,
         );
       return undefined;
     }

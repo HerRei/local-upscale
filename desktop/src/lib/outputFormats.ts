@@ -4,7 +4,9 @@
  * written by macOS's own encoders, so they appear only when the engine announces them. So
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
-import type { CapabilityInfo, UiSettings, VideoCodec } from './types';
+import { activeStepStages, outputFormatKeepingAlpha } from './plan';
+import type { StepDefinition } from './steps';
+import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './types';
 
 type ImageFormat = UiSettings['output_format'];
 type VideoContainer = UiSettings['video_container'];
@@ -16,6 +18,7 @@ const IMAGE_LABELS: Record<ImageFormat, string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 const CONTAINER_LABELS: Record<VideoContainer, string> = {
   mp4: 'MP4',
@@ -65,6 +68,30 @@ export function isRawName(name: string): boolean {
   return dot > 0 && RAW_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** The extensions of a FITS astronomy photo: the host's `FITS_EXTENSIONS` (commands.rs). */
+const FITS_EXTENSIONS = new Set(['fits', 'fit', 'fts']);
+
+/** The engine feature that enables FITS input and output (W-04). */
+export const FITS_FEATURE = 'image_fits';
+
+/** Whether a file name or path is a FITS photo, by its extension in any case. */
+export function isFitsName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && FITS_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** Whether a media item is a FITS photo, by its probed source_format or filename/path. */
+export function isFitsMedia(
+  media: Partial<Pick<MediaItem, 'name' | 'path' | 'source_format'>> | undefined,
+): boolean {
+  if (!media) return false;
+  return (
+    media.source_format === 'fits' ||
+    Boolean(media.name && isFitsName(media.name)) ||
+    Boolean(media.path && isFitsName(media.path))
+  );
+}
+
 export interface ImageFormatChoice {
   value: ImageFormat;
   label: string;
@@ -74,35 +101,123 @@ export interface ImageFormatChoice {
 
 /**
  * The Format list. DNG is for camera RAW photos: with none in the queue it reads `DNG · RAW
- * photos only` and is disabled, unless it is the saved choice. A saved DNG that this engine
- * cannot write stays listed, with the reason as its title.
+ * photos only` and is disabled, unless it is the saved choice. FITS follows the same rule when the
+ * engine announces `image_fits`. Saved choices that this engine cannot write stay listed with the
+ * reason as their title.
  */
 export function imageFormatChoices(
   capabilities?: CapabilityInfo | null,
   current?: ImageFormat,
   rawQueued = false,
+  fitsQueued = false,
+  features: readonly string[] = [],
 ): ImageFormatChoice[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
     (name): name is ImageFormat => name === 'heic' || name === 'dng',
   );
-  return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => {
-    if (value !== 'dng') return { value, label: IMAGE_LABELS[value] };
-    const stored = current === 'dng';
-    const writable = announced.includes('dng');
-    return {
-      value,
-      label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
-      ...(!rawQueued && !stored ? { disabled: true as const } : {}),
-      ...(!writable
-        ? { title: 'This engine cannot save DNG files. Update LocalSR or choose another format.' }
-        : {}),
-    };
+  const fitsWritable =
+    features.includes(FITS_FEATURE) || (capabilities?.media?.image_output ?? []).includes('fits');
+  const listed: ImageFormat[] = [
+    ...EVERYWHERE_IMAGE,
+    ...announced,
+    ...(fitsWritable ? (['fits'] as const) : []),
+  ];
+  return withCurrent(listed, current).map((value) => {
+    if (value === 'dng') {
+      const stored = current === 'dng';
+      const writable = announced.includes('dng');
+      return {
+        value,
+        label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
+        ...(!rawQueued && !stored ? { disabled: true as const } : {}),
+        ...(!writable
+          ? {
+              title: 'This engine cannot save DNG files. Update LocalSR or choose another format.',
+            }
+          : {}),
+      };
+    }
+    if (value === 'fits') {
+      const stored = current === 'fits';
+      return {
+        value,
+        label: fitsQueued ? IMAGE_LABELS.fits : `${IMAGE_LABELS.fits} · FITS photos only`,
+        ...(!fitsQueued && !stored ? { disabled: true as const } : {}),
+        ...(!fitsWritable
+          ? {
+              title: 'This engine cannot save FITS files. Update LocalSR or choose another format.',
+            }
+          : !fitsQueued && !stored
+            ? { title: 'Only available when a FITS photo is in the list.' }
+            : {}),
+      };
+    }
+    return { value, label: IMAGE_LABELS[value] };
   });
 }
 
 /** The lossy formats show a quality slider; the others have none. */
 export function imageQualityName(format: ImageFormat): string | null {
   return format === 'jpg' || format === 'webp' || format === 'heic' ? IMAGE_LABELS[format] : null;
+}
+
+export type PhotoBitDepth = NonNullable<UiSettings['photo_bit_depth']>;
+
+export interface PhotoDepthRow {
+  /** The Bit depth row is shown (PNG and TIFF photos). */
+  shown: boolean;
+  /** The active segment (`auto`, `8`, or `16`). */
+  value: PhotoBitDepth;
+  /** Resolved output bit depth for the open photo (`8` or `16`). */
+  resolved: 8 | 16;
+}
+
+/** Read a settings object's photo bit depth, falling back to legacy `output_bit_depth: 16`. */
+export function settingsPhotoBitDepth(
+  settings: Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'>,
+): PhotoBitDepth {
+  if (
+    settings.photo_bit_depth === 'auto' ||
+    settings.photo_bit_depth === '8' ||
+    settings.photo_bit_depth === '16'
+  ) {
+    return settings.photo_bit_depth;
+  }
+  return settings.output_bit_depth === 16 ? '16' : 'auto';
+}
+
+/**
+ * The Bit depth row for PNG and TIFF photos (W-07): offered only when the saved photo format is
+ * PNG or TIFF (including with Remove background), and resolves `Automatic` from `media.bits`
+ * (16 or 32 keeps 16 bits, else 8).
+ */
+export function photoDepthRow(
+  settings: Pick<
+    UiSettings,
+    'task' | 'output_format' | 'photo_bit_depth' | 'output_bit_depth' | 'step_stages'
+  >,
+  media?: Pick<MediaItem, 'bits'> & Partial<Pick<MediaItem, 'kind'>>,
+  steps?: readonly StepDefinition[],
+): PhotoDepthRow {
+  const value = settingsPhotoBitDepth(settings);
+  if (settings.task === 'video' || settings.task === 'edit') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const saved = outputFormatKeepingAlpha(
+    activeStepStages(settings, false, steps).map(({ selection }) => selection),
+    settings.output_format,
+    steps,
+  );
+  if (saved === 'dng' || saved === 'fits') {
+    return { shown: false, value, resolved: 16 };
+  }
+  if (saved !== 'png' && saved !== 'tif') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const bits = media?.kind === 'video' ? undefined : media?.bits;
+  const resolved: 8 | 16 =
+    value === '16' ? 16 : value === '8' ? 8 : bits === 16 || bits === 32 ? 16 : 8;
+  return { shown: true, value, resolved };
 }
 
 const IMAGE_EXTENSION_LABELS: Record<string, string> = {
@@ -115,6 +230,9 @@ const IMAGE_EXTENSION_LABELS: Record<string, string> = {
   heic: IMAGE_LABELS.heic,
   heif: IMAGE_LABELS.heic,
   dng: IMAGE_LABELS.dng,
+  fits: IMAGE_LABELS.fits,
+  fit: IMAGE_LABELS.fits,
+  fts: IMAGE_LABELS.fits,
 };
 
 /** The display label of a saved image's format from its file name, or empty if unknown. */

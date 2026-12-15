@@ -2502,7 +2502,7 @@ describe('Patch', () => {
     expect(patchControls()).toBeNull();
   });
 
-  it('3. turns on at a low zoom: 1:1, the Original, and the shown setting', async () => {
+  it('3. turns on at a low zoom: never zooms in, switches to Original, and saves shown', async () => {
     const view = await open({ patchShown: false, resultPreview: 'data:image/png;base64,r' });
     // The window decides what a fit is worth; this 2000 px photo is shown at 744 px.
     await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
@@ -2511,7 +2511,8 @@ describe('Patch', () => {
     expect(screen.getByRole('radio', { name: 'Original' }).getAttribute('aria-checked')).toBe(
       'true',
     );
-    expect(screen.getByRole('button', { name: '1:1' }).className).toContain('active');
+    expect(screen.getByRole('button', { name: 'Fit' }).className).toContain('active');
+    expect(screen.getByRole('button', { name: '1:1' }).className).not.toContain('active');
     expect(view.patchMoved).toHaveBeenCalledTimes(1);
     expect(view.patchMoved.mock.calls[0][0]).toBe('photo');
   });
@@ -2934,15 +2935,15 @@ describe('Patch', () => {
     return { view, zoomText, transform };
   }
 
-  it('opens with the whole square in view: 1:1, centred on the square', async () => {
+  it('opens with the whole square in view: never zooms in, goes to 100 % when below 240 px', async () => {
     const { view, zoomText } = await zoomedInSplit();
     const zoomedIn = zoomText();
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
-    // 2000 source pixels shown over 744: one source pixel per screen pixel is 269 % of Fit.
-    expect(zoomText()).toBe('269%');
+    // At the zoomedInSplit zoom the 384 px square is under 240 screen px, so opening goes to 100 % Fit.
+    expect(zoomText()).toBe('100%');
     expect(zoomText()).not.toBe(zoomedIn);
-    expect(screen.getByRole('button', { name: '1:1' }).className).toContain('active');
+    expect(screen.getByRole('button', { name: 'Fit' }).className).toContain('active');
   });
 
   it('closing returns to Split and to the zoom and pan before', async () => {
@@ -2972,7 +2973,7 @@ describe('Patch', () => {
       const zoomBefore = zoomText();
       await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
       await view.rerender({ patchShown: true });
-      expect(zoomText()).toBe('269%');
+      expect(zoomText()).toBe('100%');
       await close();
       await waitFor(() => expect(view.setPatchShown).toHaveBeenLastCalledWith(false));
       await view.rerender({ patchShown: false });
@@ -2989,15 +2990,15 @@ describe('Patch', () => {
     await view.rerender({ patchShown: true });
     // A job starts: the window closes the preview and the viewer keeps what it shows.
     await view.rerender({ patchShown: false, patchJobBusy: true });
-    expect(zoomText()).toBe('269%');
+    expect(zoomText()).toBe('100%');
     await view.rerender({ patchJobBusy: false });
-    expect(zoomText()).toBe('269%');
+    expect(zoomText()).toBe('100%');
     // Opening again remembers the view it finds now, not an earlier one.
     await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await view.rerender({ patchShown: true });
     await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     await view.rerender({ patchShown: false });
-    expect(zoomText()).toBe('269%');
+    expect(zoomText()).toBe('100%');
   });
 
   it('closing after another file was selected restores nothing', async () => {

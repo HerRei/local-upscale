@@ -88,7 +88,7 @@ describe('FlashVSR availability', () => {
     const pc8 = { devices: [device('cpu', 32), device('cuda:0', 8)], system_ram_total: 32 * GIB };
     expect(videoModelUnavailable(flash, macEngine, pc8, 'cuda:0')).toEqual({
       reason: 'FlashVSR needs 12 GB of GPU memory. This GPU has 8 GB.',
-      tag: 'Needs 12 GB',
+      tag: 'Needs 12 GB GPU',
     });
     // Unknown VRAM leaves the check to the engine.
     const pcUnknown = { devices: [device('cuda:0', 0)], system_ram_total: 32 * GIB };
@@ -98,7 +98,7 @@ describe('FlashVSR availability', () => {
   it('does not run on a Mac with 8 GB, whatever device is chosen', () => {
     const small = {
       reason: 'FlashVSR needs 16 GB of memory. This Mac has 8 GB.',
-      tag: 'Needs 16 GB',
+      tag: 'Needs 16 GB memory',
     };
     expect(videoModelUnavailable(flash, macEngine, mac(8), 'mps')).toEqual(small);
     expect(videoModelUnavailable(flash, macEngine, mac(8), 'cpu')).toEqual(small);
@@ -263,5 +263,25 @@ describe('per-model availability and library helpers', () => {
           'Experimental one-step diffusion video upscaling (Tiny pipeline). Runs on MLX.',
       }),
     ).toBe('Experimental one-step diffusion video upscaling (Tiny pipeline).');
+  });
+
+  it('a keeps_steps model leaves the clean-up sections shown', async () => {
+    const mod = await import('./videoEngines');
+    const vsr: Pick<CatalogVideoModel, 'keeps_steps' | 'parameters'> = {
+      keeps_steps: true,
+      parameters: ['vsr_tuning'],
+    };
+    const flashModel: Pick<CatalogVideoModel, 'keeps_steps' | 'parameters'> = {
+      keeps_steps: undefined,
+      parameters: undefined,
+    };
+    expect(mod.keepsSteps(vsr)).toBe(true);
+    expect(mod.keepsSteps(flashModel)).toBe(false);
+    expect(mod.keepsSteps(undefined)).toBe(false);
+    expect(mod.takesTuning(vsr)).toBe(true);
+    expect(mod.takesTuning(flashModel)).toBe(false);
+    expect(mod.hidesVideoSteps(true, vsr)).toBe(false);
+    expect(mod.hidesVideoSteps(true, flashModel)).toBe(true);
+    expect(mod.hidesVideoSteps(false, flashModel)).toBe(false);
   });
 });

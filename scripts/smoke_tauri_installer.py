@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import struct
 import subprocess
@@ -258,7 +259,7 @@ def record_windows_payload_architectures(
                 "architecture": read_pe_arch(binary),
             }
         )
-    payload["package_architecture"] = {
+    package_arch: dict[str, object] = {
         "package_type": "nsis",
         "container": {
             "role": "nsis-bootstrap",
@@ -267,6 +268,28 @@ def record_windows_payload_architectures(
         },
         "native_payloads": native_payloads,
     }
+    internal_dir = worker.parent / "_internal"
+    edit_dir = internal_dir / "edit"
+    if edit_dir.is_dir():
+        sd_cli = edit_dir / "sd-cli.exe"
+        libraries = {
+            item.name: read_pe_arch(item)
+            for item in sorted(edit_dir.iterdir())
+            if item.is_file() and item.suffix.lower() == ".dll"
+        }
+        package_arch["edit_runtime"] = {
+            "present": True,
+            "path": edit_dir.relative_to(root).as_posix(),
+            "executable": sd_cli.name if sd_cli.is_file() else None,
+            "executable_architecture": read_pe_arch(sd_cli) if sd_cli.is_file() else None,
+            "libraries": libraries,
+        }
+    elif internal_dir.is_dir():
+        package_arch["edit_runtime"] = {
+            "present": False,
+            "path": edit_dir.relative_to(root).as_posix(),
+        }
+    payload["package_architecture"] = package_arch
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -942,28 +965,55 @@ def resolve_artifact(pattern: str) -> Path:
     return matches[0]
 
 
-DEB_HELPER_PROGRAMS = frozenset({"engine-chunks"})
+FORBIDDEN_DEB_PROGRAMS = frozenset({"engine-chunks"})
+
+
+def _desktop_exec_program(desktop_path: Path) -> str:
+    """Return the executable token from the `[Desktop Entry]` `Exec=` line."""
+    in_entry = False
+    for raw_line in desktop_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if in_entry and line.startswith("Exec="):
+            value = line.split("=", 1)[1].strip()
+            parts = shlex.split(value)
+            if not parts:
+                raise RuntimeError(f"{desktop_path.name} has an empty Exec= entry")
+            return parts[0]
+    raise RuntimeError(f"{desktop_path.name} is missing Exec= in [Desktop Entry]")
 
 
 def deb_host_and_files(listing: list[str]) -> tuple[Path, list[Path]]:
     """The installed host and every file and link of the package, from `dpkg-query -L`."""
     paths = [Path(line) for line in listing if line.strip()]
     files = [path for path in paths if path.is_symlink() or path.is_file()]
-    programs = [
-        path
-        for path in files
-        if path.parent.name == "bin"
-        and path.parent.parent.name == "usr"
-        and os.access(path, os.X_OK)
+    usr_bin_entries = [
+        path for path in files if path.parent.name == "bin" and path.parent.parent.name == "usr"
     ]
-    # Tauri's deb bundler installs every binary of the crate; engine-chunks is the release
-    # tool that builds and verifies engine chunk stores, never the program users start.
-    hosts = [path for path in programs if path.name not in DEB_HELPER_PROGRAMS]
-    if len(hosts) != 1:
+    forbidden = [path for path in usr_bin_entries if path.name in FORBIDDEN_DEB_PROGRAMS]
+    if forbidden:
+        raise RuntimeError(f"the .deb must not install release tool(s) in /usr/bin: {forbidden}")
+    programs = [path for path in usr_bin_entries if os.access(path, os.X_OK)]
+    if len(programs) != 1:
         raise RuntimeError(f"the .deb must install one program in /usr/bin, not {programs}")
-    if not any(path.suffix == ".desktop" and path.parent.name == "applications" for path in files):
+    host = programs[0]
+    desktop_entries = [
+        path for path in files if path.suffix == ".desktop" and path.parent.name == "applications"
+    ]
+    if not desktop_entries:
         raise RuntimeError("the .deb installs no applications menu entry")
-    return hosts[0], files
+    expected_execs = {host.name, f"/usr/bin/{host.name}", str(host)}
+    for desktop_path in desktop_entries:
+        exec_program = _desktop_exec_program(desktop_path)
+        if exec_program not in expected_execs:
+            raise RuntimeError(
+                f"{desktop_path.name} Exec={exec_program!r} does not point at host {host.name!r}"
+            )
+    return host, files
 
 
 def smoke_deb(artifact: Path, report: Path, env: dict[str, str], timeout: float) -> None:

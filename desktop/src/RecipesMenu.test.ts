@@ -163,4 +163,51 @@ describe('Recipes menu', () => {
     expect(updateVideo.disabled).toBe(true);
     expect(updateVideo.title).toBe('Select a video first.');
   });
+
+  it('a recipe cannot be saved without a name', async () => {
+    const user = userEvent.setup();
+    const { catalog } = demoSnapshot();
+    const addRecipe = vi.fn(async () => {});
+    render(RecipesMenu, {
+      props: {
+        recipes: [makeRecipe('r1', 'Phone photos')],
+        catalog,
+        activeRecipeIds: new Set<string>(),
+        selectedMediaKind: 'image',
+        canSave: true,
+        recipeName: '',
+        recipeEditorOpen: false,
+        openRecipeEditor: vi.fn(async () => {}),
+        openRecipesLibrary: vi.fn(),
+        applyRecipe: vi.fn(),
+        addRecipe,
+        onClose: vi.fn(),
+      },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+    const input = screen.getByRole('textbox', { name: 'Recipe name' }) as HTMLInputElement;
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(input.value).toBe('My Recipe 2');
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe('My Recipe 2'.length);
+    expect(save.disabled).toBe(false);
+
+    await user.clear(input);
+    expect(save.disabled).toBe(true);
+    expect(save.title).toBe('Give the recipe a name.');
+
+    await user.type(input, '   ');
+    expect(save.disabled).toBe(true);
+    expect(save.title).toBe('Give the recipe a name.');
+    await user.keyboard('{Enter}');
+    expect(addRecipe).not.toHaveBeenCalled();
+
+    await user.clear(input);
+    await user.type(input, 'Portrait');
+    expect(save.disabled).toBe(false);
+    expect(save.title).toBe('');
+    await user.click(save);
+    expect(addRecipe).toHaveBeenCalledTimes(1);
+  });
 });

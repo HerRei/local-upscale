@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, render, within } from '@testing-library/svelte';
+import ModelSizes from './ModelSizes.svelte';
+import { demoSnapshot } from './lib/demo';
+import { familyOf, formatFactMemory, formatSizeNeed, type FamilyContext } from './lib/families';
+import type { AppSnapshot } from './lib/types';
+
+afterEach(cleanup);
+
+function makeContext(onMac = false): FamilyContext {
+  return {
+    onMac,
+    imageFit: () => 'runs',
+    editFit: () => 'runs',
+    reflectionFit: () => 'runs',
+    reflections: [],
+    videoUnavailable: {},
+    photoUnavailable: {},
+  };
+}
+
+function cloneSnapshot(): AppSnapshot {
+  return structuredClone(demoSnapshot());
+}
+
+describe('ModelSizes catalog-derived hardware requirements', () => {
+  it('renders Kandinsky Q8 (4 GB GPU / 16 GB Mac, streamed under 8 GB) from catalog numbers', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines,
+        current: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      },
+    });
+    const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
+    const buttons = within(list).getAllByRole('button');
+    const q8Btn = buttons[0];
+    expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
+      '8-bit quantized weights; fits 4 GB+ graphics cards and 16 GB+ Macs with near-identical detail (streams weights under 8 GB, slower).',
+    );
+    expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 4 GB+ · Mac 16 GB+');
+    expect(q8Btn.textContent).not.toContain('10 GB');
+  });
+
+  it('renders Kandinsky BF16 (16 GB GPU / 24 GB Mac) from catalog numbers without a streaming note', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_bf16', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines,
+        current: 'kandinsky_imagesr_2_bf16',
+        select: () => {},
+      },
+    });
+    const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
+    const buttons = within(list).getAllByRole('button');
+    const bf16Btn = buttons[1];
+    expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
+      'graphics card 16 GB+ · Mac 24 GB+',
+    );
+    expect(bf16Btn.querySelector('.size-box-blurb')?.textContent).toBe(
+      'Full 16-bit BF16 weights; original precision for 16 GB+ graphics cards and 24 GB+ Macs.',
+    );
+  });
+
+  it('follows catalog changes dynamically without hard-coded GB numbers', () => {
+    const snapshot = cloneSnapshot();
+    const q8 = snapshot.catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    const bf16 = snapshot.catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_bf16',
+    )!;
+    q8.min_vram_gb = 3;
+    q8.min_unified_memory_gb = 12;
+    bf16.min_vram_gb = 8;
+    bf16.min_unified_memory_gb = 16;
+
+    const q8Lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(true));
+    render(ModelSizes, {
+      props: {
+        lines: q8Lines,
+        current: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      },
+    });
+    const q8Btn = within(document.body).getAllByRole('button')[0];
+    expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 3 GB+ · Mac 12 GB+');
+    expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
+      '8-bit quantized weights; fits 3 GB+ graphics cards and 12 GB+ Macs with near-identical detail (streams weights under 8 GB, slower).',
+    );
+
+    cleanup();
+    const bf16Lines = familyOf('kandinsky_imagesr_2_bf16', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines: bf16Lines,
+        current: 'kandinsky_imagesr_2_bf16',
+        select: () => {},
+      },
+    });
+    const bf16Btn = within(document.body).getAllByRole('button')[1];
+    expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
+      'graphics card 8 GB+ · Mac 16 GB+',
+    );
+    expect(bf16Btn.querySelector('.size-box-blurb')?.textContent).toBe(
+      'Full 16-bit BF16 weights; original precision for 8 GB+ graphics cards and 16 GB+ Macs (streams weights under 12 GB, slower).',
+    );
+  });
+
+  it('handles a model without a GPU minimum (Mac only, and neither minimum)', () => {
+    const snapshot = cloneSnapshot();
+    const q8 = snapshot.catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    q8.min_vram_gb = 0;
+    q8.min_unified_memory_gb = 16;
+
+    const macOnlyLines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines: macOnlyLines,
+        current: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      },
+    });
+    const macOnlyBtn = within(document.body).getAllByRole('button')[0];
+    expect(macOnlyBtn.querySelector('.size-need')?.textContent).toBe('Mac 16 GB+');
+    expect(macOnlyBtn.querySelector('.size-box-blurb')?.textContent).toBe(
+      '8-bit quantized weights; fits 16 GB+ Macs with near-identical detail.',
+    );
+    expect(macOnlyBtn.textContent).not.toContain('graphics card');
+
+    cleanup();
+    q8.min_vram_gb = 0;
+    q8.min_unified_memory_gb = 0;
+    const neitherLines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines: neitherLines,
+        current: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      },
+    });
+    const neitherBtn = within(document.body).getAllByRole('button')[0];
+    expect(neitherBtn.querySelector('.size-need')).toBeNull();
+    expect(neitherBtn.querySelector('.size-box-blurb')?.textContent).toBe(
+      '8-bit quantized weights with near-identical detail.',
+    );
+  });
+
+  it('builds Q2 edit blurb and reflections GPU-only line from catalog numbers', () => {
+    const snapshot = cloneSnapshot();
+    const q2 = snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    q2.min_vram_gb = 6;
+    q2.min_unified_memory_gb = 12;
+
+    const editLines = familyOf('qwen_edit_2511_q2_k', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines: editLines,
+        current: 'qwen_edit_2511_q2_k',
+        select: () => {},
+      },
+    });
+    const q2Btn = within(document.body)
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true')!;
+    expect(q2Btn.querySelector('.size-need')?.textContent).toBe('graphics card 6 GB+ · Mac 12 GB+');
+    expect(q2Btn.querySelector('.size-box-blurb')?.textContent).toBe(
+      '2-bit compact; fits 6 GB+ graphics cards and 12 GB+ Macs with slightly softer fine detail.',
+    );
+
+    cleanup();
+    const reflections = (snapshot.edit.step_models ?? []).filter(
+      (model) => model.task === 'dereflect',
+    );
+    const reflLines = familyOf('windowseat_q4', snapshot, {
+      ...makeContext(true),
+      reflections,
+    });
+    render(ModelSizes, {
+      props: {
+        lines: reflLines,
+        current: 'windowseat_q4',
+        select: () => {},
+      },
+    });
+    const q4Btn = within(document.body)
+      .getAllByRole('button')
+      .find((button) => button.getAttribute('aria-current') === 'true')!;
+    expect(q4Btn.querySelector('.size-need')?.textContent).toBe('graphics card 16 GB+');
+  });
+
+  it('formats size needs and details memory facts for GPU+Mac, GPU-only, Mac-only, and neither', () => {
+    expect(formatSizeNeed({ min_vram_gb: 4, min_unified_memory_gb: 16 })).toBe(
+      'graphics card 4 GB+ · Mac 16 GB+',
+    );
+    expect(formatSizeNeed({ min_vram_gb: 16, min_unified_memory_gb: 24 })).toBe(
+      'graphics card 16 GB+ · Mac 24 GB+',
+    );
+    expect(formatSizeNeed({ min_vram_gb: 0, min_unified_memory_gb: 16 })).toBe('Mac 16 GB+');
+    expect(formatSizeNeed({ min_vram_gb: 16, min_unified_memory_gb: 0 })).toBe(
+      'graphics card 16 GB+',
+    );
+    expect(formatSizeNeed({ min_vram_gb: 0, min_unified_memory_gb: 0 })).toBe('');
+
+    expect(formatFactMemory({ min_vram_gb: 12, min_unified_memory_gb: 16 })).toBe(
+      '12 GB+ GPU · 16 GB+ Mac',
+    );
+    expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 16 })).toBe('16 GB+ Mac');
+    expect(formatFactMemory({ min_vram_gb: 8, min_unified_memory_gb: 0 })).toBe('8 GB+ GPU');
+    expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 0 })).toBe('');
+  });
+});

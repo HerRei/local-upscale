@@ -182,14 +182,14 @@ describe('CustomEditModelModal fit line', () => {
     const res = mountWithFiles('qwen-image-edit-2511', files, pcCaps(32, 24, 4), allowed);
     expect(res.warn).toBe(true);
     expect(res.text).toBe(
-      'Larger than this GPU · needs about 8 GB, the card has 4 GB · edits at 512 px',
+      'Larger than this GPU · needs about 8 GB of GPU memory, the card has 4 GB · edits at 512 px',
     );
 
     cleanup();
     const short = mountWithFiles('qwen-image-edit-2511', files, pcCaps(32, 5.9, 4), allowed);
     expect(short.warn).toBe(true);
     expect(short.text).toBe(
-      'Larger than this GPU · needs about 8 GB, the card has 4 GB · edits at 512 px · about 5 GB free right now',
+      'Larger than this GPU · needs about 8 GB of GPU memory, the card has 4 GB · edits at 512 px · about 5 GB free right now',
     );
   });
 
@@ -240,7 +240,9 @@ describe('CustomEditModelModal fit line', () => {
       autoExpert,
     );
     expect(heavyGpu.warn).toBe(true);
-    expect(heavyGpu.text).toBe('Too heavy for this computer · needs about 8 GB, the card has 4 GB');
+    expect(heavyGpu.text).toBe(
+      'Too heavy for this computer · needs about 8 GB of GPU memory, the card has 4 GB',
+    );
   });
 
   it('uses this Mac and memory on Apple Silicon', () => {
@@ -269,7 +271,7 @@ describe('CustomEditModelModal fit line', () => {
     );
     expect(heavy.warn).toBe(true);
     expect(heavy.text).toBe(
-      'Needs most of the memory · needs about 24 GB, this Mac has 24 GB · edits at 512 px',
+      'Needs most of the memory · needs about 24 GB of memory, this Mac has 24 GB · edits at 512 px',
     );
   });
 });

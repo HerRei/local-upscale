@@ -129,3 +129,67 @@ test.describe('a size the output format cannot store', () => {
     await expect(page.locator('#format option[value="jpg"]')).toBeEnabled();
   });
 });
+
+test.describe('generative size limit', () => {
+  const baseFeatures = [
+    ...(withOutputs.features ?? []),
+    'image_remove_objects',
+    'image_remove_objects_model',
+    'image_remove_objects_generative',
+    'image_repair',
+    'stage_params_and_masks',
+  ];
+
+  test('generative size limit', async ({ page }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      photos: 1,
+      features: baseFeatures,
+      installed: ['localsr_quick_x4_v1', 'migan'],
+      removeGenerativeInstalled: true,
+      removeMarks: { 1: [{ mode: 'paint', size: 200, points: [400, 400, 900, 800] }] },
+      removeGenerative: { 1: { share: 0.231, limit: 0.159 } },
+      settings: {
+        ...withOutputs.settings,
+        task: 'upscale',
+        output_scale: 2,
+        step_stages: [{ step: 'remove', params: { remove_method: 'generative' } }],
+      },
+    });
+    await showPane(page, 'enhance');
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+
+    const expectedTitle =
+      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+    const footWarning = page.locator('.panel-foot .inline-warning').filter({
+      hasText: 'Remove objects: the painted area is too large for Generative.',
+    });
+    await expect(footWarning).toBeVisible();
+    const useMigan = footWarning.getByRole('button', { name: 'Use MI-GAN' });
+    await expect(useMigan).toBeVisible();
+
+    const start = page.locator('.status-actions button.primary.start');
+    await expect(start).toBeDisabled();
+    await expect(start).toHaveAttribute('title', expectedTitle);
+
+    // Open the Remove paint bar to verify the Fill option and its `?` help text.
+    await page.locator('.fix-value[data-paints="remove"]').click();
+    await showPane(page, 'preview');
+    const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+    await expect(bar).toBeVisible();
+    const generativeOption = bar.locator('select.paint-fill option[value="generative"]');
+    await expect(generativeOption).toHaveText('Generative · area too large');
+    await expect(generativeOption).toHaveAttribute('title', expectedTitle);
+    await expect(bar.locator('#help-remove-objects')).toContainText(
+      'Generative is for small objects: up to 15 % of the photo each.',
+    );
+
+    // Clicking Use MI-GAN switches the method and enables Start.
+    await showPane(page, 'enhance');
+    await useMigan.click();
+    await expect(footWarning).toHaveCount(0);
+    await expect(start).toBeEnabled();
+  });
+});

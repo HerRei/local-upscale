@@ -1200,4 +1200,53 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
       'true',
     );
   });
+
+  test('at 1024 px Back to does not overlap the pill', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await openApp(page, {
+      ...ready,
+      features: [...(ready.features ?? []), 'patch_preview'],
+      installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x'],
+      settings: {
+        ...ready.settings,
+        output_scale: 4,
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+      },
+    });
+    await showPane(page, 'enhance');
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    const noiseRow = page
+      .getByRole('group', { name: 'Clean up' })
+      .getByRole('checkbox', { name: 'Noise', exact: true })
+      .locator('../..');
+    await noiseRow.locator('.fix-value').click();
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: 'See it on this photo' })
+      .click();
+
+    const controls = page.getByRole('group', { name: 'Preview square controls' });
+    await expect(controls).toBeVisible();
+    const back = controls.getByRole('button', { name: 'Back to Noise' });
+    await expect(back).toBeVisible();
+    await expect(back).toHaveAttribute('title', 'Back to Noise');
+
+    const pillBox = await box(controls);
+    const backBox = await box(back);
+    const moveBox = await box(
+      controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+    );
+    const toggleBox = await box(controls.getByRole('switch', { name: 'Toggle enhanced preview' }));
+    const closeBox = await box(controls.getByRole('button', { name: 'Close preview' }));
+
+    // Below 1100 px it is a 28 px icon button at the pill's left end with no overlap.
+    expect(Math.round(backBox.width)).toBe(28);
+    expect(backBox.x).toBeGreaterThanOrEqual(pillBox.x);
+    expect(backBox.x + backBox.width).toBeLessThanOrEqual(moveBox.x + 0.5);
+    expect(moveBox.x + moveBox.width).toBeLessThanOrEqual(toggleBox.x + 0.5);
+    expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(closeBox.x + 0.5);
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(pillBox.x + pillBox.width + 0.5);
+  });
 });

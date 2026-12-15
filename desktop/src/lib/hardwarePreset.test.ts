@@ -116,6 +116,48 @@ describe('classifyHardware and planHardwareTag', () => {
     expect(classifyHardware(DGPU_16GB)).toBe('dgpu');
   });
 
+  it('a Snapdragon NPU is tier npu', () => {
+    const snapshot = demoSnapshot();
+    const snapdragonNpu: DeviceInfo = {
+      id: 'qnn:0',
+      type: 'npu',
+      name: 'Snapdragon X Elite NPU (QNN)',
+      total_memory: 16 * GIB,
+      free_memory: 12 * GIB,
+      supports_fp16: true,
+      is_integrated: true,
+      recommended_tile_sizes: [128, 256],
+    };
+    expect(classifyHardware(snapdragonNpu)).toBe('npu');
+
+    const span = snapshot.catalog.models.find((entry) => entry.architecture === 'SPAN')!;
+    const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
+    const stage = (model: CatalogModel): PlanStage => ({
+      kind: 'upscale',
+      role: 'primary',
+      label: 'Upscale ×4',
+      model,
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
+    const snapCaps: CapabilityInfo = {
+      ...snapshot.capabilities,
+      devices: [snapdragonNpu, CPU],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    };
+    expect(
+      planHardwareDetails([stage(span)], { device_id: 'qnn:0' }, snapCaps, snapdragonNpu).tag,
+    ).toBe('NPU');
+    expect(
+      planHardwareDetails([stage(hat)], { device_id: 'qnn:0' }, snapCaps, snapdragonNpu),
+    ).toEqual({
+      tag: 'CPU',
+      title: 'Runs on the CPU: the NPU does not take this model.',
+    });
+  });
+
   it('computes the hardware tag from planned model stages and never includes ·, Apple, or (Metal)', () => {
     const snapshot = demoSnapshot();
     const model = (id: string) => snapshot.catalog.models.find((entry) => entry.model_id === id)!;

@@ -36,7 +36,7 @@
   import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
   import { displayName } from './lib/plan';
   import { stepFeature } from './lib/steps';
-  import { withStepStage } from './lib/stepRows';
+  import { recalledStepParams, rememberStepParams, withStepStage } from './lib/stepRows';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import type {
     CatalogModel,
@@ -227,12 +227,19 @@
   }
 
   function toggle(row: FinishRow, checked: boolean): void {
+    if (!checked) {
+      rememberStepParams(row.id, entryOf(row)?.params);
+      updateSettings({
+        step_stages: withStepStage(settings.step_stages, row.id, null),
+      });
+      return;
+    }
+    const base = finishDefault(row.id, row.id === FACES_STEP ? facesModel : undefined);
+    const remembered = recalledStepParams(row.id);
+    const entry: StepStageSelection =
+      remembered && base.params ? { ...base, params: { ...base.params, ...remembered } } : base;
     updateSettings({
-      step_stages: withStepStage(
-        settings.step_stages,
-        row.id,
-        checked ? finishDefault(row.id, row.id === FACES_STEP ? facesModel : undefined) : null,
-      ),
+      step_stages: withStepStage(settings.step_stages, row.id, entry),
     });
   }
 
