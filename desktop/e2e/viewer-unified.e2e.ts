@@ -106,7 +106,7 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
   await showPane(page, 'media');
   await page.getByRole('tab', { name: /^Outputs/ }).click();
-  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await showPane(page, 'preview');
 
   // B-3: view-switch uses .seg-inline and roving tabindex.
