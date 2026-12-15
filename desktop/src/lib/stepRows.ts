@@ -2,7 +2,9 @@ import { available, comingSoon } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
 import { displayName, optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS, type StepDefinition } from './steps';
-import type { CatalogModel, StepStageSelection, UiSettings } from './types';
+import type { CatalogModel, ScanChoice, StepStageSelection, UiSettings } from './types';
+
+export type { ScanChoice } from './types';
 
 /** Stored `model_id` when the user picks Standard over a preset-eligible step model. */
 export const STANDARD_STEP_MODEL = 'standard';
@@ -150,8 +152,6 @@ export function backgroundRowShown(o: {
 export const SCAN_STEP = 'deinterlace';
 
 /** `mode:parity` of the stored step; `auto` is no step at all (the decoder's own behaviour). */
-export type ScanChoice =
-  'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}` | 'film:auto' | 'detect:auto';
 
 /** The engine lists inverse telecine and the scan check (`video_inverse_telecine`). */
 export const SCAN_FILM_FEATURE = 'video_inverse_telecine';

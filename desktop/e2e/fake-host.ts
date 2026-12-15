@@ -3,14 +3,23 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import type {
+  AppSnapshot,
   AutopilotAlternative,
   AutopilotExplainItem,
+  AutopilotOffer,
   AutopilotReason,
+  CapabilityInfo,
+  EditKindRule,
+  EnhanceSettings,
   Estimate,
   ModelTimeAnswer,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
   LeaderboardModelSpeed,
+  QueueSummary,
+  ScanChoice,
+  StampRegion,
+  TrashCode,
 } from '../src/lib/types';
 
 /**
@@ -23,7 +32,62 @@ export interface Scenario {
   photoPaths?: string[];
   oldBesideHost?: boolean;
   activeAskFolder?: string;
-  devices?: 'mac' | 'windows' | 'cuda' | 'cpu';
+  devices?: 'mac' | 'windows' | 'cuda' | 'cpu' | 'arm_qnn';
+  /** C24: Override NPU architectures list and automatic device choice. */
+  npuArchitectures?: string[];
+  deviceChoice?: CapabilityInfo['device_choice'];
+  /** C21 / C25: Override snapshot `about` and `build` metadata. */
+  about?: AppSnapshot['about'];
+  build?: AppSnapshot['build'];
+  /** C4: Append a FITS photo item (`source_format: 'fits'`). */
+  fits?: boolean | { name?: string; bits?: number; linear?: boolean; mono?: boolean };
+  /** C4: Append a camera RAW photo item (`source_format: 'raw'`). */
+  raw?: boolean | { name?: string; bits?: number; cfa?: string };
+  /** C15: Video clip's Scan choice (`scan`). */
+  videoScan?: ScanChoice;
+  /** C16: Sequence playback proxy fixture and `make_sequence_proxy` outcome. */
+  sequenceProxy?: {
+    state?: 'none' | 'making' | 'ready' | 'failed';
+    progress?: number;
+    url?: string;
+    message?: string;
+    delayMs?: number;
+    fail?: string;
+  };
+  /** C17: Answer `add_folder` with a numbered-frame sequence question when `folder_frames === 'ask'`. */
+  folderQuestion?: {
+    folder?: string;
+    count: number;
+    first: string;
+    last: string;
+    paths?: string[];
+    resultsLeftOut?: number;
+  };
+  /** C13: Stamp and text regions returned by `find_stamps`. */
+  stamps?: { regions?: StampRegion[]; delayMs?: number; fail?: string };
+  /** C26: Trash behavior for `trash_result` and `trash_all_results`. */
+  trash?: {
+    code?: TrashCode;
+    fail?: string;
+    blockedIds?: string[];
+    missingIds?: string[];
+    all?: { moved?: number; stayed?: number };
+  };
+  /** C23: Make update/engine catalog fetches reject with coded `{ code: 'unreachable', hosts, portable_url }`. */
+  unreachableHosts?: string[] | { hosts: string[]; portableUrl?: string };
+  /** C21: Make `open_result`, `reveal_result`, and `open_privacy_page` reject with `{ code: 'no_handler', path_or_url }`. */
+  openNoHandler?: boolean;
+  /** C18: Per-photo `own_settings` overrides (1-based photo index). */
+  mediaOwnSettings?: Record<number, EnhanceSettings | null>;
+  /** C19: Per-photo `skip_reason` overrides (1-based photo index) and finished queue summary. */
+  skipReasons?: Record<number, string>;
+  queueSummary?: QueueSummary;
+  /** C20: Coded probe failure on photo 1 when `unreadable` is set. */
+  probeErrorCode?: string;
+  /** C12: Oversized Remove objects painted area warning per photo (1-based). */
+  removeGenerative?: Record<number, { share: number; limit: number } | null>;
+  /** C9: Override `edit.edit_kinds`. */
+  editKinds?: EditKindRule[];
   platform?: string;
   editRuntime?: string;
   /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
@@ -340,6 +404,8 @@ export interface Scenario {
     lookDelayMs?: number;
     /** Checked regions to return instead of the default (0, 0) grid. */
     regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
+    /** C8: Optional offers surfaced alongside the suggestion card. */
+    offers?: AutopilotOffer[];
   };
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
@@ -460,7 +526,19 @@ function hostScript(scenario: Scenario): void {
     remove_marks: paintMarks(scenario.removeMarks?.[n] ?? []),
     remove_rev: scenario.removeMarks?.[n] ? 1 : 0,
     ...(n === 1 && scenario.unreadable
-      ? { ...scenario.unreadable, preview_data_url: '', probe_status: 'failed' }
+      ? {
+          ...scenario.unreadable,
+          preview_data_url: '',
+          probe_status: 'failed',
+          ...(scenario.probeErrorCode ? { probe_error_code: scenario.probeErrorCode } : {}),
+        }
+      : {}),
+    ...(scenario.mediaOwnSettings && n in scenario.mediaOwnSettings
+      ? { own_settings: scenario.mediaOwnSettings[n] }
+      : {}),
+    ...(scenario.skipReasons?.[n] ? { skip_reason: scenario.skipReasons[n] } : {}),
+    ...(scenario.removeGenerative && n in scenario.removeGenerative
+      ? { remove_generative: scenario.removeGenerative[n] }
       : {}),
   });
   let snapshot: Json | null = null;
@@ -590,6 +668,8 @@ function hostScript(scenario: Scenario): void {
   };
   const calls: { command: string; args: unknown }[] = [];
   let sectionJobs = 0;
+  const hiddenResultIds = new Set<string>();
+  const proxyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, unknown> = {};
@@ -1276,12 +1356,34 @@ function hostScript(scenario: Scenario): void {
         }),
       ];
       s.settings.device_id = 'cuda:0';
+    } else if (kind === 'arm_qnn') {
+      s.capabilities.devices = [
+        { ...cpu, name: 'Snapdragon X Elite (CPU)' },
+        gpu('qnn:0', 'npu', 'Hexagon NPU (QNN)', {
+          total_memory: 16 * GIB,
+          free_memory: 12 * GIB,
+          supports_fp16: true,
+        }),
+      ];
+      s.capabilities.npu_architectures = scenario.npuArchitectures ?? ['SPAN', 'PULSE', 'NAFNet'];
+      s.capabilities.device_choice = scenario.deviceChoice ?? {
+        device_id: 'qnn:0',
+        code: 'picked',
+      };
+      s.settings.device_id = 'qnn:0';
+      s.build = scenario.build ?? { arch: 'arm64', labs: true, emulated: false };
     }
+    if (scenario.npuArchitectures) s.capabilities.npu_architectures = scenario.npuArchitectures;
+    if (scenario.deviceChoice) s.capabilities.device_choice = scenario.deviceChoice;
+    if (scenario.build) s.build = scenario.build;
+    if (scenario.about) s.about = scenario.about;
     if (scenario.benchmark && kind === 'mac') {
       for (const device of s.capabilities.devices) device.name = 'Apple M3 Pro';
       if (scenario.benchmark === 'finished') s.latest_benchmark = benchmarkResult();
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
+    if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
     s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
     if (kind === 'mac' && scenario.memoryGb) {
       s.capabilities.devices[0].total_memory = scenario.memoryGb * GIB;
@@ -1364,12 +1466,25 @@ function hostScript(scenario: Scenario): void {
           scenario.videoFps ??
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
+        ...(scenario.videoScan ? { scan: scenario.videoScan } : {}),
         ...(scenario.imageSequence
           ? {
               path: '/fixture/Alpine frames',
               name: 'Alpine frames',
               image_sequence: true,
               sequence_fps: null,
+              ...(scenario.sequenceProxy
+                ? {
+                    proxy: {
+                      state: scenario.sequenceProxy.state ?? 'none',
+                      progress: scenario.sequenceProxy.progress ?? 0,
+                      ...(scenario.sequenceProxy.url ? { url: scenario.sequenceProxy.url } : {}),
+                      ...(scenario.sequenceProxy.message
+                        ? { message: scenario.sequenceProxy.message }
+                        : {}),
+                    },
+                  }
+                : {}),
             }
           : {}),
         frame_count: scenario.videoFrameCount ?? (scenario.videoSyncCompare ? 90 : 288),
@@ -1421,6 +1536,36 @@ function hostScript(scenario: Scenario): void {
         ...(scenario.videoSelected !== undefined ? { selected: scenario.videoSelected } : {}),
       });
     }
+    if (scenario.fits) {
+      const opts = typeof scenario.fits === 'object' ? scenario.fits : {};
+      s.media.push({
+        ...photo(s.media.length + 1),
+        id: 'fits-1',
+        path: '/fixture/m31.fits',
+        name: opts.name ?? 'M31.fits',
+        width: 4144,
+        height: 2822,
+        source_format: 'fits',
+        bits: opts.bits ?? 32,
+        fits: { linear: opts.linear ?? true, mono: opts.mono ?? true },
+        selected: !s.media.some((item: Json) => item.selected),
+      });
+    }
+    if (scenario.raw) {
+      const opts = typeof scenario.raw === 'object' ? scenario.raw : {};
+      s.media.push({
+        ...photo(s.media.length + 1),
+        id: 'raw-1',
+        path: '/fixture/DSC0001.ARW',
+        name: opts.name ?? 'DSC0001.ARW',
+        width: 6000,
+        height: 4000,
+        source_format: 'raw',
+        bits: opts.bits ?? 16,
+        raw_cfa: opts.cfa ?? 'bayer',
+        selected: !s.media.some((item: Json) => item.selected),
+      });
+    }
     // Synthetic SVG/canvas fixture previews look like flat vector art to pixel heuristics;
     // scenarios that exercise auto-detection opt in via `settings: { auto_detect_content: true }`.
     Object.assign(
@@ -1453,6 +1598,8 @@ function hostScript(scenario: Scenario): void {
       s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
+    if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
     s.edit.references = (scenario.editReferences?.references ?? []).map((entry) =>
       makeRef(entry.path ?? `/fixture/refs/${entry.name}`, {
         preview_data_url: photo(1).preview_data_url,
@@ -1716,15 +1863,18 @@ function hostScript(scenario: Scenario): void {
       byMedia.set(job.media_id, list);
     }
     return [
-      ...[...byMedia.entries()].map(([mediaId, results]) => ({
-        media_id: mediaId,
-        results,
-        total_count: results.length,
-        completed_count: results.length,
-        available_count: results.length,
-        default_result_id: results[0]?.job_id ?? null,
-        next_before: null,
-      })),
+      ...[...byMedia.entries()].map(([mediaId, rawResults]) => {
+        const results = rawResults.filter((item) => !hiddenResultIds.has(String(item.job_id)));
+        return {
+          media_id: mediaId,
+          results,
+          total_count: results.length,
+          completed_count: results.length,
+          available_count: results.length,
+          default_result_id: results[0]?.job_id ?? null,
+          next_before: null,
+        };
+      }),
       ...(scenario.videoCompare
         ? [
             {
@@ -2227,6 +2377,7 @@ function hostScript(scenario: Scenario): void {
       });
     }
     if (config.notes?.length) plan.notes.push(...structuredClone(config.notes));
+    if (config.offers?.length) plan.offers = structuredClone(config.offers);
     const row = stages.find((stage: Json) => stage.fix === fix);
     const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
     plan.state = same ? 'matches' : 'suggest';
@@ -2236,7 +2387,7 @@ function hostScript(scenario: Scenario): void {
     plan.plan_id = `ap-${plan.state}-${sign}-${suggestion.seq}`;
     return plan;
   }
-  function useSuggestion(planId: string): void {
+  function useSuggestion(planId: string, offers: string[] = []): void {
     const plan = autopilotPlan(true);
     const alternative = plan?.alternatives?.find((entry: Json) => entry.plan_id === planId);
     if (
@@ -2289,6 +2440,18 @@ function hostScript(scenario: Scenario): void {
     if (plan.change.fix && plan.change.model_id) {
       if (found) found.model_id = plan.change.model_id;
       else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    }
+    for (const offerStep of offers) {
+      if (offerStep === 'colour') {
+        if (!stages.some((stage: Json) => stage.fix === 'colour')) {
+          stages.push({ fix: 'colour', model_id: 'ddcolor' });
+        }
+      } else if (offerStep === 'repair' || offerStep === 'dereflect') {
+        const steps: Json[] = (settings.step_stages ??= []);
+        if (!steps.some((stage: Json) => stage.step === offerStep)) {
+          steps.push({ step: offerStep });
+        }
+      }
     }
     suggestion.seq += 1;
     suggestion.applied = {
@@ -2532,9 +2695,21 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'use_suggestion':
-        useSuggestion(args.planId);
+        useSuggestion(args.planId, Array.isArray(args.offers) ? args.offers : []);
         emit('state-changed', null);
         return null;
+      case 'suggestion_cost': {
+        const plan = autopilotPlan(true);
+        if (!plan || plan.plan_id !== args.planId) {
+          throw new Error('The photo or the settings changed.');
+        }
+        const selectedOffers = Array.isArray(args.offers) ? (args.offers as string[]) : [];
+        return {
+          added_cost: Number(plan.added_cost ?? 0) + selectedOffers.length * 15,
+          download_bytes: Number(plan.download_bytes ?? 0),
+          estimate: plan.estimate ?? null,
+        };
+      }
       case 'undo_suggestion':
         undoSuggestion();
         emit('state-changed', null);
@@ -3301,8 +3476,9 @@ function hostScript(scenario: Scenario): void {
           emit('state-changed', null);
           return null;
         }
-        // A start while jobs run appends one waiting job per picture, behind the others.
-        if (snapshot.runtime.active_job_id && !scenario.startRuns) {
+        // A start while jobs run (or explicit C11 append) appends one waiting job per picture, behind the others.
+        const inputForAppend = (args.input ?? {}) as Json;
+        if (snapshot.runtime.active_job_id && (inputForAppend.append || !scenario.startRuns)) {
           const input = (args.input ?? {}) as Json;
           const { media_ids: pictures = [], output_directory: _folder, ...recipe } = input;
           const key = JSON.stringify(recipe);
@@ -3436,8 +3612,14 @@ function hostScript(scenario: Scenario): void {
       }
       case 'add_media': {
         const known = new Set(snapshot.media.map((media: Json) => media.path));
+        const ids: string[] = [];
         let next = snapshot.media.length;
         for (const path of args.paths as string[]) {
+          const existing = snapshot.media.find((media: Json) => media.path === path);
+          if (existing) {
+            ids.push(existing.id);
+            continue;
+          }
           if (known.has(path)) continue;
           const media = photo(++next);
           Object.assign(media, {
@@ -3447,7 +3629,137 @@ function hostScript(scenario: Scenario): void {
             selected: next === 1,
           });
           snapshot.media.push(media);
+          ids.push(media.id);
         }
+        emit('state-changed', null);
+        return ids;
+      }
+      case 'add_folder': {
+        const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
+        const mode = snapshot.settings.folder_frames ?? 'ask';
+        if (scenario.folderQuestion && mode === 'ask') {
+          return {
+            question: 'sequence',
+            count: scenario.folderQuestion.count,
+            first: scenario.folderQuestion.first,
+            last: scenario.folderQuestion.last,
+            folder,
+          };
+        }
+        const targetMode = scenario.folderQuestion && mode === 'sequence' ? 'sequence' : 'photos';
+        if (targetMode === 'sequence') {
+          const seq = {
+            ...photo(snapshot.media.length + 1),
+            id: `seq-${snapshot.media.length + 1}`,
+            path: folder,
+            name: folder.split('/').pop() || 'Sequence',
+            kind: 'video',
+            image_sequence: true,
+            sequence_fps: null,
+            fps: 24,
+            frame_count: scenario.folderQuestion?.count ?? 24,
+            duration_seconds: (scenario.folderQuestion?.count ?? 24) / 24,
+          };
+          snapshot.media.push(seq);
+          emit('state-changed', null);
+          return { media_ids: [seq.id], mode: 'sequence', results_left_out: 0 };
+        }
+        const paths = scenario.folderQuestion?.paths ?? scenario.folderPick?.paths ?? [];
+        const addedIds: string[] = [];
+        for (const p of paths) {
+          const item = photo(snapshot.media.length + 1);
+          Object.assign(item, {
+            path: p,
+            beside_folder: parentFolder(p),
+            name: p.split('/').pop(),
+          });
+          snapshot.media.push(item);
+          addedIds.push(item.id);
+        }
+        emit('state-changed', null);
+        return {
+          media_ids: addedIds,
+          mode: 'photos',
+          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
+          !snapshot.runtime.active_job_id
+            ? { output_directory: `${folder}/LocalSR Results` }
+            : {}),
+        };
+      }
+      case 'add_folder_as': {
+        const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
+        const mode = args.mode === 'sequence' ? 'sequence' : 'photos';
+        if (args.remember) snapshot.settings.folder_frames = mode;
+        if (mode === 'sequence') {
+          const seq = {
+            ...photo(snapshot.media.length + 1),
+            id: `seq-${snapshot.media.length + 1}`,
+            path: folder,
+            name: folder.split('/').pop() || 'Sequence',
+            kind: 'video',
+            image_sequence: true,
+            sequence_fps: null,
+            fps: 24,
+            frame_count: scenario.folderQuestion?.count ?? 24,
+            duration_seconds: (scenario.folderQuestion?.count ?? 24) / 24,
+          };
+          snapshot.media.push(seq);
+          emit('state-changed', null);
+          return { media_ids: [seq.id], mode: 'sequence', results_left_out: 0 };
+        }
+        const paths = scenario.folderQuestion?.paths ?? scenario.folderPick?.paths ?? [];
+        const addedIds: string[] = [];
+        for (const p of paths) {
+          const item = photo(snapshot.media.length + 1);
+          Object.assign(item, {
+            path: p,
+            beside_folder: parentFolder(p),
+            name: p.split('/').pop(),
+          });
+          snapshot.media.push(item);
+          addedIds.push(item.id);
+        }
+        emit('state-changed', null);
+        return {
+          media_ids: addedIds,
+          mode: 'photos',
+          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
+          !snapshot.runtime.active_job_id
+            ? { output_directory: `${folder}/LocalSR Results` }
+            : {}),
+        };
+      }
+      case 'set_media_settings': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        media.own_settings = args.settings ? structuredClone(args.settings) : null;
+        emit('state-changed', null);
+        return null;
+      }
+      case 'reorder_queue': {
+        const wanted = Array.isArray(args.jobIds) ? (args.jobIds as string[]) : [];
+        const waiting = snapshot.jobs.filter((job: Json) => job.status === 'queued');
+        const byId = new Map(waiting.map((job: Json) => [String(job.id), job]));
+        const reordered = wanted
+          .map((id) => byId.get(id))
+          .filter((job): job is Json => Boolean(job));
+        for (const job of waiting) {
+          if (!wanted.includes(String(job.id))) reordered.push(job);
+        }
+        const rest = snapshot.jobs.filter((job: Json) => job.status !== 'queued');
+        snapshot.jobs = [...rest, ...reordered];
+        emit('state-changed', null);
+        return reordered.map((job) => String(job.id));
+      }
+      case 'remove_queued': {
+        const target = snapshot.jobs.find((job: Json) => job.id === args.jobId);
+        if (!target || target.status !== 'queued') {
+          throw new Error('Only a waiting job can be removed from the queue.');
+        }
+        snapshot.jobs = snapshot.jobs.filter((job: Json) => job.id !== args.jobId);
+        emit('state-changed', null);
         return null;
       }
       case 'remove_media':
@@ -3508,6 +3820,51 @@ function hostScript(scenario: Scenario): void {
       case 'clear_results':
         snapshot.runtime.last_steps = null;
         return null;
+      case 'hide_result':
+        hiddenResultIds.add(String(args.jobId ?? ''));
+        if (snapshot.runtime.last_steps?.job_id === args.jobId) snapshot.runtime.last_steps = null;
+        emit('state-changed', null);
+        return null;
+      case 'trash_result': {
+        const jobId = String(args.jobId ?? '');
+        if (scenario.trash?.fail) throw new Error(scenario.trash.fail);
+        if (scenario.trash?.missingIds?.includes(jobId)) return { code: 'missing' };
+        if (scenario.trash?.blockedIds?.includes(jobId)) return { code: 'blocked' };
+        const code = scenario.trash?.code ?? 'moved';
+        if (code === 'moved') {
+          hiddenResultIds.add(jobId);
+          if (snapshot.runtime.last_steps?.job_id === jobId) snapshot.runtime.last_steps = null;
+          emit('state-changed', null);
+        }
+        return { code };
+      }
+      case 'trash_all_results': {
+        if (scenario.trash?.fail) throw new Error(scenario.trash.fail);
+        if (scenario.trash?.all) {
+          return {
+            moved: scenario.trash.all.moved ?? 0,
+            stayed: scenario.trash.all.stayed ?? 0,
+          };
+        }
+        let moved = 0;
+        let stayed = 0;
+        for (const group of histories()) {
+          for (const item of group.results as Json[]) {
+            const id = String(item.job_id);
+            if (
+              scenario.trash?.missingIds?.includes(id) ||
+              scenario.trash?.blockedIds?.includes(id)
+            ) {
+              stayed += 1;
+            } else {
+              hiddenResultIds.add(id);
+              moved += 1;
+            }
+          }
+        }
+        if (moved > 0) emit('state-changed', null);
+        return { moved, stayed };
+      }
       case 'clear_media':
         snapshot.media = [];
         snapshot.runtime.last_steps = null;
@@ -3613,8 +3970,18 @@ function hostScript(scenario: Scenario): void {
         };
       }
       case 'open_leaderboard_page':
-      case 'open_privacy_page':
         return null;
+      case 'open_result':
+      case 'reveal_result':
+      case 'open_privacy_page': {
+        if (scenario.openNoHandler) {
+          throw {
+            code: 'no_handler',
+            path_or_url: String(args.path ?? 'https://localsr.com/privacy'),
+          };
+        }
+        return null;
+      }
       case 'choose_benchmark_export':
       case 'choose_external_ffmpeg':
       case 'choose_edit_runtime':
@@ -3720,10 +4087,29 @@ function hostScript(scenario: Scenario): void {
           skipped_version: scenario.update,
         };
       case 'update_status':
+        return updateStatus();
       case 'check_update':
       case 'check_update_at_launch':
+        if (scenario.unreachableHosts) {
+          const hosts = Array.isArray(scenario.unreachableHosts)
+            ? scenario.unreachableHosts
+            : scenario.unreachableHosts.hosts;
+          const portable_url = Array.isArray(scenario.unreachableHosts)
+            ? 'https://localsr.com/download'
+            : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
+          throw { code: 'unreachable', hosts, portable_url };
+        }
         return updateStatus();
       case 'refresh_engine_catalog':
+        if (scenario.unreachableHosts) {
+          const hosts = Array.isArray(scenario.unreachableHosts)
+            ? scenario.unreachableHosts
+            : scenario.unreachableHosts.hosts;
+          const portable_url = Array.isArray(scenario.unreachableHosts)
+            ? 'https://localsr.com/download'
+            : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
+          throw { code: 'unreachable', hosts, portable_url };
+        }
         return structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
@@ -3735,7 +4121,23 @@ function hostScript(scenario: Scenario): void {
         emit('state-changed', null);
         return null;
       case 'retry_job_on_cpu':
+      case 'retry_job':
+      case 'retry_job_with': {
+        const target = snapshot.jobs.find((job: Json) => job.id === args.jobId);
+        if (target) {
+          const next = {
+            ...structuredClone(target),
+            id: `job-retry-${++appended}`,
+            status: 'queued',
+            progress: 0,
+            error: '',
+            created_at: 1794160000 + appended,
+          };
+          snapshot.jobs = [next, ...snapshot.jobs];
+          emit('state-changed', null);
+        }
         return null;
+      }
       case 'cancel_jobs': {
         if (
           scenario.benchmarkWindow &&
@@ -3944,12 +4346,78 @@ function hostScript(scenario: Scenario): void {
       }
       case 'cancel_text_detect':
         return null;
+      case 'find_stamps': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media)
+          throw new Error('Date stamps and text can be found on a photo that has been opened.');
+        if (
+          snapshot.jobs.some((job: Json) => job.status === 'queued' || job.status === 'running')
+        ) {
+          throw new Error('Date stamps and text can be searched when the queue is done.');
+        }
+        if (scenario.stamps?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.stamps?.delayMs));
+        }
+        if (scenario.stamps?.fail) throw new Error(scenario.stamps.fail);
+        const regions = scenario.stamps?.regions ?? [
+          { kind: 'date', corners: [120, 920, 280, 920, 280, 960, 120, 960] },
+          { kind: 'text', corners: [120, 140, 560, 140, 560, 185, 120, 185] },
+        ];
+        return {
+          regions: structuredClone(regions),
+          width: media.width,
+          height: media.height,
+        };
+      }
+      case 'cancel_find_stamps':
+        return null;
       case 'set_image_sequence_fps': {
         // The host stores the override and probes the sequence again: its rate follows it.
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         if (media) {
           media.sequence_fps = args.fps ?? null;
           media.fps = args.fps ?? 24;
+        }
+        return null;
+      }
+      case 'make_sequence_proxy': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media || !media.image_sequence) {
+          throw new Error('Only an image sequence can build a playback copy.');
+        }
+        const prevTimer = proxyTimers.get(media.id);
+        if (prevTimer) clearTimeout(prevTimer);
+        if (scenario.sequenceProxy?.fail) {
+          media.proxy = {
+            state: 'failed',
+            progress: 0,
+            message: scenario.sequenceProxy.fail,
+          };
+          emit('state-changed', null);
+          return structuredClone(media.proxy);
+        }
+        media.proxy = { state: 'making', progress: 0 };
+        emit('state-changed', null);
+        const readyUrl = scenario.sequenceProxy?.url ?? videoFixtures[0];
+        const timer = setTimeout(() => {
+          proxyTimers.delete(media.id);
+          if (media.proxy?.state !== 'making') return;
+          media.proxy = { state: 'ready', progress: 100, url: readyUrl };
+          emit('state-changed', null);
+        }, scenario.sequenceProxy?.delayMs ?? 30);
+        proxyTimers.set(media.id, timer);
+        return structuredClone(media.proxy);
+      }
+      case 'cancel_sequence_proxy': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          const prevTimer = proxyTimers.get(media.id);
+          if (prevTimer) {
+            clearTimeout(prevTimer);
+            proxyTimers.delete(media.id);
+          }
+          media.proxy = { state: 'none', progress: 0 };
+          emit('state-changed', null);
         }
         return null;
       }

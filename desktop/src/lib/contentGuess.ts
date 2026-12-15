@@ -1,4 +1,4 @@
-import type { AutopilotPlan, MediaItem, MediaKind } from './types';
+import type { AutopilotPlan, MediaItem, MediaKind, UiSettings } from './types';
 
 export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video';
 
@@ -256,13 +256,21 @@ export async function guessContentFromPreviewUrl(
 }
 
 const VALID_CONTENTS = new Set<AutoContentKind>(['photo', 'illustration', 'film', 'old_video']);
+const VALID_MANUAL_CONTENTS = new Set<UiSettings['content']>([
+  'photo',
+  'illustration',
+  'film',
+  'old_video',
+  'astro',
+  'scan',
+]);
 
 export const MANUAL_CONTENT_STORAGE_KEY = 'localsr.manualContentByMedia.v1';
 const MAX_SAVED_MANUAL_CONTENT = 200;
 
 /** Load per-media manual Content choices remembered across restarts. */
-export function loadManualContent(): Map<string, AutoContentKind> {
-  const result = new Map<string, AutoContentKind>();
+export function loadManualContent(): Map<string, UiSettings['content']> {
+  const result = new Map<string, UiSettings['content']>();
   try {
     const raw =
       typeof window !== 'undefined'
@@ -272,8 +280,12 @@ export function loadManualContent(): Map<string, AutoContentKind> {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
     for (const [id, content] of Object.entries(parsed as Record<string, unknown>)) {
-      if (id && typeof content === 'string' && VALID_CONTENTS.has(content as AutoContentKind)) {
-        result.set(id, content as AutoContentKind);
+      if (
+        id &&
+        typeof content === 'string' &&
+        VALID_MANUAL_CONTENTS.has(content as UiSettings['content'])
+      ) {
+        result.set(id, content as UiSettings['content']);
       }
     }
   } catch {
@@ -283,7 +295,7 @@ export function loadManualContent(): Map<string, AutoContentKind> {
 }
 
 /** Save per-media manual Content choices so restarts keep what the user picked. */
-export function saveManualContent(entries: ReadonlyMap<string, AutoContentKind>): void {
+export function saveManualContent(entries: ReadonlyMap<string, UiSettings['content']>): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const pairs = [...entries.entries()].slice(-MAX_SAVED_MANUAL_CONTENT);
