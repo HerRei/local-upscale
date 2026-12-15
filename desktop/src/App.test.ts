@@ -11217,7 +11217,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     const colourTip = within(sheet).getByRole('button', { name: 'About Colour' });
     await user.click(colourTip);
     expect(screen.getByRole('tooltip').textContent).toBe(
-      "Adds colour to black-and-white photos, where colours are the model's guess. Colour photos get recoloured too.",
+      'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.',
     );
 
     expect(screen.queryByRole('button', { name: 'Change the colour fix model' })).toBeNull();
@@ -18378,7 +18378,7 @@ describe('Low light', () => {
     expect(rowOf().getAttribute('title')).toBe(TITLE);
     await user.click(screen.getByRole('button', { name: 'About Low light' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Lifts dark shadows in photos taken in too little light before other fixes run, where 50% keeps a night photo looking like night. Bright photos barely change.',
+      'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
     );
     await user.click(screen.getByRole('button', { name: 'About Dust & scratches' }));
     expect(screen.getByRole('tooltip').textContent).toContain(

@@ -1091,7 +1091,7 @@
       "content": [
         "photo"
       ],
-      "description": "Official SCUNet colour checkpoint trained for blind real-image denoising. It handles mixed camera noise and mild compression without a strength setting; the PSNR variant keeps texture rather than inventing it.",
+      "description": "Official SCUNet colour checkpoint for blind real-image denoising. Medium strength keeps fine texture on light and moderate noise; use Full for heavy noise, and use the JPEG fix instead for JPEG blocks.",
       "detail": "faithful",
       "display_name": "SCUNet Color",
       "download_url": "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_psnr.pth",
@@ -1118,7 +1118,7 @@
       "redistribution_allowed": false,
       "relative_time": 6.7,
       "rights_status": "verified",
-      "role": "Mixed noise and compression",
+      "role": "Camera and digital noise",
       "sha256": "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e",
       "shared_tile_statistics": false,
       "size_bytes": 71982841,
@@ -1241,7 +1241,7 @@
       "content": [
         "photo"
       ],
-      "description": "DDColor-L model for adding natural colour to black-and-white photos. Trained on ImageNet; runs on the luminance channel at 512\u00d7512 and keeps the original detail.",
+      "description": "DDColor-L model for adding plausible colour to black-and-white photos. Trained on ImageNet; runs on the luminance channel at 512\u00d7512 and keeps the original detail. Use only on black-and-white or near-grey photos: it replaces any remaining colour in faded colour photos.",
       "detail": "generative",
       "display_name": "DDColor",
       "download_url": "https://huggingface.co/piddnad/ddcolor_modelscope/resolve/060f67494e31883a4b13cb27f889f3154847ada4/pytorch_model.bin?download=true",

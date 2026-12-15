@@ -944,14 +944,14 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="scunet_color_real_psnr",
         detail=ModelDetail.FAITHFUL,
-        role="Mixed noise and compression",
+        role="Camera and digital noise",
         stage="restore",
         name="SCUNet Color — Blind Denoise",
         filename="scunet_color_real_psnr.pth",
         description=(
-            "Official SCUNet colour checkpoint trained for blind real-image denoising. It "
-            "handles mixed camera noise and mild compression without a strength setting; the "
-            "PSNR variant keeps texture rather than inventing it."
+            "Official SCUNet colour checkpoint for blind real-image denoising. Medium strength "
+            "keeps fine texture on light and moderate noise; use Full for heavy noise, and use "
+            "the JPEG fix instead for JPEG blocks."
         ),
         size_bytes=71_982_841,
         sha256="fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e",
@@ -1052,9 +1052,10 @@ MODEL_CATALOG = (
         name="DDColor — DDColor-L",
         filename="ddcolor_modelscope.pth",
         description=(
-            "DDColor-L model for adding natural colour to black-and-white photos. "
+            "DDColor-L model for adding plausible colour to black-and-white photos. "
             "Trained on ImageNet; runs on the luminance channel at 512×512 and keeps "
-            "the original detail."
+            "the original detail. Use only on black-and-white or near-grey photos: it "
+            "replaces any remaining colour in faded colour photos."
         ),
         size_bytes=911_914_869,
         sha256="d81711971ec59200da26d5e8a1afae8dd3778d495ea8ad7a7dadc769f403f7e7",

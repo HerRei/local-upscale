@@ -283,10 +283,11 @@ checkpoint rights.
 - Training data: REDS (Nah et al., NTIRE 2019), which its
   [page](https://seungjunnah.github.io/Datasets/reds.html) releases under CC BY 4.0. Nothing here
   is non-commercial.
-- Measured against the GoPro checkpoint on 2026-11-30 (see `docs/design/sharpen-and-dehalo.md`):
-  REDS keeps a sharp picture as it is and adds less texture on real motion-blurred photos, and is
-  better on curved and long streaks; GoPro is better on a clean straight streak of 9 to 31 px.
-  Both are offered under Blur; the default pick is unchanged.
+- Measured against the GoPro checkpoint in the 13 Dec 2026 GD-3 photo restoration benchmark:
+  GoPro wins on straight motion blur (motion 9 px LPIPS 0.221 vs REDS 0.320, where REDS is no
+  better than the input on average); strong defocus (r=6) is REDS's only win. On sharp photos
+  REDS degrades LPIPS by +0.125, refuses 5 of 37 photos, and left a tile seam on a clean astro
+  photo. GoPro is the default Blur model; REDS stays selectable for strong defocus.
 
 ### NomosWebPhoto and HFA2k (`realplksr_nomoswebphoto_x4`, `realplksr_hfa2k_anime_x4`)
 
