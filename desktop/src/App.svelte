@@ -15,7 +15,7 @@
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
-  import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
+  import { isShortcutBlockedTarget, radioGroupKeydown, tabFromKey } from './lib/keyboard';
   import {
     buildRecipe,
     picksOfRecipe,
@@ -389,6 +389,24 @@
 
   let page: 'media' | 'preview' | 'enhance' = 'preview';
   let mainTab: 'preview' | 'compare' = 'preview';
+  let lastMainTab: 'preview' | 'compare' = 'preview';
+  let windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  let windowHeight = typeof window !== 'undefined' ? window.innerHeight : 900;
+  let compareDetailsFolded: boolean | null = null;
+  let compareMediaHidden = false;
+  let photoFocus = false;
+  let photoFocusReturn: HTMLElement | null = null;
+  $: effectiveCompareDetailsFolded =
+    compareDetailsFolded ?? (windowHeight > 0 && windowHeight < 720);
+  $: if (mainTab !== lastMainTab) {
+    if (mainTab === 'compare') {
+      compareMediaHidden = windowWidth > 0 && windowWidth < 1100 && comparePicks.length >= 3;
+    } else {
+      compareMediaHidden = false;
+    }
+    lastMainTab = mainTab;
+  }
+  $: if (compactLayout && page !== 'preview' && photoFocus) photoFocus = false;
   let mediaQueue: MediaQueue | undefined;
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
@@ -461,15 +479,71 @@
   let mainTabs: HTMLElement | undefined;
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
+  async function switchMainTab(next: 'preview' | 'compare', focusTab = false): Promise<void> {
+    if (next === 'compare' && comparePicks.length < 2) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const shouldRestoreFocus = focusTab || Boolean(active && mainTabs?.contains(active));
+    mainTab = next;
+    if (shouldRestoreFocus) {
+      await tick();
+      mainTabs
+        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+        [next === 'preview' ? 0 : 1]?.focus();
+    }
+  }
+
   async function mainTabKey(event: KeyboardEvent): Promise<void> {
     const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
     if (next === null) return;
     if (next === 1 && comparePicks.length < 2) return;
     event.preventDefault();
-    mainTab = next === 0 ? 'preview' : 'compare';
-    // The tabs sit in the header of the pane they show, so they are drawn anew.
-    await tick();
-    mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+    await switchMainTab(next === 0 ? 'preview' : 'compare', true);
+  }
+
+  function exitPhotoFocus(): void {
+    if (!photoFocus) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const restore = photoFocusReturn;
+    photoFocusReturn = null;
+    photoFocus = false;
+    if (
+      restore &&
+      restore.isConnected &&
+      (!active || active === document.body || active.classList.contains('photo-focus-restore'))
+    ) {
+      void tick().then(() => {
+        if (restore.isConnected) restore.focus();
+      });
+    }
+  }
+
+  function togglePhotoFocus(): void {
+    if (photoFocus) {
+      exitPhotoFocus();
+      return;
+    }
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    photoFocusReturn = active;
+    photoFocus = true;
+    if (compactLayout) page = 'preview';
+    if (active?.closest('.media-pane, .enhance-pane')) {
+      void tick().then(() => {
+        document.querySelector<HTMLButtonElement>('.photo-focus-restore')?.focus();
+      });
+    }
+  }
+
+  function appShortcutKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
+      return;
+    }
+    if (event.key.toLowerCase() === 'f' && !isShortcutBlockedTarget(event.target)) {
+      event.preventDefault();
+      togglePhotoFocus();
+    }
   }
   async function loadBulkHistories(key: string): Promise<void> {
     bulkKey = key;
@@ -515,13 +589,38 @@
           ),
       ),
     );
-  // Compare is open only while there is something to compare.
-  $: if (mainTab === 'compare' && comparePicks.length < 2) mainTab = 'preview';
+  // Compare is open only while there is something to compare; keep focus on Preview when Compare closes.
+  $: if (mainTab === 'compare' && comparePicks.length < 2) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadCompareFocus = Boolean(
+      active && (mainTabs?.contains(active) || active.closest?.('.compare-pane')),
+    );
+    mainTab = 'preview';
+    if (hadCompareFocus) {
+      void tick().then(() => {
+        const current = document.activeElement;
+        if (!current || current === document.body) {
+          mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
+        }
+      });
+    }
+  }
   function setComparePicks(picks: ComparePick[]): void {
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const compareTabFocused = Boolean(
+      picks.length < 2 &&
+      active &&
+      mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1] === active,
+    );
     comparePicks = picks;
     compareRevision++;
     void sendComparePicks();
+    if (compareTabFocused) {
+      void tick().then(() => {
+        mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
+      });
+    }
   }
   async function sendComparePicks(): Promise<void> {
     if (comparePending || !api.isTauri()) return;
@@ -2924,9 +3023,18 @@
       typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
     const syncCompact = (): void => {
       compactLayout = Boolean(compactQuery?.matches);
+      windowWidth = window.innerWidth;
+      windowHeight = window.innerHeight;
+    };
+    const syncWindowSize = (): void => {
+      windowWidth = window.innerWidth;
+      windowHeight = window.innerHeight;
+      compactLayout = compactQuery ? Boolean(compactQuery.matches) : windowWidth < 1280;
     };
     syncCompact();
     compactQuery?.addEventListener?.('change', syncCompact);
+    window.addEventListener('resize', syncWindowSize);
+    window.addEventListener('keydown', appShortcutKeyDown);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
       const unlisten = await register();
@@ -3054,6 +3162,8 @@
       startEstimate.dispose();
       editEstimate.dispose();
       compactQuery?.removeEventListener?.('change', syncCompact);
+      window.removeEventListener('resize', syncWindowSize);
+      window.removeEventListener('keydown', appShortcutKeyDown);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -7581,7 +7691,14 @@
     {dismissLinuxMenu}
     {attempt}
   />
-  <main class="workspace">
+  <main
+    class="workspace"
+    class:compare-media-hidden={mainTab === 'compare' &&
+      compactLayout &&
+      compareMediaHidden &&
+      page !== 'media'}
+    class:photo-focus={photoFocus}
+  >
     <MediaQueue
       bind:this={mediaQueue}
       groups={compareGroups}
@@ -7641,18 +7758,16 @@
             aria-selected={mainTab === 'preview'}
             tabindex={mainTab === 'preview' ? 0 : -1}
             class:active={mainTab === 'preview'}
-            on:click={() => (mainTab = 'preview')}>Preview</button
+            on:click={() => void switchMainTab('preview')}>Preview</button
           >
           <button
             role="tab"
             aria-selected={mainTab === 'compare'}
             tabindex={mainTab === 'compare' ? 0 : -1}
             class:active={mainTab === 'compare'}
-            disabled={mainTab === 'preview' && comparePicks.length < 2}
-            title={mainTab === 'preview' && comparePicks.length < 2
-              ? 'Tick two outputs to compare'
-              : undefined}
-            on:click={() => (mainTab = 'compare')}>Compare</button
+            disabled={comparePicks.length < 2}
+            title={comparePicks.length < 2 ? 'Tick two outputs to compare' : undefined}
+            on:click={() => void switchMainTab('compare')}>Compare</button
           >
         </div>
       {/snippet}
@@ -7672,10 +7787,24 @@
           swapItems={(first, second) => setComparePicks(swapSlots(comparePicks, first, second))}
           removeItem={(key) =>
             setComparePicks(comparePicks.filter((pick) => pickKey(pick) !== key))}
-          close={() => (mainTab = 'preview')}
+          close={() => void switchMainTab('preview', true)}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
+          detailsFolded={effectiveCompareDetailsFolded}
+          setDetailsFolded={(folded) => (compareDetailsFolded = folded)}
+          showMediaToggle={compactLayout}
+          mediaHidden={compareMediaHidden}
+          toggleMedia={() => {
+            if (photoFocus) {
+              photoFocus = false;
+              compareMediaHidden = false;
+            } else {
+              compareMediaHidden = !compareMediaHidden;
+            }
+          }}
+          {photoFocus}
+          onExitPhotoFocus={exitPhotoFocus}
           asTab
         >
           <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
@@ -7840,6 +7969,8 @@
           downloadPatchModel={() => void downloadPatchModel()}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
+          {photoFocus}
+          onExitPhotoFocus={exitPhotoFocus}
           tabs={paneTabs}
         />
       {/if}

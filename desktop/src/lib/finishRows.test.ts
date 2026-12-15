@@ -189,7 +189,7 @@ describe('finishTip', () => {
   it('names only the rows that are offered', () => {
     const photo = finishTip('image', ['text', 'dehalo', 'sharpen', 'grain']);
     expect(photo.startsWith('What is done to the finished picture, after the fixes')).toBe(true);
-    expect(photo).toContain('Text keeps lettering readable');
+    expect(photo).toContain('Text blends in a plain enlargement of detected lettering');
     expect(photo).toContain('Natural sharpen makes edges crisper without rims');
     expect(photo).not.toContain('Faces restores');
     expect(photo.endsWith('None of them is saved in a recipe.')).toBe(true);

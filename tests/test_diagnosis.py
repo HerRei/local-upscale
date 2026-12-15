@@ -1384,6 +1384,24 @@ def test_content_distinguishes_photo_illustration_film_and_monochrome(tmp_path):
     assert bw_res["defects"]["content"]["evidence"]["tone"] == "bw"
 
 
+def test_faded_colour_photo_is_not_classified_as_bw(tmp_path):
+    """Faded colour photos and sepia-tinted scans must never read as neutral B/W for DDColor."""
+    base = scene().astype(np.float32)
+    luma = (0.299 * base[..., 0] + 0.587 * base[..., 1] + 0.114 * base[..., 2])[..., None]
+    # Desaturate 70% toward grey and add a slight warm cast, like a faded colour print.
+    faded = np.clip(0.30 * base + 0.70 * luma + np.array([6.0, 2.0, -5.0]), 0, 255).astype(np.uint8)
+    faded_res = diagnosis.check_photo(save(tmp_path / "faded_colour.png", faded))
+    assert faded_res["defects"]["content"]["evidence"]["monochrome"] is False
+    assert faded_res["defects"]["content"]["evidence"]["tone"] == "colour"
+
+    # Uniform warm sepia tint over greyscale stays "tinted", never "bw".
+    sepia = np.clip(np.concatenate([luma + 10.0, luma + 3.0, luma - 8.0], axis=2), 0, 255).astype(
+        np.uint8
+    )
+    sepia_res = diagnosis.check_photo(save(tmp_path / "sepia_scan.png", sepia))
+    assert sepia_res["defects"]["content"]["evidence"]["tone"] == "tinted"
+
+
 def test_blur_lowlight_and_halos_are_found_while_bokeh_is_protected(tmp_path):
     from PIL import ImageFilter
 

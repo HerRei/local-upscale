@@ -1484,7 +1484,7 @@
               {#if row.id === 'colour'}<p class="fix-pop-note">
                   {mediaKind === 'video'
                     ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
-                    : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
+                    : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.'}
                 </p>{/if}
               {#if areasShown && takesArea(row.id)}
                 <StepArea
@@ -1815,7 +1815,7 @@
               <p class="tray-note">
                 {mediaKind === 'video'
                   ? 'Adds colour to black-and-white videos, carried steady between frames.'
-                  : 'Adds colour to black-and-white photos. Colour photos are recoloured too.'}
+                  : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos.'}
               </p>
             {:else if !listed && meta}
               <p class="tray-note">{meta}</p>

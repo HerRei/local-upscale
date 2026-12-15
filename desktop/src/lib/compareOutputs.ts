@@ -137,12 +137,30 @@ const BOX_BAR = 26;
 const BOX_GAP = 2;
 const BOX_PAD = 12;
 
+export function visibleSlots<T extends { key: string }>(
+  items: readonly T[],
+  hidden: ReadonlySet<string>,
+): T[] {
+  if (!items.length || !hidden.size) return [...items];
+  const shown = items.filter((item) => !hidden.has(item.key));
+  return shown.length > 0 ? shown : [...items];
+}
+
+export function slotElapsedTime(item: Pick<CompareItem, 'details'>): string {
+  for (const fact of item.details ?? []) {
+    const match = /^Time:\s*(.+)$/.exec(fact);
+    if (match) return match[1].trim();
+  }
+  return '';
+}
+
 export function boxColumns(
-  count: number,
+  countOrSlots: number | readonly unknown[],
   stageWidth: number,
   stageHeight: number,
   aspect = 1,
 ): number {
+  const count = typeof countOrSlots === 'number' ? countOrSlots : countOrSlots.length;
   if (count <= 1) return 1;
   if (count === 2) {
     const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;

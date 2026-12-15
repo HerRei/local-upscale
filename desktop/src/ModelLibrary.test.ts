@@ -695,10 +695,11 @@ describe('WindowSeat', () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot));
     await open(user, FIX);
-    const entries = [...document.querySelectorAll('.list-head, .row')].map(text);
+    const nodes = [...document.querySelectorAll('.list-head, .row')];
+    const entries = nodes.map(text);
     const head = entries.findIndex((entry) => entry.startsWith('Reflections · Labs'));
-    const nextHead = entries.findIndex(
-      (entry, index) => index > head && entry.startsWith('Legacy'),
+    const nextHead = nodes.findIndex(
+      (node, index) => index > head && node.classList.contains('list-head'),
     );
     expect(entries[head]).toBe(
       'Reflections · LabsRemoves reflections from photos taken through glass',

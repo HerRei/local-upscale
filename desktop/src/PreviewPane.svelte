@@ -305,6 +305,8 @@
   export let addFiles: () => void = () => {};
   export let openWorkflows: () => void = () => {};
   export let dropping = false;
+  export let photoFocus = false;
+  export let onExitPhotoFocus: (() => void) | undefined = undefined;
 
   let videoRequestId = '';
   let videoPreparation = false;
@@ -402,13 +404,21 @@
   $: loading = loadingLabel !== '';
   $: pairShown = referenceIsResult && !singleFrame && selectedMedia?.kind === 'image' && !loading;
   $: hasLiveTiles = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
+  // W-22 #9: a video shows Original | Split | Result only once it has a completed result or a finished section preview.
+  $: hasVideoResult = Boolean(
+    selectedMedia?.kind === 'video' &&
+    (completedVideoOutput || (sectionClipShown && sectionState.kind === 'done')),
+  );
   $: canCompare =
     !loading &&
-    Boolean(
-      (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
-      pairShown ||
-      (selectedMedia?.kind === 'video' && videoComparison?.enhanced_url),
-    );
+    (selectedMedia?.kind === 'video'
+      ? selectedMedia.image_sequence
+        ? Boolean(completedVideoOutput && resultPreview && !singleFrame)
+        : Boolean(hasVideoResult && videoComparison?.enhanced_url)
+      : Boolean(
+          (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
+          pairShown,
+        ));
   $: canPeek =
     painting ||
     canCompare ||
@@ -2655,6 +2665,18 @@
     {/if}
   {/snippet}
 
+  {#snippet focusRestore()}
+    {#if photoFocus && onExitPhotoFocus}
+      <button
+        type="button"
+        class="photo-focus-restore"
+        aria-keyshortcuts="F"
+        title="Show media list and Enhance panel (F)"
+        on:click={onExitPhotoFocus}>Show panels</button
+      >
+    {/if}
+  {/snippet}
+
   <div
     class="preview-header"
     class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
@@ -2684,10 +2706,13 @@
       </span>
     {/if}
     {#if painting}
-      <!-- While painting the head names the photo only. -->
+      {#if photoFocus && onExitPhotoFocus}
+        <div class="header-tools" data-tauri-drag-region>{@render focusRestore()}</div>
+      {/if}
     {:else if patchPressed || sectionPressed}
       <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
       <div class="header-tools" data-tauri-drag-region>
+        {@render focusRestore()}
         {@render zoomHeader()}
         {@render patchButton()}
         {@render sectionButton()}
@@ -2701,13 +2726,15 @@
           onSelect={selectStepChip}
         />
         {@render viewSwitch()}
+        {@render focusRestore()}
         {@render zoomHeader()}
         {@render patchButton()}
         {@render sectionButton()}
       </div>
-    {:else if canCompare || headerZoom || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
+    {:else if canCompare || headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
       <div class="header-tools" data-tauri-drag-region>
         {@render viewSwitch()}
+        {@render focusRestore()}
         {@render zoomHeader()}
         {@render patchButton()}
         {@render sectionButton()}
@@ -2761,7 +2788,7 @@
             originalSrc={videoComparison.original_url}
             sourceWidth={selectedMedia.width}
             sourceHeight={selectedMedia.height}
-            enhancedSrc={videoComparison.enhanced_url}
+            enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
             cropGuide={processing ? null : cropGuide}
             fps={sectionClipShown ? selectedMedia.fps : videoFps}

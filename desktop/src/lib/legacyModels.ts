@@ -47,10 +47,6 @@ export const LEGACY_MODELS: Record<string, LegacyEntry> = {
     replacedBy: 'ESRGAN HFA2k or Real-ESRGAN Anime 6B',
     reason: 'Softens fine lines and darkens white paper; slower than Anime 6B',
   },
-  nafnet_gopro_deblur: {
-    replacedBy: 'NAFNet REDS',
-    reason: 'Same 272 MB size and speed; superseded by NAFNet REDS for Blur',
-  },
 };
 
 export function isStrictFaithfulModel(modelId: string): boolean {
