@@ -43,7 +43,7 @@ import {
 import type { DeviceInfo, EditModel } from './types';
 
 // The catalog file lists the bundles and the speed add-on; the host splits them.
-const entries = rawModels as unknown as EditModel[];
+const entries = (Array.isArray(rawModels) ? rawModels : rawModels.models) as unknown as EditModel[];
 const models = entries.filter((model) => !model.kind);
 const lightning = entries.find((model) => model.kind === 'speed_addon')!;
 const gpu = (id: string, capacity: number): DeviceInfo => ({

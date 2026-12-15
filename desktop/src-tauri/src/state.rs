@@ -28,6 +28,8 @@ use crate::{
 pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
 /// The host feature the window reads from `engine.features`: Text mask strokes and edit mask.
 pub(crate) const HOST_TEXT_MASK_FEATURE: &str = "text_mask";
+/// The host feature the window reads from `engine.features`: Remove objects' Find date stamps / text (C13).
+pub(crate) const HOST_REMOVE_FIND_FEATURE: &str = "remove_find";
 
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
@@ -177,6 +179,8 @@ pub struct AppState {
     pub found_marks: crate::found_marks::FoundBook,
     /// The text line searches waiting for the engine (text_detect.rs).
     pub text_detect: crate::found_marks::FoundBook,
+    /// The date-stamp and text searches waiting for the engine (stamps_find.rs, C13).
+    pub stamps_find: crate::found_marks::FoundBook,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
@@ -344,6 +348,7 @@ impl AppState {
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),
+            stamps_find: crate::found_marks::FoundBook::default(),
             output_fallback,
             last_saved_copy: Mutex::new(None),
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
@@ -457,6 +462,7 @@ impl AppState {
             models: edit_models,
             addons: edit_addons,
             step_models: edit_step_models,
+            edit_kinds: crate::editing::bundled_edit_kinds()?.to_vec(),
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
             references: lock(&self.edit_references)?
@@ -515,6 +521,15 @@ impl AppState {
                 .any(|feature| feature == HOST_TEXT_MASK_FEATURE)
             {
                 engine.features.push(HOST_TEXT_MASK_FEATURE.into());
+            }
+            if engine.features.iter().any(|feature| {
+                feature == crate::text_detect::FEATURE || feature == HOST_REMOVE_FIND_FEATURE
+            }) && !engine
+                .features
+                .iter()
+                .any(|feature| feature == HOST_REMOVE_FIND_FEATURE)
+            {
+                engine.features.push(HOST_REMOVE_FIND_FEATURE.into());
             }
             engine
         });
@@ -1443,8 +1458,12 @@ mod tests {
 
         let legacy_3x = |root: &Path| {
             let one = || -> Vec<crate::editing::EditModel> {
-                let mut models: Vec<crate::editing::EditModel> =
-                    serde_json::from_str(raw_catalog).unwrap();
+                let raw_val: serde_json::Value = serde_json::from_str(raw_catalog).unwrap();
+                let mut models: Vec<crate::editing::EditModel> = if raw_val.is_array() {
+                    serde_json::from_value(raw_val).unwrap()
+                } else {
+                    serde_json::from_value(raw_val["models"].clone()).unwrap()
+                };
                 let root_present = root.is_dir();
                 for model in &mut models {
                     model.total_size_bytes = model.files.iter().map(|f| f.size_bytes).sum();

@@ -92,7 +92,9 @@ catalog.audio_models = [...(catalog.audio_models ?? []), demoAudioSoon];
 // One catalog file lists the bundles, their speed add-ons and the steps' models; the host splits
 // them into `edit.models`, `edit.addons` and `edit.step_models` (`catalog_in`, `addons_in` and
 // `step_models_in` in src-tauri/src/editing.rs).
-const editEntries: EditModel[] = (rawEditModels as unknown as EditModel[]).map((model) => ({
+const editEntries: EditModel[] = (
+  (Array.isArray(rawEditModels) ? rawEditModels : rawEditModels.models) as unknown as EditModel[]
+).map((model) => ({
   ...model,
   min_unified_memory_gb: model.min_unified_memory_gb ?? 0,
   min_vram_gb: model.min_vram_gb ?? 0,

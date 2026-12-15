@@ -182,12 +182,20 @@ export interface EditReference {
   error: string;
 }
 
+export interface EditKindRule {
+  kind: 'remove' | 'restyle' | 'light' | string;
+  family: string;
+  words: string[];
+}
+
 export interface EditSetup {
   models: EditModel[];
   /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
   addons?: EditModel[];
   /** The bundles pipeline steps run (Reflections), with their install state; absent from older hosts. */
   step_models?: EditModel[];
+  /** Instruction-kind hints for which edit model family fits better (C9). */
+  edit_kinds?: EditKindRule[];
   runtime_path: string;
   custom_model?: EditModel | null;
   references?: EditReference[];
@@ -300,6 +308,16 @@ export interface CatalogManifest {
   step_downloads?: CatalogModel[];
 }
 
+export interface FitsInfo {
+  linear: boolean;
+  mono: boolean;
+}
+
+export interface RemoveGenerativeLimit {
+  share: number;
+  limit: number;
+}
+
 export interface MediaItem {
   id: string;
   path: string;
@@ -337,6 +355,16 @@ export interface MediaItem {
   own_settings?: EnhanceSettings | null;
   /** Why the last Start left this file out; absent when it was not left out (C19). */
   skip_reason?: string;
+  /** Probed photo format, e.g. `fits`, `raw`, `tiff`, `png` (C4). */
+  source_format?: string;
+  /** Bit depth per channel of the source file (`8`, `16`, `32`) when known (C4). */
+  bits?: number;
+  /** Colour filter array of a camera RAW file (`bayer`, `xtrans`, `linear`, `other`) (C4). */
+  raw_cfa?: string;
+  /** FITS header properties when `source_format` is `fits` (C4). */
+  fits?: FitsInfo;
+  /** Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12). */
+  remove_generative?: RemoveGenerativeLimit | null;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -521,6 +549,7 @@ export interface Recipe {
   custom_model_path?: string;
   output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
   preserve_metadata?: boolean;
   jpeg_quality?: number;
   deflicker?: boolean;
@@ -645,6 +674,8 @@ export interface UiSettings {
   output_location?: OutputLocation;
   output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
+  fits_stretch?: 'auto' | 'none';
   preserve_metadata: boolean;
   jpeg_quality: number;
   device_id: string;
@@ -778,6 +809,8 @@ export interface JobStep {
   preview_url: string;
   /** A full-size file of the step's picture exists. */
   kept: boolean;
+  /** Known not to run before the job starts (unpainted Dust & scratches, C14). */
+  skipped_before_start?: boolean;
 }
 
 /**
@@ -922,6 +955,20 @@ export interface AutopilotApplied {
   fields: Record<string, unknown>;
 }
 
+/** One optional step offered alongside a suggestion (`colour`, `repair`, or `dereflect`, C8). */
+export interface AutopilotOffer {
+  step: 'colour' | 'repair' | 'dereflect' | string;
+  code: string;
+  args: Record<string, unknown>;
+}
+
+/** Time and download cost for a suggestion plan with optional selected offers (C8). */
+export interface AutopilotPlanCost {
+  added_cost: number;
+  download_bytes: number;
+  estimate?: Estimate | null;
+}
+
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
   estimate?: Estimate | null;
@@ -956,6 +1003,8 @@ export interface AutopilotPlan {
   added_cost: number;
   download_bytes: number;
   applied?: AutopilotApplied;
+  /** Optional steps the check saw that LocalSR does not switch on by itself (C8). */
+  offers?: AutopilotOffer[];
 }
 
 export interface PatchState {
@@ -1436,6 +1485,8 @@ export interface StartBatchInput {
   ask_output_directory?: string;
   output_format: string;
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
+  fits_stretch?: 'auto' | 'none';
   output_scale: number;
   /** Photos only; the engine is then sent this instead of `output_scale`. */
   target_size?: TargetSizeSetting | null;
@@ -1481,12 +1532,19 @@ export interface VideoRange {
   end_frame: number;
 }
 
+export interface SkippedStep {
+  step: string;
+  reason: string;
+}
+
 /** The plan card's labels when a job was queued; host-only, never sent to the worker. */
 export interface ResultUi {
   quality: string;
   content: string;
   recipe_name: string;
   fixes?: string[];
+  skipped?: SkippedStep[];
+  skipped_before_start?: string[];
 }
 export interface ResultStage {
   kind: string;
@@ -1532,6 +1590,8 @@ export interface ResultSummary {
   references?: number;
   stages: ResultStage[];
   notes: string;
+  /** Fixes skipped during the run, each with its label and reason (W-12). */
+  skipped?: SkippedStep[];
   /** Run time including loading and saving; 0 when unknown. */
   elapsed_seconds: number;
   /** Requested device and Neural Engine preference, if recorded. */
