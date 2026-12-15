@@ -925,7 +925,7 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
       text: 'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
     });
 
-    // Owner decision: no Case 5 note for a GPU-limited size let through by Allow any edit size.
+    // 5. Chosen size above the recommended one when Allow any edit size lets it through (W-12, L178).
     const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
     const flux1024 = editSystemMemoryState(fluxQ4, capsRoomy, gpu4, 1024, anySize);
     expect(
@@ -937,6 +937,22 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
         expert: anySize,
         overMinimum: false,
         sizeShown: 1024,
+        recommendedSize: 512,
+        sysState: flux1024,
+      }),
+    ).toEqual({
+      text: '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
+    });
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: fluxQ4,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: autoExpert,
+        overMinimum: false,
+        sizeShown: 1024,
+        recommendedSize: 512,
         sysState: flux1024,
       }),
     ).toBeNull();

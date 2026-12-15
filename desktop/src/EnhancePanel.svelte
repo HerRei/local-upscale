@@ -29,6 +29,7 @@
   import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
   import { bundlePickerOptions, editModelPickerOptions, pickerOptions } from './lib/modelPicker';
+  import { editHint } from './lib/editKind';
   import {
     EDIT_FIT_LABELS,
     editExpert,
@@ -233,6 +234,7 @@
     cancelCheckDownload,
     useSuggestion,
     undoSuggestion,
+    suggestionCost,
     previewSuggestion,
     dismissSuggestion,
     loadSpeeds,
@@ -548,7 +550,42 @@
           expert: editExpertState,
           overMinimum: editOverMinimum,
           sizeShown: editSizeShown,
+          recommendedSize: editRecommended,
           sysState: editSysState,
+        })
+      : null;
+  let debouncedEditPrompt = editPrompt;
+  let lastEditPrompt = editPrompt;
+  let editPromptTimer: ReturnType<typeof setTimeout> | undefined;
+  $: if (editPrompt !== lastEditPrompt) {
+    lastEditPrompt = editPrompt;
+    clearTimeout(editPromptTimer);
+    const nextPrompt = editPrompt;
+    editPromptTimer = setTimeout(() => {
+      debouncedEditPrompt = nextPrompt;
+      editPromptTimer = undefined;
+    }, 600);
+  }
+  onDestroy(() => {
+    clearTimeout(editPromptTimer);
+  });
+  $: editKindHint =
+    settings.task === 'edit'
+      ? editHint({
+          enabled: Boolean(settings.suggestions),
+          instruction: debouncedEditPrompt,
+          kinds: snapshot.edit.edit_kinds,
+          models: snapshot.edit.models,
+          currentModel: editModel,
+          capabilities: snapshot.capabilities,
+          device: editingDevice,
+          quickFor: (candidate) =>
+            editRunsQuick(
+              settings,
+              candidate,
+              snapshot.edit.addons,
+              snapshot.engine?.features ?? [],
+            ),
         })
       : null;
   $: facts = mediaFacts(selectedMedia);
@@ -1558,6 +1595,7 @@
               {downloadFailures}
               use={useSuggestion}
               undo={undoSuggestion}
+              {suggestionCost}
               previewOffered={patchLink === 'photo'}
               previewing={suggestionPreviewing}
               preview={previewSuggestion}
@@ -2708,7 +2746,25 @@
                               title={settings.custom_model_path}
                             />{:else}Safetensors is strongly recommended.{/if}</span
                         >{:else}{meta}{/if}
-                    </p>{/if}
+                    </p>{/if}{#if editKindHint && stage.editModel}
+                    <div class="plan-extra edit-kind-hint">
+                      <span class="edit-kind-hint-copy">
+                        <span>{editKindHint.familyName} suits this better</span><HelpTip
+                          label={editKindHint.familyName}
+                          text={editKindHint.tip}
+                        />
+                      </span>
+                      <button
+                        type="button"
+                        class="link-button"
+                        disabled={settingsLocked}
+                        title={settingsLocked ? lockedTitle : undefined}
+                        on:click={() =>
+                          editKindHint && chooseEditModel(editKindHint.model.model_id)}
+                        >{editKindHint.actionLabel}</button
+                      >
+                    </div>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -3305,6 +3361,28 @@
   .edit-model-row .plan-note {
     padding-left: var(--space-3);
     grid-column: 2 / -1;
+  }
+  .edit-model-row .edit-kind-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-left: var(--space-3);
+    margin-top: var(--space-1);
+    grid-column: 2 / -1;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .edit-kind-hint-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .edit-kind-hint .link-button {
+    flex: none;
+    white-space: nowrap;
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);

@@ -474,9 +474,13 @@ export interface EnhancePanelActions {
   checkPhoto: (mediaId: string) => Promise<void>;
   /** Stops the download of the check's model. */
   cancelCheckDownload: (modelId: string) => Promise<void>;
-  useSuggestion: (planId: string) => Promise<void>;
+  useSuggestion: (planId: string, offers?: string[]) => Promise<void>;
   undoSuggestion: () => Promise<void>;
-  previewSuggestion: (plan: AutopilotPlan) => void;
+  suggestionCost?: (
+    planId: string,
+    offers: string[],
+  ) => Promise<import('./types').AutopilotPlanCost>;
+  previewSuggestion: (plan: AutopilotPlan, offers?: string[]) => void;
   /** The card's Dismiss: also ends a plan comparison on the photo. */
   dismissSuggestion?: () => void;
   /** This computer's measured speeds, for the time a suggestion adds. */

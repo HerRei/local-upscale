@@ -107,6 +107,7 @@ impl Harness {
             input,
             replace: None,
             alternative: None,
+            alternative_offers: None,
             stage_limit: None,
             force: false,
         }

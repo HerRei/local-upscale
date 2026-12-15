@@ -223,3 +223,17 @@ export function describeSide(
     region: null,
   };
 }
+
+/** `Skipped: {Fix}, {reason}` lines for fixes skipped during a finished job (W-12, L169). */
+export function skippedFixLines(
+  result: Pick<ResultSummary, 'skipped' | 'ui'> | null | undefined,
+): string[] {
+  const skipped = result?.skipped?.length ? result.skipped : (result?.ui?.skipped ?? []);
+  return skipped
+    .filter((entry) => entry.step.trim().length > 0)
+    .map((entry) => {
+      const step = entry.step.trim();
+      const reason = entry.reason.trim();
+      return reason ? `Skipped: ${step}, ${reason}` : `Skipped: ${step}`;
+    });
+}

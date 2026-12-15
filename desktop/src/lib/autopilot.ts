@@ -13,6 +13,7 @@ import type {
   AutopilotChange,
   AutopilotFinding,
   AutopilotFixChange,
+  AutopilotOffer,
   AutopilotPlan,
   AutopilotReason,
   AutopilotRegion,
@@ -551,9 +552,6 @@ function recipeCheckedTip(plan: AutopilotPlan, context: SuggestionContext): stri
   if (plan.notes.some((note) => note.code === 'film_grain_kept')) {
     sentences.push('Film grain was kept instead of smoothed out as digital noise.');
   }
-  if (plan.notes.some((note) => note.code === 'colour_offer')) {
-    sentences.push('Black-and-white input: tick Colour if you want colourisation.');
-  }
   if (plan.notes.some((note) => note.code === 'old_scan')) {
     sentences.push('Periodic halftone dots detected from a printed scan.');
   }
@@ -811,16 +809,130 @@ export function suggestionView(
   }
 }
 
+/** The `?` beside `Also possible` on the suggestion card (W-11). */
+export const ALSO_POSSIBLE_TIP =
+  'LocalSR saw these but does not switch them on by itself. Add puts one into the suggestion; Use then ticks it with the rest.';
+
+export type OfferStep = 'colour' | 'repair' | 'dereflect';
+
+const OFFER_ORDER: readonly OfferStep[] = ['colour', 'repair', 'dereflect'];
+
+export interface OfferRow {
+  step: OfferStep;
+  code: string;
+  /** Row label in the panel and in `+ {row label}` once added. */
+  rowLabel: string;
+  /** Line in `Also possible`: e.g. `Colour · black-and-white photo`. */
+  label: string;
+  /** Default value shown beside `+ {row label}` once added. */
+  defaultValue: string;
+  /** Tooltip (`title`) on the offer row. */
+  title: string;
+}
+
+export interface OfferContext {
+  ticked: ReadonlyMap<string, { model_id: string; strength: number }>;
+  tickedSteps?: ReadonlySet<string>;
+  isVideo?: boolean;
+  /** Engine features when known; filters out steps whose feature is missing. */
+  features?: readonly string[];
+  /** Default colour model display name, or `null` when no colour model can run here. */
+  colourModelName?: string | null;
+  /** Default Reflections label (e.g. `WindowSeat · Medium`), or `null` when none fits here. */
+  dereflectModelName?: string | null;
+}
+
+function offerRowFor(offer: AutopilotOffer, context: OfferContext): OfferRow | null {
+  if (offer.step === 'colour') {
+    if (context.ticked.has('colour') || context.colourModelName === null) return null;
+    return {
+      step: 'colour',
+      code: offer.code || 'monochrome',
+      rowLabel: 'Colour',
+      label: 'Colour · black-and-white photo',
+      defaultValue: context.colourModelName || 'DDColor',
+      title: "Colours are the model's guess.",
+    };
+  }
+  if (offer.step === 'repair') {
+    if (context.tickedSteps?.has('repair')) return null;
+    if (context.features && !context.features.includes('image_repair')) return null;
+    const count = Math.round(Number(offer.args?.count ?? 0));
+    if (!(count > 0)) return null;
+    const marks = count === 1 ? '1 mark' : `${count} marks`;
+    return {
+      step: 'repair',
+      code: offer.code || 'marks_found',
+      rowLabel: 'Dust & scratches',
+      label: `Dust & scratches · ${marks}`,
+      defaultValue: marks,
+      title: 'The found marks are painted for you. Check them before you start.',
+    };
+  }
+  if (offer.step === 'dereflect') {
+    if (context.tickedSteps?.has('dereflect') || context.dereflectModelName === null) return null;
+    if (context.features && !context.features.includes('image_dereflect')) return null;
+    return {
+      step: 'dereflect',
+      code: offer.code || 'glass',
+      rowLabel: 'Reflections',
+      label: 'Reflections · looks taken through glass',
+      defaultValue: context.dereflectModelName || 'WindowSeat',
+      title: 'Slow, and needs the editing runtime.',
+    };
+  }
+  return null;
+}
+
+/**
+ * Optional offers from the photo check, in fixed order (Colour, Dust & scratches, Reflections),
+ * leaving out steps that are already ticked, already in the suggestion, or cannot run here (W-11).
+ */
+export function offerRows(plan: AutopilotPlan | undefined, context: OfferContext): OfferRow[] {
+  if (!plan || plan.check !== 'checked' || context.isVideo || !plan.offers?.length) return [];
+  if (plan.applied && plan.applied.media_id === plan.media_id) return [];
+  const inChange = (step: OfferStep): boolean => {
+    const change = plan.change;
+    if (!change) return false;
+    if (step === 'colour') {
+      return (
+        change.fix === 'colour' || Boolean(change.fixes?.some((entry) => entry.fix === 'colour'))
+      );
+    }
+    return Boolean(change.steps?.some((entry) => entry.step === step));
+  };
+  const byStep = new Map<OfferStep, AutopilotOffer>();
+  for (const offer of plan.offers) {
+    if (
+      (offer.step === 'colour' || offer.step === 'repair' || offer.step === 'dereflect') &&
+      !byStep.has(offer.step) &&
+      !inChange(offer.step)
+    ) {
+      byStep.set(offer.step, offer);
+    }
+  }
+  const rows: OfferRow[] = [];
+  for (const step of OFFER_ORDER) {
+    const offer = byStep.get(step);
+    if (!offer) continue;
+    const row = offerRowFor(offer, context);
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
 /** The outcome of calling `use_suggestion`, classified into success, refusal or other failure. */
 export type UseOutcome = { ok: true } | { ok: false; refused: boolean; message: string };
 
 /** Calls `use_suggestion` once and classifies `CHANGED` as `refused`. */
 export async function runUse(
-  use: (planId: string) => Promise<void>,
+  use: (planId: string, offers?: string[]) => Promise<void>,
   planId: string,
+  offers?: readonly string[],
 ): Promise<UseOutcome> {
   try {
-    await use(planId);
+    if (offers && offers.length > 0) await use(planId, [...offers]);
+    else await use(planId);
     return { ok: true };
   } catch (failure) {
     const message = failure instanceof Error ? failure.message : String(failure);
@@ -886,6 +998,7 @@ export function carriesOn(
     | {
         mediaId: string;
         planId?: string;
+        offers?: readonly string[];
         change: Partial<AutopilotChange> & Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'>;
       }
     | null
@@ -893,16 +1006,26 @@ export function carriesOn(
   plan: AutopilotPlan | undefined,
 ): boolean {
   if (!previewed || !plan) return false;
+  if (plan.media_id !== previewed.mediaId) return false;
+  const offersMatch =
+    !previewed.offers?.length ||
+    previewed.offers.every((step) => plan.offers?.some((offer) => offer.step === step));
+  if (!offersMatch) return false;
   return (
-    plan.media_id === previewed.mediaId &&
-    ((plan.state === 'suggest' && sameChange(previewed.change, plan.change)) ||
-      Boolean(
-        plan.alternatives?.some(
-          (alternative) =>
-            alternative.plan_id === previewed.planId &&
-            sameChange(previewed.change, alternative.change),
-        ),
-      ))
+    (plan.state === 'suggest' && sameChange(previewed.change, plan.change)) ||
+    Boolean(
+      previewed.offers?.length &&
+      plan.plan_id === previewed.planId &&
+      plan.check === 'checked' &&
+      !plan.applied,
+    ) ||
+    Boolean(
+      plan.alternatives?.some(
+        (alternative) =>
+          alternative.plan_id === previewed.planId &&
+          sameChange(previewed.change, alternative.change),
+      ),
+    )
   );
 }
 

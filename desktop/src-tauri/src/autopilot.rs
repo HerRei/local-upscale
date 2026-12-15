@@ -4146,11 +4146,23 @@ pub(crate) fn undo_checked(state: &AppState) -> AppResult<()> {
 
 /// Slot b's plan for `Preview` (`PatchAsk.alternative`): slot a's input with the suggestion's
 /// fields, once the host has recomputed the plan and found it is the one named.
+#[cfg(test)]
 pub(crate) fn apply_alternative(
     state: &AppState,
     slot: &str,
     media_id: &str,
     plan_id: &str,
+    input: &mut StartBatchInput,
+) -> AppResult<()> {
+    apply_alternative_with_offers(state, slot, media_id, plan_id, &[], input)
+}
+
+pub(crate) fn apply_alternative_with_offers(
+    state: &AppState,
+    slot: &str,
+    media_id: &str,
+    plan_id: &str,
+    offers: &[String],
     input: &mut StartBatchInput,
 ) -> AppResult<()> {
     if slot != "b" {
@@ -4161,11 +4173,16 @@ pub(crate) fn apply_alternative(
     let plan = plan
         .filter(|plan| plan.media_id == media_id)
         .ok_or_else(changed)?;
-    let choice = plan_choice(&plan, plan_id, true).ok_or_else(changed)?;
+    let normalized = validate_requested_offers(&plan, offers)?;
+    let choice =
+        plan_choice_for_offers(&plan, plan_id, true, !normalized.is_empty()).ok_or_else(changed)?;
     if application_revision(&*lock(&state.settings)?) != revision {
         return Err(changed());
     }
-    let change = choice.change;
+    let catalog = lock(&state.catalog)?.clone();
+    let model_root = state.model_root();
+    let merged = change_with_offers(choice.change, &catalog, &model_root, &normalized);
+    let change = &merged;
     input
         .fix_stages
         .retain(|stage| !change.remove_fixes.contains(&stage.fix));

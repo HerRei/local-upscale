@@ -551,3 +551,20 @@ it('shows the output image format so PNG and JPEG results of the same photo are 
   );
   expect(rows).toEqual(['1600 × 1067', 'Quick · 4× · JPEG · 31 s', 'Quick · 4× · PNG · 31 s']);
 });
+
+it('a skipped fix is named on the card', () => {
+  mount([
+    result('skip-1', {
+      model_label: 'SPAN ×4',
+      skipped: [
+        { step: 'Faces', reason: 'not enough memory' },
+        { step: 'Noise', reason: 'unstable values' },
+      ],
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const notes = [...list.querySelectorAll<HTMLElement>('.media-copy .status-note')].map(
+    (node) => node.textContent,
+  );
+  expect(notes).toEqual(['Skipped: Faces, not enough memory', 'Skipped: Noise, unstable values']);
+});
