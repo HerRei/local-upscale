@@ -14,11 +14,14 @@
   import PlanSheet from './PlanSheet.svelte';
   import Popover from './Popover.svelte';
   import PromptExamples from './PromptExamples.svelte';
+  import StepModelSelect from './StepModelSelect.svelte';
   import SuggestionRows from './SuggestionRows.svelte';
   import TargetSize from './TargetSize.svelte';
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
+  import VideoTuning from './VideoTuning.svelte';
   import { available, isComingSoon } from './lib/comingSoon';
+  import { hasAnyAstroModel, hasAvailableAstroModel } from './lib/contentGuess';
   import { customModels } from './lib/customModels';
   import { pathFileName } from './lib/fileName';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
@@ -62,6 +65,7 @@
     colourOutputValue,
     highDepthLock,
     highDepthLockReason,
+    isFitsMedia,
     isRawName,
     photoDepthRow,
     sdrToHdrOffered,
@@ -102,6 +106,7 @@
     backgroundModel,
     backgroundRemoved,
     backgroundRowShown,
+    deinterlaceApplies,
     SCAN_STEP,
     scanChoice,
     scanOptions,
@@ -109,6 +114,9 @@
     scanRowShown,
     scanStage,
     sequenceRateOptions,
+    STEP_MODEL_TIPS,
+    stepModels as stepModelsFor,
+    stepModelValue,
     withStepStage,
     type ScanChoice,
   } from './lib/stepRows';
@@ -117,7 +125,14 @@
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
-  import { SEVERAL_FRAMES_TIP, videoModelShortName, videoModelsForJob } from './lib/videoEngines';
+  import {
+    hidesVideoSteps,
+    keepsSteps,
+    SEVERAL_FRAMES_TIP,
+    takesTuning,
+    videoModelShortName,
+    videoModelsForJob,
+  } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
 
   export let view: EnhancePanelView;
@@ -320,20 +335,39 @@
   $: if (!settings.task || settings.task === 'edit') {
     outputOpen = false;
   }
-  $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
-  // DNG is for camera RAW photos: the open photo's name says what the line reads.
+  $: videoKeepsSteps = usingTemporalVideo && keepsSteps(selectedVideoModel);
+  $: temporalHidesSteps = hidesVideoSteps(usingTemporalVideo, selectedVideoModel);
+  $: videoTuningShown = usingTemporalVideo && takesTuning(selectedVideoModel);
+  $: videoAllowedScales =
+    videoKeepsSteps && selectedVideoModel?.scales?.length ? selectedVideoModel.scales : null;
+  $: slowMotion = slowMotionApplies(settings, temporalHidesSteps);
+  // DNG and FITS are for camera RAW / FITS photos: the open photo's name and format say what the line reads.
   $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
+  $: photoSourceFormat = selectedMedia?.kind === 'image' ? selectedMedia.source_format : undefined;
   $: photoBits = selectedMedia?.kind === 'image' ? selectedMedia.bits : undefined;
   $: photoDepth = photoDepthRow(settings, selectedMedia);
   $: photoHighDepth = photoDepth.shown && photoDepth.resolved === 16;
   $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.path));
+  $: fitsQueued = snapshot.media.some((media) => media.kind === 'image' && isFitsMedia(media));
+  $: fitsStretchShown = selectedMedia?.kind === 'image' && Boolean(selectedMedia.fits?.linear);
+  $: fitsStretchValue = settings.fits_stretch === 'none' ? 'none' : 'auto';
+  $: astroListed =
+    settings.task !== 'video' &&
+    (hasAnyAstroModel(snapshot.catalog.models) || settings.content === 'astro');
+  $: astroAvailable = hasAvailableAstroModel(snapshot.catalog.models);
+  $: contentDisabledBySame = restoring && !astroAvailable && settings.content !== 'astro';
   // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
-  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr, sourceHdr };
+  $: bitContext = {
+    features: engineFeatures,
+    usingTemporalVideo: temporalHidesSteps,
+    preservingHdr,
+    sourceHdr,
+  };
   // SDR to HDR chosen for an SDR video: the Output line names the HDR format.
   $: hdrOutput = sdrToHdrOffered(settings, {
     features: engineFeatures,
-    usingTemporalVideo,
+    usingTemporalVideo: temporalHidesSteps,
     sourceHdr,
     hasVideo: selectedMedia?.kind === 'video',
   })
@@ -352,6 +386,7 @@
     audioDisabled,
     slowMotion,
     photoName,
+    sourceFormat: photoSourceFormat,
     photoBits,
     besideFolder: selectedMedia?.beside_folder,
     runBusy,
@@ -364,6 +399,7 @@
     audioDisabled,
     slowMotion,
     photoName,
+    sourceFormat: photoSourceFormat,
     photoBits,
     besideFolder: selectedMedia?.beside_folder,
     runBusy,
@@ -433,11 +469,24 @@
   $: scanSelected = scanChoice(settings);
   $: scanShown = scanRowShown({
     task: settings.task,
-    usingTemporalVideo,
+    usingTemporalVideo: temporalHidesSteps,
     features: engineFeatures,
     fieldOrder,
     choice: scanSelected,
   });
+  $: deinterlaceCandidates = stepModelsFor(SCAN_STEP, snapshot.catalog.models);
+  $: deinterlaceModelId =
+    deinterlaceCandidates.length > 0
+      ? stepModelValue(settings, SCAN_STEP, snapshot.catalog.models)
+      : '';
+  $: deinterlaceChosenModel = deinterlaceModelId
+    ? deinterlaceCandidates.find((candidate) => candidate.model_id === deinterlaceModelId)
+    : undefined;
+  $: deinterlacerValue = deinterlaceChosenModel ? displayName(deinterlaceChosenModel) : 'Standard';
+  $: deinterlacerShown =
+    scanShown && deinterlaceApplies(scanSelected, fieldOrder) && deinterlaceCandidates.length > 0;
+  let deinterlacerOpen = false;
+  $: if (settingsLocked || !deinterlacerShown) deinterlacerOpen = false;
   $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected, engineFeatures);
   $: scanFilmListed = scanChoices.some(
     (option) => option.value === 'film:auto' || option.value === 'detect:auto',
@@ -451,8 +500,15 @@
       ? 'This file says it is not interlaced, so it is left as it is. To deinterlace it anyway, set the field order by hand.'
       : undefined;
   function setScan(choice: ScanChoice) {
+    const existing = (settings.step_stages ?? []).find((selection) => selection.step === SCAN_STEP);
+    const nextStage = scanStage(choice);
+    const merged = nextStage
+      ? { ...nextStage, ...(existing?.model_id ? { model_id: existing.model_id } : {}) }
+      : existing?.model_id
+        ? { step: SCAN_STEP, model_id: existing.model_id }
+        : null;
     updateSettings({
-      step_stages: withStepStage(settings.step_stages, SCAN_STEP, scanStage(choice)),
+      step_stages: withStepStage(settings.step_stages, SCAN_STEP, merged),
     });
   }
   $: editExpertState = editExpert(
@@ -708,7 +764,7 @@
     (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
   $: saveHint =
     settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
-  $: displayPlan = withAutoDeinterlace(plan, settings, selectedMedia, usingTemporalVideo);
+  $: displayPlan = withAutoDeinterlace(plan, settings, selectedMedia, temporalHidesSteps);
   $: planSteps =
     sizeResult === 'Invalid size'
       ? planLine(displayPlan, settings, selectedMedia).map((label, index) =>
@@ -854,7 +910,7 @@
       : changedPicks.length > 0
         ? `${changedPicks.length} custom`
         : '';
-  $: contentSelectValue = ['illustration', 'film', 'old_video'].includes(settings.content)
+  $: contentSelectValue = ['illustration', 'film', 'old_video', 'astro'].includes(settings.content)
     ? settings.content
     : 'photo';
   const presetTip =
@@ -908,7 +964,14 @@
     fix: Exclude<import('./lib/types').FixKind, 'faces'>,
     quality: 'quick' | 'best',
   ): string | undefined {
-    return chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)?.model_id;
+    return chooseFixModel(
+      snapshot,
+      fix,
+      quality,
+      settings.preset_pins,
+      presetDevice,
+      settings.content,
+    )?.model_id;
   }
   function chooseEditModel(modelId: string): void {
     if (settingsLocked) return;
@@ -1115,7 +1178,7 @@
   $: fps = selectedMedia?.fps ?? 0;
   $: baseFps = scanRate(scanSelected, fieldOrder, fps);
   $: outputFps =
-    settings.task === 'video' && !usingTemporalVideo
+    settings.task === 'video' && !temporalHidesSteps
       ? !slowMotion && settings.video_interpolation && settings.video_interpolation !== 'off'
         ? resultFps(settings.video_interpolation, baseFps)
         : baseFps
@@ -1645,7 +1708,7 @@
                   <span class="panel-label" id="method-label">Method</span><HelpTip
                     label="Method"
                     text={settings.task === 'video'
-                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Redraw runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
+                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools. Video AI runs multi-frame models that keep detail steadier in motion.'
                       : 'Faithful keeps original structure with fast classical models, and Redraw runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
                   />
                 </div>
@@ -1696,7 +1759,7 @@
             {#if !methodIsGenerative}
               <div
                 class="panel-row"
-                title={restoring
+                title={contentDisabledBySame
                   ? 'Content chooses the upscaler. Nothing is enlarged at Same size.'
                   : contentAuto && contentAutoReason
                     ? `Auto-detected: ${contentAutoReason}`
@@ -1707,15 +1770,15 @@
                     label="Content"
                     text={settings.task === 'video'
                       ? 'Guessed from the clip. Video is for camera footage, Animation for drawings and cartoons, Film keeps grain on scanned reels, and Old video handles interlaced TV and VHS.'
-                      : 'Guessed from the image. Photo is for camera pictures, Illustration for drawings, anime, and comics, Film keeps grain on scans, and Old video handles VHS and SD captures.'}
+                      : 'Guessed from the image. Photo is for camera pictures, Illustration for drawings, anime, and comics, Film keeps grain on scans, and Old video handles VHS and SD captures. Astro is for pictures of the night sky from a telescope or a tracked camera, and keeps stars round and faint detail real.'}
                   />
                 </div>
                 <select
                   id="upscale-content"
                   class="upscale-content-select"
                   value={contentSelectValue}
-                  disabled={restoring}
-                  title={restoring
+                  disabled={contentDisabledBySame}
+                  title={contentDisabledBySame
                     ? 'Content chooses the upscaler. Nothing is enlarged at Same size.'
                     : contentAuto && contentAutoReason
                       ? `Auto-detected: ${contentAutoReason}`
@@ -1743,7 +1806,50 @@
                       ? ' (Auto)'
                       : ''}</option
                   >
+                  {#if astroListed}
+                    <option
+                      value="astro"
+                      disabled={!astroAvailable && contentSelectValue !== 'astro'}
+                      title={!astroAvailable ? 'Coming in an update.' : undefined}
+                      >{!astroAvailable
+                        ? 'Astro · soon'
+                        : `Astro${contentAuto && contentSelectValue === 'astro' ? ' (Auto)' : ''}`}</option
+                    >
+                  {/if}
                 </select>
+              </div>
+            {/if}
+            {#if fitsStretchShown}
+              <div class="panel-row">
+                <div class="panel-key">
+                  <span class="panel-label" id="stretch-label">Stretch</span><HelpTip
+                    label="Stretch"
+                    text="A FITS file from a stacking program is usually linear and looks almost black. Automatic brightens it for the screen and for PNG, TIFF and JPEG results. A FITS result always keeps the original values. Choose None for a file that is already stretched."
+                  />
+                </div>
+                <div
+                  class="seg-inline stretch-switch"
+                  role="radiogroup"
+                  aria-labelledby="stretch-label"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={fitsStretchValue === 'auto'}
+                    tabindex={fitsStretchValue === 'auto' ? 0 : -1}
+                    class:active={fitsStretchValue === 'auto'}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => updateSettings({ fits_stretch: 'auto' })}>Automatic</button
+                  ><button
+                    type="button"
+                    role="radio"
+                    aria-checked={fitsStretchValue === 'none'}
+                    tabindex={fitsStretchValue === 'none' ? 0 : -1}
+                    class:active={fitsStretchValue === 'none'}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => updateSettings({ fits_stretch: 'none' })}>None</button
+                  >
+                </div>
               </div>
             {/if}
             <div class="panel-row">
@@ -1765,7 +1871,7 @@
                         }${customOffered ? customTip : ''}`}
                 />
               </div>
-              {#if usingTemporalVideo}
+              {#if temporalHidesSteps}
                 {@const targetOn = (settings.video_target_resolution ?? 0) > 0}
                 {@const activeVideoScale = Math.min(4, Math.max(2, settings.output_scale))}
                 <div
@@ -1829,13 +1935,17 @@
                 {@const anyScaleActive =
                   !customOn &&
                   [1, 2, 3, 4].some(
-                    (s) => s <= sizeMaxScale && (restoring ? 1 : settings.output_scale) === s,
+                    (s) =>
+                      (videoAllowedScales ? videoAllowedScales.includes(s) : s <= sizeMaxScale) &&
+                      (restoring ? 1 : settings.output_scale) === s,
                   )}
                 <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
                   {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
                       !customOn &&
                       (restoring ? 1 : settings.output_scale) === scale}{@const isNative =
-                      scale === nativeUpscaleScale}<button
+                      scale === nativeUpscaleScale}{@const scaleBlocked = videoAllowedScales
+                      ? !videoAllowedScales.includes(scale)
+                      : scale > sizeMaxScale}<button
                       type="button"
                       role="radio"
                       aria-label={scale === 1 ? 'Same size' : undefined}
@@ -1845,11 +1955,13 @@
                       tabindex={active || (!customOn && !anyScaleActive && scale === 1) ? 0 : -1}
                       class:active
                       class:with-sub={isNative}
-                      disabled={scale > sizeMaxScale}
-                      title={scale === 1
-                        ? 'Same size'
-                        : scale > sizeMaxScale
-                          ? `This model enlarges up to ${sizeMaxScale}×.`
+                      disabled={scaleBlocked}
+                      title={scaleBlocked
+                        ? videoAllowedScales
+                          ? `This model runs at ${videoAllowedScales.map((s) => (s === 1 ? 'Same size' : `${s}×`)).join(' or ')}.`
+                          : `This model enlarges up to ${sizeMaxScale}×.`
+                        : scale === 1
+                          ? 'Same size'
                           : isNative
                             ? `${scale}× (model's native scale)`
                             : nativeUpscaleScale > scale
@@ -2002,6 +2114,13 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
+            {#if videoTuningShown}<VideoTuning
+                primaryParams={settings.primary_params}
+                disabled={settingsLocked || Boolean(temporalUnavailableReason)}
+                onChange={(primary_params) => updateSettings({ primary_params })}
+                onPreview={(params) => previewStepParams('video', params)}
+                {radioGroupKeydown}
+              />{/if}
             {#if settings.task === 'video' && selectedMedia?.image_sequence}<div
                 class="panel-row source-rate-row"
               >
@@ -2027,7 +2146,7 @@
                     >{/each}</select
                 >
               </div>{/if}
-            {#if usingTemporalVideo}
+            {#if temporalHidesSteps}
               {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
                   model={selectedVideoModel}
                   memoryEngine={videoMemoryEngine}
@@ -2052,7 +2171,7 @@
             {/if}
           </section>
 
-          {#if !usingTemporalVideo}
+          {#if !temporalHidesSteps}
             {#if settings.task === 'video'}
               <section class="control-section" aria-label="Motion and timing">
                 <div class="panel-head">
@@ -2081,6 +2200,57 @@
                           >{/each}</optgroup
                       ></select
                     >
+                  </div>{/if}
+                {#if deinterlacerShown}<div class="panel-row deinterlacer-row">
+                    <div class="panel-key">
+                      <span class="panel-label" id="deinterlacer-label">Deinterlacer</span><HelpTip
+                        label="Deinterlacer"
+                        text={STEP_MODEL_TIPS.deinterlace}
+                      />
+                    </div>
+                    <div class="upscale-model-control">
+                      <Popover
+                        bind:open={deinterlacerOpen}
+                        label="Deinterlacer options"
+                        triggerClass="fix-value upscale-model-trigger deinterlacer-trigger"
+                        triggerLabel={`Deinterlacer, ${deinterlacerValue}`}
+                        triggerTitle={settingsLocked ? lockedTitle : deinterlacerValue}
+                        disabled={settingsLocked || !scanSupported}
+                        width={260}
+                        let:close
+                      >
+                        <svelte:fragment slot="trigger">
+                          <span class="fix-value-text">{deinterlacerValue}</span><svg
+                            class="pop-chevron"
+                            aria-hidden="true"
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.25"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                          >
+                        </svelte:fragment>
+                        <div class="fix-pop-head">Deinterlacer</div>
+                        <StepModelSelect
+                          step={SCAN_STEP}
+                          models={snapshot.catalog.models}
+                          {settings}
+                          updateSettings={(patch) => {
+                            updateSettings(patch);
+                            close(true);
+                          }}
+                          label="Deinterlacer"
+                          tip={STEP_MODEL_TIPS.deinterlace}
+                          showHead={false}
+                          disabled={settingsLocked || !scanSupported}
+                          device={activeDevice}
+                        />
+                      </Popover>
+                    </div>
                   </div>{/if}
                 <div class="panel-row">
                   <div class="panel-key">
@@ -2184,8 +2354,14 @@
                   {qualityName}
                   {pickFixModel}
                   presetFixModel={(fix, quality) =>
-                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
-                      ?.model_id}
+                    chooseFixModel(
+                      snapshot,
+                      fix,
+                      quality,
+                      settings.preset_pins,
+                      presetDevice,
+                      settings.content,
+                    )?.model_id}
                 />
               </section>
               <section class="control-section" aria-label="Clean up and detail">
@@ -2228,8 +2404,14 @@
                   {qualityName}
                   {pickFixModel}
                   presetFixModel={(fix, quality) =>
-                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
-                      ?.model_id}
+                    chooseFixModel(
+                      snapshot,
+                      fix,
+                      quality,
+                      settings.preset_pins,
+                      presetDevice,
+                      settings.content,
+                    )?.model_id}
                 />
                 <FinishList
                   hideHead={true}
@@ -2337,8 +2519,14 @@
                   {qualityName}
                   {pickFixModel}
                   presetFixModel={(fix, quality) =>
-                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
-                      ?.model_id}
+                    chooseFixModel(
+                      snapshot,
+                      fix,
+                      quality,
+                      settings.preset_pins,
+                      presetDevice,
+                      settings.content,
+                    )?.model_id}
                 />
                 {#if cutoutShown}
                   <div
@@ -2807,10 +2995,11 @@
             {settings}
             {selectedMedia}
             {rawQueued}
+            {fitsQueued}
             features={engineFeatures}
             {radioGroupKeydown}
             capabilities={snapshot.capabilities}
-            {usingTemporalVideo}
+            usingTemporalVideo={temporalHidesSteps}
             {preservingHdr}
             {hdrPreservationAvailable}
             disabled={settingsLocked}
@@ -2944,6 +3133,24 @@
   }
   .source-rate-row .panel-label {
     white-space: nowrap;
+  }
+  .deinterlacer-row {
+    grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
+  .deinterlacer-row .panel-key {
+    gap: var(--space-2);
+  }
+  .deinterlacer-row .panel-label {
+    white-space: nowrap;
+  }
+  .upscale-model-control :global(.deinterlacer-trigger) {
+    min-height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--chip-border);
+    border-radius: var(--radius);
+    background: var(--recess);
+    font-size: var(--text-md);
+    font-weight: 400;
   }
   .changed-line {
     display: flex;

@@ -94,7 +94,7 @@ export function stepModelSelection(
     if (!existing) return [...(settings.step_stages ?? [])];
     const { model_id: dropped, ...rest } = existing;
     void dropped;
-    if (step === 'deflicker' && !rest.params && !rest.mask_path) {
+    if ((step === 'deflicker' || step === SCAN_STEP) && !rest.params && !rest.mask_path) {
       return withStepStage(settings.step_stages, step, null);
     }
     return withStepStage(settings.step_stages, step, rest);
@@ -175,6 +175,7 @@ const SCAN_CHOICES: ReadonlySet<string> = new Set([
 export function scanChoice(settings: Pick<UiSettings, 'step_stages'>): ScanChoice {
   const stored = (settings.step_stages ?? []).find((selection) => selection.step === SCAN_STEP);
   if (!stored) return 'auto';
+  if (!stored.params?.mode && !stored.params?.parity) return 'auto';
   const stored_mode = stored.params?.mode;
   const mode =
     stored_mode === 'field' || stored_mode === 'film' || stored_mode === 'detect'
@@ -198,6 +199,14 @@ export function scanApplies(choice: ScanChoice, fieldOrder: string | undefined):
   // Film and the scan check run whatever the file says.
   if (choice === 'film:auto' || choice === 'detect:auto') return true;
   return !(choice.endsWith(':auto') && fieldOrder === 'progressive');
+}
+
+/** True when this clip will be deinterlaced: explicit `scanApplies`, or Automatic on an interlaced clip. */
+export function deinterlaceApplies(choice: ScanChoice, fieldOrder: string | undefined): boolean {
+  return (
+    scanApplies(choice, fieldOrder) ||
+    (choice === 'auto' && (fieldOrder === 'tff' || fieldOrder === 'bff'))
+  );
 }
 
 /**

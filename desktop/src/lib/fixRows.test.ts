@@ -882,3 +882,100 @@ describe('fixRows, reflections', () => {
     expect(lowLightModel(masked)).toBeUndefined();
   });
 });
+
+describe('W-04 Astro and W-06 VHS clean-up rows', () => {
+  it('with Astro content Blur and Noise take the astro models', async () => {
+    const { chooseFixModel } = await import('./fixStages');
+    const snapshot = demoSnapshot();
+    const base = snapshot.catalog.models[0];
+    const astroBlur = {
+      ...structuredClone(base),
+      model_id: 'localsr_astro_deconv_x1',
+      name: 'AstroDeconv',
+      display_name: 'AstroDeconv',
+      native_scale: 1,
+      purposes: ['deblur'],
+      fixes: ['blur' as const],
+      content: ['astro' as const],
+      parameters: ['amount'],
+      preset_eligible: false,
+      commercial_use_allowed: true,
+      availability: 'available' as const,
+      installed: true,
+    };
+    const astroNoise = {
+      ...structuredClone(base),
+      model_id: 'localsr_astro_denoise_x1',
+      name: 'AstroDenoise',
+      display_name: 'AstroDenoise',
+      native_scale: 1,
+      purposes: ['denoise'],
+      fixes: ['noise' as const],
+      content: ['astro' as const],
+      preset_eligible: false,
+      commercial_use_allowed: true,
+      availability: 'available' as const,
+      installed: true,
+    };
+    snapshot.catalog.models.push(astroBlur, astroNoise);
+
+    expect(chooseFixModel(snapshot, 'blur', 'best', {}, undefined, 'astro')?.model_id).toBe(
+      'localsr_astro_deconv_x1',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, undefined, 'astro')?.model_id).toBe(
+      'localsr_astro_denoise_x1',
+    );
+    // Non-astro content never defaults to astro-only models.
+    expect(chooseFixModel(snapshot, 'blur', 'best', {}, undefined, 'photo')?.model_id).not.toBe(
+      'localsr_astro_deconv_x1',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, undefined, 'photo')?.model_id).not.toBe(
+      'localsr_astro_denoise_x1',
+    );
+
+    const astroRows = fixRows('image', [], STEPS, undefined, [], [], 'astro');
+    const blur = astroRows.find((row) => row.id === 'blur')!;
+    const noise = astroRows.find((row) => row.id === 'noise')!;
+    expect(blur.title).toBe('Sharpens stars and fine detail blurred by the air and by tracking.');
+    expect(blur.tip).toBe(
+      'Takes out the blur of the atmosphere and of tracking errors, so stars get smaller and rounder. High amounts can ring around bright stars.',
+    );
+    expect(noise.title).toBe('Removes the grain of a stacked picture and keeps faint stars.');
+  });
+
+  it('VHS clean-up is a row only with an available model', () => {
+    const without = fixRows('video', ['video_temporal_denoise'], STEPS, undefined, [], []);
+    expect(without.some((row) => row.id === 'analog_cleanup')).toBe(false);
+
+    const withModel = fixRows(
+      'video',
+      ['video_temporal_denoise'],
+      STEPS,
+      undefined,
+      [],
+      ['analog_cleanup'],
+    );
+    const ids = withModel.map((row) => row.id);
+    const vhsIndex = ids.indexOf('analog_cleanup');
+    const temporalIndex = ids.indexOf('temporal_denoise');
+    expect(vhsIndex).toBeGreaterThan(temporalIndex);
+    const vhs = withModel[vhsIndex];
+    expect(vhs).toMatchObject({
+      id: 'analog_cleanup',
+      source: 'step_stage',
+      label: 'VHS clean-up',
+      title:
+        'Cleans up video from tape and DVD: colour bleeding, drop-out lines, ringing and tape noise.',
+      tip: 'For captures from VHS, Video8 and old DVDs. Reads several frames at once, before the upscaler. Clean digital video needs none of it.',
+    });
+    expect(vhs.choice?.options.map((o) => [o.label, o.value])).toEqual([
+      ['Light', 0.4],
+      ['Medium', 0.7],
+      ['Full', 1],
+    ]);
+
+    // Never offered for photos.
+    const photo = fixRows('image', [], STEPS, undefined, [], ['analog_cleanup']);
+    expect(photo.some((row) => row.id === 'analog_cleanup')).toBe(false);
+  });
+});

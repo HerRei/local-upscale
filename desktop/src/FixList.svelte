@@ -36,6 +36,10 @@
   import type { FixStageKind } from './lib/steps';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import {
+    amountOf,
+    ANALOG_CLEANUP_DEFAULT,
+    ANALOG_CLEANUP_STEP,
+    analogCleanupModel,
     AUDIO_STEP,
     choiceShown,
     fixRows,
@@ -64,10 +68,13 @@
     splitFixRows,
     STABILISE_STEP,
     STRENGTH_FEATURE,
+    strengthLabel,
     strengthOf,
+    takesAmount,
     TEMPORAL_DEFAULT,
     TEMPORAL_FEATURE,
     TEMPORAL_STEP,
+    withAmount,
     withStrength,
     type FixRow,
     type MediaFacts,
@@ -189,6 +196,9 @@
   $: stabiliseEntry = (settings.step_stages ?? []).find(
     (selection) => selection.step === STABILISE_STEP,
   );
+  $: analogEntry = (settings.step_stages ?? []).find(
+    (selection) => selection.step === ANALOG_CLEANUP_STEP,
+  );
   $: storedSteps = (settings.step_stages ?? [])
     .map((selection) => selection.step)
     .filter(
@@ -199,11 +209,13 @@
         step === REMOVE_STEP ||
         step === DEREFLECT_STEP ||
         step === LOWLIGHT_STEP ||
-        step === TEMPORAL_STEP,
+        step === TEMPORAL_STEP ||
+        step === ANALOG_CLEANUP_STEP,
     );
   $: repairFill = repairModel(models, features);
   $: lowModel = lowLightModel(models);
   $: rawModel = rawDenoiseModel(models);
+  $: analogModel = analogCleanupModel(models);
   $: rawDownload = plan.find((stage) => stage.kind === RAW_DENOISE_STEP)?.sizeBytes ?? 0;
   $: lowEntry = (settings.step_stages ?? []).find((selection) => selection.step === LOWLIGHT_STEP);
   $: lowListed = features.includes(LOWLIGHT_FEATURE);
@@ -226,12 +238,21 @@
   $: reflectionMissing = Boolean(
     reflectionChosen && !reflectionChosen.installed && !downloadMap.has(reflectionChosen.model_id),
   );
-  $: allRows = fixRows(mediaKind, features, undefined, undefined, storedSteps, [
-    ...(repairFill ? [REPAIR_STEP] : []),
-    ...(reflectionSizes.length > 0 ? [DEREFLECT_STEP] : []),
-    ...(lowModel ? [LOWLIGHT_STEP] : []),
-    ...(rawModel ? [RAW_DENOISE_STEP] : []),
-  ]);
+  $: allRows = fixRows(
+    mediaKind,
+    features,
+    undefined,
+    undefined,
+    storedSteps,
+    [
+      ...(repairFill ? [REPAIR_STEP] : []),
+      ...(reflectionSizes.length > 0 ? [DEREFLECT_STEP] : []),
+      ...(lowModel ? [LOWLIGHT_STEP] : []),
+      ...(rawModel ? [RAW_DENOISE_STEP] : []),
+      ...(analogModel ? [ANALOG_CLEANUP_STEP] : []),
+    ],
+    settings.content,
+  );
   $: rows = allRows.filter(
     (row) =>
       (row.id !== RAW_DENOISE_STEP || rawInput) &&
@@ -352,7 +373,31 @@
   onDestroy(() => {
     if (ownsStabilise) showCropGuide(null);
     endLowDraft();
+    endBlurAmountDraft();
   });
+
+  // Blur Amount slider (for parameterised blur models such as AstroDeconv).
+  let blurAmountDraft: number | null = null;
+  $: if (settingsLocked || !settings.fix_stages.some((selection) => selection.fix === 'blur')) {
+    endBlurAmountDraft();
+  }
+  function endBlurAmountDraft(): void {
+    if (blurAmountDraft === null) return;
+    blurAmountDraft = null;
+    previewStepParams('blur', null);
+  }
+  function dragBlurAmount(value: number): void {
+    blurAmountDraft = value;
+    previewStepParams('blur', { amount: value / 100 });
+  }
+  function setBlurAmount(value: number): void {
+    updateSettings({
+      fix_stages: settings.fix_stages.map((entry) =>
+        entry.fix === 'blur' ? withAmount(entry, value / 100) : entry,
+      ),
+    });
+    endBlurAmountDraft();
+  }
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
@@ -485,13 +530,19 @@
                 ? { step: row.id, params: { remove_method: 'auto' } }
                 : row.id === RAW_DENOISE_STEP && rawModel
                   ? { step: row.id, model_id: rawModel.model_id }
-                  : row.choice
-                    ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-                    : row.amount && lowModel
-                      ? lowLightStage(lowModel, row.amount.fallback)
-                      : row.sizes
-                        ? reflectionTick()
-                        : { step: row.id },
+                  : row.id === ANALOG_CLEANUP_STEP
+                    ? {
+                        step: row.id,
+                        ...(analogModel ? { model_id: analogModel.model_id } : {}),
+                        params: { strength: ANALOG_CLEANUP_DEFAULT },
+                      }
+                    : row.choice
+                      ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                      : row.amount && lowModel
+                        ? lowLightStage(lowModel, row.amount.fallback)
+                        : row.sizes
+                          ? reflectionTick()
+                          : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
@@ -555,6 +606,20 @@
         step: row.id,
         params: { smoothing: value },
       }),
+    });
+  }
+
+  function setAnalogStrength(value: number): void {
+    const base: StepStageSelection = analogEntry ?? {
+      step: ANALOG_CLEANUP_STEP,
+      ...(analogModel ? { model_id: analogModel.model_id } : {}),
+    };
+    updateSettings({
+      step_stages: withStepStage(
+        settings.step_stages,
+        ANALOG_CLEANUP_STEP,
+        withStrength(base, value),
+      ),
     });
   }
 
@@ -802,7 +867,7 @@
             ></button
           >
         {/if}
-        {#if ticked && row.source === 'step_stage' && row.choice}
+        {#if ticked && row.source === 'step_stage' && row.choice && row.id === STABILISE_STEP}
           {@const listed = features.includes(STABILISE_FEATURE)}
           {@const current = smoothingOf(stabiliseEntry)}
           <Popover
@@ -839,6 +904,49 @@
                   title={option.title}
                   on:keydown={radioGroupKeydown}
                   on:click={() => setSmoothing(row, option.value)}>{option.label}</button
+                >
+              {/each}
+            </div>
+          </Popover>
+        {/if}
+        {#if ticked && row.source === 'step_stage' && row.choice && row.id === ANALOG_CLEANUP_STEP}
+          {@const current = strengthOf(analogEntry)}
+          {@const currentLabel = strengthLabel(current)}
+          <Popover
+            label={`${row.label} options`}
+            triggerLabel={`${row.label} options, ${currentLabel}`}
+            triggerClass="fix-value"
+            triggerTitle={currentLabel}
+            disabled={settingsLocked}
+          >
+            <svelte:fragment slot="trigger">
+              <span class="fix-value-text">{currentLabel}</span><svg
+                class="pop-chevron"
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+              >
+            </svelte:fragment>
+            <div class="fix-pop-head">{row.label}</div>
+            <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
+              {#each row.choice.options as option (option.value)}
+                {@const active = Math.abs(Number(option.value) - current) <= 0.005}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  tabindex={active ? 0 : -1}
+                  class:active
+                  title={option.title}
+                  on:keydown={radioGroupKeydown}
+                  on:click={() => setAnalogStrength(Number(option.value))}>{option.label}</button
                 >
               {/each}
             </div>
@@ -1094,6 +1202,11 @@
           </Popover>
         {/if}
         {#if ticked && row.source === 'fix_stage' && value}
+          {@const blurHasAmount = row.id === 'blur' && takesAmount(model)}
+          {@const blurAmountPct = blurHasAmount
+            ? (blurAmountDraft ?? Math.round(amountOf(entry) * 100))
+            : 0}
+          {@const displayStrength = blurHasAmount ? `${blurAmountPct}%` : parts?.strength}
           <Popover
             label={`${row.label} options`}
             triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
@@ -1106,8 +1219,8 @@
               {#if pick}<span class="pick-mark" aria-hidden="true"
                 ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
                 ></span>{/if}<span class="fix-value-text fix-value-split"
-                ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}{' '}<span
-                    class="fix-value-strength">{`· ${parts.strength}`}</span
+                ><span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
+                    class="fix-value-strength">{`· ${displayStrength}`}</span
                   >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
                   >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
                     >, on a painted area</span
@@ -1127,7 +1240,21 @@
               >
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
-            {#if showStrength && row.choice}
+            {#if blurHasAmount}
+              <AmountSlider
+                id="blur-amount"
+                label="Amount"
+                value={blurAmountPct}
+                min={0}
+                max={100}
+                step={1}
+                text={`${blurAmountPct}%`}
+                valueText={`${blurAmountPct} %`}
+                drag={dragBlurAmount}
+                commit={setBlurAmount}
+                end={endBlurAmountDraft}
+              />
+            {:else if showStrength && row.choice}
               {@const current = strengthOf(entry)}
               <div
                 class="seg-inline strength-switch"

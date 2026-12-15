@@ -62,10 +62,13 @@ export const GENERATIVE_TIP =
   'Draws the picture anew from the photo and invents fine detail like hair, skin, and fabric, where faces are redrawn too so they do not match the real people. GPU only. Experimental (Labs).';
 
 /** The creativity the next start sends: the saved one, the release default without one. */
-export function creativityOf(primaryParams: Record<string, number> | undefined): number {
+export function creativityOf(primaryParams: Record<string, number | boolean> | undefined): number {
   const value = primaryParams?.[CREATIVITY_PARAM];
-  return Number.isInteger(value) && value! >= CREATIVITY_MIN && value! <= CREATIVITY_MAX
-    ? value!
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CREATIVITY_MIN &&
+    value <= CREATIVITY_MAX
+    ? value
     : CREATIVITY_DEFAULT;
 }
 
@@ -163,7 +166,9 @@ export function creativityLabel(value: number): string {
 
 /** What the plan line adds in brackets: '' at the default, else `Faithful`, `Creative` or
  * `creativity 6` for a level a recipe brought between the stops. */
-export function creativityNote(primaryParams: Record<string, number> | undefined): string {
+export function creativityNote(
+  primaryParams: Record<string, number | boolean> | undefined,
+): string {
   const value = creativityOf(primaryParams);
   if (value === CREATIVITY_DEFAULT) return '';
   return CREATIVITY_STOPS.some((stop) => stop.value === value)

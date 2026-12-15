@@ -68,6 +68,30 @@ export function isRawName(name: string): boolean {
   return dot > 0 && RAW_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** The extensions of a FITS astronomy photo: the host's `FITS_EXTENSIONS` (commands.rs). */
+const FITS_EXTENSIONS = new Set(['fits', 'fit', 'fts']);
+
+/** The engine feature that enables FITS input and output (W-04). */
+export const FITS_FEATURE = 'image_fits';
+
+/** Whether a file name or path is a FITS photo, by its extension in any case. */
+export function isFitsName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && FITS_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** Whether a media item is a FITS photo, by its probed source_format or filename/path. */
+export function isFitsMedia(
+  media: Partial<Pick<MediaItem, 'name' | 'path' | 'source_format'>> | undefined,
+): boolean {
+  if (!media) return false;
+  return (
+    media.source_format === 'fits' ||
+    Boolean(media.name && isFitsName(media.name)) ||
+    Boolean(media.path && isFitsName(media.path))
+  );
+}
+
 export interface ImageFormatChoice {
   value: ImageFormat;
   label: string;
@@ -77,29 +101,58 @@ export interface ImageFormatChoice {
 
 /**
  * The Format list. DNG is for camera RAW photos: with none in the queue it reads `DNG · RAW
- * photos only` and is disabled, unless it is the saved choice. A saved DNG that this engine
- * cannot write stays listed, with the reason as its title.
+ * photos only` and is disabled, unless it is the saved choice. FITS follows the same rule when the
+ * engine announces `image_fits`. Saved choices that this engine cannot write stay listed with the
+ * reason as their title.
  */
 export function imageFormatChoices(
   capabilities?: CapabilityInfo | null,
   current?: ImageFormat,
   rawQueued = false,
+  fitsQueued = false,
+  features: readonly string[] = [],
 ): ImageFormatChoice[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
     (name): name is ImageFormat => name === 'heic' || name === 'dng',
   );
-  return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => {
-    if (value !== 'dng') return { value, label: IMAGE_LABELS[value] };
-    const stored = current === 'dng';
-    const writable = announced.includes('dng');
-    return {
-      value,
-      label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
-      ...(!rawQueued && !stored ? { disabled: true as const } : {}),
-      ...(!writable
-        ? { title: 'This engine cannot save DNG files. Update LocalSR or choose another format.' }
-        : {}),
-    };
+  const fitsWritable =
+    features.includes(FITS_FEATURE) || (capabilities?.media?.image_output ?? []).includes('fits');
+  const listed: ImageFormat[] = [
+    ...EVERYWHERE_IMAGE,
+    ...announced,
+    ...(fitsWritable ? (['fits'] as const) : []),
+  ];
+  return withCurrent(listed, current).map((value) => {
+    if (value === 'dng') {
+      const stored = current === 'dng';
+      const writable = announced.includes('dng');
+      return {
+        value,
+        label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
+        ...(!rawQueued && !stored ? { disabled: true as const } : {}),
+        ...(!writable
+          ? {
+              title: 'This engine cannot save DNG files. Update LocalSR or choose another format.',
+            }
+          : {}),
+      };
+    }
+    if (value === 'fits') {
+      const stored = current === 'fits';
+      return {
+        value,
+        label: fitsQueued ? IMAGE_LABELS.fits : `${IMAGE_LABELS.fits} · FITS photos only`,
+        ...(!fitsQueued && !stored ? { disabled: true as const } : {}),
+        ...(!fitsWritable
+          ? {
+              title: 'This engine cannot save FITS files. Update LocalSR or choose another format.',
+            }
+          : !fitsQueued && !stored
+            ? { title: 'Only available when a FITS photo is in the list.' }
+            : {}),
+      };
+    }
+    return { value, label: IMAGE_LABELS[value] };
   });
 }
 
@@ -177,6 +230,9 @@ const IMAGE_EXTENSION_LABELS: Record<string, string> = {
   heic: IMAGE_LABELS.heic,
   heif: IMAGE_LABELS.heic,
   dng: IMAGE_LABELS.dng,
+  fits: IMAGE_LABELS.fits,
+  fit: IMAGE_LABELS.fits,
+  fts: IMAGE_LABELS.fits,
 };
 
 /** The display label of a saved image's format from its file name, or empty if unknown. */

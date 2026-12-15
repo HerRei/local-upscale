@@ -1,6 +1,8 @@
-import type { AutopilotPlan, MediaItem, MediaKind, UiSettings } from './types';
+import { available } from './comingSoon';
+import { isFitsMedia } from './outputFormats';
+import type { AutopilotPlan, CatalogModel, MediaItem, MediaKind, UiSettings } from './types';
 
-export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video';
+export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 'astro';
 
 export interface ContentGuess {
   content: AutoContentKind;
@@ -36,16 +38,45 @@ function nameAndParent(media: Pick<MediaItem, 'name' | 'path'>): string {
   return parent ? `${parent} ${media.name}` : media.name;
 }
 
+/** True when the catalog has at least one available (non-stand-in) model for Astro content. */
+export function hasAvailableAstroModel(
+  models: readonly Pick<CatalogModel, 'content' | 'availability'>[] | undefined,
+): boolean {
+  return available(models ?? []).some((model) => model.content?.includes('astro'));
+}
+
+/** True when the catalog lists any model (available or stand-in) for Astro content. */
+export function hasAnyAstroModel(
+  models: readonly Pick<CatalogModel, 'content'>[] | undefined,
+): boolean {
+  return (models ?? []).some((model) => model.content?.includes('astro'));
+}
+
 /**
  * Synchronous, zero-cost Content guess from file metadata, video scan flags,
  * standard-definition broadcast dimensions, and filename/folder cues.
  */
 export function guessContentFromMetadata(
   media:
-    | Pick<MediaItem, 'name' | 'path' | 'kind' | 'width' | 'height' | 'fps' | 'field_order'>
+    | (Pick<MediaItem, 'name' | 'path' | 'kind' | 'width' | 'height' | 'fps' | 'field_order'> &
+        Partial<Pick<MediaItem, 'source_format'>>)
     | undefined,
+  options?: {
+    models?: readonly Pick<CatalogModel, 'content' | 'availability'>[];
+    astroAvailable?: boolean;
+  },
 ): ContentGuess {
   if (!media) return { content: 'photo', confidence: 'default', reason: '' };
+
+  if (media.kind === 'image' && isFitsMedia(media)) {
+    const astroOk =
+      options?.astroAvailable !== undefined
+        ? options.astroAvailable
+        : hasAvailableAstroModel(options?.models);
+    return astroOk
+      ? { content: 'astro', confidence: 'high', reason: 'FITS astronomy file' }
+      : { content: 'photo', confidence: 'high', reason: 'FITS file' };
+  }
 
   if (media.kind === 'video' && (media.field_order === 'tff' || media.field_order === 'bff')) {
     return { content: 'old_video', confidence: 'high', reason: 'Interlaced video' };
@@ -255,7 +286,13 @@ export async function guessContentFromPreviewUrl(
   });
 }
 
-const VALID_CONTENTS = new Set<AutoContentKind>(['photo', 'illustration', 'film', 'old_video']);
+const VALID_CONTENTS = new Set<AutoContentKind>([
+  'photo',
+  'illustration',
+  'film',
+  'old_video',
+  'astro',
+]);
 const VALID_MANUAL_CONTENTS = new Set<UiSettings['content']>([
   'photo',
   'illustration',

@@ -3,7 +3,13 @@ import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
-import { containerLabel, imageQualityName, isRawName, photoDepthRow } from './outputFormats';
+import {
+  containerLabel,
+  imageQualityName,
+  isFitsName,
+  isRawName,
+  photoDepthRow,
+} from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
@@ -88,6 +94,9 @@ const PHOTO_EXTENSION_NAMES: Record<string, string> = {
   tiff: 'TIFF',
   webp: 'WebP',
   heic: 'HEIC',
+  fits: 'FITS',
+  fit: 'FITS',
+  fts: 'FITS',
 };
 
 function photoTypeFromName(name: string): string {
@@ -109,6 +118,11 @@ export function mediaFacts(media: MediaItem | undefined): string {
     const hdr = media.hdr_format || '';
     return [size, fps, duration, hdr].filter(Boolean).join(' · ');
   }
+  if (media.source_format === 'fits' || isFitsName(media.name)) {
+    const bits = media.bits ? `${media.bits}-bit` : '';
+    const mono = media.fits?.mono ? 'mono' : '';
+    return [size, 'FITS', bits, mono].filter(Boolean).join(' · ');
+  }
   return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
 }
 
@@ -123,8 +137,10 @@ export function outputSummary(
     includeFolder?: boolean;
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
-    /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
+    /** The open photo's name: DNG/FITS is saved as a 16-bit TIFF for a photo that is not RAW/FITS. */
     photoName?: string;
+    /** The open photo's probed source_format (e.g. `fits`). */
+    sourceFormat?: string;
     /** The open photo's source bit depth (8, 16, or 32) for resolving Automatic photo depth. */
     photoBits?: number;
     besideFolder?: string | null;
@@ -175,9 +191,11 @@ export function outputSummary(
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
-  const format = savesAsTiff(saved, options.photoName)
-    ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
-    : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
+  const format =
+    savesAsTiff(saved, options.photoName) ||
+    savesFitsAsTiff(saved, options.photoName, options.sourceFormat)
+      ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
+      : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
   const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
   const photoDepth = photoDepthRow(
     settings,
@@ -214,7 +232,19 @@ function savesAsTiff(saved: UiSettings['output_format'], photoName: string | und
   return saved === 'dng' && photoName !== undefined && !isRawName(photoName);
 }
 
+/** FITS is chosen for a photo that is not a FITS file: it is saved as a 16-bit TIFF instead. */
+function savesFitsAsTiff(
+  saved: UiSettings['output_format'],
+  photoName: string | undefined,
+  sourceFormat?: string,
+): boolean {
+  return (
+    saved === 'fits' && photoName !== undefined && sourceFormat !== 'fits' && !isFitsName(photoName)
+  );
+}
+
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
+export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
@@ -229,6 +259,9 @@ export function outputTitle(
   if (settings.task === 'video') return summary;
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
+  if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
+    return `${summary} · ${NOT_FITS_NOTE}`;
+  }
   return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
 }
 

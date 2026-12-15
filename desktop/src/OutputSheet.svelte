@@ -29,6 +29,8 @@
   export let selectedMedia: MediaItem | undefined = undefined;
   /** A camera RAW photo is in the queue: DNG is a format for it. */
   export let rawQueued = false;
+  /** A FITS astronomy photo is in the queue: FITS is a format for it. */
+  export let fitsQueued = false;
   /** `engine.features`: 10-bit SDR export is on offer when it lists it. */
   export let features: readonly string[] = [];
   /** Arrow keys between the segments of a row (the panel's own handler). */
@@ -62,7 +64,13 @@
       ? 'via FFmpeg'
       : 'needs your FFmpeg';
 
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format, rawQueued);
+  $: imageFormats = imageFormatChoices(
+    capabilities,
+    settings.output_format,
+    rawQueued,
+    fitsQueued,
+    features,
+  );
   // The long edge of the result of the open photo, or the size asked for in pixels: a format that
   // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
   $: limitEdge = ((): number => {
@@ -164,7 +172,7 @@
       <span class="label-with-tip"
         ><label for="format">Format</label><HelpTip
           label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}`}
+          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}${imageFormats.some((choice) => choice.value === 'fits') ? " FITS writes 32-bit values for stacking and astro programs and keeps the file's header." : ''}`}
         /></span
       ><select
         id="format"

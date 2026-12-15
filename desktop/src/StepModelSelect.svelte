@@ -20,6 +20,7 @@
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let label: string;
   export let tip: string;
+  export let showHead = true;
   export let disabled = false;
   export let device: DeviceInfo | undefined = undefined;
   /** Optional unavailability reason tag (e.g. from `lib/videoEngines.ts`), empty when runnable. */
@@ -112,13 +113,16 @@
 </script>
 
 {#if candidates.length > 0}
-  <div class="step-model-select">
-    <ModelPicker compact {label} {tip} menuName={label} {options} {disabled} {choose} />
+  <div class="step-model-select" class:no-head={!showHead}>
+    <ModelPicker compact {showHead} {label} {tip} menuName={label} {options} {disabled} {choose} />
   </div>
 {/if}
 
 <style>
   .step-model-select {
     margin-top: var(--space-2);
+  }
+  .step-model-select.no-head {
+    margin-top: 0;
   }
 </style>

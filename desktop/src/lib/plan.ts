@@ -1,7 +1,9 @@
 import { available, isComingSoon } from './comingSoon';
 import { editSpeed } from './editing';
+import { ANALOG_CLEANUP_DEF, ANALOG_CLEANUP_STEP } from './fixRows';
 import { formatBytes } from './format';
 import { rankUpscalersForHardware } from './hardwarePreset';
+import { hidesVideoSteps } from './videoEngines';
 import { targetLabel, targetOnlyResizes } from './targetSize';
 import {
   FIX_ROW_LABELS,
@@ -187,6 +189,7 @@ export interface PlanStage {
     | 'sharpen'
     | 'text'
     | 'temporal_denoise'
+    | 'analog_cleanup'
     | 'faces';
   /**
    * What the row's Change opens: the fix before the upscaler, the main model, or Faces.
@@ -240,7 +243,11 @@ export function activeStepStages(
   const media = stepStageMedia(settings.task, usingTemporalVideo);
   if (!media) return [];
   const active = (settings.step_stages ?? []).flatMap((selection) => {
-    const found = stepStage(selection.step, steps);
+    const found =
+      stepStage(selection.step, steps) ??
+      (selection.step === ANALOG_CLEANUP_STEP
+        ? { step: ANALOG_CLEANUP_DEF, placement: 'before_fixes' as const }
+        : undefined);
     if (!found || !found.step.media.includes(media)) return [];
     if (found.step.requires_mask && maskedSteps && !maskedSteps.includes(found.step.id)) return [];
     return [{ selection, ...found }];
@@ -342,7 +349,9 @@ export function outputBitDepthFor(
   saved: UiSettings['output_format'],
   setting: 8 | 16,
 ): 8 | 16 {
-  return saved === 'dng' || chosen === 'dng' ? 16 : setting;
+  return saved === 'dng' || chosen === 'dng' || saved === 'fits' || chosen === 'fits'
+    ? 16
+    : setting;
 }
 
 /**
@@ -588,9 +597,10 @@ export function resolvePlan(
     );
   };
 
+  const hidesSteps = hidesVideoSteps(options.usingTemporalVideo, options.selectedVideoModel);
   const stepStages = activeStepStages(
     settings,
-    options.usingTemporalVideo,
+    hidesSteps,
     options.steps,
     options.maskedSteps ?? [],
   );
@@ -601,8 +611,7 @@ export function resolvePlan(
   const leadingSteps = stages.length;
   const restoring = isRestoreTask(settings);
   const fixStages =
-    !options.usingTemporalVideo &&
-    (settings.task === 'upscale' || settings.task === 'video' || restoring)
+    !hidesSteps && (settings.task === 'upscale' || settings.task === 'video' || restoring)
       ? settings.fix_stages
       : [];
   // Same size's model is its last fix; the ones before it run first, as before an upscale.
@@ -695,7 +704,7 @@ export function resolvePlan(
     else if (chip) stages.push(missingStage('restore', 'primary', FIX_ROW_LABELS[chip], chip));
   }
 
-  if (settings.task === 'video' && !options.usingTemporalVideo && settings.deflicker) {
+  if (settings.task === 'video' && !hidesSteps && settings.deflicker) {
     const deflickerStep = (options.steps ?? STEPS).find((step) => step.id === 'deflicker');
     const deflickerSelection = (settings.step_stages ?? []).find(
       (selection) => selection.step === 'deflicker',
@@ -724,12 +733,7 @@ export function resolvePlan(
   // Frame interpolation is a frame-by-frame video stage; the plan lists it where it runs.
   const target = settings.video_interpolation ?? 'off';
   const interpolation = available(snapshot.catalog.interpolation_models ?? [])[0];
-  if (
-    settings.task === 'video' &&
-    !options.usingTemporalVideo &&
-    target !== 'off' &&
-    interpolation
-  ) {
+  if (settings.task === 'video' && !hidesSteps && target !== 'off' && interpolation) {
     const stage: PlanStage = {
       kind: 'interpolate',
       role: 'interpolate',
@@ -755,7 +759,7 @@ export function resolvePlan(
     settings.task === 'video' &&
     settings.video_clean_audio &&
     options.hasAudio !== false &&
-    !slowMotionApplies(settings, options.usingTemporalVideo) &&
+    !slowMotionApplies(settings, hidesSteps) &&
     audioModel
   ) {
     stages.unshift({
@@ -1032,7 +1036,12 @@ export function choosePresetModel(
   const candidates = modelsForTask(snapshot, task, videoTask);
   const pinned = restoring
     ? undefined
-    : candidates.find((model) => model.model_id === pins[presetSlot(task, content, quality)]);
+    : candidates.find(
+        (model) =>
+          model.model_id ===
+          (pins[presetSlot(task, content, quality)] ??
+            (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
+      );
   if (pinned) return pinned;
   const eligible = candidates.filter(
     (model) =>

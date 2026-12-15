@@ -64,6 +64,8 @@ export interface CatalogModel {
   content?: ContentKind[];
   availability?: ModelAvailability;
   expected_size_bytes?: number;
+  /** Optional stage parameters declared by this model (e.g. `['amount']` on AstroDeconv). */
+  parameters?: string[];
   installed: boolean;
   installed_path?: string;
 }
@@ -161,6 +163,8 @@ export interface EditModel {
   automated_download_allowed: boolean;
   availability?: ModelAvailability;
   expected_size_bytes?: number;
+  /** Optional stage parameters declared by this model (e.g. `['amount']` on AstroDeconv). */
+  parameters?: string[];
   installed: boolean;
   total_size_bytes: number;
 }
@@ -408,7 +412,7 @@ export interface EnhanceSettings {
   selected_video_model_id: string;
   fix_stages: FixStageSelection[];
   step_stages?: StepStageSelection[];
-  primary_params?: Record<string, number>;
+  primary_params?: Record<string, number | boolean>;
   output_scale: number;
   target_size?: TargetSizeSetting | null;
 }
@@ -712,10 +716,10 @@ export interface UiSettings {
   step_stages?: StepStageSelection[];
   /**
    * Parameters of the main model's stage that its model declares (a photo bundle's
-   * `parameters`: Kandinsky ImageSR's `creativity`, 0 to 8, default 4). Kept while another
-   * model is chosen; only a model that declares them gets them.
+   * `parameters`: Kandinsky ImageSR's `creativity`, 0 to 8, default 4; or VSR tuning). Kept while
+   * another model is chosen; only a model that declares them gets them.
    */
-  primary_params?: Record<string, number>;
+  primary_params?: Record<string, number | boolean>;
   custom_model_path: string;
   custom_models?: { path: string; name: string }[];
   trusted_checkpoint_sha256?: string[];
@@ -1580,8 +1584,8 @@ export interface StartBatchInput {
   video_model_id: string;
   fix_stages: FixStageSelection[];
   step_stages?: StepStageSelection[];
-  /** The main model's stage parameters in Upscale (`UiSettings.primary_params`). */
-  primary_params?: Record<string, number>;
+  /** The main model's stage parameters in Upscale or Video (`UiSettings.primary_params`). */
+  primary_params?: Record<string, number | boolean>;
   custom_model_path: string;
   output_directory: string;
   /** The folder picked for this idle Ask start. */

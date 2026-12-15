@@ -264,4 +264,24 @@ describe('per-model availability and library helpers', () => {
       }),
     ).toBe('Experimental one-step diffusion video upscaling (Tiny pipeline).');
   });
+
+  it('a keeps_steps model leaves the clean-up sections shown', async () => {
+    const mod = await import('./videoEngines');
+    const vsr: Pick<CatalogVideoModel, 'keeps_steps' | 'parameters'> = {
+      keeps_steps: true,
+      parameters: ['vsr_tuning'],
+    };
+    const flashModel: Pick<CatalogVideoModel, 'keeps_steps' | 'parameters'> = {
+      keeps_steps: undefined,
+      parameters: undefined,
+    };
+    expect(mod.keepsSteps(vsr)).toBe(true);
+    expect(mod.keepsSteps(flashModel)).toBe(false);
+    expect(mod.keepsSteps(undefined)).toBe(false);
+    expect(mod.takesTuning(vsr)).toBe(true);
+    expect(mod.takesTuning(flashModel)).toBe(false);
+    expect(mod.hidesVideoSteps(true, vsr)).toBe(false);
+    expect(mod.hidesVideoSteps(true, flashModel)).toBe(true);
+    expect(mod.hidesVideoSteps(false, flashModel)).toBe(false);
+  });
 });

@@ -227,10 +227,16 @@
     contentFromAutopilot,
     guessContentFromMetadata,
     guessContentFromPreviewUrl,
+    hasAvailableAstroModel,
     loadManualContent,
     saveManualContent,
   } from './lib/contentGuess';
-  import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
+  import {
+    hidesVideoSteps,
+    keepsSteps,
+    videoAvailability,
+    videoModelsForJob,
+  } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
@@ -1276,17 +1282,18 @@
     (model) => model.model_id === settings.selected_video_model_id,
   );
   // The fixes this job runs, in order. In Restore the last one is the model itself.
+  $: usingTemporalVideo =
+    settings.task === 'video' &&
+    !restoring &&
+    settings.selected_video_model_id !== 'frame_by_frame';
+  $: temporalHidesSteps = hidesVideoSteps(usingTemporalVideo, selectedVideoModel);
   $: imageFixes =
-    !usingTemporalVideo && settings.task !== 'edit' && Boolean(settings.task)
+    !temporalHidesSteps && settings.task !== 'edit' && Boolean(settings.task)
       ? settings.fix_stages
       : [];
   // Engines without image_multi_fix run one fix at a time.
   $: fixPlanSupported =
     imageFixes.length <= 1 || snapshot.engine?.features.includes(MULTI_FIX_FEATURE) === true;
-  $: usingTemporalVideo =
-    settings.task === 'video' &&
-    !restoring &&
-    settings.selected_video_model_id !== 'frame_by_frame';
   $: noRestoreModel =
     restoring && imageFixes.length === 0 && settings.selected_model_id !== '__custom__';
   $: sizeUpscaler = restoring
@@ -1342,7 +1349,7 @@
   $: preservingHdr =
     settings.task === 'video' &&
     settings.video_hdr_mode === 'preserve' &&
-    !usingTemporalVideo &&
+    !temporalHidesSteps &&
     Boolean(selectedMedia?.hdr_format);
   $: hdrPreservationAvailable = supportsHdrPreservation(settings);
   $: hdrModelCompatible = !preservingHdr || hdrPreservationAvailable;
@@ -1350,7 +1357,7 @@
     settings.task === 'video' &&
     highDepthLock(settings, {
       features: snapshot.engine?.features ?? [],
-      usingTemporalVideo,
+      usingTemporalVideo: temporalHidesSteps,
       preservingHdr,
       sourceHdr: Boolean(selectedMedia?.hdr_format),
     })
@@ -1510,13 +1517,13 @@
   // A step that needs paint (Dust & scratches) is work only for a photo that has it.
   $: openMaskedSteps = selectedImage ? paintedSteps(selectedImage) : [];
   $: hasStepWork =
-    activeStepStages(planSettings, usingTemporalVideo, undefined, openMaskedSteps).length > 0;
+    activeStepStages(planSettings, temporalHidesSteps, undefined, openMaskedSteps).length > 0;
   // The ticked steps that need paint are all there is to run: a photo without paint is not started.
   $: paintOnlyWork =
     noRestoreModel &&
     !hasVideoOnlyWork &&
-    activeStepStages(settings, usingTemporalVideo, undefined, []).length === 0 &&
-    activeStepStages(settings, usingTemporalVideo).length > 0;
+    activeStepStages(settings, temporalHidesSteps, undefined, []).length === 0 &&
+    activeStepStages(settings, temporalHidesSteps).length > 0;
   $: hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   // A painted photo elsewhere in the queue can still run when the open one has nothing.
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
@@ -3645,7 +3652,9 @@
    * can chain it after a task or content change within the same tick.
    */
   function resolveRecipe(
-    patch: Partial<Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task'>>,
+    patch: Partial<
+      Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task' | 'task'>
+    >,
     options: { keepVideoEngine?: boolean; keepScale?: boolean; preserveSize?: boolean } = {},
   ): void {
     const current = { ...snapshot.settings, ...patch };
@@ -3659,11 +3668,15 @@
     const keepPrimary = current.quality === 'custom';
     const currentVideoTask = effectiveVideoTask(current);
     const isRestoring = isRestoreTask(current);
+    const chosenVideo = available(snapshot.catalog.video_models).find(
+      (model) => model.model_id === current.selected_video_model_id,
+    );
     const temporal =
       task === 'video' &&
       !isRestoring &&
       current.selected_video_model_id !== 'frame_by_frame' &&
-      Boolean(options.keepVideoEngine);
+      Boolean(options.keepVideoEngine) &&
+      !keepsSteps(chosenVideo);
     const appliedSuggestion = snapshot.runtime.autopilot?.applied;
     const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
     // Quick and Best choose every fix model again; a job set up by hand keeps each one
@@ -3689,12 +3702,16 @@
       return {
         ...selection,
         model_id:
-          chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
+          chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice, current.content)
+            ?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
       quality: current.quality || quality,
       content: current.content,
+      ...(patch.task
+        ? { task: patch.task, ...(patch.task === 'denoise' ? { target_size: null } : {}) }
+        : {}),
       ...(temporal
         ? {}
         : {
@@ -3740,8 +3757,17 @@
         // Quick and Best are frame-by-frame recipes; a saved SeedVR2 or FlashVSR
         // choice survives only the initial resolution and task changes.
         if (!options.keepVideoEngine) patchSettings.selected_video_model_id = 'frame_by_frame';
+        const keepingVideo =
+          task === 'video' &&
+          current.selected_video_model_id !== 'frame_by_frame' &&
+          Boolean(options.keepVideoEngine) &&
+          Boolean(chosenVideo);
         const minScale = 2;
-        if (
+        if (keepingVideo) {
+          if (chosenVideo?.scales?.length && !chosenVideo.scales.includes(current.output_scale)) {
+            patchSettings.output_scale = chosenVideo.scales[0];
+          }
+        } else if (
           !options.preserveSize &&
           (!options.keepScale ||
             current.output_scale < minScale ||
@@ -3771,10 +3797,17 @@
     contentAutoByMediaId = nextMap;
     if (settings.content !== guessed) {
       sessionPicks = clearedOn(sessionPicks, { type: 'content' });
-      resolveRecipe(
-        { content: guessed, quality: activeQuality },
-        { keepScale: true, keepVideoEngine: true },
-      );
+      if (guessed === 'astro' && settings.task === 'upscale') {
+        resolveRecipe(
+          { content: guessed, quality: activeQuality, task: 'denoise' },
+          { keepScale: true, keepVideoEngine: true },
+        );
+      } else {
+        resolveRecipe(
+          { content: guessed, quality: activeQuality },
+          { keepScale: true, keepVideoEngine: true },
+        );
+      }
     }
   }
 
@@ -3807,6 +3840,8 @@
       selectedMedia.height,
       selectedMedia.fps,
       selectedMedia.field_order ?? '',
+      selectedMedia.source_format ?? '',
+      hasAvailableAstroModel(snapshot.catalog.models) ? 'astro' : '',
       apContent ?? '',
     ].join('|');
     if (key !== lastAutoContentKey) {
@@ -3814,7 +3849,9 @@
       if (apContent) {
         applyAutoContent(selectedMedia.id, apContent, 'Detected by Suggest');
       } else {
-        const meta = guessContentFromMetadata(selectedMedia);
+        const meta = guessContentFromMetadata(selectedMedia, {
+          models: snapshot.catalog.models,
+        });
         applyAutoContent(selectedMedia.id, meta.content, meta.reason);
         if (meta.confidence === 'default' && selectedMedia.preview_data_url) {
           const pxKey = `${selectedMedia.id}|${selectedMedia.preview_data_url.slice(0, 96)}`;
@@ -3888,6 +3925,13 @@
     if (settings.content === content) return;
     // The upscaler pick was for the other content's slot.
     sessionPicks = clearedOn(sessionPicks, { type: 'content' });
+    if (content === 'astro' && !preserveSize && settings.task === 'upscale') {
+      resolveRecipe(
+        { content, quality: activeQuality, task: 'denoise' },
+        { keepScale: true, preserveSize },
+      );
+      return;
+    }
     resolveRecipe({ content, quality: activeQuality }, { keepScale: true, preserveSize });
   }
 
@@ -3990,7 +4034,14 @@
       });
       return;
     }
-    const preset = chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice);
+    const preset = chooseFixModel(
+      snapshot,
+      fix,
+      quality,
+      settings.preset_pins,
+      presetDevice,
+      settings.content,
+    );
     sessionPicks =
       preset?.model_id === model.model_id
         ? withoutPick(sessionPicks, fix)
@@ -4366,6 +4417,12 @@
   function setSize(scale: 1 | 2 | 3 | 4): void {
     // A factor replaces a size asked for by its pixels; the scale itself stays as it was.
     if (settings.target_size) updateSettings({ target_size: null });
+    if (usingTemporalVideo && keepsSteps(selectedVideoModel)) {
+      if (settings.output_scale !== scale || settings.video_target_resolution) {
+        updateSettings({ output_scale: scale, video_target_resolution: 0 });
+      }
+      return;
+    }
     if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
       // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
       if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
@@ -4972,10 +5029,19 @@
       presetKind,
       presetDevice,
     );
+    const scales = model.scales?.length ? model.scales : undefined;
+    const nextScale = scales
+      ? scales.includes(settings.output_scale)
+        ? settings.output_scale
+        : scales[0]
+      : Math.min(4, Math.max(2, settings.output_scale));
     updateSettings({
       selected_video_model_id: model.model_id,
       quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
-      output_scale: Math.min(4, Math.max(2, settings.output_scale)),
+      output_scale: nextScale,
+      ...(keepsSteps(model) && settings.video_target_resolution
+        ? { video_target_resolution: 0 }
+        : {}),
     });
     termsAccepted = {};
     libraryOpen = false;
@@ -5141,8 +5207,14 @@
         return {
           ...selection,
           model_id:
-            chooseFixModel(snapshot, selection.fix, kind, settings.preset_pins, presetDevice)
-              ?.model_id ?? '',
+            chooseFixModel(
+              snapshot,
+              selection.fix,
+              kind,
+              settings.preset_pins,
+              presetDevice,
+              settings.content,
+            )?.model_id ?? '',
         };
       });
       updateSettings({
@@ -5178,6 +5250,7 @@
       batchMode,
       videoRange,
       hasAudio: audioHasSource,
+      catalog: snapshot.catalog,
       recipeName: snapshot.recipes.find((recipe) => activeRecipeIds.has(recipe.id))?.name ?? '',
     });
   }
