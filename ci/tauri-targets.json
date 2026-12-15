@@ -62,6 +62,22 @@
       }
     },
     {
+      "id": "windows-arm64-qnn",
+      "portable_zip": true,
+      "labs": true,
+      "platform": "windows",
+      "architecture": "arm64",
+      "backend": "QNN",
+      "index": "cpu",
+      "suffix": "Windows-QNN-arm64.exe",
+      "signing": "authenticode-valid",
+      "scratch_peak_gib": 20,
+      "update": {
+        "backend": "qnn",
+        "kind": "native"
+      }
+    },
+    {
       "id": "linux-x86_64-cpu",
       "portable_zip": true,
       "platform": "linux",

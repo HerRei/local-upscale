@@ -171,6 +171,18 @@ def prepare(lock: Path, cache: Path, target: str) -> tuple[Path, dict]:
             shutil.rmtree(stage)
 
 
+def matches_host_architecture(target_architecture: str, host_machine: str | None = None) -> bool:
+    """Whether ``host_machine`` matches a registry architecture (`x86_64` or `arm64`)."""
+    machine = (platform.machine() if host_machine is None else host_machine).strip().lower()
+    normalized = {
+        "amd64": "x86_64",
+        "x86_64": "x86_64",
+        "arm64": "arm64",
+        "aarch64": "arm64",
+    }.get(machine, machine)
+    return normalized == target_architecture
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
@@ -186,7 +198,7 @@ def main() -> None:
     if (
         target is None
         or target["platform"] != actual_platform
-        or platform.machine().lower() not in {"x86_64", "amd64"}
+        or not matches_host_architecture(target["architecture"])
     ):
         parser.error("wheelhouse must be built and installed on its named target platform")
     lock_id = target.get("engine_target", args.target)

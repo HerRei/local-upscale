@@ -590,6 +590,10 @@ def failure_fields(
 
     ``video_request`` (a video job's request) words the memory advice for video.
     """
+    from localsr.core.sleep_recovery import SleepRecoveryError
+
+    if isinstance(error, SleepRecoveryError):
+        return {"error_message": str(error)}
     full = disk_full_from(error, Path(output_path).parent if output_path else None)
     if full is not None:
         return {"error_message": str(full), "disk_full": True}

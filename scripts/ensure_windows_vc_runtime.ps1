@@ -1,11 +1,14 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64"
+)
 
 $ErrorActionPreference = "Stop"
 
 $registryPaths = @(
-    "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64",
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+    "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Arch",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\$Arch"
 )
 $runtimeFiles = @(
     (Join-Path $env:WINDIR "System32\msvcp140.dll"),
@@ -29,7 +32,7 @@ function Test-VcRuntime {
 }
 
 if (Test-VcRuntime) {
-    Write-Host "Microsoft Visual C++ v14 x64 runtime is already installed."
+    Write-Host "Microsoft Visual C++ v14 $Arch runtime is already installed."
     exit 0
 }
 
@@ -39,12 +42,12 @@ $tempBase = if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
     $env:RUNNER_TEMP
 }
 $downloadRoot = Join-Path $tempBase "LocalSR-CI\prerequisites"
-$installer = Join-Path $downloadRoot "vc_redist.x64.exe"
+$installer = Join-Path $downloadRoot "vc_redist.$Arch.exe"
 New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
 
 try {
-    $url = "https://aka.ms/vc14/vc_redist.x64.exe"
-    Write-Host "Downloading the Microsoft Visual C++ v14 x64 runtime."
+    $url = "https://aka.ms/vc14/vc_redist.$Arch.exe"
+    Write-Host "Downloading the Microsoft Visual C++ v14 $Arch runtime."
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer
 
     $signature = Get-AuthenticodeSignature -FilePath $installer
@@ -61,10 +64,10 @@ try {
     }
 
     if (-not (Test-VcRuntime)) {
-        throw "VC++ runtime installation completed, but the x64 runtime is not usable"
+        throw "VC++ runtime installation completed, but the $Arch runtime is not usable"
     }
 
-    Write-Host "Microsoft Visual C++ v14 x64 runtime is installed and verified."
+    Write-Host "Microsoft Visual C++ v14 $Arch runtime is installed and verified."
 }
 finally {
     if (Test-Path -LiteralPath $installer) {

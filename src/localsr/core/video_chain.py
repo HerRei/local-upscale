@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from collections import deque
@@ -14,6 +15,7 @@ import av
 import numpy as np
 import torch
 
+from . import sleep_recovery
 from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
 from .grain import add_grain_to_frame
@@ -148,6 +150,56 @@ class VideoChainContext:
     # The job's SDR to HDR step (core/sdr_to_hdr.py), run on the finished frames.
     sdr_to_hdr: SdrToHdr | None = None
     high_depth_sdr: bool = False
+    sleep_detector: Any = None
+    rebuild_models_fn: Callable[[], None] | None = None
+    sleep_failure_cause: BaseException | None = None
+    sleep_platform_name: str | None = None
+
+    def run_gpu_unit(
+        self,
+        work: Callable[[], Any],
+        *,
+        rebuild: Callable[[], None] | None = None,
+        device_str: str | None = None,
+    ) -> Any:
+        """Run one GPU frame/pair with single rebuild-and-retry if the OS slept."""
+        detector = self.sleep_detector or sleep_recovery.get_sleep_detector()
+        target_device = self.config.device_str if device_str is None else device_str
+        resolved_device = getattr(self.engine, "_loaded_device", None)
+        span = detector.start()
+        try:
+            return work()
+        except Exception as error:  # noqa: BLE001
+            if (
+                self.cancel_event.is_set()
+                or not sleep_recovery.is_sleep_gpu_error(
+                    error, target_device, resolved_device=resolved_device
+                )
+                or not span.slept()
+            ):
+                raise
+            rebuilder = rebuild if rebuild is not None else self.rebuild_models_fn
+            try:
+                if rebuilder is not None:
+                    rebuilder()
+                else:
+                    sleep_recovery.reset_gpu_after_sleep(target_device)
+                if self.cancel_event.is_set():
+                    raise InterruptedError("video job cancelled")
+                result = work()
+            except InterruptedError:
+                raise
+            except Exception as retry_error:  # noqa: BLE001
+                if self.cancel_event.is_set():
+                    raise InterruptedError("video job cancelled") from retry_error
+                self.sleep_failure_cause = retry_error
+                self.sleep_platform_name = detector.platform_name
+                raise InterruptedError("video job sleep interrupted") from retry_error
+            continued = sleep_recovery.sleep_continued_message(platform_name=detector.platform_name)
+            logging.getLogger(__name__).info("%s", continued)
+            if self.warning_callback is not None:
+                self.warning_callback(continued)
+            return result
 
     @property
     def float_frames(self) -> bool:
@@ -252,6 +304,19 @@ def is_nafnet_model(model_info: object | None, model_id: str = "") -> bool:
     return model_id.lower().startswith("nafnet")
 
 
+def _run_gpu_unit(
+    ctx: Any,
+    work: Callable[[], Any],
+    *,
+    rebuild: Callable[[], None] | None = None,
+    device_str: str | None = None,
+) -> Any:
+    runner = getattr(ctx, "run_gpu_unit", None)
+    if callable(runner):
+        return runner(work, rebuild=rebuild, device_str=device_str)
+    return work()
+
+
 def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage:
     """Build a per-frame 1x restoration model stage (used before or after Colour)."""
     if not stage.model_path or stage.model_info is None:
@@ -272,7 +337,6 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
         for item in frames:
             if step_ctx.report_tiles:
                 ctx.check_cancelled()
-            ctx.engine.switch_model(stage.model_path)
             if step_ctx.report_tiles:
                 source_rgb = item.source_rgb if item.source_rgb is not None else item.frame.rgb
                 tile_cb = ctx.make_tile_callback(
@@ -287,20 +351,25 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
                 tile_cb = None
                 tensor = ctx.working_tensor(item)
                 progress_cb = lambda *_: None  # noqa: E731
-            try:
-                output = ctx.engine.process_frame(
-                    img_tensor=tensor,
+
+            def _run_fix(_tensor=tensor, _progress_cb=progress_cb, _tile_cb=tile_cb):
+                ctx.engine.switch_model(stage.model_path)
+                return ctx.engine.process_frame(
+                    img_tensor=_tensor,
                     model_info=stage.model_info,
                     tile_size=ctx.config.tile_size,
                     halo=halo,
                     cancel_event=ctx.cancel_event,
-                    progress_callback=progress_cb,
+                    progress_callback=_progress_cb,
                     safe_memory=ctx.config.safe_memory,
-                    **({"tile_callback": tile_cb} if tile_cb is not None else {}),
+                    **({"tile_callback": _tile_cb} if _tile_cb is not None else {}),
                     whole_frame=True,
                     **float_options,
                     **cache_options,
                 )
+
+            try:
+                output = _run_gpu_unit(ctx, _run_fix)
             except UnstableRestorationError as error:
                 if is_nafnet_model(stage.model_info, stage.model_id):
                     raise ClipStageFallback(
@@ -358,17 +427,20 @@ def _build_colour_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> Vid
                 yield item.frame.rgb
 
         def colourise(pixels: np.ndarray) -> np.ndarray:
-            ctx.engine.switch_model(stage.model_path)
-            result = ctx.engine.process_frame(
-                img_tensor=rgb_to_tensor(pixels),
-                model_info=stage.model_info,
-                tile_size=ctx.config.tile_size,
-                halo=halo,
-                cancel_event=ctx.cancel_event,
-                progress_callback=lambda *_: None,
-                safe_memory=ctx.config.safe_memory,
-                whole_frame=True,
-            )
+            def _run_colour():
+                ctx.engine.switch_model(stage.model_path)
+                return ctx.engine.process_frame(
+                    img_tensor=rgb_to_tensor(pixels),
+                    model_info=stage.model_info,
+                    tile_size=ctx.config.tile_size,
+                    halo=halo,
+                    cancel_event=ctx.cancel_event,
+                    progress_callback=lambda *_: None,
+                    safe_memory=ctx.config.safe_memory,
+                    whole_frame=True,
+                )
+
+            result = _run_gpu_unit(ctx, _run_colour)
             return uint8_chw_to_rgb_hwc(result)
 
         for coloured in colour_frames(input_pixels(), colourise, interval=interval):
@@ -516,14 +588,49 @@ VIDEO_STEP_HANDLERS: dict[str, VideoStepHandler] = {
 }
 
 
+class _SleepRecoveringSynthesizer:
+    """Wrap an interpolation synthesizer so a sleep-caused GPU failure rebuilds once."""
+
+    def __init__(self, inner: Any, ctx: VideoChainContext) -> None:
+        self._inner = inner
+        self._ctx = ctx
+
+    def _rebuild(self) -> None:
+        device = getattr(self._inner, "device", None)
+        device_str = str(device) if device is not None else self._ctx.config.device_str
+        sleep_recovery.reset_gpu_after_sleep(device_str)
+        model = getattr(self._inner, "model", None)
+        if model is not None and device is not None and getattr(device, "type", "cpu") != "cpu":
+            dtype = torch.float16 if getattr(self._inner, "half", False) else torch.float32
+            self._inner.model = model.to("cpu").to(device, dtype)
+
+    def synthesize(self, first, second, timesteps, cancel_event=None):
+        device = getattr(self._inner, "device", None)
+        device_str = str(device) if device is not None else self._ctx.config.device_str
+        return _run_gpu_unit(
+            self._ctx,
+            lambda: self._inner.synthesize(first, second, timesteps, cancel_event),
+            rebuild=self._rebuild,
+            device_str=device_str,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 def _interpolate_before_stage(ctx: VideoChainContext) -> VideoStreamStage:
     assert ctx.interpolation is not None
     target = ctx.interpolation
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
         # On this thread, not the decoder's: one thread drives the GPU.
+        synthesizer = (
+            _SleepRecoveringSynthesizer(ctx.synthesizer, ctx)
+            if ctx.synthesizer is not None
+            else None
+        )
         timed = interpolate_frames(
-            (item.frame for item in frames), target, ctx.synthesizer, ctx.cancel_event
+            (item.frame for item in frames), target, synthesizer, ctx.cancel_event
         )
         for frame in timed:
             yield StreamFrame(frame=frame)
@@ -615,56 +722,66 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     ctx.frames_since_detection += 1
 
                 if ctx.cached_face_mask.has_faces:
-                    out_chw = ctx.process_face_aware_fn(
-                        engine=ctx.engine,
-                        img_tensor=tensor,
-                        face_mask=ctx.cached_face_mask,
-                        general_model_path=ctx.config.model_path,
-                        face_model_path=ctx.config.face_model_path,
-                        general_model_info=ctx.model_info,
-                        face_model_info=ctx.config.face_model_info,
-                        device_str=ctx.config.device_str,
-                        precision_str=ctx.precision_str,
-                        tile_size=ctx.config.tile_size,
-                        halo=ctx.config.halo,
-                        cancel_event=ctx.cancel_event,
-                        safe_memory=ctx.config.safe_memory,
-                        face_fidelity=ctx.config.face_fidelity,
-                        tile_callback=observed_tile,
-                        **float_options,
+                    out_chw = _run_gpu_unit(
+                        ctx,
+                        lambda _tensor=tensor, _tile=observed_tile: ctx.process_face_aware_fn(
+                            engine=ctx.engine,
+                            img_tensor=_tensor,
+                            face_mask=ctx.cached_face_mask,
+                            general_model_path=ctx.config.model_path,
+                            face_model_path=ctx.config.face_model_path,
+                            general_model_info=ctx.model_info,
+                            face_model_info=ctx.config.face_model_info,
+                            device_str=ctx.config.device_str,
+                            precision_str=ctx.precision_str,
+                            tile_size=ctx.config.tile_size,
+                            halo=ctx.config.halo,
+                            cancel_event=ctx.cancel_event,
+                            safe_memory=ctx.config.safe_memory,
+                            face_fidelity=ctx.config.face_fidelity,
+                            tile_callback=_tile,
+                            **float_options,
+                        ),
                     )
                 else:
                     # No faces detected — use the general model. The face model was
                     # loaded last, and a frame with faces leaves either one active.
-                    ctx.engine.switch_model(ctx.config.model_path)
-                    out_chw = ctx.engine.process_frame(
-                        img_tensor=tensor,
-                        model_info=ctx.model_info,
-                        tile_size=ctx.config.tile_size,
-                        halo=ctx.config.halo,
-                        cancel_event=ctx.cancel_event,
-                        progress_callback=_noop_tile_progress,
-                        safe_memory=ctx.config.safe_memory,
-                        tile_callback=observed_tile,
-                        whole_frame=True,
-                        **float_options,
-                    )
+                    def _run_general_no_face(_tensor=tensor, _tile=observed_tile):
+                        ctx.engine.switch_model(ctx.config.model_path)
+                        return ctx.engine.process_frame(
+                            img_tensor=_tensor,
+                            model_info=ctx.model_info,
+                            tile_size=ctx.config.tile_size,
+                            halo=ctx.config.halo,
+                            cancel_event=ctx.cancel_event,
+                            progress_callback=_noop_tile_progress,
+                            safe_memory=ctx.config.safe_memory,
+                            tile_callback=_tile,
+                            whole_frame=True,
+                            **float_options,
+                        )
+
+                    out_chw = _run_gpu_unit(ctx, _run_general_no_face)
             else:
-                if ctx.has_preprocess_stages or ctx.config.faces is not None:
-                    ctx.engine.switch_model(ctx.config.model_path)
-                try:
-                    out_chw = ctx.engine.process_frame(
-                        img_tensor=tensor,
+
+                def _run_primary(_tensor=tensor, _tile=observed_tile):
+                    if ctx.has_preprocess_stages or ctx.config.faces is not None:
+                        ctx.engine.switch_model(ctx.config.model_path)
+                    return ctx.engine.process_frame(
+                        img_tensor=_tensor,
                         model_info=ctx.model_info,
                         tile_size=ctx.config.tile_size,
                         halo=ctx.config.halo,
                         cancel_event=ctx.cancel_event,
                         progress_callback=_noop_tile_progress,
                         safe_memory=ctx.config.safe_memory,
-                        tile_callback=observed_tile,
+                        tile_callback=_tile,
                         whole_frame=True,
                         **float_options,
                     )
+
+                try:
+                    out_chw = _run_gpu_unit(ctx, _run_primary)
                 except UnstableRestorationError as error:
                     if (
                         ctx.native_scale == 1
@@ -867,9 +984,9 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
         from .faces.video import VideoFaceRestorer
 
         restorer: VideoFaceRestorer | None = None
-        for item in frames:
-            ctx.check_cancelled()
-            rgb = item.frame.rgb
+
+        def _ensure_restorer() -> VideoFaceRestorer:
+            nonlocal restorer
             if restorer is None:
                 landmarker = faces.landmarker
                 if landmarker is None:
@@ -885,12 +1002,30 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     fps=ctx.fps,
                     detect_every=faces.detect_every,
                 )
-            ctx.engine.switch_model(faces.model_path)
+            return restorer
+
+        def _rebuild_faces() -> None:
+            nonlocal restorer
+            restorer = None
+            if ctx.rebuild_models_fn is not None:
+                ctx.rebuild_models_fn()
+            else:
+                sleep_recovery.reset_gpu_after_sleep(ctx.config.device_str)
+
+        for item in frames:
+            ctx.check_cancelled()
+            rgb = item.frame.rgb
             is_float = np.issubdtype(rgb.dtype, np.floating)
             source = (
                 rgb.astype(np.float32, copy=False) if is_float else rgb.astype(np.float32) / 255.0
             )
-            restored = restorer.process(source)
+
+            def _run_faces(_source=source):
+                active_restorer = _ensure_restorer()
+                ctx.engine.switch_model(faces.model_path)
+                return active_restorer.process(_source)
+
+            restored = _run_gpu_unit(ctx, _run_faces, rebuild=_rebuild_faces)
             touched = np.any(restored != source, axis=2)
             if touched.any():
                 rgb = rgb.copy()
@@ -976,8 +1111,13 @@ def _interpolate_after_stage(ctx: VideoChainContext) -> VideoStreamStage:
     target = ctx.interpolation
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        synthesizer = (
+            _SleepRecoveringSynthesizer(ctx.synthesizer, ctx)
+            if ctx.synthesizer is not None
+            else None
+        )
         timed = interpolate_frames(
-            (item.frame for item in frames), target, ctx.synthesizer, ctx.cancel_event
+            (item.frame for item in frames), target, synthesizer, ctx.cancel_event
         )
         for frame in timed:
             yield StreamFrame(frame=frame)
@@ -1019,9 +1159,16 @@ def _sdr_to_hdr_stage(ctx: VideoChainContext) -> VideoStreamStage:
     assert convert is not None
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        device_str = str(getattr(convert, "device", getattr(ctx.config, "device_str", "cpu")))
         for item in frames:
             ctx.check_cancelled()
-            yield replace(item, frame=item.frame.with_pixels(convert(item.frame.rgb)))
+            converted = _run_gpu_unit(
+                ctx,
+                lambda rgb=item.frame.rgb: convert(rgb),
+                rebuild=lambda: sleep_recovery.reset_gpu_after_sleep(device_str),
+                device_str=device_str,
+            )
+            yield replace(item, frame=item.frame.with_pixels(converted))
 
     return _stage
 
