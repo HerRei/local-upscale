@@ -9,6 +9,7 @@
   import HelpTip from './HelpTip.svelte';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import ModelCredit from './ModelCredit.svelte';
+  import ModelPicker from './ModelPicker.svelte';
   import OutputSheet from './OutputSheet.svelte';
   import PlanSheet from './PlanSheet.svelte';
   import Popover from './Popover.svelte';
@@ -17,13 +18,14 @@
   import TargetSize from './TargetSize.svelte';
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
+  import { available, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
   import { pathFileName } from './lib/fileName';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import { FIX_ROW_LABELS } from './lib/steps';
   import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
-  import { pickerOptions } from './lib/modelPicker';
+  import { bundlePickerOptions, editModelPickerOptions, pickerOptions } from './lib/modelPicker';
   import {
     EDIT_FIT_LABELS,
     editExpert,
@@ -130,6 +132,26 @@
   let failureNote: HTMLElement | undefined = undefined;
 
   const lockedTitle = 'Finish or cancel the run to change settings.';
+  let lockLineShown = false;
+  let lockLineTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearLockLineTimer(): void {
+    if (lockLineTimer !== undefined) {
+      clearTimeout(lockLineTimer);
+      lockLineTimer = undefined;
+    }
+  }
+  $: if (settingsLocked) {
+    if (!lockLineShown && lockLineTimer === undefined) {
+      lockLineTimer = setTimeout(() => {
+        lockLineTimer = undefined;
+        lockLineShown = true;
+      }, 500);
+    }
+  } else {
+    clearLockLineTimer();
+    lockLineShown = false;
+  }
+  onDestroy(clearLockLineTimer);
   let suggestionRows: SuggestionRows | undefined;
   let recipesOpen = false;
   let planOpen = false;
@@ -749,13 +771,31 @@
   $: upscalerModels = upscalerListed
     ? libraryModelsForTask([...snapshot.catalog.models], settings.task, settings.content)
     : [];
+  $: upscalerModelsWithSoon = upscalerListed
+    ? libraryModelsForTask(
+        [...snapshot.catalog.models],
+        settings.task,
+        settings.content,
+        undefined,
+        'upscale',
+        true,
+      )
+    : [];
   $: photoBundleList =
     upscalerListed && settings.task !== 'video'
       ? listedPhotoModels(snapshot.catalog, settings.task, engineFeatures)
       : [];
+  $: photoBundleListWithSoon =
+    upscalerListed && settings.task !== 'video'
+      ? listedPhotoModels(snapshot.catalog, settings.task, engineFeatures, true)
+      : [];
   $: videoBundleList =
     upscalerListed && settings.task === 'video'
       ? videoModelsForJob(snapshot.catalog, 'video', videoTask)
+      : [];
+  $: videoBundleListWithSoon =
+    upscalerListed && settings.task === 'video'
+      ? videoModelsForJob(snapshot.catalog, 'video', videoTask, true)
       : [];
   $: availablePhotoBundles = photoBundleList.filter(
     (bundle) =>
@@ -822,6 +862,30 @@
     (option) => !isLegacyModel(option.modelId),
   );
   $: activeUpscaleLegacyOptions = upscalerOptions.filter((option) => isLegacyModel(option.modelId));
+  function chooseUpscaleModel(value: string): void {
+    if (settingsLocked) return;
+    if (usingTemporalVideo) {
+      const bundle = videoBundleList.find((item) => item.model_id === value);
+      if (!bundle || isComingSoon(bundle) || videoAvailable[bundle.model_id]) return;
+      pickVideoModel?.(bundle);
+      return;
+    }
+    if (chosenPhotoModel) {
+      const bundle = photoBundleList.find((item) => item.model_id === value);
+      if (
+        !bundle ||
+        isComingSoon(bundle) ||
+        photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id)
+      ) {
+        return;
+      }
+      pickPhotoModel?.(bundle);
+      return;
+    }
+    const model = upscalerModels.find((item) => item.model_id === value);
+    if (!model || isComingSoon(model) || fitFor(model, activeDevice) === 'too_heavy') return;
+    pickUpscaler(model);
+  }
   function handleUpscaleModelSelect(event: Event): void {
     const select = event.currentTarget as HTMLSelectElement;
     const value = select.value;
@@ -830,18 +894,25 @@
       openLibrary('primary');
       return;
     }
-    if (usingTemporalVideo) {
-      const bundle = videoBundleList.find((item) => item.model_id === value);
-      if (bundle) pickVideoModel?.(bundle);
+    chooseUpscaleModel(value);
+  }
+  function presetFixModel(
+    fix: Exclude<import('./lib/types').FixKind, 'faces'>,
+    quality: 'quick' | 'best',
+  ): string | undefined {
+    return chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)?.model_id;
+  }
+  function chooseEditModel(modelId: string): void {
+    if (settingsLocked) return;
+    const model = snapshot.edit.models.find((candidate) => candidate.model_id === modelId);
+    if (
+      !model ||
+      isComingSoon(model) ||
+      editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy'
+    ) {
       return;
     }
-    if (chosenPhotoModel) {
-      const bundle = photoBundleList.find((item) => item.model_id === value);
-      if (bundle) pickPhotoModel?.(bundle);
-      return;
-    }
-    const model = upscalerModels.find((item) => item.model_id === value);
-    if (model) pickUpscaler(model);
+    updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
   }
   $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
     upscalerListed && settings.task
@@ -878,8 +949,56 @@
         device: activeDevice,
         scale: settings.task === 'upscale' && settings.target_size ? 0 : settings.output_scale,
         limit: upscalerModels.length + 1,
+        includeSoon: true,
       })
     : [];
+  $: upscalePickerOptions = usingTemporalVideo
+    ? bundlePickerOptions(
+        videoBundleListWithSoon,
+        selectedVideoModel?.model_id ?? '',
+        (bundle) => videoAvailable[bundle.model_id],
+      )
+    : chosenPhotoModel
+      ? bundlePickerOptions(photoBundleListWithSoon, chosenPhotoModel.model_id, (bundle) =>
+          photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+        )
+      : pickerOptions({
+          models: upscalerModelsWithSoon.filter(
+            (model) =>
+              !isLegacyModel(model.model_id) ||
+              model.model_id === primaryStage?.model?.model_id ||
+              isComingSoon(model),
+          ),
+          quickId: presetUpscalers[0],
+          bestId: presetUpscalers[1],
+          chosenId:
+            primaryStage?.model?.model_id ??
+            (settings.selected_model_id === '__custom__' ? '__custom__' : ''),
+          own:
+            settings.selected_model_id === '__custom__'
+              ? { id: '__custom__', name: primaryName, line: 'Your own file' }
+              : undefined,
+          device: activeDevice,
+          scale: settings.task === 'upscale' && settings.target_size ? 0 : settings.output_scale,
+          includeSoon: true,
+        });
+  $: upscaleModelCount = usingTemporalVideo
+    ? available(videoBundleList).length
+    : chosenPhotoModel
+      ? available(photoBundleList).length
+      : available(upscalerModels).length;
+  $: editPickerOptions = editModelPickerOptions(
+    snapshot.edit.models,
+    settings.edit_model_id === '__custom__'
+      ? '__custom__'
+      : (editModel?.model_id ?? settings.edit_model_id ?? ''),
+    snapshot.capabilities,
+    editingDevice,
+    settings.edit_model_id === '__custom__' && snapshot.edit.custom_model
+      ? { id: '__custom__', name: snapshot.edit.custom_model.name, line: 'Your own file' }
+      : undefined,
+  );
+  $: editModelCount = available(snapshot.edit.models).length;
   $: upscalerTitle = upscalerPick
     ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
     : activeQuality === 'custom'
@@ -1087,13 +1206,21 @@
   <div class="pane-heading" data-tauri-drag-region>
     <h1 data-tauri-drag-region>Enhance</h1>
     <div class="pane-heading-end" data-tauri-drag-region>
-      {#if movingModels}
-        <span data-tauri-drag-region>Moving models</span>
-      {:else if settingsLocked}
-        <span data-tauri-drag-region title={lockedTitle}>Locked while running</span>
-      {:else if facts}
-        <span data-tauri-drag-region class="pane-heading-facts" title={facts}>{facts}</span>
-      {/if}
+      <span class="pane-heading-status" data-tauri-drag-region>
+        {#if movingModels}
+          <span data-tauri-drag-region>Moving models</span>
+        {:else if settingsLocked && lockLineShown}
+          <span data-tauri-drag-region class="pane-heading-lock" title={lockedTitle}
+            >Locked while running</span
+          >
+        {:else if facts}
+          <span data-tauri-drag-region class="pane-heading-facts" title={facts}>{facts}</span>
+        {:else}
+          <span data-tauri-drag-region class="pane-heading-placeholder" aria-hidden="true"
+            >&nbsp;</span
+          >
+        {/if}
+      </span>
       {#if !compactLayout}
         <button
           type="button"
@@ -1127,11 +1254,13 @@
   {#if settingsLocked}<span id="settings-lock-reason" class="visually-hidden" role="status"
       >{lockReason}</span
     >{/if}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     bind:this={inspectorScroll}
     use:scrollCues
     class="inspector-scroll"
     role="region"
+    tabindex="0"
     aria-label="Enhancement settings"
     aria-describedby={settingsLocked ? 'settings-lock-reason' : undefined}
   >
@@ -1262,21 +1391,6 @@
               </button>
             {/if}
           </div>
-          {#if !recipesOpen}
-            <div class="recipe-save-line">
-              <button
-                type="button"
-                class="link-button recipe-save-inline"
-                disabled={!canSave || settingsLocked || snapshot.recipes.length >= 100}
-                title={snapshot.recipes.length >= 100
-                  ? '100 recipes is the limit. Delete one in Browse recipes… first.'
-                  : settingsLocked
-                    ? lockedTitle
-                    : (!canSave && saveHint) || undefined}
-                on:click|stopPropagation={onSaveCustomRecipe}>Save current as recipe…</button
-              >
-            </div>
-          {/if}
         {/if}
         {#if settings.task && settings.task !== 'edit'}
           <div class="preset-block">
@@ -1770,33 +1884,70 @@
                     label="Model"
                     text={usingTemporalVideo
                       ? SEVERAL_FRAMES_TIP
-                      : 'Model that enlarges the picture. Preset picks a starting model for this hardware, and Choose others… opens the Model library with examples, speeds, and licences.'}
+                      : 'Model that enlarges the picture. Preset picks a starting model for this hardware, and All models… opens the Model library with examples, speeds, and licences.'}
                   />
                 </div>
-                <div class="name upscale-model-name" title={upscalerTitle ?? primaryName}>
-                  {#if upscalerPick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
-                    class="upscale-model-name-text">{primaryName}</span
-                  >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
-                </div>
-                <div class="plan-end">
-                  <span
-                    class="state"
-                    class:warn={Boolean(!upscaleStageDownload && primaryStage?.needsFile)}
-                    >{upscaleStageDownload
-                      ? upscaleStageDownload.status === 'queued'
-                        ? 'Waiting'
-                        : `${Math.round(upscaleStageDownload.progress)}%`
-                      : primaryStage?.needsFile && !primaryStage?.installed
-                        ? 'Needs your file'
-                        : ''}</span
-                  >
-                  <button
-                    class="link-button"
-                    type="button"
-                    data-upscale-library
+                <div class="upscale-model-control">
+                  <Popover
+                    label="Upscale model options"
+                    width={308}
+                    triggerClass="fix-value upscale-model-trigger"
+                    triggerLabel={`Upscale model, ${primaryName}`}
+                    triggerTitle={settingsLocked
+                      ? lockedTitle
+                      : upscalerTitle
+                        ? undefined
+                        : primaryName}
                     disabled={settingsLocked}
-                    on:click={openUpscaleLibrary}>Choose others…</button
+                    let:close
                   >
+                    <svelte:fragment slot="trigger">
+                      <span class="upscale-model-name" title={upscalerTitle}>
+                        {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
+                          ></span>{/if}<span class="upscale-model-name-text">{primaryName}</span
+                        >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                      </span><svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                      >
+                    </svelte:fragment>
+                    <div class="fix-pop-head">Upscale model</div>
+                    <ModelPicker
+                      showHead={false}
+                      options={upscalePickerOptions}
+                      menuName="Upscale model"
+                      disabled={settingsLocked}
+                      allModelsLabel={`All ${upscaleModelCount} models…`}
+                      onAllModels={() => {
+                        close(true);
+                        openUpscaleLibrary();
+                      }}
+                      choose={(modelId) => {
+                        chooseUpscaleModel(modelId);
+                        close(true);
+                      }}
+                    />
+                  </Popover>
+                  {#if upscaleStageDownload || (primaryStage?.needsFile && !primaryStage?.installed)}
+                    <span
+                      class="state"
+                      class:warn={Boolean(!upscaleStageDownload && primaryStage?.needsFile)}
+                      >{upscaleStageDownload
+                        ? upscaleStageDownload.status === 'queued'
+                          ? 'Waiting'
+                          : `${Math.round(upscaleStageDownload.progress)}%`
+                        : 'Needs your file'}</span
+                    >
+                  {/if}
                 </div>
                 {#if upscaleModelNote || primaryStage?.custom !== undefined}
                   <p
@@ -1815,12 +1966,16 @@
                 {/if}
                 {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
                   <p class="plan-note try-others">
-                    Every photo is different. <button
+                    <button
                       class="link-button"
                       type="button"
                       disabled={settingsLocked || runBusy}
-                      title={runBusy ? 'Available when the queue is done.' : undefined}
-                      on:click={openUpscaleLibrary}>Try others on this one</button
+                      title={settingsLocked
+                        ? lockedTitle
+                        : runBusy
+                          ? 'Available when the queue is done.'
+                          : undefined}
+                      on:click={openUpscaleLibrary}>Try others on this photo</button
                     >
                   </p>
                 {/if}
@@ -1986,7 +2141,6 @@
                   onlyIds={MOTION_FIX_IDS}
                   hideHead={true}
                   showAll={true}
-                  inlineExpand={true}
                   heading="Motion & timing"
                   {settings}
                   mediaKind="video"
@@ -2031,7 +2185,6 @@
                   excludeIds={VIDEO_CLEANUP_EXCLUDE}
                   heading="Clean up & detail"
                   showAll={true}
-                  inlineExpand={true}
                   {settings}
                   mediaKind="video"
                   features={snapshot.engine?.features ?? []}
@@ -2073,7 +2226,6 @@
                 <FinishList
                   hideHead={true}
                   showAll={true}
-                  inlineExpand={true}
                   heading="Detail & look"
                   {settings}
                   mediaKind="video"
@@ -2102,7 +2254,6 @@
                   onlyIds={AUDIO_FIX_IDS}
                   hideHead={true}
                   showAll={true}
-                  inlineExpand={true}
                   heading="Audio"
                   {settings}
                   mediaKind="video"
@@ -2140,7 +2291,6 @@
                 <FixList
                   heading="Clean up"
                   showAll={true}
-                  inlineExpand={true}
                   {settings}
                   mediaKind="image"
                   rawInput={settings.batch_mode
@@ -2220,7 +2370,6 @@
                 <FinishList
                   heading="Detail & look"
                   showAll={true}
-                  inlineExpand={true}
                   {settings}
                   mediaKind="image"
                   features={engineFeatures}
@@ -2257,7 +2406,9 @@
                 {#if !noRestoreModel && !plan.some((stage) => stage.role === 'primary')}<button
                     class="link-button"
                     type="button"
-                    on:click={() => openLibrary('edit')}>Change…</button
+                    disabled={settingsLocked}
+                    title={settingsLocked ? lockedTitle : undefined}
+                    on:click={() => openLibrary('edit')}>{`All ${editModelCount} models…`}</button
                   >{/if}
               </span>
             </div>
@@ -2290,20 +2441,65 @@
                   ? `${baseMeta}${expertChanges.length ? ' · Expert settings' : ''}`
                   : ''}
                 {@const metaTitle = baseMeta ? [baseMeta, ...expertChanges].join(' · ') : ''}
-                <div class="plan-row" role="listitem">
+                <div class="plan-row edit-model-row" role="listitem">
                   <span class="stage">{stage.label}</span>
-                  <div class="name" title={name || undefined}>{name}</div>
-                  <div class="plan-end">
-                    <span class="state" class:warn={stage.needsFile}
-                      >{stage.needsFile && !stage.installed ? 'Needs your file' : ''}</span
-                    >
-                    {#if stage.editModel}<button
-                        class="link-button"
-                        type="button"
-                        aria-label="Change the edit model"
-                        on:click={() => openLibrary('edit')}>Change…</button
-                      >{/if}
-                  </div>
+                  {#if stage.editModel}
+                    <div class="upscale-model-control">
+                      <Popover
+                        label="Edit model options"
+                        width={308}
+                        triggerClass="fix-value edit-model-trigger"
+                        triggerLabel={`Edit model, ${name}`}
+                        triggerTitle={settingsLocked ? lockedTitle : name || undefined}
+                        disabled={settingsLocked}
+                        let:close
+                      >
+                        <svelte:fragment slot="trigger">
+                          <span class="upscale-model-name">
+                            <span class="upscale-model-name-text">{name}</span>
+                          </span><svg
+                            class="pop-chevron"
+                            aria-hidden="true"
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.25"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                          >
+                        </svelte:fragment>
+                        <div class="fix-pop-head">Edit model</div>
+                        <ModelPicker
+                          showHead={false}
+                          options={editPickerOptions}
+                          menuName="Edit model"
+                          disabled={settingsLocked}
+                          allModelsLabel={`All ${editModelCount} models…`}
+                          onAllModels={() => {
+                            close(true);
+                            openLibrary('edit');
+                          }}
+                          choose={(modelId) => {
+                            chooseEditModel(modelId);
+                            close(true);
+                          }}
+                        />
+                      </Popover>
+                      {#if stage.needsFile && !stage.installed}
+                        <span class="state warn">Needs your file</span>
+                      {/if}
+                    </div>
+                  {:else}
+                    <div class="name" title={name || undefined}>{name}</div>
+                    <div class="plan-end">
+                      <span class="state" class:warn={stage.needsFile}
+                        >{stage.needsFile && !stage.installed ? 'Needs your file' : ''}</span
+                      >
+                    </div>
+                  {/if}
                   {#if meta || stage.custom !== undefined}<p
                       class="plan-note"
                       title={(stage.custom !== undefined
@@ -2555,13 +2751,19 @@
             {activeUpscaleModelValue}
             {activeUpscalePrimaryOptions}
             {activeUpscaleLegacyOptions}
+            {upscalePickerOptions}
+            {upscaleModelCount}
+            upscaleModelName={primaryName}
             {videoBundleList}
             {videoAvailable}
             {photoBundleList}
             {chosenPhotoModel}
             {upscalerTitle}
             {hasCustomModels}
+            onChooseUpscaleModel={chooseUpscaleModel}
             onSelectUpscaleModel={handleUpscaleModelSelect}
+            {pickFixModel}
+            {presetFixModel}
             onResetModels={() => (activeQuality === 'custom' ? applyPreset('best') : resetPicks())}
           />
         </Popover>
@@ -2640,11 +2842,24 @@
 </aside>
 
 <style>
-  .pane-heading-facts {
+  .pane-heading-status {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    justify-content: flex-end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pane-heading-facts,
+  .pane-heading-lock {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .pane-heading-placeholder {
+    visibility: hidden;
   }
   .top-section {
     display: flex;
@@ -2658,15 +2873,6 @@
   }
   .recipe-bar.single {
     grid-template-columns: 1fr;
-  }
-  .recipe-save-line {
-    display: flex;
-    justify-content: flex-start;
-    margin-top: -2px;
-    padding-left: var(--space-1);
-  }
-  .recipe-save-inline {
-    font-size: calc(11.5px * var(--ui-scale));
   }
   .edit-lightning-row {
     position: relative;
@@ -2830,34 +3036,60 @@
     line-height: 1.35;
   }
   .upscale-model-row {
-    grid-template-columns: 76px minmax(0, 1fr) auto;
+    grid-template-columns: 76px minmax(0, 1fr);
     margin-top: var(--space-4);
     padding: 0;
     gap: 0;
+  }
+  .edit-model-row {
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+  .upscale-model-control {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+    min-height: 30px;
+  }
+  .upscale-model-control :global(.pop-anchor) {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+  }
+  .upscale-model-control :global(.upscale-model-trigger),
+  .upscale-model-control :global(.edit-model-trigger) {
+    width: 100%;
+    max-width: 100%;
+    justify-content: space-between;
+    margin-right: 0;
+    padding: var(--space-2) var(--space-3);
+    color: var(--text);
+    text-align: left;
   }
   .upscale-model-row .link-button {
     padding-block: 5px;
     margin-block: -5px;
     white-space: nowrap;
   }
-  .upscale-model-row .plan-end .link-button {
-    font-size: calc(11.5px * var(--ui-scale));
-  }
-  .upscale-model-row .upscale-model-name {
+  .upscale-model-name {
     position: relative;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: var(--space-3);
-    min-height: 34px;
-    padding: 0 var(--space-2) 0 11px;
+    min-width: 0;
+    flex: 1 1 auto;
     font-size: var(--text-md);
-  }
-  .upscale-model-row .plan-end {
-    min-height: 34px;
+    font-weight: 500;
+    color: var(--text);
   }
   .upscale-model-row .plan-note {
-    margin: -6px 0 0;
-    padding-left: 11px;
+    margin: 0;
+    padding-left: var(--space-3);
+    grid-column: 2 / -1;
+  }
+  .edit-model-row .plan-note {
+    padding-left: var(--space-3);
+    grid-column: 2 / -1;
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);

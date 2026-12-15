@@ -163,12 +163,9 @@ test.describe('screens @visual', () => {
     // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
     const facesValue = page.getByRole('button', { name: /^Faces options/ });
     await expect(facesValue).toContainText('70% · 69 MB');
-    // Ticking opens the options inline and scrolls them into view; let that land before closing,
-    // or the panel's scroll position depends on which came first.
-    await expect(facesValue).toHaveAttribute('aria-expanded', 'true');
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
-    await facesValue.click();
-    // The pointer would stay on the button, and WebKit draws its hover state only sometimes.
+    // Options open in a popover on click (U28), so ticking keeps the popover closed.
+    await expect(facesValue).toHaveAttribute('aria-expanded', 'false');
+    // The pointer would stay on the checkbox, and WebKit draws its hover state only sometimes.
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-finish-faces');
     await facesValue.click();
@@ -348,7 +345,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
     const value = page.locator('.fix-row[data-step="noise"] .fix-value');
     if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
-    await page.getByRole('button', { name: 'Paint mask…' }).click();
+    await page.getByRole('button', { name: 'Paint…' }).click();
     const bar = page.getByRole('toolbar', { name: 'Noise: area' });
     await expect(bar).toBeVisible();
     const box = (await page.locator('.canvas-well').boundingBox())!;
@@ -362,7 +359,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
     await expect(value.locator('.area-mark')).toHaveCount(1);
-    await expect(page.locator('.tray-area')).toContainText('Painted area');
+    await expect(page.getByRole('group', { name: 'Noise options' })).toContainText('Painted');
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-area');
   });
@@ -523,19 +520,23 @@ test.describe('screens @visual', () => {
     await expect(
       page
         .getByRole('group', { name: 'Noise options' })
-        .getByRole('combobox', { name: 'Model for Noise' }),
+        .getByRole('menu', { name: 'Model for Noise' }),
     ).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-picker-noise');
   });
 
-  test('the Upscale row offers Choose others…', async ({ page }) => {
+  test('the Upscale row opens the shared ModelPicker', async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    // The panel no longer opens a menu under the row: Choose others… opens the Model library.
     const upscale = page.getByRole('region', { name: 'Upscale' });
-    await expect(upscale.getByRole('button', { name: 'Choose others…' })).toBeVisible();
+    await upscale.getByRole('button', { name: /^Upscale model,/ }).click();
+    await expect(
+      page.getByRole('group', { name: 'Upscale model options' }).getByRole('menu', {
+        name: 'Upscale model',
+      }),
+    ).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-picker-upscaler');
   });
@@ -602,7 +603,7 @@ test.describe('screens @visual', () => {
     await lowLight.check();
     const lowLightValue = lowLight.locator('../..').locator('.fix-value');
     if ((await lowLightValue.getAttribute('aria-expanded')) !== 'true') await lowLightValue.click();
-    await expect(page.getByRole('slider', { name: 'Lift' })).toHaveValue('50');
+    await expect(page.getByRole('slider', { name: 'Strength' })).toHaveValue('50');
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
     await shoot(page, 'panel-lowlight-strength');
   });
@@ -1197,6 +1198,7 @@ test.describe('screens @visual', () => {
     await expect(page.getByLabel('What to change', { exact: true })).toHaveValue(
       /^Add natural colour/,
     );
+    await page.mouse.move(0, 0);
     await page.getByRole('button', { name: 'Recipes', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Colourise prints/ })).toHaveAttribute(
       'aria-pressed',
