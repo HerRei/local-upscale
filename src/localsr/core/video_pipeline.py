@@ -22,6 +22,7 @@ import av
 import numpy as np
 import torch
 
+from . import sleep_recovery
 from .audio_denoise import cleaned_audio_source
 from .deflicker import AnalysisFrame, deflicker_stream
 from .disk_space import require_video_room
@@ -1063,42 +1064,56 @@ def _run_video_frames(
         field_order=probe.field_order,
         sdr_to_hdr=sdr_to_hdr,
     )
+
+    def load_video_models() -> None:
+        # Load the fix models once and reuse them for every frame.
+        for stage in config.preprocess_stages:
+            if stage.model_path and stage.model_info is not None:
+                engine.load_model(
+                    stage.model_path,
+                    config.device_str,
+                    precision_str,
+                    _SafeModelInfo(stage.model_info, config.safe_memory),
+                )
+        if not skip_primary_sr:
+            # Load the model once and reuse it for every frame.
+            engine.load_model(
+                config.model_path,
+                config.device_str,
+                precision_str,
+                # safe_memory is enforced at the engine level via model_info.
+                _SafeModelInfo(model_info, config.safe_memory),
+            )
+            # If face-aware mode is enabled, also pre-load the face model.
+            if config.faces is not None and not preserve_hdr:
+                engine.load_model(
+                    config.faces.model_path,
+                    config.device_str,
+                    precision_str,
+                    _SafeModelInfo(config.faces.model_info, config.safe_memory),
+                )
+            if use_face_aware:
+                engine.load_model(
+                    config.face_model_path,
+                    config.device_str,
+                    precision_str,
+                    _SafeModelInfo(config.face_model_info, config.safe_memory),
+                )
+
+    def rebuild_video_models() -> None:
+        release = getattr(engine, "release_model", None)
+        if callable(release):
+            try:
+                release(memory_pressure=True)
+            except TypeError:
+                release()
+        sleep_recovery.reset_gpu_after_sleep(config.device_str)
+        load_video_models()
+
+    ctx.rebuild_models_fn = rebuild_video_models
     # Build and validate the stage chain before loading any models.
     stages = build_video_stages(ctx)
-
-    # Load the fix models once and reuse them for every frame.
-    for stage in config.preprocess_stages:
-        if stage.model_path and stage.model_info is not None:
-            engine.load_model(
-                stage.model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(stage.model_info, config.safe_memory),
-            )
-    if not skip_primary_sr:
-        # Load the model once and reuse it for every frame.
-        engine.load_model(
-            config.model_path,
-            config.device_str,
-            precision_str,
-            # safe_memory is enforced at the engine level via model_info.
-            _SafeModelInfo(model_info, config.safe_memory),
-        )
-        # If face-aware mode is enabled, also pre-load the face model.
-        if config.faces is not None and not preserve_hdr:
-            engine.load_model(
-                config.faces.model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(config.faces.model_info, config.safe_memory),
-            )
-        if use_face_aware:
-            engine.load_model(
-                config.face_model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(config.face_model_info, config.safe_memory),
-            )
+    load_video_models()
 
     output_frames = run_video_chain(
         decode_timed_frames(
@@ -1132,6 +1147,17 @@ def _run_video_frames(
         warning_callback(
             "FPS override changes playback speed; source audio and subtitles are omitted."
         )
+    effective_keep_partial = config.keep_partial if keep_partial is None else keep_partial
+    encode_keep_partial = (
+        effective_keep_partial
+        if sleep_recovery.is_cpu_device(config.device_str)
+        else (
+            lambda: (
+                ctx.sleep_failure_cause is not None or _should_keep_partial(effective_keep_partial)
+            )
+        )
+    )
+    output_path: str | None = None
     try:
         output_path = encode_video(
             output_frames,
@@ -1172,12 +1198,31 @@ def _run_video_frames(
             # A whole clip can stream into the system's hardware encoder; trims keep
             # the lossless master, which carries their trimmed audio.
             stream_to_system=config.start_frame is None and config.end_frame is None,
-            keep_partial=config.keep_partial if keep_partial is None else keep_partial,
+            keep_partial=encode_keep_partial,
         )
+    except InterruptedError:
+        if ctx.sleep_failure_cause is not None:
+            raise sleep_recovery.SleepRecoveryError(
+                sleep_recovery.sleep_failure_message(
+                    partial_saved=False,
+                    platform_name=ctx.sleep_platform_name,
+                )
+            ) from ctx.sleep_failure_cause
+        raise
     finally:
         # Ends the decoder now, also on a failure: a streamed source's helper stops
         # with it instead of waiting for the garbage collector.
         output_frames.close()
+
+    if ctx.sleep_failure_cause is not None:
+        partial_saved = bool(output_path) and Path(str(output_path)).is_file()
+        raise sleep_recovery.SleepRecoveryError(
+            sleep_recovery.sleep_failure_message(
+                partial_saved=partial_saved,
+                platform_name=ctx.sleep_platform_name,
+            ),
+            partial_output_path=str(output_path) if partial_saved else None,
+        ) from ctx.sleep_failure_cause
 
     completed_at = time.perf_counter()
     partial = output_path != config.output_video_path
