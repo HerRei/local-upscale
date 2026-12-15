@@ -13,6 +13,7 @@ import {
   cleanUpGroup,
   footPlanTitle,
   openAdvancedSettings,
+  openEditLibrary,
   openFixOptions,
   openPhotoPreview,
   openRestoreLibrary,
@@ -1077,8 +1078,7 @@ describe('Edit task', () => {
     snapshot.edit.models.forEach((model) => (model.installed = false));
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
-    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Model library' });
+    const dialog = await openEditLibrary(user);
     expect(within(dialog).getByText('Choosing for Edit')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
     expect(
@@ -1132,8 +1132,7 @@ describe('Edit task', () => {
     const snapshot = editSnapshot(32);
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
-    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    const library = await openEditLibrary(user);
     await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
 
     const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
@@ -1274,8 +1273,7 @@ describe('Edit task', () => {
 
     // 1. Choosing custom Qwen 2.1 Q4_K_S (29B-class) files in the modal flags system memory before saving.
     const user = await mountWith(laptopSnapshot());
-    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    const library = await openEditLibrary(user);
     await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
     const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
 
@@ -1367,8 +1365,7 @@ describe('Edit task', () => {
     ).toBe(true);
 
     // Re-opening the custom modal pre-populates the saved file sizes and memory warning.
-    await userBlocked.click(screen.getByRole('button', { name: 'Change the edit model' }));
-    const library2 = await screen.findByRole('dialog', { name: 'Model library' });
+    const library2 = await openEditLibrary(userBlocked);
     await userBlocked.click(within(library2).getByRole('button', { name: 'Choose files…' }));
     const modal2 = screen.getByRole('dialog', { name: 'Use your own edit model' });
     expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
@@ -3263,9 +3260,9 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByRole('radio', { name: /^Best$/i })).toBeTruthy();
     const sheet = await openAdvancedSettings(user);
     expect(screen.getByRole('list', { name: 'Stages' })).toBeTruthy();
-    // The upscaler is chosen from the sheet's model list, or from Choose others… on the model line.
-    expect(within(sheet).getByRole('combobox', { name: 'Upscale model' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Choose others…' })).toBeTruthy();
+    // The upscaler is chosen from the sheet's or Upscale section's model picker.
+    expect(within(sheet).getByRole('button', { name: /^Upscale model,/ })).toBeTruthy();
+    expect(within(green2Upscale()).getByRole('button', { name: /^Upscale model,/ })).toBeTruthy();
 
     const hardware = screen.getByLabelText('Hardware');
     expect(within(hardware).getByRole('option', { name: 'Apple GPU (Metal)' })).toBeTruthy();
@@ -5139,8 +5136,12 @@ describe('LocalSR desktop interface', () => {
     expect(screen.getByRole('button', { name: 'Stopping…' }).matches(':disabled')).toBe(true);
     const sheet = await openAdvancedSettings(user);
     const upscalerControls = () => [
-      screen.getByRole('button', { name: 'Choose others…' }).matches(':disabled'),
-      within(sheet).getByRole('combobox', { name: 'Upscale model' }).matches(':disabled'),
+      within(green2Upscale())
+        .getByRole('button', { name: /^Upscale model,/ })
+        .matches(':disabled'),
+      within(sheet)
+        .getByRole('button', { name: /^Upscale model,/ })
+        .matches(':disabled'),
     ];
     expect(upscalerControls()).toEqual([true, true]);
     current.runtime.active_job_id = '';
@@ -6843,18 +6844,11 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).queryByRole('button', { name: 'Use for this job' })).toBeNull();
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    // The row's options stay open under the library, which gives the focus back to the link that
-    // opened it; the row's value names the new model.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(screen.getByRole('group', { name: 'Noise options' })).getByRole('button', {
-          name: LIBRARY_LINK_NOW,
-        }),
-      ),
-    );
-    expect(
-      within(cleanUpGroup()).getByRole('button', { name: /^NAFNet SIDD Width64/ }),
-    ).toBeTruthy();
+    // The popover closes when opening the library, which returns focus to the row's value button;
+    // the row's value names the new model.
+    const noiseValue = within(cleanUpGroup()).getByRole('button', { name: /^NAFNet SIDD Width64/ });
+    await waitFor(() => expect(document.activeElement).toBe(noiseValue));
+    expect(noiseValue).toBeTruthy();
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -9091,7 +9085,7 @@ describe('Comparing saved results', () => {
     await chooseTask(user, /^Upscale & restore$/);
     await openAdvancedSettings(user);
     await user.click(
-      await screen.findByRole('button', { name: 'Try others: upscalers on this photo' }),
+      await screen.findByRole('button', { name: /^Try others on this photo \(upscalers\)$/ }),
     );
     const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText(/Comparing needs at least 2 installed models/)).toBeTruthy();
@@ -9111,7 +9105,7 @@ describe('Comparing saved results', () => {
     await chooseTask(user, /^Upscale & restore$/);
     await openAdvancedSettings(user);
     await user.click(
-      await screen.findByRole('button', { name: 'Try others: upscalers on this photo' }),
+      await screen.findByRole('button', { name: /^Try others on this photo \(upscalers\)$/ }),
     );
     const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('Try other upscalers on photo.png')).toBeTruthy();
@@ -10182,9 +10176,9 @@ describe('crash reports', () => {
         expect.objectContaining({ video_clean_audio: true }),
       ),
     );
-    expect(
-      within(audioRow()).getByRole('button', { name: /^Audio noise options/ }).textContent,
-    ).toContain('DeepFilterNet3');
+    const audioTrigger = within(audioRow()).getByRole('button', { name: /^Audio noise options/ });
+    expect(audioTrigger.textContent).toContain('DeepFilterNet3');
+    await user.click(audioTrigger);
     const audioGroup = screen.getByRole('radiogroup', { name: 'Audio model' });
     expect(within(audioGroup).getByText('Speech noise removal')).toBeTruthy();
     await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
@@ -10195,13 +10189,15 @@ describe('crash reports', () => {
     await user.keyboard('{Escape}');
 
     // Switching the radio to DPDFNet saves video_audio_model, updates summary & stages.
-    await user.click(within(audioGroup).getByRole('radio', { name: /DPDFNet/ }));
+    await user.click(within(audioRow()).getByRole('button', { name: /^Audio noise options/ }));
+    const audioGroup2 = screen.getByRole('radiogroup', { name: 'Audio model' });
+    await user.click(within(audioGroup2).getByRole('radio', { name: /DPDFNet/ }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ video_audio_model: 'dpdfnet8_48khz_hr' }),
       ),
     );
-    expect(within(audioGroup).getByText('Stronger speech noise removal')).toBeTruthy();
+    expect(within(audioGroup2).getByText('Stronger speech noise removal')).toBeTruthy();
     await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
     const planGroup2 = screen.getByRole('group', { name: 'Advanced settings' });
     expect(
@@ -14254,9 +14250,14 @@ describe('Result', () => {
     expect(size.nextElementSibling).toBe(row);
     await user.click(within(row).getByRole('button', { name: 'About Model' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Model that enlarges the picture. Preset picks a starting model for this hardware, and Choose others… opens the Model library with examples, speeds, and licences.',
+      'Model that enlarges the picture. Preset picks a starting model for this hardware, and All models… opens the Model library with examples, speeds, and licences.',
     );
-    await user.click(within(row).getByRole('button', { name: 'Choose others…' }));
+    await user.click(within(row).getByRole('button', { name: /^Upscale model,/ }));
+    await user.click(
+      within(screen.getByRole('group', { name: 'Upscale model options' })).getByRole('button', {
+        name: /^All \d+ models…$/,
+      }),
+    );
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
@@ -14266,34 +14267,34 @@ describe('Result', () => {
     snapshot.settings.output_scale = 4;
     const user = await mountWith(snapshot);
     const sheet = await openGreen2Advanced(user);
-    const select = within(sheet).getByRole('combobox', {
-      name: 'Upscale model',
-    }) as HTMLSelectElement;
-    const options = Array.from(select.options);
-    expect(options.length).toBeGreaterThanOrEqual(5);
-    // Quick's, then Best's, then the library's order, with Choose others… at the end.
-    expect(options[0].textContent?.trim()).toMatch(/^LocalSR Photo S · Quick/);
-    expect(options[1].textContent?.trim()).toMatch(/^RealPLKSR ×4 NomosWebPhoto · Best/);
-    expect(select.value).toBe('localsr_quick_x4_v1');
-    expect(options.at(-1)?.value).toBe('__library__');
-    expect(within(sheet).getByRole('button', { name: 'Library…' })).toBeTruthy();
+    const trigger = within(sheet).getByRole('button', {
+      name: /^Upscale model,/,
+    }) as HTMLButtonElement;
+    expect(trigger.textContent?.trim()).toBe('LocalSR Photo S');
+    await user.click(trigger);
+    const picker = screen.getByRole('group', { name: 'Upscale model options' });
+    const items = within(picker).getAllByRole('menuitemradio');
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    // Quick's, then Best's, then the library's order, with All N models… in the footer.
+    expect(items[0].textContent?.trim()).toContain('LocalSR Photo S');
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[1].textContent?.trim()).toContain('RealPLKSR ×4 NomosWebPhoto');
+    expect(within(picker).getByRole('button', { name: /^All \d+ models…$/ })).toBeTruthy();
     // Choosing one is a pick: Quick stays pressed, the sheet stays open, the line counts it.
-    const candidate = options.find(
-      (opt) =>
-        opt.value !== 'localsr_quick_x4_v1' &&
-        opt.value !== 'realplksr_nomoswebphoto_x4' &&
-        opt.value !== '__library__' &&
-        !opt.disabled,
+    const candidate = items.find(
+      (item) =>
+        item.getAttribute('aria-checked') !== 'true' &&
+        !item.textContent?.includes('RealPLKSR ×4 NomosWebPhoto') &&
+        item.getAttribute('aria-disabled') !== 'true',
     )!;
-    await user.selectOptions(select, candidate.value);
+    await user.click(candidate);
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         quality: 'quick',
-        selected_model_id: candidate.value,
       }),
     );
+    expect(lastSaved().selected_model_id).not.toBe('localsr_quick_x4_v1');
     expect(screen.getByRole('group', { name: 'Advanced settings' })).toBeTruthy();
-    expect(select.value).toBe(candidate.value);
     expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
     expect(green2CustomLine()!.textContent).toContain('1 custom');
     // The saved defaults are untouched.
@@ -14311,14 +14312,17 @@ describe('Result', () => {
     snapshot.settings.custom_model_path = '/models/mine.safetensors';
     const user = await mountWith(snapshot);
     const sheet = await openGreen2Advanced(user);
-    const select = within(sheet).getByRole('combobox', {
-      name: 'Upscale model',
-    }) as HTMLSelectElement;
-    expect(select.value).toBe('__custom__');
-    expect(select.options[0].value).toBe('__custom__');
-    expect(select.options[0].textContent?.trim()).toBe('mine');
+    const trigger = within(sheet).getByRole('button', {
+      name: /^Upscale model,/,
+    }) as HTMLButtonElement;
+    expect(trigger.textContent?.trim()).toBe('mine');
+    await user.click(trigger);
+    const picker = screen.getByRole('group', { name: 'Upscale model options' });
+    const items = within(picker).getAllByRole('menuitemradio');
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[0].textContent?.trim()).toContain('mine');
     // Choosing a catalog model swaps it in, as today: no preset is pressed, so it is no pick.
-    await user.selectOptions(select, select.options[1].value);
+    await user.click(items[1]);
     await waitFor(() => expect(lastSaved().selected_model_id).not.toBe('__custom__'));
     expect(lastSaved().quality).toBe('custom');
   });
@@ -14328,7 +14332,7 @@ describe('Result', () => {
     same.settings.task = 'upscale';
     same.settings.output_scale = 1;
     await mountWith(same);
-    expect(within(green2Upscale()).queryByRole('button', { name: 'Choose others…' })).toBeNull();
+    expect(within(green2Upscale()).queryByRole('button', { name: /^Upscale model,/ })).toBeNull();
     expect(within(green2Upscale()).queryByText('Model')).toBeNull();
     cleanup();
     const clip = readySnapshot([video('clip', true)]);
@@ -14338,7 +14342,7 @@ describe('Result', () => {
     const upscale = green2Upscale();
     expect(within(upscale).getByText('Model')).toBeTruthy();
     expect(within(upscale).getByText(/Several frames at once · Labs/)).toBeTruthy();
-    expect(within(upscale).getByRole('button', { name: 'Choose others…' })).toBeTruthy();
+    expect(within(upscale).getByRole('button', { name: /^Upscale model,/ })).toBeTruthy();
   });
 
   it('saves Frames target and order together and shows the resulting rate', async () => {
@@ -14520,7 +14524,7 @@ describe('Plan sheet', () => {
     expect(within(sheet).getByText('This run')).toBeTruthy();
     const stages = within(sheet).getByRole('list', { name: 'Stages' });
     expect(within(sheet).queryByRole('button', { name: /Change the upscaler/ })).toBeNull();
-    expect(within(sheet).getByRole('combobox', { name: 'Upscale model' })).toBeTruthy();
+    expect(within(sheet).getByRole('button', { name: /^Upscale model,/ })).toBeTruthy();
     expect(within(stages).getAllByRole('listitem')).toHaveLength(3);
 
     await user.click(within(sheet).getByRole('button', { name: 'Move the noise fix later' }));
@@ -14657,7 +14661,7 @@ describe('Edit panel layout', () => {
     await chooseTask(user, /^Edit$/);
 
     expect(screen.getByLabelText('What to change')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Change the edit model' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Edit model,/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Advanced.*Size, steps, seed/ })).toBeTruthy();
     expect(document.querySelector('.foot-plan')).toBeNull();
     expect(document.querySelector('.foot-output')).toBeNull();
@@ -14970,8 +14974,7 @@ describe('Download status bar, Start, and failures', () => {
     await user.click(armBtn);
     expect(screen.getByRole('button', { name: 'Starts when downloaded' })).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Choose others…' }));
-    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    const library = await openUpscalerLibrary(user);
     api.cancelDownload.mockImplementationOnce(async () => {
       state.runtime.downloads = [];
       listener({
@@ -16521,7 +16524,7 @@ describe('Patch', () => {
     );
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     let popover = await openGreen2FixTray(user, 'Noise');
-    await user.click(within(popover).getByRole('button', { name: 'See on photo' }));
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
     await waitFor(() =>
       expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
     );
@@ -16535,8 +16538,8 @@ describe('Patch', () => {
     missing.catalog.models.forEach((model) => (model.installed = false));
     const user2 = await mountWith(missing);
     popover = await openGreen2FixTray(user2, 'Noise');
-    expect(within(popover).queryByRole('button', { name: 'See on photo' })).toBeNull();
-    await user2.click(within(popover).getByRole('button', { name: 'See example' }));
+    expect(within(popover).queryByRole('button', { name: 'See it on this photo' })).toBeNull();
+    await user2.click(within(popover).getByRole('button', { name: 'See an example' }));
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
@@ -16884,7 +16887,7 @@ describe('Patch lifecycle', () => {
     });
     const user = await mountWith(snapshot);
     const popover = await openGreen2FixTray(user, 'Noise');
-    await user.click(within(popover).getByRole('button', { name: 'See on photo' }));
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
     const back = await screen.findByRole('button', { name: 'Back to Noise' });
     await user.click(back);
     await waitFor(() =>
@@ -16907,7 +16910,7 @@ describe('Patch lifecycle', () => {
     });
     const user = await mountWith(snapshot);
     const popover = await openGreen2FixTray(user, 'Noise');
-    await user.click(within(popover).getByRole('button', { name: 'See on photo' }));
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
     await waitFor(() => expect(document.querySelector('.patch-frame')).not.toBeNull());
     expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
   });
@@ -17851,15 +17854,17 @@ describe('Strength', () => {
   it('shows the model name at Full, with the segments before the model in its popover', async () => {
     const user = await mountWith(strengthSnapshot());
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
-    const value = await within(cleanUpGroup()).findByRole('button', { name: /^Full · RealPLKSR/ });
-    expect(value.textContent?.trim()).toBe('Full · RealPLKSR');
+    const value = await within(cleanUpGroup()).findByRole('button', {
+      name: /^RealPLKSR Denoise$/,
+    });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
     expect(value.getAttribute('title')).toBe('RealPLKSR Denoise');
     const tray = await openFixOptions(user, 'Noise');
     const group = within(tray).getByRole('radiogroup', { name: 'Strength' });
     expect(within(group).getByRole('radio', { name: 'Full' }).getAttribute('aria-checked')).toBe(
       'true',
     );
-    const model = within(tray).getByRole('combobox', { name: 'Model for Noise' });
+    const model = within(tray).getByRole('menu', { name: 'Model for Noise' });
     expect(group.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -17892,8 +17897,10 @@ describe('Strength', () => {
       ),
     );
     expect(screen.getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true');
-    const lightBtn = within(cleanUpGroup()).getByRole('button', { name: /^Light · RealPLKSR/ });
-    expect(lightBtn.textContent?.trim()).toBe('Light · RealPLKSR');
+    const lightBtn = within(cleanUpGroup()).getByRole('button', {
+      name: /^RealPLKSR Denoise · Light$/,
+    });
+    expect(lightBtn.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     expect(lightBtn.getAttribute('title')).toBe('RealPLKSR Denoise · Light');
     await waitFor(() =>
       expect(document.getElementById('foot-plan-detail')?.textContent).toMatch(
@@ -17936,7 +17943,7 @@ describe('Strength', () => {
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
     await user.click(within(cleanUpGroup()).getByRole('checkbox', { name: 'Noise' }));
     const resetValue = await within(cleanUpGroup()).findByRole('button', {
-      name: /^Full · RealPLKSR/,
+      name: /^RealPLKSR Denoise$/,
     });
     expect(resetValue.getAttribute('title')).toBe('RealPLKSR Denoise');
   });
@@ -18059,8 +18066,10 @@ describe('Strength', () => {
       },
     ];
     const user = await mountWith(snapshot);
-    const value = await within(cleanUpGroup()).findByRole('button', { name: /^Light · RealPLKSR/ });
-    expect(value.textContent?.trim()).toBe('Light · RealPLKSR');
+    const value = await within(cleanUpGroup()).findByRole('button', {
+      name: /^RealPLKSR Denoise · Light$/,
+    });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     expect(value.getAttribute('title')).toBe('RealPLKSR Denoise · Light');
     await user.click(value);
     expect(screen.getByRole('radiogroup', { name: 'Strength' })).toBeTruthy();
@@ -18442,13 +18451,13 @@ describe('Low light', () => {
     expect(value()!.textContent?.trim()).toBe('50%');
     expect(within(foot()).queryByText(/to download/)).toBeNull();
     const popover = await openGreen2FixTray(user, 'Low light');
-    const lift = within(popover).getByRole('slider', { name: 'Lift' }) as HTMLInputElement;
+    const lift = within(popover).getByRole('slider', { name: 'Strength' }) as HTMLInputElement;
     expect(lift.value).toBe('50');
     expect([lift.min, lift.max, lift.step]).toEqual(['10', '100', '5']);
     expect(within(popover).getByText('HVI-CIDNet')).toBeTruthy();
-    expect(within(rowOf()).getByText('Labs')).toBeTruthy();
+    expect(rowOf().querySelector('.fix-tag')?.textContent).toBe('Labs');
     expect(popover.textContent?.replace(/\s+/g, ' ')).toContain(
-      'At 100 % a night scene looks lit by day. Tick Noise if dark grain shows.',
+      'At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger: tick Noise if it shows.',
     );
   });
 
@@ -18457,10 +18466,10 @@ describe('Low light', () => {
     snapshot.settings.step_stages = [stored()];
     const user = await mountWith(snapshot);
     await user.click(value()!);
-    await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }) as HTMLInputElement, {
+    await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }) as HTMLInputElement, {
       target: { value: '80' },
     });
-    await fireEvent.change(screen.getByRole('slider', { name: 'Lift' }) as HTMLInputElement, {
+    await fireEvent.change(screen.getByRole('slider', { name: 'Strength' }) as HTMLInputElement, {
       target: { value: '80' },
     });
     await waitFor(() => expect(lastSteps()).toEqual([stored(0.8)]));
@@ -18482,7 +18491,7 @@ describe('Low light', () => {
     const user = await mountWith(snapshot);
     await user.click(value()!);
     api.saveSettings.mockClear();
-    await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }) as HTMLInputElement, {
+    await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }) as HTMLInputElement, {
       target: { value: '70' },
     });
     expect(value()!.textContent?.trim()).toBe('70%');
@@ -18676,7 +18685,7 @@ describe('Low light', () => {
     const user = await mountWith(snapshot);
     await user.click(value()!);
     api.saveSettings.mockClear();
-    await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }) as HTMLInputElement, {
+    await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }) as HTMLInputElement, {
       target: { value: '70' },
     });
     const running = structuredClone(snapshot);
@@ -18760,7 +18769,7 @@ describe('Low light', () => {
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
       api.saveSettings.mockClear();
-      await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }), {
+      await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }), {
         target: { value: '70' },
       });
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1), {
@@ -18779,7 +18788,7 @@ describe('Low light', () => {
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
       for (const next of ['55', '60', '65', '70', '75']) {
-        await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }), {
+        await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }), {
           target: { value: next },
         });
       }
@@ -18798,7 +18807,7 @@ describe('Low light', () => {
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
-      await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }), {
+      await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }), {
         target: { value: '70' },
       });
       await pause(250);
@@ -18811,12 +18820,12 @@ describe('Low light', () => {
       await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       await user.click(value()!);
-      await fireEvent.input(screen.getByRole('slider', { name: 'Lift' }), {
+      await fireEvent.input(screen.getByRole('slider', { name: 'Strength' }), {
         target: { value: '70' },
       });
       await waitFor(() => expect(sent().some((request) => request.stageLimit === 1)).toBe(true));
       api.requestPatchPreview.mockClear();
-      await fireEvent.change(screen.getByRole('slider', { name: 'Lift' }), {
+      await fireEvent.change(screen.getByRole('slider', { name: 'Strength' }), {
         target: { value: '70' },
       });
       await waitFor(() => expect(lastSteps()).toEqual([stored(0.7)]));
@@ -18830,7 +18839,7 @@ describe('Low light', () => {
       snapshot.settings.preview_patch_shown = false;
       const user = await mountWith(snapshot);
       await openGreen2FixTray(user, 'Low light');
-      await user.click(screen.getByRole('button', { name: 'See on photo' }));
+      await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
       await waitFor(() =>
         expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
       );
@@ -19194,7 +19203,7 @@ describe('Reflections', () => {
     snapshot.settings.step_stages = [stored()];
     const user = await mountWith(snapshot);
     await openGreen2FixTray(user, 'Reflections');
-    await user.click(screen.getByRole('button', { name: 'See on photo' }));
+    await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
     await waitFor(() =>
       expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
     );
@@ -20258,7 +20267,8 @@ describe('Kandinsky ImageSR', () => {
     snapshot.settings.selected_model_id = Q8;
     const user = await mountWith(snapshot);
     const sheet = await openAdvancedSettings(user);
-    const row = within(sheet)
+    const stages = within(sheet).getByRole('list', { name: 'Stages' });
+    const row = within(stages)
       .getByText('Kandinsky ImageSR 2.0 Q8')
       .closest('.plan-row') as HTMLElement;
     expect(within(row).getByText('Upscale 4×')).toBeTruthy();
@@ -21225,7 +21235,7 @@ describe('The area of a step', () => {
     const user = await mountWith(areaSnapshot());
     const tray = await openGreen2FixTray(user, 'Noise');
     expect(within(tray).getByText('Whole photo')).toBeTruthy();
-    await user.click(within(tray).getByRole('button', { name: 'Paint mask…' }));
+    await user.click(within(tray).getByRole('button', { name: 'Paint…' }));
     await waitFor(() => expect(toolbar()).toBeTruthy());
     expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'noise');
     expect(api.getStepStrokes).not.toHaveBeenCalledWith('photo', 'repair');
@@ -21240,21 +21250,21 @@ describe('The area of a step', () => {
     expect(noiseValue().querySelector('.area-mark')).not.toBeNull();
     expect(noiseValue().querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
     const tray = await openGreen2FixTray(user, 'Noise');
-    expect(within(tray).getByText('Painted area')).toBeTruthy();
-    await user.click(within(tray).getByRole('button', { name: 'Clear' }));
+    expect(within(tray).getByText('Painted')).toBeTruthy();
+    await user.click(within(tray).getByRole('button', { name: 'Whole photo' }));
     await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledWith('photo', 'noise', []));
   });
 
   it('unticking the row ends its painting, and Done puts focus back on the row’s value', async () => {
     const user = await mountWith(areaSnapshot());
     let tray = await openGreen2FixTray(user, 'Noise');
-    await user.click(within(tray).getByRole('button', { name: 'Paint mask…' }));
+    await user.click(within(tray).getByRole('button', { name: 'Paint…' }));
     await waitFor(() => expect(toolbar()).toBeTruthy());
     await user.click(within(toolbar()!).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(toolbar()).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(noiseValue()));
     tray = await openGreen2FixTray(user, 'Noise');
-    await user.click(within(tray).getByRole('button', { name: 'Paint mask…' }));
+    await user.click(within(tray).getByRole('button', { name: 'Paint…' }));
     await waitFor(() => expect(toolbar()).toBeTruthy());
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await waitFor(() => expect(toolbar()).toBeNull());
@@ -21886,8 +21896,7 @@ describe('Text lines and sensitivity', () => {
     expect(row).not.toBeNull();
     expect(row.querySelector('.upscale-model-name-text')?.textContent).toBe('LocalSR Photo S');
     expect(row.querySelector('.plan-note')?.textContent).toContain('Installed');
-    await user.click(within(row).getByRole('button', { name: 'Choose others…' }));
-    expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    await openUpscalerLibrary(user);
 
     cleanup();
     const same = readySnapshot([image('photo', true)]);
@@ -21909,8 +21918,7 @@ describe('Text lines and sensitivity', () => {
     expect(videoRow.querySelector('.plan-note')?.textContent).toContain(
       'Several frames at once · Labs',
     );
-    await videoUser.click(within(videoRow).getByRole('button', { name: 'Choose others…' }));
-    expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
+    await openUpscalerLibrary(videoUser);
   });
 
   it('does not show Split view or Complete over a photo without jobs right after a video run finished', async () => {
@@ -22063,8 +22071,7 @@ describe('Text lines and sensitivity', () => {
     );
 
     // Change a pick -> left copy shows "1 custom" and Reset button.
-    await user.click(screen.getByRole('button', { name: 'Choose others…' }));
-    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    const library = await openUpscalerLibrary(user);
     await user.click(within(library).getAllByRole('button', { name: /LocalSR Photo S/ })[0]);
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() => {

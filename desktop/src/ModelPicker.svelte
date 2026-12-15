@@ -14,11 +14,15 @@
   export let menuName: string;
   /** Visible heading above the menu. */
   export let label = 'Model';
+  export let showHead = true;
   export let tip =
     'Quick and Best mark what those presets use. Choosing a model here applies to this job, and All models opens the library with examples, speeds, and licences.';
   export let disabled = false;
   export let compact = false;
   export let choose: (modelId: string) => void;
+  /** Optional footer link label (`All {n} models…`) and handler to open the library. */
+  export let allModelsLabel = '';
+  export let onAllModels: (() => void) | undefined = undefined;
 
   let menu: HTMLDivElement | undefined;
 
@@ -87,9 +91,11 @@
   }
 </script>
 
-<div class="picker-head">
-  <span class="picker-label">{label}</span><HelpTip {label} text={tip} />
-</div>
+{#if showHead}
+  <div class="picker-head">
+    <span class="picker-label">{label}</span><HelpTip {label} text={tip} />
+  </div>
+{/if}
 <div
   class="picker"
   class:compact
@@ -121,9 +127,10 @@
       <span class="picker-body">
         <span class="picker-line">
           <span class="picker-name"
-            >{option.name}{#if option.suffix}<span class="picker-suffix">{option.suffix}</span
-              >{:else if option.soon && !option.name.endsWith(' · soon')}<span class="picker-suffix"
-                >{' · soon'}</span
+            >{option.name}{#if option.suffix}{' '}<span class="picker-suffix"
+                >{option.suffix.trimStart()}</span
+              >{:else if option.soon && !option.name.endsWith(' · soon')}{' '}<span
+                class="picker-suffix">{'· soon'}</span
               >{/if}</span
           >
           {#each option.presets as preset (preset)}<span class="pill {preset}"
@@ -135,6 +142,17 @@
     </button>
   {/each}
 </div>
+{#if allModelsLabel && onAllModels}
+  <div class="picker-foot">
+    <button
+      type="button"
+      class="link-button"
+      {disabled}
+      title={disabled ? 'Finish or cancel the run to change settings.' : undefined}
+      on:click={onAllModels}>{allModelsLabel}</button
+    >
+  </div>
+{/if}
 
 <style>
   .picker-head {
@@ -217,5 +235,12 @@
     color: var(--secondary);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+  .picker-foot {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--divider);
   }
 </style>

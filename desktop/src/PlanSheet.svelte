@@ -1,7 +1,10 @@
 <script lang="ts">
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
+  import ModelPicker from './ModelPicker.svelte';
+  import Popover from './Popover.svelte';
   import RunSettings from './RunSettings.svelte';
+  import { available, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
   import { pathFileName } from './lib/fileName';
   import {
@@ -18,12 +21,14 @@
     FIT_LABELS,
     displayName,
     frameRateChange,
+    libraryModelsForTask,
+    rightsAllowPreset,
     stageTargets,
     type PlanStage,
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
   import { formatBytes } from './lib/format';
-  import type { PickerOption } from './lib/modelPicker';
+  import { pickerOptions, type PickerOption } from './lib/modelPicker';
   import { creativityLabel, creativityOf, photoModelUnavailable } from './lib/photoBundles';
   import type { VideoUnavailable } from './lib/videoEngines';
   import {
@@ -34,7 +39,7 @@
     smoothingNote,
     smoothingOf,
   } from './lib/fixRows';
-  import { FIX_NAMES } from './lib/steps';
+  import { FIX_NAMES, type FixStageKind } from './lib/steps';
   import { scanChoice, scanOptions, scanRate } from './lib/stepRows';
   import type {
     AppSnapshot,
@@ -76,14 +81,39 @@
   export let activeUpscaleModelValue = '';
   export let activeUpscalePrimaryOptions: PickerOption[] = [];
   export let activeUpscaleLegacyOptions: PickerOption[] = [];
+  export let upscalePickerOptions: PickerOption[] = [];
+  export let upscaleModelCount = 0;
+  export let upscaleModelName = '';
   export let videoBundleList: import('./lib/types').CatalogVideoModel[] = [];
   export let videoAvailable: Record<string, VideoUnavailable | undefined> = {};
   export let photoBundleList: import('./lib/types').CatalogVideoModel[] = [];
   export let chosenPhotoModel: import('./lib/types').CatalogVideoModel | undefined = undefined;
   export let upscalerTitle: string | undefined = undefined;
   export let hasCustomModels = false;
+  export let onChooseUpscaleModel: ((modelId: string) => void) | undefined = undefined;
   export let onSelectUpscaleModel: ((event: Event) => void) | undefined = undefined;
+  export let pickFixModel: EnhancePanelActions['pickFixModel'] | undefined = undefined;
+  export let presetFixModel:
+    | ((
+        fix: Exclude<import('./lib/types').FixKind, 'faces'>,
+        quality: 'quick' | 'best',
+      ) => string | undefined)
+    | undefined = undefined;
   export let onResetModels: (() => void) | undefined = undefined;
+  $: (void activeUpscaleModelValue,
+    activeUpscalePrimaryOptions,
+    activeUpscaleLegacyOptions,
+    videoBundleList,
+    videoAvailable,
+    photoBundleList,
+    chosenPhotoModel,
+    onSelectUpscaleModel,
+    formatBytes,
+    photoModelUnavailable);
+  $: resolvedUpscaleName =
+    upscaleModelName ||
+    upscalePickerOptions.find((option) => option.chosen)?.name ||
+    (selectedModel ? displayName(selectedModel) : '');
 
   $: reflectionSizes = dereflectModels(snapshot.edit);
   /** Reflections' note: its size and Labs, with the fit label when the size is heavy for this computer. */
@@ -119,81 +149,64 @@
   }
 </script>
 
-{#if upscalerListed && onSelectUpscaleModel}
+{#if upscalerListed && (onChooseUpscaleModel || onSelectUpscaleModel)}
   <div class="sheet-model-head">
     <span class="eyebrow">Upscale model</span>
     {#if hasCustomModels && onResetModels}
-      <button type="button" class="link-button" disabled={settingsLocked} on:click={onResetModels}
-        >Reset to Auto</button
+      <button
+        type="button"
+        class="link-button"
+        disabled={settingsLocked}
+        title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+        on:click={onResetModels}>Reset to Auto</button
       >
     {/if}
   </div>
   <div class="sheet-model-row">
-    <select
-      id="advanced-upscale-model"
-      class="sheet-model-select"
-      aria-label="Upscale model"
-      value={activeUpscaleModelValue}
-      title={upscalerTitle}
+    <Popover
+      label="Upscale model options"
+      width={308}
+      align="left"
+      triggerClass="button compact sheet-model-trigger"
+      triggerLabel={`Upscale model, ${resolvedUpscaleName}`}
+      triggerTitle={settingsLocked
+        ? 'Finish or cancel the run to change settings.'
+        : (upscalerTitle ?? resolvedUpscaleName)}
       disabled={settingsLocked}
-      on:change={onSelectUpscaleModel}
+      let:close
     >
-      {#if usingTemporalVideo}
-        {#each videoBundleList as bundle (bundle.model_id)}
-          {@const unavail = videoAvailable[bundle.model_id]}
-          <option value={bundle.model_id} disabled={Boolean(unavail)}>
-            {videoModelShortName(bundle)}{unavail
-              ? ` · ${unavail.tag}`
-              : bundle.installed
-                ? ' · Installed'
-                : ` · ${formatBytes(bundle.total_size_bytes)}`}
-          </option>
-        {/each}
-      {:else if chosenPhotoModel}
-        {#each photoBundleList as bundle (bundle.model_id)}
-          {@const unavail = photoModelUnavailable(
-            bundle,
-            snapshot.engine,
-            snapshot.capabilities,
-            settings.device_id,
-          )}
-          <option value={bundle.model_id} disabled={Boolean(unavail)}>
-            {videoModelShortName(bundle)}{unavail
-              ? ` · ${unavail.tag}`
-              : bundle.installed
-                ? ' · Installed'
-                : ` · ${formatBytes(bundle.total_size_bytes)}`}
-          </option>
-        {/each}
-      {:else}
-        {#each activeUpscalePrimaryOptions as option (option.modelId)}
-          {@const compactNotes = option.notes.map((note) => note.replace(/\s+download$/i, ''))}
-          {@const tags = [
-            ...option.presets.map((p) => (p === 'quick' ? 'Quick' : 'Best')),
-            ...compactNotes,
-          ]}
-          <option value={option.modelId} disabled={option.disabled}>
-            {option.name}{tags.length ? ` · ${tags.join(' · ')}` : ''}
-          </option>
-        {/each}
-        {#if activeUpscaleLegacyOptions.length > 0}
-          <optgroup label="Legacy">
-            {#each activeUpscaleLegacyOptions as option (option.modelId)}
-              <option value={option.modelId} disabled={option.disabled}>
-                {option.name} · Legacy
-              </option>
-            {/each}
-          </optgroup>
-        {/if}
-      {/if}
-      <option value="__library__">Choose others…</option>
-    </select>
-    <button
-      type="button"
-      class="button compact"
-      disabled={settingsLocked}
-      on:click={() => openFromSheet('primary')}>Library…</button
-    >
+      <svelte:fragment slot="trigger">
+        <span class="sheet-model-value">{resolvedUpscaleName}</span><svg
+          class="pop-chevron"
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.25"
+          stroke-linecap="round"
+          stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+        >
+      </svelte:fragment>
+      <div class="fix-pop-head">Upscale model</div>
+      <ModelPicker
+        showHead={false}
+        options={upscalePickerOptions}
+        menuName="Upscale model"
+        disabled={settingsLocked}
+        allModelsLabel={`All ${upscaleModelCount} models…`}
+        onAllModels={() => {
+          close(true);
+          openFromSheet('primary');
+        }}
+        choose={(modelId) => {
+          onChooseUpscaleModel?.(modelId);
+          close(true);
+        }}
+      />
+    </Popover>
   </div>
   <hr class="sheet-sep" />
 {/if}
@@ -369,12 +382,86 @@
               >{/if}
           </span>
         {:else if stage.role === 'fix' && stage.fix}
-          <button
-            type="button"
-            class="link-button"
-            disabled={settingsLocked}
-            on:click={() => openFromSheet('fix', stage.fix)}>Change…</button
-          >
+          {@const fixLibrary =
+            stage.fix !== 'colour'
+              ? libraryModelsForTask(
+                  [...snapshot.catalog.models],
+                  settings.task,
+                  settings.content,
+                  stage.fix as FixStageKind,
+                  'upscale',
+                  true,
+                )
+              : []}
+          {@const fixCount = available(fixLibrary).length}
+          {#if fixCount > 1 && pickFixModel}
+            {@const fixPickerOptions = pickerOptions({
+              models: fixLibrary,
+              quickId: presetFixModel?.(
+                stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
+                'quick',
+              ),
+              bestId: presetFixModel?.(
+                stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
+                'best',
+              ),
+              chosenId: stage.model?.model_id ?? (stage.custom !== undefined ? '__custom__' : ''),
+              own:
+                stage.custom !== undefined
+                  ? { id: '__custom__', name, line: 'Your own file' }
+                  : undefined,
+              device: activeDevice,
+              scale: 1,
+              blocked: (candidate) =>
+                rightsAllowPreset(candidate) ? '' : 'Not offered for a preset',
+              includeSoon: true,
+            })}
+            <Popover
+              label={`${FIX_NAMES[stage.fix]} model options`}
+              width={280}
+              triggerClass="link-button"
+              triggerTitle={settingsLocked
+                ? 'Finish or cancel the run to change settings.'
+                : undefined}
+              disabled={settingsLocked}
+              let:close
+            >
+              <svelte:fragment slot="trigger">{`All ${fixCount} models…`}</svelte:fragment>
+              <div class="fix-pop-head">{FIX_NAMES[stage.fix]}</div>
+              <ModelPicker
+                showHead={false}
+                options={fixPickerOptions}
+                menuName={`Model for ${FIX_NAMES[stage.fix]}`}
+                disabled={settingsLocked}
+                allModelsLabel={`All ${fixCount} models…`}
+                onAllModels={() => {
+                  close(true);
+                  openFromSheet('fix', stage.fix);
+                }}
+                choose={(modelId) => {
+                  const chosen = snapshot.catalog.models.find(
+                    (candidate) => candidate.model_id === modelId,
+                  );
+                  if (chosen && !isComingSoon(chosen)) {
+                    pickFixModel(
+                      chosen,
+                      stage.fix as Exclude<import('./lib/types').FixKind, 'faces'>,
+                    );
+                  }
+                  close(true);
+                }}
+              />
+            </Popover>
+          {:else}
+            <button
+              type="button"
+              class="link-button"
+              disabled={settingsLocked}
+              title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+              on:click={() => openFromSheet('fix', stage.fix)}
+              >{fixCount > 0 ? `All ${fixCount} models…` : 'Open in the library…'}</button
+            >
+          {/if}
         {/if}
       </div>
       {#if tryOthers}<div class="plan-links">
@@ -383,10 +470,11 @@
               class="link-button"
               type="button"
               aria-label={restoring
-                ? 'Try others: restoration models on this photo'
-                : 'Try others: upscalers on this photo'}
+                ? 'Try others on this photo (restoration models)'
+                : 'Try others on this photo (upscalers)'}
               disabled={settingsLocked || !canOpenTrials}
-              on:click={() => openFromSheet('try', stage.fix)}>Try others…</button
+              title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
+              on:click={() => openFromSheet('try', stage.fix)}>Try others on this photo</button
             ><HelpTip
               label="Try others"
               text="Runs this photo once for each model you pick with the same settings. Each result saves to its own file, and Showing lets you flip between them."
@@ -446,8 +534,23 @@
     align-items: center;
     gap: var(--space-3);
   }
-  .sheet-model-select {
-    flex: 1 1 0;
+  .sheet-model-row :global(.pop-anchor) {
+    flex: 1 1 auto;
     min-width: 0;
+    display: flex;
+  }
+  .sheet-model-row :global(.sheet-model-trigger) {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    text-align: left;
+  }
+  .sheet-model-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

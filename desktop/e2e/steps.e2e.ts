@@ -414,8 +414,10 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
   const value = page.locator('.fix-row[data-step="noise"] .fix-value');
-  await expect(page.getByText('Whole photo', { exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Paint mask…' }).click();
+  await value.click();
+  const pop = page.getByRole('group', { name: 'Noise options' });
+  await expect(pop.getByText('Whole photo', { exact: true })).toBeVisible();
+  await pop.getByRole('button', { name: 'Paint…' }).click();
   const bar = page.getByRole('toolbar', { name: 'Noise: area' });
   await expect(bar).toBeVisible();
   const box = (await page.locator('.canvas-well').boundingBox())!;
@@ -427,17 +429,15 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await expect(bar).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(value.locator('.area-mark')).toHaveCount(1);
-  await expect(page.locator('.tray-area')).toContainText('Painted area');
+  await value.click();
+  await expect(pop).toContainText('Painted');
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
   );
   expect(saved).toEqual(['noise']);
-  await page
-    .getByRole('group', { name: 'Noise options' })
-    .getByRole('button', { name: 'Clear' })
-    .click();
+  await pop.getByRole('button', { name: 'Whole photo' }).click();
   // The popover stays open and its line reads the new state.
-  await expect(page.locator('.tray-area')).toContainText('Whole photo');
+  await expect(pop).toContainText('Whole photo');
   await expect(value.locator('.area-mark')).toHaveCount(0);
 });
 
