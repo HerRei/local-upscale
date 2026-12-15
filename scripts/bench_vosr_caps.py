@@ -25,6 +25,7 @@ from localsr.core.vosr_sr import (
     GIB,
     MODEL_ID,
     PLAN_NAMES,
+    backend_for,
     choose_plan,
     configure_device,
     plan_ladder,
@@ -187,14 +188,20 @@ def measure(args: argparse.Namespace, record: dict) -> Iterator[dict]:
     shape = output_shape(*photo.shape[-2:], args.scale)
     ram = psutil.virtual_memory()
     free, _ = memory_reading(str(device))
+    backend = backend_for(str(device))
     if args.plan == "auto":
         budget = min(free, int(record["effective_cap_gib"] * GIB)) if free is not None else None
         plan = choose_plan(
             str(device), budget, ram.available, output_shape=shape, total_ram=ram.total
         )
     else:
-        plan = next(item for item in plan_ladder(output_shape=shape) if item.name == args.plan)
+        plan = next(
+            item
+            for item in plan_ladder(output_shape=shape, backend=backend)
+            if item.name == args.plan
+        )
     record.update(
+        backend=backend,
         plan=plan.name,
         predicted_need_gib=plan.need_bytes / GIB,
         vae_tile=plan.vae_tile,

@@ -45,19 +45,100 @@ def test_worker_advertises_vosr():
 @pytest.mark.parametrize(
     ("free", "name", "tile", "need"),
     [
-        (16, "resident", 512, 6),
-        (7.2, "resident", 512, 6),
-        (6, "resident", 512, 6),
-        (4, "staged", 512, 4),
-        (3.5, "streamed", 512, 3.25),
-        (3, "compact", 256, 2.9),
+        (16, "resident", 512, 5.15),
+        (8, "resident", 512, 5.15),
+        (7.2, "resident", 512, 5.15),
+        (6, "resident", 512, 5.15),
+        (5.4, "resident", 512, 5.15),
+        (4, "staged", 512, 3.90),
+        (3.5, "streamed", 512, 1.60),
+        (3, "streamed", 512, 1.60),
+        (2, "streamed", 512, 1.60),
+        (1.5, "compact", 256, 1.30),
     ],
 )
 def test_admission_chooses_fastest_fitting_plan(free, name, tile, need):
     from localsr.core.vosr_sr import choose_plan
 
-    plan = choose_plan("cuda:0", int(free * GIB), 10 * GIB)
+    plan = choose_plan("cuda:0", int(free * GIB), 10 * GIB, backend="cuda")
     assert (plan.name, plan.vae_tile, plan.need_bytes) == (name, tile, int(need * GIB))
+    assert plan.lossless is (name != "compact")
+
+
+def test_cuda_budgets_cover_measured_t4_peaks_with_margin(monkeypatch):
+    import torch
+
+    from localsr.core.vosr_sr import backend_for, choose_plan, plan_ladder
+
+    # Measured Kaggle Tesla T4 (sm_75, torch 2.13.0+cu130, real weights) 4096^2 peaks.
+    measured_t4_4096_gib = {
+        "resident": (3.782, 4.256),
+        "staged": (2.934, 3.137),
+        "streamed": (0.870, 1.133),
+        "compact": (0.850, 0.873),
+    }
+    monkeypatch.setattr(torch.version, "hip", None)
+    assert backend_for("cuda:0") == "cuda"
+    ladder = plan_ladder(backend="cuda")
+    assert [plan.name for plan in ladder] == ["resident", "staged", "streamed", "compact"]
+    needs = [plan.need_bytes for plan in ladder]
+    assert needs == sorted(needs, reverse=True) and len(set(needs)) == len(needs)
+    assert [plan.lossless for plan in ladder] == [True, True, True, False]
+    for plan in ladder:
+        alloc, reserved = measured_t4_4096_gib[plan.name]
+        need_gib = plan.need_bytes / GIB
+        assert need_gib >= reserved * 1.15 + 0.25 - 1e-6
+        assert need_gib > alloc
+        assert need_gib < reserved * 1.60 + 0.30
+    # At 3.0 GiB cap on CUDA, bit-exact streamed fits easily; never drop to lossy compact.
+    chosen_3gib = choose_plan("cuda:0", 3 * GIB, 10 * GIB)
+    assert chosen_3gib.name == "streamed" and chosen_3gib.lossless and chosen_3gib.vae_tile == 512
+
+
+def test_rocm_and_mps_ladders_use_their_own_measured_budgets(monkeypatch):
+    import torch
+
+    from localsr.core.vosr_sr import VosrRefused, backend_for, choose_plan, plan_ladder
+
+    mps_ladder = {plan.name: plan.need_bytes for plan in plan_ladder(backend="mps")}
+    assert mps_ladder == {
+        "resident": 6 * GIB,
+        "staged": 4 * GIB,
+        "streamed": int(3.25 * GIB),
+        "compact": int(2.90 * GIB),
+    }
+    assert backend_for("mps") == "mps"
+
+    rocm_ladder = {plan.name: plan.need_bytes for plan in plan_ladder(backend="rocm")}
+    assert rocm_ladder == {
+        "resident": 6 * GIB,
+        "staged": 4 * GIB,
+        "streamed": int(2.50 * GIB),
+        "compact": 2 * GIB,
+    }
+    monkeypatch.setattr(torch.version, "hip", "6.4")
+    assert backend_for("cuda:0") == "rocm"
+    assert choose_plan("cuda:0", 6 * GIB, 10 * GIB).name == "resident"
+    assert choose_plan("cuda:0", 4 * GIB, 10 * GIB).name == "staged"
+    assert choose_plan("cuda:0", int(3.5 * GIB), 10 * GIB).name == "streamed"
+    assert choose_plan("cuda:0", 3 * GIB, 10 * GIB).name == "streamed"
+    assert choose_plan("cuda:0", 2 * GIB, 10 * GIB).name == "compact"
+    with pytest.raises(VosrRefused, match=r"at least 2\.00 GiB of free graphics memory.*1\.50 GiB"):
+        choose_plan("cuda:0", int(1.5 * GIB), 10 * GIB)
+
+
+def test_choose_plan_prefers_lossless_over_lossy_when_both_fit(monkeypatch):
+    from localsr.core import vosr_sr
+
+    lossy_first = (
+        vosr_sr.Plan("compact", 256, int(1.30 * GIB)),
+        vosr_sr.Plan("streamed", 512, int(1.60 * GIB)),
+    )
+    monkeypatch.setattr(vosr_sr, "plan_ladder", lambda **kw: lossy_first)
+    picked = vosr_sr.choose_plan("cuda:0", 3 * GIB, 10 * GIB, backend="cuda")
+    assert picked.name == "streamed" and picked.lossless
+    fallback = vosr_sr.choose_plan("cuda:0", int(1.5 * GIB), 10 * GIB, backend="cuda")
+    assert fallback.name == "compact" and not fallback.lossless
 
 
 def test_admission_names_refusals():
@@ -65,15 +146,15 @@ def test_admission_names_refusals():
 
     mps_plan = choose_plan("mps", 10 * GIB, 10 * GIB, total_ram=16 * GIB)
     assert not mps_plan.offload and mps_plan.vae_tile == 512
-    with pytest.raises(VosrRefused, match=r"at least 2\.90 GiB of free graphics memory.*2\.00 GiB"):
-        choose_plan("cuda:0", 2 * GIB, 10 * GIB)
+    with pytest.raises(VosrRefused, match=r"at least 1\.30 GiB of free graphics memory.*1\.00 GiB"):
+        choose_plan("cuda:0", 1 * GIB, 10 * GIB, backend="cuda")
     with pytest.raises(VosrRefused, match="available system memory"):
-        choose_plan("cuda:0", 4 * GIB, 7 * GIB)
+        choose_plan("cuda:0", 4 * GIB, 7 * GIB, backend="cuda")
     with pytest.raises(VosrRefused, match="too slow on the CPU"):
         choose_plan("cpu", None, 32 * GIB)
     with pytest.raises(VosrRefused, match="at least 16 GB of memory"):
         choose_plan("mps", 5 * GIB, 5 * GIB, total_ram=8 * GIB)
-    with pytest.raises(VosrRefused, match="free graphics memory"):
+    with pytest.raises(VosrRefused, match=r"at least 2\.90 GiB of free graphics memory.*2\.50 GiB"):
         choose_plan("mps", int(2.5 * GIB), 10 * GIB, total_ram=16 * GIB)
 
 
@@ -81,13 +162,19 @@ def test_admission_accounts_for_output_and_preserves_requested_whole_vae():
     from localsr.core.vosr_sr import VosrRefused, choose_plan
 
     assert (
-        choose_plan("cuda:0", int(3.5 * GIB), 12 * GIB, output_shape=(4096, 4096)).name
+        choose_plan(
+            "cuda:0", int(3.5 * GIB), 12 * GIB, output_shape=(4096, 4096), backend="cuda"
+        ).name
         == "streamed"
     )
+    tight_4096 = choose_plan(
+        "cuda:0", int(1.30 * GIB), 12 * GIB, output_shape=(4096, 4096), backend="cuda"
+    )
+    assert tight_4096.name == "compact"
     with pytest.raises(VosrRefused, match=r"needs at least .* GiB.*free graphics memory"):
-        choose_plan("cuda:0", 3 * GIB, 12 * GIB, output_shape=(8192, 8192))
+        choose_plan("cuda:0", int(1.30 * GIB), 12 * GIB, output_shape=(8192, 8192), backend="cuda")
     with pytest.raises(VosrRefused, match=r"needs at least .* GiB.*free graphics memory"):
-        choose_plan("cuda:0", int(3.5 * GIB), 12 * GIB, vae_tile=0)
+        choose_plan("cuda:0", int(3.5 * GIB), 12 * GIB, vae_tile=0, backend="cuda")
 
 
 def test_mps_admission_accounts_for_shared_host_and_device_memory():
