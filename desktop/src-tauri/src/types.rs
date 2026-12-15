@@ -103,6 +103,9 @@ pub struct CatalogModel {
     pub fixes: Vec<String>,
     #[serde(default)]
     pub content: Vec<String>,
+    /// Stage parameters declared by the model, such as the Astro deconvolution amount.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<String>,
     #[serde(default)]
     pub availability: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2963,6 +2966,19 @@ mod tests {
         assert_eq!(result.completed_at_unix, 5555);
         assert_eq!(result.device_history.len(), 2);
         assert_eq!(result.device_history[0].completed_at_unix, 5555);
+    }
+
+    #[test]
+    fn an_image_catalog_model_can_declare_stage_parameters() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let mut entry = serde_json::to_value(&catalog.models[0]).unwrap();
+        assert!(entry.get("parameters").is_none());
+        entry["parameters"] = serde_json::json!(["amount"]);
+        let model: CatalogModel = serde_json::from_value(entry).unwrap();
+        assert_eq!(
+            serde_json::to_value(model).unwrap()["parameters"],
+            serde_json::json!(["amount"])
+        );
     }
 
     #[test]
