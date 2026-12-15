@@ -141,7 +141,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     const compact = (page.viewportSize()?.width ?? 1024) < 1280;
     const headLead = compact
       ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.preview-header').getByRole('button', { name: 'About Preview' });
+      : page.locator('.preview-header button:visible:not(:disabled)').last();
 
     // Single-square preview: floating square controls and status pill in reading order.
     await showPane(page, 'preview');

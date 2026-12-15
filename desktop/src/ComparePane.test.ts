@@ -1005,11 +1005,13 @@ it('does not step video frames with arrows when a button or radio in the pane ha
     const { view, video } = await loadedVideos([clip('one'), clip('two')], [4, 4]);
     const sliderRadio = screen.getByRole('radio', { name: 'Slider' });
     const playBtn = screen.getByRole('button', { name: 'Play comparison' });
-    for (const control of [sliderRadio, playBtn]) {
-      control.focus();
-      expect(await fireEvent.keyDown(control, { key: 'ArrowRight' })).toBe(true);
-      expect(video.currentTime).toBe(0);
-    }
+    sliderRadio.focus();
+    // Roving radiogroup consumes ArrowRight to switch layout, without stepping video frames.
+    expect(await fireEvent.keyDown(sliderRadio, { key: 'ArrowRight' })).toBe(false);
+    expect(video.currentTime).toBe(0);
+    playBtn.focus();
+    expect(await fireEvent.keyDown(playBtn, { key: 'ArrowRight' })).toBe(true);
+    expect(video.currentTime).toBe(0);
     view.unmount();
   } finally {
     restore();

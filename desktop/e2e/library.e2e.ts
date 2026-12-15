@@ -543,30 +543,30 @@ test.describe('Model library examples', () => {
     expect(large).toEqual(small);
     // Three segments: the model's own picture and the other size, in place.
     const switchGroup = library.getByRole('radiogroup', { name: 'Example picture' });
-    await expect(switchGroup.getByRole('radio')).toHaveText(['Before', 'Large', 'Small']);
+    await expect(switchGroup.getByRole('radio')).toHaveText(['Original', 'Large', 'Small']);
     await switchGroup.getByRole('radio', { name: 'Small' }).click();
-    await expect(frame.locator('img')).toHaveAttribute('src', /hat-s-x4-after/);
+    await expect(frame.locator('img.example-after-img')).toHaveAttribute('src', /hat-s-x4-after/);
     expect(await frame.boundingBox()).toEqual(small);
   });
 
-  test('DDColor flips between Whole and Detail and Before holds in both', async ({ page }) => {
+  test('DDColor flips between Whole and Detail and Original holds in both', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 700 });
     await openApp(page, ready);
     const library = await openLibrary(page, /^Fix noise, blur, JPEG, colour/);
     await library.getByRole('button', { name: /^DDColor/ }).click();
-    const picture = library.locator('.example-frame img');
+    const picture = library.locator('.example-frame img.example-after-img');
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-whole-after/);
     const views = library.getByRole('radiogroup', { name: 'View' });
     await views.getByRole('radio', { name: 'Detail' }).click();
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-after/);
-    // Press and hold shows Before, in the detail and in the whole picture.
+    // Press and hold away from the split handle shows Original, in the detail and in the whole picture.
     const box = (await library.locator('.example-frame').boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-before/);
     await page.mouse.up();
     await views.getByRole('radio', { name: 'Whole' }).click();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-whole-before/);
     await page.mouse.up();
@@ -635,10 +635,13 @@ test.describe('Model library examples', () => {
       .getByRole('button', { name: /^Full detail/ })
       .click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute('src', /seedvr2-3b-after/);
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
+      'src',
+      /seedvr2-3b-after/,
+    );
     await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
     await library.getByRole('button', { name: /^FlashVSR/ }).click();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /flashvsr-v11-after/,
     );
@@ -646,7 +649,7 @@ test.describe('Model library examples', () => {
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }).click();
     await expect(library.getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /mage-flow-edit-turbo-q6-k-after/,
     );

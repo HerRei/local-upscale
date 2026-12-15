@@ -1692,6 +1692,8 @@ select:focus-visible {
   /* A long name in the header must not widen the pane. */
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  container-type: inline-size;
+  container-name: viewer;
   background: var(--base);
 }
 /* One row: the pane tabs, the file and its size, the view options at the end. The words
@@ -1722,9 +1724,58 @@ select:focus-visible {
   flex-wrap: wrap;
   gap: var(--space-4);
 }
+.header-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: auto;
+}
 .preview-header .view-switch:not(.pane-tabs) {
   flex: none;
+}
+.preview-header > .view-switch:not(.pane-tabs) {
   margin-left: auto;
+}
+.header-steps .view-switch:not(.pane-tabs) {
+  margin-left: auto;
+}
+.viewer-zoom-header {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.viewer-zoom-header .zoom-readout {
+  min-width: 40px;
+  padding: 0 var(--space-2);
+  color: var(--secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.viewer-zoom-header button {
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-none);
+}
+.viewer-zoom-header button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.viewer-zoom-header button.active {
+  background: var(--raised);
+  color: var(--text);
+}
+@container viewer (max-width: 559px) {
+  .viewer-zoom-header {
+    display: none;
+  }
 }
 .step-chips {
   display: inline-flex;
@@ -1852,9 +1903,38 @@ select:focus-visible {
   color: var(--tertiary);
   cursor: default;
 }
-.view-switch button.active {
+.view-switch:not(.seg-inline) button.active {
   color: var(--text);
   box-shadow: inset 0 -1px 0 var(--text);
+}
+/* Compact segment look for viewer header radiogroups (Original | Split | Result, Slider | Boxes). */
+.view-switch.seg-inline {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  grid-template-columns: none;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--recess);
+}
+.view-switch.seg-inline button {
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--secondary);
+  font-size: var(--text-md);
+  line-height: var(--leading-none);
+}
+.view-switch.seg-inline button:hover:not(:disabled) {
+  color: var(--text);
+}
+.view-switch.seg-inline button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 /* Pane tabs: the same words a size up; they head their pane. */
 .view-switch.pane-tabs button {
@@ -2251,22 +2331,21 @@ select:focus-visible {
   color: var(--danger-text-warm);
   background: var(--danger-surface);
 }
-/* One label per side of the divider, in the lower corners. */
+/* One label per side of the divider, in the upper corners. */
 .divider-labels {
   position: absolute;
   z-index: 5;
   left: 16px;
   right: 16px;
-  /* Above the docked update notice while it shows (--notice-room). */
-  bottom: max(16px, var(--notice-room, 0px));
+  top: 16px;
   display: flex;
   justify-content: space-between;
   gap: var(--space-6);
   pointer-events: none;
 }
-.divider-labels span {
+.divider-labels > span {
   box-sizing: border-box;
-  /* One fixed height, so what sits above the labels can clear them exactly. */
+  /* One fixed height, so what sits below the labels can clear them exactly. */
   height: calc(11px * var(--ui-scale) * 1.3 + 10px);
   line-height: 1.3;
   max-width: 48%;
@@ -2279,6 +2358,36 @@ select:focus-visible {
   background: var(--chip-bg);
   color: var(--chip-text);
   font-size: var(--text-sm);
+}
+.divider-labels .original-chip.side {
+  position: static;
+  left: auto;
+  right: auto;
+  top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: calc(50% - 20px);
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.divider-labels.compact {
+  left: 8px;
+  right: 8px;
+  top: 8px;
+  gap: var(--space-3);
+}
+.divider-labels.compact > span,
+.original-chip.compact {
+  height: auto;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+}
+.original-chip.compact {
+  left: 8px;
+  top: 8px;
 }
 .progressive-image {
   position: absolute;
@@ -2302,10 +2411,23 @@ select:focus-visible {
     inset 0 0 0 1px var(--tile-inset),
     0 0 8px var(--tile-glow);
 }
-/* Canvas coordinates: the line and handle keep their size at every zoom. */
+/* Canvas coordinates: 28 px hit strip along the full line height, with a 2 px visual rule. */
 .compare-line {
   position: absolute;
   z-index: 4;
+  width: 28px;
+  transform: translateX(-50%);
+  background: transparent;
+  pointer-events: auto;
+  cursor: col-resize;
+  touch-action: pan-y;
+  outline: none;
+}
+.compare-line-rule {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   width: 2px;
   transform: translateX(-50%);
   background: var(--compare-line-color);
@@ -2313,20 +2435,19 @@ select:focus-visible {
     -1px 0 var(--shadow-hairline),
     1px 0 var(--shadow-hairline);
   pointer-events: none;
-  outline: none;
 }
 .compare-line.held {
   opacity: 0;
   pointer-events: none;
 }
-.compare-line.held span {
+.compare-line.held .compare-handle {
   pointer-events: none;
 }
-.compare-line:focus-visible span {
+.compare-line:focus-visible .compare-handle {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.compare-line span {
+.compare-handle {
   position: absolute;
   z-index: 1;
   top: var(--handle-top, 50%);
@@ -2334,17 +2455,22 @@ select:focus-visible {
   transform: translate(-50%, -50%);
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--compare-handle-border);
   border-radius: 50%;
   background: var(--compare-handle-bg);
-  box-shadow: 0 4px 14px var(--shadow-handle);
+  box-shadow: 0 0 0 1px var(--shadow-hairline);
   font-size: var(--text-xl);
   pointer-events: auto;
   cursor: col-resize;
 }
-/* Zoom stays out of sight until the pointer is over the image (or a key focuses it). */
+.compare-line.compact .compare-handle {
+  width: 26px;
+  height: 26px;
+  font-size: var(--text-md);
+}
+/* Zoom readout stays visible; controls reveal on pointer over the image or keyboard focus. */
 .zoom-hud {
   position: absolute;
   z-index: 5;
@@ -2352,29 +2478,47 @@ select:focus-visible {
   /* --notice-room: the update notice's height plus its margins while it shows. */
   bottom: max(16px, var(--notice-room, 0px));
   display: flex;
+  align-items: center;
   min-height: 34px;
   padding: 3px;
   border-radius: var(--radius);
   background: var(--hud-bg);
+  opacity: 1;
+  transition: opacity var(--dur-1) var(--ease);
+}
+.zoom-hud.split-header {
   opacity: 0;
-  transition: opacity var(--dur-2) var(--ease);
 }
-/* With label chips along the bottom, the zoom control sits above them. */
-.canvas-well:has(.divider-labels) .zoom-hud {
-  bottom: calc(max(16px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
-}
-.zoom-hud.shown,
-.zoom-hud:focus-within {
+.zoom-hud.split-header.shown,
+.zoom-hud.split-header:focus-within {
   opacity: 1;
 }
+.zoom-hud-actions {
+  display: inline-flex;
+  align-items: center;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-1) var(--ease);
+}
+.zoom-hud.shown .zoom-hud-actions,
+.zoom-hud:focus-within .zoom-hud-actions {
+  max-width: 320px;
+  opacity: 1;
+  overflow: visible;
+  pointer-events: auto;
+}
 @media (prefers-reduced-motion: reduce) {
-  .zoom-hud {
+  .zoom-hud,
+  .zoom-hud-actions {
     transition: none;
   }
 }
 .zoom-hud button,
-.zoom-hud span {
+.zoom-hud .zoom-readout {
   min-width: 34px;
+  min-height: 28px;
   border: 0;
   display: grid;
   place-items: center;
@@ -2391,9 +2535,10 @@ select:focus-visible {
   cursor: default;
   opacity: var(--disabled-opacity);
 }
-.zoom-hud span {
+.zoom-hud .zoom-readout {
   min-width: 52px;
   color: var(--secondary);
+  font-variant-numeric: tabular-nums;
 }
 .zoom-hud .bg-switch {
   margin-left: 3px;
@@ -5031,10 +5176,6 @@ select {
   background: var(--danger-overlay-bg);
   color: var(--danger-text-soft);
 }
-.canvas-well:has(.divider-labels)
-  :is(.viewer-note, .comparison-note, .viewer-banner, .comparison-error) {
-  bottom: calc(max(16px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
-}
 .canvas-well:has(.video-hud)
   :is(
     .viewer-note,
@@ -5155,6 +5296,7 @@ select {
   gap: var(--space-4);
 }
 .example-frame {
+  position: relative;
   width: 312px;
   max-width: 100%;
   height: 195px;
@@ -5165,6 +5307,8 @@ select {
   user-select: none;
 }
 .example-frame img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 312px;
   height: 195px;
@@ -7310,6 +7454,7 @@ label.setting-label {
   box-shadow: inset 0 0 0 1px var(--text);
 }
 [data-contrast='high'] .zoom-hud button.active,
+[data-contrast='high'] .viewer-zoom-header button.active,
 [data-contrast='high'] .video-transport .transport-audio button.active {
   box-shadow: inset 0 -2px 0 var(--hud-text);
 }
@@ -7386,6 +7531,7 @@ label.setting-label {
   .saved-recipe button.active,
   .seg-inline button.active,
   .step-chip[aria-pressed='true'],
+  .viewer-zoom-header button.active,
   .zoom-hud button.active {
     outline: 2px solid Highlight;
     outline-offset: -2px;

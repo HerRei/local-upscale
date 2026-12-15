@@ -6014,7 +6014,7 @@ describe('LocalSR desktop interface', () => {
 
     await mountWith(snapshot);
 
-    expect(screen.queryByText('Enhanced')).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Result' })).toBeNull();
     expect(screen.queryByLabelText('Before and after comparison')).toBeNull();
   });
 
@@ -6096,7 +6096,7 @@ describe('LocalSR desktop interface', () => {
 
     await mountWith(snapshot);
 
-    expect(screen.getByText('Enhanced')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Result' })).toBeTruthy();
     const divider = screen.getByRole('slider', { name: 'Before and after comparison' });
     await fireEvent.load(screen.getByAltText('Preview of first.png'));
     await waitFor(() =>
@@ -6405,7 +6405,7 @@ describe('LocalSR desktop interface', () => {
     const drawImage = vi.mocked(context.drawImage);
     await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
     expect(drawImage).toHaveBeenLastCalledWith(expect.any(DecodedImage), 0, 0, 34, 34);
-    expect(screen.queryByText('Enhanced')).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Result' })).toBeNull();
     expect(screen.queryByLabelText('Before and after comparison')).toBeNull();
 
     for (let completed = 1; completed <= 100; completed += 1) {
@@ -8144,7 +8144,7 @@ describe('Comparing saved results', () => {
         within(views)
           .getAllByRole('radio')
           .map((view) => view.textContent?.trim()),
-      ).toEqual(['Original', 'Split', 'Enhanced']);
+      ).toEqual(['Original', 'Split', 'Result']);
       expect(within(views).getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe(
         'true',
       );
@@ -8540,12 +8540,12 @@ describe('Comparing saved results', () => {
       await waitFor(() =>
         expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('a1'),
       );
-      expect(views()).toEqual(['Original', 'Split', 'Enhanced']);
+      expect(views()).toEqual(['Original', 'Split', 'Result']);
       await user.click(screen.getByRole('button', { name: /^Show a2/ }));
       await waitFor(() =>
         expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('a2'),
       );
-      expect(views()).toEqual(['Original', 'Split', 'Enhanced']);
+      expect(views()).toEqual(['Original', 'Split', 'Result']);
     });
 
     it('keeps the previous picture with a loading note until the pair is ready, then splits', async () => {
@@ -8566,7 +8566,7 @@ describe('Comparing saved results', () => {
       release();
       await waitFor(() => expect(screen.queryByText('Loading a2…')).toBeNull());
       expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('a2');
-      expect(views()).toEqual(['Original', 'Split', 'Enhanced']);
+      expect(views()).toEqual(['Original', 'Split', 'Result']);
     });
 
     it('shows the indicator over the original when only that was shown, and ignores a late answer', async () => {

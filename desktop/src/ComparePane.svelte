@@ -22,12 +22,15 @@
     type CompareWebglRenderer,
   } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
-  import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
+  import SplitHandle from './SplitHandle.svelte';
+  import CornerLabels from './CornerLabels.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
+  import { radioGroupKeydown } from './lib/keyboard';
   import { boxColumns, detailLines, sliderBlock, type CompareItem } from './lib/compareOutputs';
   import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
@@ -1181,12 +1184,14 @@
   }
 
   function lineKey(event: KeyboardEvent): void {
-    const next = comparisonFromKey(100 - geometry.enhancedPercent, event.key);
+    const next = comparisonFromKey(100 - geometry.enhancedPercent, event.key, event.shiftKey);
     if (next === null) return;
     const x = geometry.left + ((geometry.right - geometry.left) * next) / 100;
     compare = (x / canvasWidth) * 100;
     event.preventDefault();
   }
+
+  $: headerZoom = items.length >= 2 && !videos && canvasWidth >= VIEWER_HEADER_ZOOM_MIN_WIDTH;
 
   function windowKey(event: KeyboardEvent): void {
     if (compactHidden) return;
@@ -1277,23 +1282,44 @@
       /></span
     >
     <div class="compare-tools">
-      <div class="view-switch" role="radiogroup" aria-label="Compare layout">
+      <div class="view-switch seg-inline" role="radiogroup" aria-label="Compare layout">
         <button
+          type="button"
           role="radio"
           aria-checked={shownLayout === 'slider'}
           class:active={shownLayout === 'slider'}
+          tabindex={shownLayout === 'slider' ? 0 : -1}
           disabled={Boolean(block) || (videos && items.length > 2)}
           title={block || 'Slot 1 left, slot 2 right · drag the divider'}
+          on:keydown={radioGroupKeydown}
           on:click={() => setLayout('slider')}>Slider</button
         >
         <button
+          type="button"
           role="radio"
           aria-checked={shownLayout === 'boxes'}
           class:active={shownLayout === 'boxes'}
+          tabindex={shownLayout === 'boxes' ? 0 : -1}
           title="Every slot in its own box · one zoom and pan"
+          on:keydown={radioGroupKeydown}
           on:click={() => setLayout('boxes')}>Boxes</button
         >
       </div>
+      {#if headerZoom}
+        <ViewerHud
+          placement="header"
+          label="Compare zoom readout"
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={() => setZoom(1)}
+          {viewerBackground}
+          {setViewerBackground}
+        />
+      {/if}
       {#if !asTab}<button
           class="button ghost done"
           on:click={close}
@@ -1571,30 +1597,26 @@
               {item.label}: {overlay}
             </div>{/if}
         {/each}
-        <div
-          class="compare-line"
-          role="slider"
-          tabindex="0"
-          aria-label="Divider between slot 1 and slot 2"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow={Math.round(100 - geometry.enhancedPercent)}
-          aria-valuetext={`${Math.round(100 - geometry.enhancedPercent)}% ${items[0].label}, rest ${items[1].label}`}
-          style={`left:${geometry.x}px;top:${geometry.top}px;height:${geometry.bottom - geometry.top}px;--handle-top:${geometry.handleY - geometry.top}px`}
-          on:keydown={lineKey}
-        >
-          <span aria-hidden="true">↔</span>
-        </div>
-        <span
-          class="original-chip side"
-          style={`left:${geometry.left + 10}px;${videos ? 'top:auto;bottom' : 'top'}:${videos ? canvasHeight - geometry.bottom + 10 : geometry.top + 10}px`}
-          ><b class="slot-number">1</b>{items[0].label}</span
-        >
-        <span
-          class="original-chip side right"
-          style={`right:${canvasWidth - geometry.right + 10}px;${videos ? 'top:auto;bottom' : 'top'}:${videos ? canvasHeight - geometry.bottom + 10 : geometry.top + 10}px`}
-          ><b class="slot-number">2</b>{items[1].label}</span
-        >
+        <SplitHandle
+          x={geometry.x}
+          top={geometry.top}
+          bottom={geometry.bottom}
+          handleY={geometry.handleY}
+          percent={Math.round(100 - geometry.enhancedPercent)}
+          ariaLabel="Divider between slot 1 and slot 2"
+          ariaValuetext={`${Math.round(100 - geometry.enhancedPercent)}% ${items[0].label}, rest ${items[1].label}`}
+          onKeyDown={lineKey}
+        />
+        <CornerLabels
+          compare
+          left={items[0].label}
+          right={items[1].label}
+          leftBadge="1"
+          rightBadge="2"
+          top={geometry.top + 10}
+          leftOffset={geometry.left + 10}
+          rightOffset={canvasWidth - geometry.right + 10}
+        />
       {:else}
         <div class="boxes" style={`grid-template-columns: repeat(${cols}, minmax(0, 1fr));`}>
           {#each boxes as item (item.key)}
@@ -1675,28 +1697,21 @@
         </div>
       {/if}
       {#if items.length >= 2 && !videos}
-        <div
-          class="zoom-hud"
-          class:shown={hovering}
-          role="group"
-          aria-label="Compare zoom"
-          on:pointerdown|stopPropagation
-          on:wheel|stopPropagation
-        >
-          <button
-            aria-label="Zoom out"
-            disabled={zoom <= minZoom}
-            on:click={() => setZoom(zoom / 1.25)}>−</button
-          >
-          <span>{Math.round(zoom * 100)}%</span>
-          <button
-            aria-label="Zoom in"
-            disabled={zoom >= maxZoom}
-            on:click={() => setZoom(zoom * 1.25)}>+</button
-          >
-          <button class:active={Math.abs(zoom - 1) < 0.001} on:click={() => setZoom(1)}>Fit</button>
-          <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-        </div>
+        <ViewerHud
+          placement="hud"
+          headerActive={headerZoom}
+          shown={hovering}
+          label="Compare zoom"
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={() => setZoom(1)}
+          {viewerBackground}
+          {setViewerBackground}
+        />
       {/if}
       <span class="visually-hidden" role="status"
         >{holdingOriginal && canPeekAny ? 'Showing the original' : ''}</span
@@ -1744,21 +1759,20 @@
             </div>
           {/if}
         </VideoTransport>
-        <div class="zoom-hud" role="group" aria-label="Compare zoom">
-          <button
-            aria-label="Zoom out"
-            disabled={zoom <= minZoom}
-            on:click={() => setZoom(zoom / 1.25)}>−</button
-          >
-          <span>{Math.round(zoom * 100)}%</span>
-          <button
-            aria-label="Zoom in"
-            disabled={zoom >= maxZoom}
-            on:click={() => setZoom(zoom * 1.25)}>+</button
-          >
-          <button class:active={Math.abs(zoom - 1) < 0.001} on:click={() => setZoom(1)}>Fit</button>
-          <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-        </div>
+        <ViewerHud
+          placement="bar"
+          label="Compare zoom"
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={() => setZoom(1)}
+          {viewerBackground}
+          {setViewerBackground}
+          stopEvents={false}
+        />
       </div>
       {#if limited}<span class="compare-slots-note" role="status"
           >Playback ends where the unfinished result ends, after {duration < 1
@@ -2010,12 +2024,8 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: var(--space-5);
+    gap: var(--space-4);
     margin-left: auto;
-  }
-  .view-switch button:disabled {
-    color: var(--tertiary);
-    cursor: default;
   }
   .done {
     padding: var(--space-2) 10px;
@@ -2107,19 +2117,6 @@
   /* Under the transport, in line with it. */
   .video-comparison > .compare-slots-note {
     padding: 0 var(--space-6) var(--space-3);
-  }
-  .original-chip.side {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-3);
-    max-width: calc(50% - 20px);
-    overflow: hidden;
-    white-space: nowrap;
-    pointer-events: none;
-  }
-  .original-chip.right {
-    left: auto;
-    right: 14px;
   }
   .compare-well .canvas-empty {
     max-width: 320px;

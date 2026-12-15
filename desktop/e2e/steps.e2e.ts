@@ -236,7 +236,7 @@ test.describe('steps of a job', () => {
 
     // Against the original: the switch still compares the chosen step with it.
     const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Enhanced']);
+    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
     await views.getByRole('radio', { name: 'Split' }).click();
     await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toBeVisible();
     await expect(chips.getByRole('button', { name: 'Noise' })).toHaveAttribute(

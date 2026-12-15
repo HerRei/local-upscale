@@ -983,12 +983,12 @@ describe('Generative', () => {
       within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeTruthy();
     expect(text(detail)).toContain('Kandinsky Lab · 2 files');
-    // Creativity slider stops (Before | Faithful | Balanced | Creative) are shown on the example.
+    // Creativity slider stops (Original | Faithful | Balanced | Creative) are shown on the example.
     const radios = within(
       within(detail).getByRole('radiogroup', { name: 'Example picture' }),
     ).getAllByRole('radio');
     expect(radios.map((radio) => radio.textContent)).toEqual([
-      'Before',
+      'Original',
       'Faithful',
       'Balanced',
       'Creative',
@@ -1091,7 +1091,7 @@ describe('Examples', () => {
     }
   });
 
-  it("shows the model's own example with its caption, and Before swaps the file", async () => {
+  it("shows the model's own example with its caption, and Original swaps the file", async () => {
     const user = userEvent.setup();
     renderLibrary(undefined, { select: 'denoise_realplksr_1x' });
     const detail = screen.getByLabelText('Model details');
@@ -1099,10 +1099,10 @@ describe('Examples', () => {
     const after = picture.getAttribute('src');
     expect(within(detail).getByText('Example · Noise')).toBeTruthy();
     const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
-    expect(within(group).getByRole('radio', { name: 'After' }).getAttribute('aria-checked')).toBe(
-      'true',
-    );
-    await user.click(within(group).getByRole('radio', { name: 'Before' }));
+    expect(
+      within(group).getByRole('radio', { name: 'RealPLKSR Denoise' }).getAttribute('aria-checked'),
+    ).toBe('true');
+    await user.click(within(group).getByRole('radio', { name: 'Original' }));
     expect(
       within(detail)
         .getByRole('img', { name: /noisy photo/ })
@@ -1240,13 +1240,13 @@ describe('Examples', () => {
       within(group)
         .getAllByRole('radio')
         .map((radio) => radio.textContent),
-    ).toEqual(['Before', 'Small', 'Large']);
+    ).toEqual(['Original', 'Small', 'Large']);
     const small = within(detail).getByRole('img').getAttribute('src');
     await user.click(within(group).getByRole('radio', { name: 'Large' }));
     const large = within(detail).getByRole('img').getAttribute('src');
     expect(large).not.toBe(small);
     expect(large).toContain('hat-l-x4-imagenet-after');
-    await user.click(within(group).getByRole('radio', { name: 'Before' }));
+    await user.click(within(group).getByRole('radio', { name: 'Original' }));
     expect(within(detail).getByRole('img').getAttribute('src')).toContain(
       'photo-upscale-x4-before',
     );
@@ -1284,10 +1284,10 @@ describe('Examples', () => {
       within(detail)
         .getAllByRole('radio')
         .map((radio) => radio.textContent),
-    ).toEqual(['Before', 'Large', 'Small']);
+    ).toEqual(['Original', 'Large', 'Small']);
     await user.click(screen.getByRole('button', { name: /^SwinIR/ }));
     const radios = within(detail).getAllByRole('radio');
-    expect(radios.map((radio) => radio.textContent)).toEqual(['Before', 'After']);
+    expect(radios.map((radio) => radio.textContent)).toEqual(['Original', 'SwinIR ×4 Real']);
     expect(radios[1].getAttribute('aria-checked')).toBe('true');
   });
 
@@ -1307,7 +1307,7 @@ describe('Examples', () => {
       'ddcolor-modelscope-after',
     );
     expect(within(detail).getByRole('img').classList.contains('whole')).toBe(false);
-    await user.click(within(detail).getByRole('radio', { name: 'Before' }));
+    await user.click(within(detail).getByRole('radio', { name: 'Original' }));
     expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-before');
     await user.click(within(views).getByRole('radio', { name: 'Whole' }));
     expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-whole-before');
@@ -1321,7 +1321,7 @@ describe('Examples', () => {
     const detail = screen.getByLabelText('Model details');
     const frame = within(detail).getByRole('img').parentElement!;
     expect(frame.classList.contains('checker')).toBe(true);
-    await userEvent.setup().click(within(detail).getByRole('radio', { name: 'Before' }));
+    await userEvent.setup().click(within(detail).getByRole('radio', { name: 'Original' }));
     expect(frame.classList.contains('checker')).toBe(false);
   });
 
@@ -1456,7 +1456,7 @@ describe('Examples', () => {
       within(group)
         .getAllByRole('radio')
         .map((radio) => radio.textContent),
-    ).toEqual(['Before', '4 steps', '40 steps']);
+    ).toEqual(['Original', '4 steps', '40 steps']);
     expect(within(detail).getByRole('img').getAttribute('src')).toContain(
       'qwen-edit-2511-lightning-4step-after',
     );

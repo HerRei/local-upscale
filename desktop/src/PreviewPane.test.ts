@@ -680,7 +680,7 @@ describe('image comparison', () => {
     for (let step = 0; step < 16; step += 1) {
       await fireEvent.wheel(canvas, { deltaY: -100, clientX: 100, clientY: 300 });
     }
-    expect(screen.getByRole('group', { name: 'Preview zoom' }).textContent).toContain('613%');
+    expect(container.querySelector('.zoom-readout')?.textContent).toContain('613%');
     // Same place, same size; the image moved under it toward its left part.
     expect(divider.style.left).toBe('400px');
     expect(divider.style.top).toBe('0px');
@@ -707,7 +707,7 @@ describe('image comparison', () => {
     expect(option('Split').getAttribute('title')).toBe(
       'Original left, result right · drag the divider',
     );
-    expect(option('Enhanced').getAttribute('title')).toBe(
+    expect(option('Result').getAttribute('title')).toBe(
       'Show only the result · hold M for the original',
     );
 
@@ -719,30 +719,32 @@ describe('image comparison', () => {
       'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.',
     );
 
-    // Pressing the picture no longer flips the view; the once-per-launch hint dismisses on press.
+    // M-hint shows on pointer-over, not permanently; pressing the picture dismisses it.
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
+    const canvas = container.querySelector('.canvas-well') as HTMLElement;
+    await fireEvent.pointerEnter(canvas);
     expect(container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Hold M for the original',
     );
-    const canvas = container.querySelector('.canvas-well') as HTMLElement;
     await fireEvent.pointerDown(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
     await fireEvent.pointerUp(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
     expect(container.querySelector('.hold-m-hint')).toBeNull();
     expect(clip()).toBe(50);
     expect(chip()).toBeNull();
 
-    await fireEvent.click(option('Enhanced'));
-    expect(option('Enhanced').getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(option('Result'));
+    expect(option('Result').getAttribute('aria-checked')).toBe('true');
     expect(option('Split').getAttribute('aria-checked')).toBe('false');
     expect(clip()).toBe(0);
     expect(divider().classList.contains('held')).toBe(true);
     expect(divider().getAttribute('tabindex')).toBe('-1');
     expect(chip()).toBeNull();
 
-    // Holding M peeks at the original from Enhanced, then returns to it.
+    // Holding M peeks at the original from Result, then returns to it.
     await fireEvent.keyDown(window, { key: 'm' });
     expect(chip()?.textContent).toBe('Original');
     expect(clip()).toBe(100);
-    expect(option('Enhanced').getAttribute('aria-checked')).toBe('true');
+    expect(option('Result').getAttribute('aria-checked')).toBe('true');
     await fireEvent.keyUp(window, { key: 'm' });
     expect(chip()).toBeNull();
     expect(clip()).toBe(0);
@@ -750,12 +752,12 @@ describe('image comparison', () => {
     await fireEvent.keyDown(window, { key: 'm', metaKey: true });
     expect(chip()).toBeNull();
 
-    // Holding M from Original peeks at the Enhanced result with chip "Enhanced".
+    // Holding M from Original peeks at the Result with chip "Result".
     await fireEvent.click(option('Original'));
     expect(chip()?.textContent).toBe('Original');
     expect(clip()).toBe(100);
     await fireEvent.keyDown(window, { key: 'm' });
-    expect(chip()?.textContent).toBe('Enhanced');
+    expect(chip()?.textContent).toBe('Result');
     expect(clip()).toBe(0);
     await fireEvent.keyUp(window, { key: 'm' });
     expect(chip()?.textContent).toBe('Original');
@@ -815,6 +817,7 @@ describe('image comparison', () => {
       },
       patchMoved: () => {},
     });
+    await fireEvent.pointerEnter(first.container.querySelector('.canvas-well') as HTMLElement);
     await waitFor(() =>
       expect(
         first.container
@@ -826,6 +829,7 @@ describe('image comparison', () => {
     first.unmount();
 
     const second = await renderComparison();
+    await fireEvent.pointerEnter(second.container.querySelector('.canvas-well') as HTMLElement);
     expect(second.container.querySelector('.hold-m-hint')).toBeNull();
   });
 
@@ -880,7 +884,7 @@ describe('image comparison', () => {
     await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     expect(container.querySelector('.unfinished-chip')).toBeNull();
     expect(marks.getAttribute('style')).toContain('clip-path: inset(0 0% 0 100%)');
-    await fireEvent.click(screen.getByRole('radio', { name: 'Enhanced' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Result' }));
     expect(container.querySelector('.unfinished-chip')).toBeTruthy();
     await fireEvent.keyDown(window, { key: 'm' });
     expect(container.querySelector('.unfinished-chip')).toBeNull();
@@ -2918,11 +2922,7 @@ describe('Patch', () => {
       ...extra,
     });
     const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
-    const zoomText = () =>
-      screen
-        .getByRole('group', { name: 'Preview zoom' })
-        .querySelector('span')
-        ?.textContent?.trim();
+    const zoomText = () => view.container.querySelector('.zoom-readout')?.textContent?.trim();
     const transform = () =>
       view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
     for (let step = 0; step < 4; step += 1) {
@@ -4599,6 +4599,8 @@ describe('section clip with prior unfinished video result', () => {
     });
     await waitFor(() => expect(view.container.querySelectorAll('video')).toHaveLength(2));
 
+    expect(view.container.querySelector('.hold-m-hint')).toBeNull();
+    await fireEvent.pointerEnter(view.container.querySelector('.canvas-well') as HTMLElement);
     expect(
       view.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
     ).toBe('Hold M for the original');
@@ -4618,7 +4620,7 @@ describe('section clip with prior unfinished video result', () => {
     await fireEvent.keyDown(document.body, { key: ' ' });
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
 
-    // Switching to Original and holding M peeks at Enhanced with chip "Enhanced".
+    // Switching to Original and holding M peeks at Result with chip "Result".
     await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
       'inset(0 0 0 100%)',
@@ -4628,7 +4630,7 @@ describe('section clip with prior unfinished video result', () => {
     expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
       'inset(0 0 0 0%)',
     );
-    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Enhanced');
+    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Result');
     await fireEvent.keyUp(window, { key: 'm' });
     expect(view.container.querySelector('.original-chip')?.textContent).toBe('Original');
   });
