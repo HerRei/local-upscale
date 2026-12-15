@@ -108,7 +108,7 @@ export function videoModelUnavailable(
         if (installed > 0 && installed < needed)
           return unavailable(
             `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-            `Needs ${needed} GB`,
+            `Needs ${needed} GB memory`,
           );
         return unavailable(
           'FlashVSR needs the MLX runtime, which this installation does not have.',
@@ -124,7 +124,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
       return undefined;
     }
@@ -135,7 +135,7 @@ export function videoModelUnavailable(
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB GPU`,
         );
       return undefined;
     }
@@ -145,7 +145,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
     }
     return unavailable(
@@ -164,7 +164,7 @@ export function videoModelUnavailable(
       if (installed > 0 && installed < needed)
         return unavailable(
           `Kandinsky VSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB memory`,
         );
       return undefined;
     }
@@ -175,7 +175,7 @@ export function videoModelUnavailable(
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
           `Kandinsky VSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB`,
+          `Needs ${needed} GB GPU`,
         );
       return undefined;
     }

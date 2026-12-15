@@ -120,7 +120,7 @@ export function photoModelUnavailable(
     return installed > 0 && installed < needed
       ? {
           reason: `${name} needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB memory`,
         }
       : undefined;
   }
@@ -131,7 +131,7 @@ export function photoModelUnavailable(
     return needed > 0 && memory > 0 && memory < needed
       ? {
           reason: `${name} needs ${needed} GB of GPU memory. This GPU has ${memory} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB GPU`,
         }
       : undefined;
   }
@@ -146,7 +146,7 @@ export function photoModelUnavailable(
     return installed > 0 && installed < needed
       ? {
           reason: `${name} needs about ${needed} GB of memory on the CPU. This computer has ${installed} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB RAM`,
         }
       : undefined;
   }
@@ -171,7 +171,7 @@ export function creativityNote(primaryParams: Record<string, number> | undefined
     : `creativity ${value}`;
 }
 
-/** What a photo bundle needs on `deviceId`: `needs 10 GB of GPU memory`, `needs 16 GB of
+/** What a photo bundle needs on `deviceId`: `needs 4 GB of GPU memory`, `needs 16 GB of
  * memory` on a Mac, `not on the CPU`, `not on this device` elsewhere. */
 export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
   if (deviceId === 'mps')
@@ -182,7 +182,7 @@ export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
   return deviceId === 'cpu' && model.gpu_only ? 'not on the CPU' : 'not on this device';
 }
 
-/** The need on `deviceId` as the library's Needs line prints it: `10 GB GPU memory`,
+/** The need on `deviceId` as the library's Needs line prints it: `4 GB GPU memory`,
  * `16 GB memory`, `Not on the CPU`. */
 export function photoModelRequirement(model: PhotoBundle, deviceId: string): string {
   if (deviceId === 'mps')

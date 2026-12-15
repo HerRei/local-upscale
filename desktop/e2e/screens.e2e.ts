@@ -1056,7 +1056,7 @@ test.describe('screens @visual', () => {
     const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
-    await expect(quants.nth(1)).toContainText('needs 16 GB');
+    await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
     await expect(
       library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeVisible();

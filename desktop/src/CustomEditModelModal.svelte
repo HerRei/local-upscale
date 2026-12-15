@@ -157,7 +157,7 @@
         warn: true,
         text: isMac
           ? `Too heavy for this computer · needs about ${needGb} GB of memory, this Mac has ${cardGb} GB`
-          : `Too heavy for this computer · needs about ${needGb} GB, the card has ${cardGb} GB`,
+          : `Too heavy for this computer · needs about ${needGb} GB of GPU memory, the card has ${cardGb} GB`,
       };
     }
 
@@ -169,7 +169,7 @@
       const needGb = needs?.gb ?? 0;
       return {
         warn: true,
-        text: `Larger than this GPU · needs about ${needGb} GB, ${hostLabel} has ${cardGb} GB · edits at ${recommended} px${freeSuffix}`,
+        text: `Larger than this GPU · needs about ${needGb} GB of ${memoryKind}, ${hostLabel} has ${cardGb} GB · edits at ${recommended} px${freeSuffix}`,
       };
     }
     if (fit === 'heavy') {
@@ -179,7 +179,7 @@
         (editRunsOnCpu(model) || sys.neededBytes > caps.system_ram_total * (2 / 3));
       const needsPart = systemTight
         ? `needs about ${sys.neededGb} GB of system memory, this computer has ${sys.totalGb} GB`
-        : `needs about ${needs?.gb ?? 0} GB, ${hostLabel} has ${cardGb} GB`;
+        : `needs about ${needs?.gb ?? 0} GB of ${memoryKind}, ${hostLabel} has ${cardGb} GB`;
       return {
         warn: true,
         text: `${EDIT_FIT_LABELS.heavy} · ${needsPart} · edits at ${recommended} px${freeSuffix}`,

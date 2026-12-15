@@ -221,12 +221,12 @@ test.describe('Kandinsky ImageSR', () => {
     const library = await openLibrary(page);
     const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await expect(familyRow).toHaveCount(1);
-    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB');
+    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB GPU');
     await familyRow.click();
     const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
     await expect(quants).toHaveCount(2);
-    await expect(quants.nth(0)).toContainText('needs 4 GB');
-    await expect(quants.nth(1)).toContainText('needs 16 GB');
+    await expect(quants.nth(0)).toContainText('graphics card 4 GB+ · Mac 16 GB+');
+    await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
     for (const index of [0, 1]) {
       await quants.nth(index).click();
       await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();

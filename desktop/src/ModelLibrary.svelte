@@ -65,7 +65,7 @@
     type SpeedEntry,
     type TimeCell,
   } from './lib/modelTime';
-  import { familyOf, type FamilyContext, type SizeLine } from './lib/families';
+  import { familyOf, formatFactMemory, type FamilyContext, type SizeLine } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
@@ -2878,10 +2878,12 @@
                 <dt>Download</dt>
                 <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
               </div>
-              <div>
-                <dt>Memory</dt>
-                <dd>{selectedVideo.min_unified_memory_gb} GB unified</dd>
-              </div>
+              {#if formatFactMemory(selectedVideo)}
+                <div>
+                  <dt>Memory</dt>
+                  <dd>{formatFactMemory(selectedVideo)}</dd>
+                </div>
+              {/if}
               <div>
                 <dt>Engine</dt>
                 <dd>{videoEngineName(selectedVideo.engine_kind)}</dd>
@@ -3040,10 +3042,12 @@
               <dt>Download</dt>
               <dd>{formatBytes(selectedInterpolation.total_size_bytes)}</dd>
             </div>
-            <div>
-              <dt>Memory</dt>
-              <dd>{selectedInterpolation.min_unified_memory_gb} GB unified</dd>
-            </div>
+            {#if formatFactMemory(selectedInterpolation)}
+              <div>
+                <dt>Memory</dt>
+                <dd>{formatFactMemory(selectedInterpolation)}</dd>
+              </div>
+            {/if}
             <div>
               <dt>Works on</dt>
               <dd>{selectedInterpolation.temporal_window} frames at once</dd>
@@ -3264,7 +3268,7 @@
                 Larger than this GPU · about {sysState.availableGbText} GB of system memory free right
                 now
               {:else if overMinimum}
-                Larger than this GPU · needs {need.gb} GB, the card has {cardGb} GB
+                Larger than this GPU · needs {need.gb} GB of GPU memory, the card has {cardGb} GB
               {:else if (fit === 'runs' || fit === 'heavy') && sysState?.exceedsAvailable}
                 {EDIT_FIT_LABELS[fit]} · needs about {sysState.neededGb} GB of system memory, about {sysState.availableGbText}
                 GB free right now
