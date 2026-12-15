@@ -6717,7 +6717,7 @@ describe('LocalSR desktop interface', () => {
           fixes: ['jpeg', 'blur'],
           fix_stages: [
             { fix: 'jpeg', model_id: 'fbcnn_color' },
-            { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' },
+            { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' },
           ],
         }),
       ),
@@ -6966,10 +6966,10 @@ describe('LocalSR desktop interface', () => {
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           fixes: ['noise', 'blur'],
-          selected_model_id: 'nafnet_reds_deblur',
+          selected_model_id: 'nafnet_gopro_deblur',
           fix_stages: [
             { fix: 'noise', model_id: 'scunet_color_real_psnr' },
-            { fix: 'blur', model_id: 'nafnet_reds_deblur' },
+            { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
           ],
         }),
       ),
@@ -7382,7 +7382,7 @@ it('asks for FFmpeg before starting an H.264 export instead of failing later', a
 });
 
 describe('Several fixes in one pass', () => {
-  const blur = { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' };
+  const blur = { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' };
   const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
   const rows = () => within(screen.getByRole('list', { name: 'Stages' })).getAllByRole('listitem');
   const labels = () => rows().map((row) => row.querySelector('.stage')?.textContent);
@@ -7535,7 +7535,7 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         quality: 'best',
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
         halo: 32,
         fixes: ['jpeg', 'noise', 'blur'],
         fix_stages: [jpeg, noise, blur],
@@ -7650,7 +7650,7 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
         fix_stages: [blur],
       }),
     );
@@ -7700,7 +7700,7 @@ describe('Several fixes in one pass', () => {
     const recipe = api.saveRecipe.mock.calls[0][0];
     expect(recipe.fixes).toEqual(['blur', 'noise']);
     expect(recipe.stages).toEqual([
-      { kind: 'restore', model_id: 'nafnet_reds_deblur', fix: 'blur' },
+      { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
       { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
       { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
@@ -7919,7 +7919,7 @@ describe('Several fixes in one pass', () => {
       fixes: ['blur', 'jpeg'],
       fix_stages: [blur, jpeg],
     });
-    for (const id of ['nafnet_reds_deblur', 'fbcnn_color']) {
+    for (const id of ['nafnet_gopro_deblur', 'fbcnn_color']) {
       const model = snapshot.catalog.models.find((entry) => entry.model_id === id)!;
       model.installed = false;
       model.terms_acceptance_required = true;
@@ -7927,7 +7927,7 @@ describe('Several fixes in one pass', () => {
     const user = await mountWith(snapshot);
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     const blurNeeds = within(foot)
-      .getByText('Blur · NAFNet REDS Deblur')
+      .getByText('Blur · NAFNet GoPro Deblur')
       .closest('.needs-you') as HTMLElement;
     const jpegNeeds = within(foot)
       .getByText('JPEG · FBCNN Color')
@@ -11213,7 +11213,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     const colourTip = within(sheet).getByRole('button', { name: 'About Colour' });
     await user.click(colourTip);
     expect(screen.getByRole('tooltip').textContent).toBe(
-      "Adds colour to black-and-white photos, where colours are the model's guess. Colour photos get recoloured too.",
+      'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.',
     );
 
     expect(screen.queryByRole('button', { name: 'Change the colour fix model' })).toBeNull();
@@ -12964,11 +12964,11 @@ describe('Size decides', () => {
     expect(document.querySelectorAll('.recipe-grid small')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Change…' })).toBeNull();
 
-    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_reds_deblur.
+    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_gopro_deblur.
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
       }),
     );
     expect(startBtn.disabled).toBe(false);
@@ -18377,7 +18377,7 @@ describe('Low light', () => {
     expect(rowOf().getAttribute('title')).toBe(TITLE);
     await user.click(screen.getByRole('button', { name: 'About Low light' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Lifts dark shadows in photos taken in too little light before other fixes run, where 50% keeps a night photo looking like night. Bright photos barely change.',
+      'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
     );
     await user.click(screen.getByRole('button', { name: 'About Dust & scratches' }));
     expect(screen.getByRole('tooltip').textContent).toContain(

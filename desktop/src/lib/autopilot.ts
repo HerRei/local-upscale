@@ -4,6 +4,7 @@
  * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
 import { available } from './comingSoon';
+import { sharpenLabel } from './finishRows';
 import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
@@ -385,8 +386,16 @@ export function describeChange(
       parts.push(hasStep ? 'Change Low light' : 'Tick Low light');
     } else if (st.step === 'dehalo') {
       parts.push(hasStep ? 'Change Dehalo' : 'Tick Dehalo');
+    } else if (st.step === 'sharpen') {
+      const s =
+        typeof st.params?.strength === 'number' ? ` · ${sharpenLabel(st.params.strength)}` : '';
+      parts.push(hasStep ? `Change Natural sharpen${s}` : `Tick Natural sharpen${s}`);
     } else if (st.step === 'text') {
-      parts.push(hasStep ? 'Keep Text' : 'Tick Text');
+      const s =
+        typeof st.params?.text_strength === 'number' && st.params.text_strength < 0.995
+          ? ` · ${strengthLabel(st.params.text_strength)}`
+          : '';
+      parts.push(hasStep ? `Keep Text${s}` : `Tick Text${s}`);
     } else if (st.step === 'deinterlace') {
       parts.push(st.params?.mode === 'film' ? 'Scan: Film (23.976 fps)' : 'Scan: Deinterlace');
     } else if (st.step === 'stabilise') {
