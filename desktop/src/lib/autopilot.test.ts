@@ -5,6 +5,7 @@ import {
   confident,
   evidenceSentences,
   findingWords,
+  offerRows,
   runUse,
   sameChange,
   strongestPlace,
@@ -749,7 +750,7 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
     expect(view.found.tip).toContain(
       'already enlarged, so Same size avoids sharpening artefacts twice',
     );
-    expect(view.found.tip).toContain(
+    expect(view.found.tip).not.toContain(
       'Black-and-white input: tick Colour if you want colourisation.',
     );
     expect(view.suggested).toMatchObject({
@@ -1070,5 +1071,87 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
     )!;
     expect(astro.found.text).toBe('Not offered: astro photos are not checked.');
     expect(astro.found.tip).toContain('Suggestions are calibrated');
+  });
+
+  it('offers are listed in a fixed order and leave out ticked rows', () => {
+    const withOffers = plan({
+      offers: [
+        { step: 'dereflect', code: 'glass', args: {} },
+        { step: 'repair', code: 'marks_found', args: { count: 14 } },
+        { step: 'colour', code: 'monochrome', args: {} },
+      ],
+    });
+    const rows = offerRows(withOffers, {
+      ...recipeContext(),
+      features: ['image_repair', 'image_dereflect'],
+      colourModelName: 'DDColor',
+      dereflectModelName: 'WindowSeat · Medium',
+    });
+    expect(rows.map((entry) => entry.step)).toEqual(['colour', 'repair', 'dereflect']);
+    expect(rows.map((entry) => entry.label)).toEqual([
+      'Colour · black-and-white photo',
+      'Dust & scratches · 14 marks',
+      'Reflections · looks taken through glass',
+    ]);
+    expect(rows.map((entry) => entry.defaultValue)).toEqual([
+      'DDColor',
+      '14 marks',
+      'WindowSeat · Medium',
+    ]);
+    expect(rows.map((entry) => entry.title)).toEqual([
+      "Colours are the model's guess.",
+      'The found marks are painted for you. Check them before you start.',
+      'Slow, and needs the editing runtime.',
+    ]);
+
+    const singular = offerRows(
+      plan({ offers: [{ step: 'repair', code: 'marks_found', args: { count: 1 } }] }),
+      { ...recipeContext(), features: ['image_repair'] },
+    );
+    expect(singular[0]?.label).toBe('Dust & scratches · 1 mark');
+    expect(singular[0]?.defaultValue).toBe('1 mark');
+
+    const filtered = offerRows(withOffers, {
+      ...recipeContext({
+        ticked: new Map([['colour', { model_id: 'ddcolor', strength: 1 }]]),
+        tickedSteps: new Set(['repair']),
+      }),
+      features: ['image_repair', 'image_dereflect'],
+      colourModelName: 'DDColor',
+      dereflectModelName: 'WindowSeat · Medium',
+    });
+    expect(filtered.map((entry) => entry.step)).toEqual(['dereflect']);
+
+    const missingCapabilities = offerRows(withOffers, {
+      ...recipeContext(),
+      features: [],
+      colourModelName: null,
+      dereflectModelName: null,
+    });
+    expect(missingCapabilities).toEqual([]);
+  });
+
+  it('the colour sentence is no longer in the tip', () => {
+    const view = suggestionView(
+      plan({
+        findings: [
+          {
+            defect: 'content',
+            level: 'none',
+            severity: 0,
+            sure: true,
+            evidence: { kind: 'photo', monochrome: true, tone: 'neutral' },
+          },
+          noise('strong'),
+        ],
+        reason: { code: 'recipe', args: { content: 'photo', scale: 4 } },
+        notes: [{ code: 'colour_offer', args: {} }],
+        offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+      }),
+      recipeContext(),
+    )!;
+    expect(view.found.tip).not.toContain(
+      'Black-and-white input: tick Colour if you want colourisation.',
+    );
   });
 });

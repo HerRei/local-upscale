@@ -124,7 +124,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
     'Above 4×, FlashVSR runs at 4× and resizes the rest.',
   );
 
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   const { input } = (await hostCalls(page, 'start_jobs'))[0].args as {
     input: { video_model_id: string; output_scale: number; video_target_resolution: number };
@@ -174,7 +174,7 @@ test('a saved FlashVSR choice that cannot run here says why and cannot start', a
     'FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
   );
   await expect(page.getByLabel('FlashVSR memory')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Start selected video' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
 });
 
 test('on a Windows PC each video model is judged by its own rule in the library', async ({

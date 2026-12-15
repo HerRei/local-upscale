@@ -127,6 +127,30 @@ export function mediaFacts(media: MediaItem | undefined): string {
   return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
 }
 
+function outputFolder(
+  settings: UiSettings,
+  options: {
+    includeFolder?: boolean;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
+  } = {},
+): string {
+  if (options.includeFolder === false) return '';
+  const mode = settings.output_location ?? 'folder';
+  const destination =
+    mode === 'beside'
+      ? (options.besideFolder ?? '')
+      : mode === 'ask' && options.runBusy
+        ? options.activeAskFolder || settings.output_directory
+        : settings.output_directory;
+  return mode === 'ask' && !options.runBusy
+    ? 'asks at start'
+    : mode === 'beside' && !destination
+      ? 'next to each original'
+      : outputFolderName(destination);
+}
+
 /** One-line summary for the Output row in the Enhance panel foot. */
 export function outputSummary(
   settings: UiSettings,
@@ -153,21 +177,7 @@ export function outputSummary(
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
-  const mode = settings.output_location ?? 'folder';
-  const destination =
-    mode === 'beside'
-      ? (options.besideFolder ?? '')
-      : mode === 'ask' && options.runBusy
-        ? options.activeAskFolder || settings.output_directory
-        : settings.output_directory;
-  const folder =
-    options.includeFolder === false
-      ? ''
-      : mode === 'ask' && !options.runBusy
-        ? 'asks at start'
-        : mode === 'beside' && !destination
-          ? 'next to each original'
-          : outputFolderName(destination);
+  const folder = outputFolder(settings, options);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
@@ -192,12 +202,19 @@ export function outputSummary(
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
+  const alphaReplaced = saved !== settings.output_format;
   const format =
     savesAsTiff(saved, options.photoName) ||
     savesFitsAsTiff(saved, options.photoName, options.sourceFormat)
       ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
       : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
-  const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
+  const chosenName =
+    PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
+  const formatPart = alphaReplaced
+    ? `${format}, not ${chosenName}`
+    : imageQualityName(saved)
+      ? `${format} ${settings.jpeg_quality}`
+      : format;
   const photoDepth = photoDepthRow(
     settings,
     options.photoBits !== undefined ? { bits: options.photoBits } : undefined,
@@ -205,7 +222,8 @@ export function outputSummary(
   );
   const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
   const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
-  return [formatPart, depth, transparent, folder].filter(Boolean).join(' · ');
+  const shownFolder = alphaReplaced ? '' : folder;
+  return [formatPart, depth, transparent, shownFolder].filter(Boolean).join(' · ');
 }
 
 /** Whether a stored step sets the alpha channel of the photo it runs on. */
@@ -263,7 +281,12 @@ export function outputTitle(
   if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
     return `${summary} · ${NOT_FITS_NOTE}`;
   }
-  return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
+  if (saved !== settings.output_format) {
+    return [summary, outputFolder(settings, options), ALPHA_FORMAT_NOTE]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return summary;
 }
 
 /** What the preview on the photo can be asked to show: a fix, or a step by its id. */
@@ -481,9 +504,13 @@ export interface EnhancePanelActions {
   checkPhoto: (mediaId: string) => Promise<void>;
   /** Stops the download of the check's model. */
   cancelCheckDownload: (modelId: string) => Promise<void>;
-  useSuggestion: (planId: string) => Promise<void>;
+  useSuggestion: (planId: string, offers?: string[]) => Promise<void>;
   undoSuggestion: () => Promise<void>;
-  previewSuggestion: (plan: AutopilotPlan) => void;
+  suggestionCost?: (
+    planId: string,
+    offers: string[],
+  ) => Promise<import('./types').AutopilotPlanCost>;
+  previewSuggestion: (plan: AutopilotPlan, offers?: string[]) => void;
   /** The card's Dismiss: also ends a plan comparison on the photo. */
   dismissSuggestion?: () => void;
   /** This computer's measured speeds, for the time a suggestion adds. */

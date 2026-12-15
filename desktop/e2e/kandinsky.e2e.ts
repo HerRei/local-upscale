@@ -108,9 +108,9 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     await size(page, 'Same size').click();
     await expect(plan(page)).toHaveAttribute('title', 'Enhance');
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeEnabled();
     await expect(creativityGroup(page)).toBeVisible();
-    await page.getByRole('button', { name: 'Restore selected' }).click();
+    await page.getByRole('button', { name: 'Restore' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const input = (
       (await hostCalls(page, 'start_jobs'))[0].args as {
@@ -243,7 +243,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(page.locator('.inline-warning')).toHaveText(
       'Kandinsky ImageSR 2.0 BF16 needs 16 GB of GPU memory. This GPU has 12 GB.',
     );
-    await expect(page.getByRole('button', { name: 'Upscale selected' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
     for (const stop of ['Faithful', 'Balanced', 'Creative'] as const) {
       await expect(creativityStop(page, stop)).toBeDisabled();
     }

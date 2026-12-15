@@ -1,6 +1,6 @@
 import { available, isComingSoon } from './comingSoon';
 import { editSpeed } from './editing';
-import { ANALOG_CLEANUP_DEF, ANALOG_CLEANUP_STEP } from './fixRows';
+import { ANALOG_CLEANUP_DEF, ANALOG_CLEANUP_STEP, TEMPORAL_DEFAULT } from './fixRows';
 import { formatBytes } from './format';
 import { rankUpscalersForHardware } from './hardwarePreset';
 import { hidesVideoSteps } from './videoEngines';
@@ -203,6 +203,8 @@ export interface PlanStage {
   /** A fix no catalog model resolves to: the row stays and Start waits for a choice. */
   missing?: boolean;
   label: string;
+  /** Extra detail shown on the plan sheet row (e.g. Temporal denoise amount and method). */
+  detail?: string;
   model?: CatalogModel;
   videoModel?: CatalogVideoModel;
   interpolationModel?: CatalogVideoModel;
@@ -352,6 +354,19 @@ export function outputBitDepthFor(
   return saved === 'dng' || chosen === 'dng' || saved === 'fits' || chosen === 'fits'
     ? 16
     : setting;
+}
+
+/** Detail line for Temporal denoise in the plan sheet: `{amount}% · Standard` or `{amount}% · {model}`. */
+export function temporalDenoiseDetail(
+  selection: StepStageSelection | undefined,
+  model?: CatalogModel,
+): string {
+  const raw = selection?.params?.strength;
+  const amount =
+    typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(100, Math.max(5, Math.round(raw)))
+      : TEMPORAL_DEFAULT;
+  return `${amount}% · ${model ? displayName(model) : 'Standard'}`;
 }
 
 /**
@@ -549,10 +564,12 @@ export function resolvePlan(
               (model) => servesStep(model, step) && model.preset_eligible === true,
             ) ?? optionalStepModel(snapshot.catalog.models, step, options.features ?? []));
       if (chosenModel) {
-        return attachStepDownloads(
-          stageFor(kind, 'step', step.label, chosenModel) ?? missingStage(kind, 'step', step.label),
-          step,
-        );
+        const stage =
+          stageFor(kind, 'step', step.label, chosenModel) ?? missingStage(kind, 'step', step.label);
+        if (step.id === 'temporal_denoise') {
+          stage.detail = temporalDenoiseDetail(selection, chosenModel);
+        }
+        return attachStepDownloads(stage, step);
       }
     }
     const optional =
@@ -588,6 +605,9 @@ export function resolvePlan(
         kind,
         role: 'step',
         label: step.label,
+        ...(step.id === 'temporal_denoise'
+          ? { detail: temporalDenoiseDetail(selection, undefined) }
+          : {}),
         installed: true,
         canDownload: false,
         needsFile: false,

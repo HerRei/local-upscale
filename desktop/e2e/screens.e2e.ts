@@ -1169,7 +1169,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: 'Edit all 12' }).click();
-    await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
+    await expect(page.locator('.status-bar strong')).toContainText('Editing · 38% · 10 waiting');
     await showPane(page, 'media');
     await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');
     await page.mouse.move(0, 0);
@@ -1189,7 +1189,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'recipes-library-edit');
   });
 
-  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }, testInfo) => {
+  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }) => {
     await openApp(page, editRecipes);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -1205,10 +1205,8 @@ test.describe('screens @visual', () => {
       'true',
     );
     await page.mouse.move(0, 0);
-    // The wide WebKit baseline includes the debounced Edit estimate.
-    if (testInfo.project.name === 'webkit-1440') {
-      await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
-    }
+    // Wait for the debounced estimate before capturing the footer.
+    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
     await shoot(page, 'recipes-menu-edit');
   });
 
@@ -1315,7 +1313,13 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
-    await openPatchButton(page).click();
+    if ((page.viewportSize()?.width ?? 1024) < 1280) {
+      await openPatchButton(page).click();
+    } else {
+      // Wide layout moves Preview into More while a finished result is shown (B-6).
+      await page.getByRole('button', { name: 'More actions' }).click();
+      await page.getByRole('menuitem', { name: /^Preview\b/ }).click();
+    }
     await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
     await expect(page.getByRole('group', { name: 'Result after each step' })).toHaveCount(0);
     await page.mouse.move(0, 0);

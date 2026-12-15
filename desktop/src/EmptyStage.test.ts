@@ -59,22 +59,24 @@ describe('EmptyStage', () => {
     expect(view.container.querySelector<HTMLElement>('.divider')?.style.left).toBe('50%');
   });
 
-  it('offers the workflows as a link beside the well, not inside it', async () => {
+  it('offers the workflows as a quiet link inside the unified EmptyState block', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const openWorkflows = vi.fn();
     const view = render(EmptyStage, { addFiles: () => undefined, openWorkflows });
-    const link = view.getByRole('button', { name: 'or start from a workflow…' });
-    expect(link.closest('button.well')).toBeNull();
+    const link = view.getByRole('button', { name: 'Start from a workflow…' });
     link.click();
     expect(openWorkflows).toHaveBeenCalledTimes(1);
   });
 
-  it('lists frame-by-frame video as a plain capability, without a Labs mark', () => {
+  it('omits the legacy capabilities feature strip (D74 / R1)', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-    const view = render(EmptyStage, { addFiles: () => undefined, openWorkflows: () => undefined });
-    const chips = [...view.container.querySelectorAll('.capabilities > span')].map(
-      (chip) => chip.textContent,
-    );
-    expect(chips).toEqual(['Upscale 2–4×', 'Remove noise, blur, JPEG', 'Video']);
+    const view = render(EmptyStage, {
+      addFiles: () => undefined,
+      addFolder: () => undefined,
+      openWorkflows: () => undefined,
+    });
+    expect(view.container.querySelector('.capabilities')).toBeNull();
+    expect(view.getByRole('button', { name: 'Add files…' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Add folder…' })).toBeTruthy();
   });
 });

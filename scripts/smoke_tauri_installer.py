@@ -259,7 +259,7 @@ def record_windows_payload_architectures(
                 "architecture": read_pe_arch(binary),
             }
         )
-    payload["package_architecture"] = {
+    package_arch: dict[str, object] = {
         "package_type": "nsis",
         "container": {
             "role": "nsis-bootstrap",
@@ -268,6 +268,28 @@ def record_windows_payload_architectures(
         },
         "native_payloads": native_payloads,
     }
+    internal_dir = worker.parent / "_internal"
+    edit_dir = internal_dir / "edit"
+    if edit_dir.is_dir():
+        sd_cli = edit_dir / "sd-cli.exe"
+        libraries = {
+            item.name: read_pe_arch(item)
+            for item in sorted(edit_dir.iterdir())
+            if item.is_file() and item.suffix.lower() == ".dll"
+        }
+        package_arch["edit_runtime"] = {
+            "present": True,
+            "path": edit_dir.relative_to(root).as_posix(),
+            "executable": sd_cli.name if sd_cli.is_file() else None,
+            "executable_architecture": read_pe_arch(sd_cli) if sd_cli.is_file() else None,
+            "libraries": libraries,
+        }
+    elif internal_dir.is_dir():
+        package_arch["edit_runtime"] = {
+            "present": False,
+            "path": edit_dir.relative_to(root).as_posix(),
+        }
+    payload["package_architecture"] = package_arch
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

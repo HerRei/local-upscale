@@ -76,7 +76,7 @@ test.describe('pane headers', () => {
     expect(Math.round(left)).toBe(16);
   });
 
-  test('on a Mac in the wide layout the first row holds only the add button, the tabs sit below', async ({
+  test('on a Mac in the wide layout the first row is clear of traffic lights, the tabs sit below, and add controls live in the foot', async ({
     page,
   }, info) => {
     test.skip(info.project.use.viewport!.width < 1280, 'the wide layout only');
@@ -84,9 +84,10 @@ test.describe('pane headers', () => {
     test.skip(!(await page.evaluate(() => /Mac/.test(navigator.platform))), 'a Mac only');
     const row = await box(page.locator('.media-pane > .pane-heading'));
     const strip = await box(page.locator('.preview-header'));
-    const add = await box(page.getByRole('button', { name: 'Add Media…' }));
-    expect(add.y).toBeGreaterThanOrEqual(row.y);
-    expect(add.y + add.height).toBeLessThanOrEqual(row.y + strip.height);
+    await expect(page.getByRole('button', { name: 'Add Media…' })).toHaveCount(0);
+    await expect(
+      page.locator('.media-actions').getByRole('button', { name: 'Add files…' }),
+    ).toBeVisible();
     const tabs = await box(page.getByRole('tablist', { name: 'Media' }));
     expect(tabs.y).toBeGreaterThanOrEqual(row.y + strip.height);
     const inputs = page
@@ -104,7 +105,7 @@ test.describe('pane headers', () => {
     expect(Math.round(textLeft)).toBe(Math.round(listLeft));
   });
 
-  test('on Windows in the wide layout the tabs and the add button share one row', async ({
+  test('on Windows in the wide layout the tabs occupy the 52 px header row with no top add button', async ({
     page,
   }, info) => {
     test.skip(info.project.use.viewport!.width < 1280, 'the wide layout only');
@@ -112,11 +113,12 @@ test.describe('pane headers', () => {
     const row = await box(page.locator('.media-pane > .pane-heading'));
     expect(row.height).toBe(52);
     const tabs = await box(page.getByRole('tablist', { name: 'Media' }));
-    const add = await box(page.getByRole('button', { name: 'Add Media…' }));
+    await expect(page.getByRole('button', { name: 'Add Media…' })).toHaveCount(0);
+    await expect(
+      page.locator('.media-actions').getByRole('button', { name: 'Add files…' }),
+    ).toBeVisible();
     expect(tabs.y).toBeGreaterThanOrEqual(row.y);
     expect(tabs.y + tabs.height).toBeLessThanOrEqual(row.y + 52);
-    expect(add.y).toBeGreaterThanOrEqual(row.y);
-    expect(add.y + add.height).toBeLessThanOrEqual(row.y + 52);
   });
 
   test('keeps the centre header on one row with pane tabs and 16 px text edges in Preview and Compare', async ({
@@ -237,8 +239,8 @@ test('while a queue runs the bar keeps its cancel buttons inside and shows no sc
     await page.setViewportSize(size);
     await openApp(page, { ...ready, photos: 7, running: true });
     const bar = page.locator('.status-bar');
-    await expect(bar.getByRole('button', { name: 'Cancel queue' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Only this one' })).toHaveCount(0);
+    await expect(bar.getByRole('button', { name: 'Cancel all' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Upscale this one' })).toHaveCount(0);
     const barBox = await box(bar);
     for (const button of await bar.locator('.status-actions button').all()) {
       const rect = await box(button);
@@ -271,11 +273,16 @@ test.describe('status bar start buttons', () => {
         await page.setViewportSize(size);
         await openApp(page, scenario);
         const bar = page.locator('.status-bar');
-        const buttons = bar.locator('.status-actions button');
-        await expect(buttons.getByText('Only this one')).toBeVisible();
-        await expect(bar.getByRole('button', { name: 'Reveal' })).toBeVisible();
-        await expect(bar.getByRole('button', { name: 'Save as…' })).toBeVisible();
-        await expect(bar.getByRole('button', { name: 'Use as input' })).toBeVisible();
+        const buttons = bar.locator(
+          '.status-actions > button, .status-actions > .more-menu > button',
+        );
+        await expect(bar.getByRole('button', { name: 'Upscale this one' })).toBeVisible();
+        const revealBtn = bar.getByRole('button', { name: /^Show in / });
+        const openBtn = bar.getByRole('button', { name: 'Open', exact: true });
+        const moreBtn = bar.getByRole('button', { name: 'More actions' });
+        await expect(revealBtn).toBeVisible();
+        await expect(openBtn).toBeVisible();
+        await expect(moreBtn).toBeVisible();
         const barBox = await box(bar);
         const text = await box(bar.locator('.status-copy'));
         const rects = [];
@@ -292,42 +299,84 @@ test.describe('status bar start buttons', () => {
           // The status text ends before the first button starts.
           expect(text.x + text.width).toBeLessThanOrEqual(rects[0].x + 0.5);
         }
-        // Save as… sits between Open and Use as input.
-        const open2 = await box(bar.getByRole('button', { name: 'Open', exact: true }));
-        const saveAs = await box(bar.getByRole('button', { name: 'Save as…' }));
-        const use = await box(bar.getByRole('button', { name: 'Use as input' }));
-        expect(saveAs.x).toBeGreaterThanOrEqual(open2.x + open2.width);
-        expect(use.x).toBeGreaterThanOrEqual(saveAs.x + saveAs.width);
-        // One row of equal height; the primary is the rightmost.
+        // More sits after Open; one row of equal height; the primary is the rightmost.
+        const open2 = await box(openBtn);
+        const moreBox = await box(moreBtn);
+        expect(moreBox.x).toBeGreaterThanOrEqual(open2.x + open2.width);
         expect(new Set(rects.map((rect) => Math.round(rect.height))).size).toBe(1);
         const last = await buttons.last().textContent();
         expect(last).toMatch(/all 7$/);
-        // The gap between the two starts is the gap between Reveal and Open;
-        // from 1024 px Use as input keeps 8 px of extra room before the start buttons.
-        const reveal = await box(bar.getByRole('button', { name: 'Reveal' }));
-        const open = await box(bar.getByRole('button', { name: 'Open', exact: true }));
-        const one = await box(bar.getByRole('button', { name: 'Only this one' }));
+        // The gap between the two starts is the gap between Show in Finder and Open;
+        // from 1024 px More keeps 8 px of extra room before the start buttons.
+        const reveal = await box(revealBtn);
+        const one = await box(bar.getByRole('button', { name: 'Upscale this one' }));
         const all = rects[rects.length - 1];
-        const baseGap = Math.round(open.x - (reveal.x + reveal.width));
+        const baseGap = Math.round(open2.x - (reveal.x + reveal.width));
         expect(Math.round(all.x - (one.x + one.width))).toBe(baseGap);
-        expect(Math.round(one.x - (use.x + use.width))).toBe(
+        expect(Math.round(one.x - (moreBox.x + moreBox.width))).toBe(
           size.width >= 1024 ? baseGap + 8 : baseGap,
         );
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
           size.width,
         );
-        // Saving a copy at 880 px keeps the note inside the bar without overlapping buttons.
-        await bar.getByRole('button', { name: 'Save as…' }).click();
+        // Saving a copy at 880 px keeps the note inside the 54 px bar without overlapping buttons.
+        await moreBtn.click();
+        await bar.getByRole('menuitem', { name: 'Save as…' }).click();
         const note = bar.getByRole('status').filter({ hasText: 'Saved a copy as' });
         await expect(note).toBeVisible();
         const noteBox = await box(note);
         const afterBarBox = await box(bar);
+        expect(Math.round(afterBarBox.height)).toBe(54);
         expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(rects[0].x + 0.5);
         expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(
           afterBarBox.y + afterBarBox.height + 0.5,
         );
       });
     }
+  }
+});
+
+test.describe('D-8 reserved primary Start button width', () => {
+  const cases = [
+    { name: 'upscale', task: 'upscale' as const, one: 'Upscale', all: 'Upscale all 2' },
+    { name: 'restore', task: 'denoise' as const, one: 'Restore', all: 'Restore all 2' },
+    { name: 'edit', task: 'edit' as const, one: 'Edit', all: 'Edit all 2' },
+  ];
+
+  for (const entry of cases) {
+    test(`${entry.name}: identical Start width between 1 and 2 files, and 54 px bar on run`, async ({
+      page,
+    }) => {
+      const base =
+        entry.task === 'edit'
+          ? {
+              ...ready,
+              task: 'edit' as const,
+              features: ['image_edit'],
+              editRuntime: '/fixture/sd-cli',
+              settings: { edit_model_id: 'flux2_klein_4b_q4_0' },
+              installed: ['flux2_klein_4b_q4_0'],
+            }
+          : { ...ready, task: entry.task };
+
+      await openApp(page, { ...base, photos: 1 });
+      const bar = page.locator('.status-bar');
+      const oneBtn = bar.getByRole('button', { name: entry.one, exact: true });
+      await expect(oneBtn).toBeVisible();
+      const oneWidth = Math.round((await box(oneBtn)).width);
+      expect(Math.round((await box(bar)).height)).toBe(54);
+
+      await openApp(page, { ...base, photos: 2 });
+      const allBtn = bar.getByRole('button', { name: entry.all, exact: true });
+      await expect(allBtn).toBeVisible();
+      const allWidth = Math.round((await box(allBtn)).width);
+      expect(allWidth).toBe(oneWidth);
+      expect(Math.round((await box(bar)).height)).toBe(54);
+
+      await openApp(page, { ...base, photos: 2, running: true });
+      await expect(bar.getByRole('button', { name: 'Cancel all' })).toBeVisible();
+      expect(Math.round((await box(bar)).height)).toBe(54);
+    });
   }
 });
 

@@ -52,11 +52,14 @@ test('scrolls to the end and selects the last photo there', async ({ page }) => 
   expect(Math.abs(top)).toBeLessThan(2);
 });
 
-test('Tab walks on past the rows drawn at first', async ({ page, browserName }) => {
+test('ArrowDown walks on past the rows drawn at first while Tab leaves the list in one stop', async ({
+  page,
+  browserName,
+}) => {
   const drawn = await rows(page).count();
   await row(page, 1).locator('.media-select').focus();
-  // Each row has two stops: the photo and its Remove button.
-  for (let step = 0; step < drawn * 2 + 4; step++) await page.keyboard.press(tabKey(browserName));
+  // B-2 roving tabindex: ArrowDown walks through virtual rows beyond the initial slice.
+  for (let step = 0; step < drawn + 4; step++) await page.keyboard.press('ArrowDown');
   const focused = await page.evaluate(() => {
     const element = document.activeElement as HTMLElement;
     const owner = element.closest('.media-row');
@@ -71,15 +74,17 @@ test('Tab walks on past the rows drawn at first', async ({ page, browserName }) 
   });
   expect(focused.posinset).toBeGreaterThan(drawn);
   expect(focused.inView).toBe(true);
+  // A single Tab leaves the entire 500-row list for the media foot.
+  await page.keyboard.press(tabKey(browserName));
+  await expect(page.getByRole('button', { name: 'Add files…', exact: true })).toBeFocused();
 });
 
-test('Shift+Tab walks back from the last row before the list has handled its scroll', async ({
+test('End and ArrowUp walk back from the last row before the list has handled its scroll', async ({
   page,
-  browserName,
 }) => {
   // Focus scrolls the list at once, but its scroll event comes a frame later. Keys pressed in
   // between (CI did this once) must still walk the rows: hold the event back to make it certain.
-  const back = tabKey(browserName).replace('Tab', 'Shift+Tab');
+  await row(page, 1).locator('.media-select').focus();
   await page.evaluate(() =>
     document.addEventListener('scroll', (event) => event.stopImmediatePropagation(), true),
   );
@@ -87,20 +92,20 @@ test('Shift+Tab walks back from the last row before the list has handled its scr
     page.evaluate(() =>
       Number(document.activeElement?.closest('.media-row')?.getAttribute('aria-posinset') ?? 0),
     );
-  await page.getByRole('button', { name: 'Add folder…', exact: true }).focus();
-  await page.keyboard.press(back);
-  expect(await focusedPlace()).toBe(500);
-  await page.keyboard.press(back);
-  await page.keyboard.press(back);
+  await page.keyboard.press('End');
+  await expect.poll(focusedPlace).toBe(500);
+  await page.keyboard.press('ArrowUp');
   await expect.poll(focusedPlace).toBe(499);
 });
 
-test('Shift+Tab from below the list lands on its last row and walks back from there', async ({
+test('Shift+Tab from below the list returns to the active last row and ArrowUp walks back', async ({
   page,
   browserName,
 }) => {
   const back = tabKey(browserName).replace('Tab', 'Shift+Tab');
-  await page.getByRole('button', { name: 'Add folder…', exact: true }).focus();
+  await row(page, 1).locator('.media-select').focus();
+  await page.keyboard.press('End');
+  await page.getByRole('button', { name: 'Add files…', exact: true }).focus();
   const focusedRow = () =>
     page.evaluate(() => {
       const element = document.activeElement as HTMLElement;
@@ -113,8 +118,6 @@ test('Shift+Tab from below the list lands on its last row and walks back from th
     });
   await page.keyboard.press(back);
   await expect.poll(focusedRow).toEqual({ posinset: 500, inView: true });
-  // Its photo, then the row before it.
-  await page.keyboard.press(back);
-  await page.keyboard.press(back);
+  await page.keyboard.press('ArrowUp');
   await expect.poll(focusedRow).toEqual({ posinset: 499, inView: true });
 });

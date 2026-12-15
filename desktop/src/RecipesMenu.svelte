@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { fitsMediaKind, menuRows, recipePlanLine } from './lib/recipeList';
+  import { fitsMediaKind, menuRows, nextRecipeName, recipePlanLine } from './lib/recipeList';
   import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
   import type { Workflow } from './lib/workflows';
 
@@ -32,6 +32,7 @@
   let saveButton: HTMLButtonElement | undefined;
 
   $: atLimit = recipes.length >= 100;
+  $: nameEmpty = recipeName.trim().length === 0;
   $: updateFits = updatableRecipe
     ? fitsMediaKind(updatableRecipe.task === 'video', selectedMediaKind)
     : true;
@@ -43,9 +44,12 @@
   });
 
   async function startEditor(): Promise<void> {
+    recipeName = nextRecipeName(recipes);
+    recipeEditorOpen = true;
     await openRecipeEditor();
     await tick();
     nameInput?.focus();
+    nameInput?.select();
   }
 </script>
 
@@ -203,7 +207,7 @@
         on:keydown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
-            void addRecipe();
+            if (!nameEmpty) void addRecipe();
           }
           if (event.key === 'Escape') {
             event.preventDefault();
@@ -212,7 +216,12 @@
             void tick().then(() => saveButton?.focus());
           }
         }}
-      /><button type="button" on:click={() => void addRecipe()}>Save</button>
+      /><button
+        type="button"
+        disabled={nameEmpty}
+        title={nameEmpty ? 'Give the recipe a name.' : undefined}
+        on:click={() => void addRecipe()}>Save</button
+      >
     </div>
   {:else}
     <button

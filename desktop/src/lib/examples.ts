@@ -265,11 +265,12 @@ export function sharedCount(example: ModelExampleEntry): number {
 }
 
 /** What an example is of, in a word or two: `Noise`, `4×`, `Faces`, `Remove background`. */
-function exampleLabel(example: ModelExampleEntry, models: CatalogModel[]): string {
+function exampleLabel(example: ModelExampleEntry, models: CatalogModel[], scale?: number): string {
   switch (example.kind) {
     case 'upscale': {
-      const scale = models.find((model) => model.model_id === example.model_id)?.native_scale;
-      return `${scale ?? 4}×`;
+      const shownScale =
+        scale ?? models.find((model) => model.model_id === example.model_id)?.native_scale;
+      return `${shownScale ?? 4}×`;
     }
     case 'fix':
       return FIX_LABELS[example.fix as FixKind];
@@ -287,10 +288,14 @@ function exampleLabel(example: ModelExampleEntry, models: CatalogModel[]): strin
 }
 
 /** `Example · Noise`, `Example · 4×`, or the borrowed form naming the model that made it. */
-export function exampleCaption(choice: ExampleChoice, models: CatalogModel[]): string {
+export function exampleCaption(
+  choice: ExampleChoice,
+  models: CatalogModel[],
+  options?: { scale?: number },
+): string {
   const { example, borrowed } = choice;
   if (choice.via === 'family') return `Example made with ${choice.maker ?? example.model_id}`;
-  const label = exampleLabel(example, models);
+  const label = exampleLabel(example, models, options?.scale);
   if (!borrowed) return `Example · ${label}`;
   const maker = models.find((model) => model.model_id === example.model_id);
   return `Example of the ${label} fix, made with ${maker ? displayName(maker) : example.model_id}`;

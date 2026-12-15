@@ -200,7 +200,7 @@ test.describe('Edit quality', () => {
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit selected' }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     expect(await lastEdit(page)).toMatchObject({
       model_id: 'qwen_edit_2511_q4_k_m',
@@ -238,7 +238,7 @@ test.describe('Edit quality', () => {
   test('the cost line shows a time once two edits of the same kind have run', async ({ page }) => {
     await openPanel(page, { ...qwenCard, estimateEditSeconds: 140 });
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    const start = page.getByRole('button', { name: 'Edit selected' });
+    const start = page.getByRole('button', { name: 'Edit', exact: true });
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     // A start shows the viewer when the panes are pages; come back to the panel.

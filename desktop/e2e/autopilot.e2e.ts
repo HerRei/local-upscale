@@ -1189,3 +1189,31 @@ for (const appearance of ['light', 'dark'] as const) {
     await shot(page, `suggest-instead-both-cb-${appearance}`, testInfo);
   });
 }
+
+test('colour offer on a black-and-white photo: add, use, undo', async ({ page }) => {
+  await open(
+    page,
+    scenario({
+      offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+    }),
+  );
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Also possible')).toBeVisible();
+  await expect(card(page).getByText('Colour · black-and-white photo')).toBeVisible();
+  await expect(fix(page, 'Colour')).not.toBeChecked();
+
+  await card(page).getByRole('button', { name: 'Add Colour' }).click();
+  await expect(card(page).getByText('+ Colour')).toBeVisible();
+  await expect(fix(page, 'Colour')).not.toBeChecked();
+
+  await card(page).getByRole('button', { name: 'Use' }).click();
+  await expect(fix(page, 'Noise')).toBeChecked();
+  await expect(fix(page, 'Colour')).toBeChecked();
+  expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args).toMatchObject({
+    offers: ['colour'],
+  });
+
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(fix(page, 'Colour')).not.toBeChecked();
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+});

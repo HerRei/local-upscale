@@ -147,11 +147,12 @@ describe('Inputs list while a batch runs', () => {
     expect(bar.classList.contains('indeterminate')).toBe(true);
   });
 
-  it('keeps Clear unavailable with its reason while a queue runs', () => {
+  it('keeps Clear unavailable with its reason while a queue runs', async () => {
     const { container } = render(MediaQueue, props([job(1, { status: 'running' })]));
-    const clear = [...container.querySelectorAll<HTMLButtonElement>('.media-actions button')].find(
-      (button) => button.textContent === 'Clear',
-    )!;
+    const more = container.querySelector<HTMLButtonElement>('.media-actions .more-trigger')!;
+    await fireEvent.click(more);
+    const clear = container.querySelector<HTMLButtonElement>('.media-actions [role="menuitem"]')!;
+    expect(clear.textContent?.trim()).toBe('Clear');
     expect(clear.disabled).toBe(true);
     expect(clear.getAttribute('title')).toBe('Cannot clear the list while a queue runs.');
   });
@@ -525,10 +526,17 @@ describe('Inputs list with jobs of several kinds (EQ-3)', () => {
     expect(lines(container, 3)).toEqual([`Waiting · 2 of 2 · Edit "${'x'.repeat(40)}"`]);
   });
 
-  it('a running edit reads Edit, the value and the label', () => {
-    const jobs = [job(1, { status: 'running', progress: 41, kind: 'edit', label: 'Warmer sky' })];
-    const { container } = render(MediaQueue, props(jobs));
-    expect(lines(container, 1)).toEqual(['Edit · 41% · "Warmer sky"']);
+  it('a running edit reads Edit and the label on a single job, and adds % in a multi-file run', () => {
+    const single = [job(1, { status: 'running', progress: 41, kind: 'edit', label: 'Warmer sky' })];
+    const { container } = render(MediaQueue, props(single));
+    expect(lines(container, 1)).toEqual(['Edit · "Warmer sky"']);
+    cleanup();
+    const multi = [
+      job(1, { status: 'running', progress: 41, kind: 'edit', label: 'Warmer sky' }),
+      job(2),
+    ];
+    const view = render(MediaQueue, props(multi));
+    expect(lines(view.container, 1)).toEqual(['Edit · 41% · "Warmer sky"']);
   });
 
   it('a file with an upscale running and two edits waiting has three lines', () => {
@@ -608,5 +616,92 @@ describe('Inputs list with jobs of several kinds (EQ-3)', () => {
     );
     expect(failed?.getAttribute('title')).not.toContain('GiB');
     expect(lines(container, 2)).toEqual(['Running · 5%']);
+  });
+});
+
+describe('F2 bar, lists & empties (B-2, D-5, D-6, H-2)', () => {
+  it('D-6: uses SVG icons instead of raw IMG, VID, or ▶ text glyphs in media rows', () => {
+    const items: MediaItem[] = [
+      { ...media(1), preview_data_url: '' },
+      { ...media(2), kind: 'video', name: 'clip.mp4', preview_data_url: '' },
+    ];
+    const { container } = render(MediaQueue, { ...props([], 2), items });
+    const thumbs = [...container.querySelectorAll('.media-row .thumb')];
+    expect(thumbs).toHaveLength(2);
+    for (const thumb of thumbs) {
+      const text = (thumb.textContent ?? '').trim();
+      expect(text, 'raw glyph inside thumbnail').toBe('');
+      expect(thumb.querySelector('svg')).not.toBeNull();
+    }
+    expect(container.querySelector('.media-row .thumb b svg')).not.toBeNull();
+  });
+
+  it('D-5: removes top + and puts Add files…, Add folder…, and More (Clear) in the media foot', async () => {
+    const addFiles = vi.fn(async () => undefined);
+    const clearMedia = vi.fn();
+    const { container } = render(MediaQueue, { ...props([], 2), addFiles, clearMedia });
+    expect(container.querySelector('.pane-heading .add-media')).toBeNull();
+    const foot = container.querySelector('.media-actions') as HTMLElement;
+    expect(foot).not.toBeNull();
+    const footButtons = [
+      ...foot.querySelectorAll<HTMLButtonElement>(':scope > button, :scope > .more-menu > button'),
+    ];
+    expect(footButtons.map((b) => b.textContent?.trim() || b.getAttribute('aria-label'))).toEqual([
+      'Add files…',
+      'Add folder…',
+      'More media actions',
+    ]);
+    await fireEvent.click(footButtons[0]);
+    expect(addFiles).toHaveBeenCalledWith(false);
+    // Clear lives inside the More menu.
+    expect(
+      foot.querySelector('button[title="Cannot clear the list while a queue runs."]'),
+    ).toBeNull();
+    await fireEvent.click(footButtons[2]);
+    const clearItem = foot.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    expect(clearItem?.textContent?.trim()).toBe('Clear');
+    await fireEvent.click(clearItem!);
+    expect(clearMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('B-2: virtual list exposes one Tab stop and navigates 500 rows with ArrowDown, ArrowUp, Home, End', async () => {
+    const selectQueueMedia = vi.fn(async () => undefined);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains('media-list') ? 640 : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const height = this.classList.contains('media-row') ? 64 : 0;
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height } as DOMRect;
+    });
+    const view = render(MediaQueue, { ...props([], 500), selectQueueMedia });
+    await vi.advanceTimersByTimeAsync(0);
+    const tabbables = [
+      ...view.container.querySelectorAll<HTMLButtonElement>('.media-list .media-select'),
+    ].filter((b) => b.tabIndex === 0);
+    expect(tabbables).toHaveLength(1);
+    tabbables[0].focus();
+    await fireEvent.keyDown(tabbables[0], { key: 'ArrowDown' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(selectQueueMedia).toHaveBeenLastCalledWith('p2');
+    await fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(selectQueueMedia).toHaveBeenLastCalledWith('p500');
+    expect(
+      document.activeElement?.closest('.media-row')?.querySelector('strong')?.textContent,
+    ).toBe('p500.jpg');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(selectQueueMedia).toHaveBeenLastCalledWith('p1');
+  });
+
+  it('H-2: empty Inputs list shows muted No files yet with no CTA buttons', () => {
+    const { container } = render(MediaQueue, props([], 0));
+    expect(container.querySelector('.media-pane')?.textContent).toContain('No files yet');
+    expect(container.querySelectorAll('.media-pane .empty-actions button')).toHaveLength(0);
+    expect(container.querySelector('.media-pane button.button')).toBeNull();
   });
 });

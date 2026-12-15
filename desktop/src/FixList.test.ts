@@ -6,7 +6,10 @@ import FixList from './FixList.svelte';
 import { demoSnapshot } from './lib/demo';
 import type { UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 // The Fix list by itself: popovers that must close when their row goes away.
 function props(mediaKind: 'image' | 'video', settings: Partial<UiSettings>, features: string[]) {

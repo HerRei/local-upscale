@@ -30,7 +30,8 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
       await showPane(page, 'enhance');
       await expect(page).toHaveScreenshot(`theme-${name}-enhance.png`);
       await showPane(page, 'media');
-      await page.getByRole('button', { name: 'Clear', exact: true }).click();
+      await page.getByRole('button', { name: 'More media actions' }).click();
+      await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await expect(page).toHaveScreenshot(`theme-${name}-dialog.png`);
     } else {
@@ -191,7 +192,7 @@ for (const appearance of ['dark', 'light'] as const) {
       7,
     );
     expect(
-      await contrastOnPage(page.getByRole('button', { name: 'Upscale selected' })),
+      await contrastOnPage(page.getByRole('button', { name: 'Upscale', exact: true })),
     ).toBeGreaterThanOrEqual(7);
 
     await page.locator('.foot-plan').click();

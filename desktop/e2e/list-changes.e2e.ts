@@ -37,9 +37,10 @@ test.describe('when images leave the list', () => {
     await page.getByRole('checkbox', { name: 'Original, Alpine lake 1.jpg' }).check();
     await page.getByRole('checkbox', { name: 'SPAN ×4, Alpine lake 2.jpg' }).check();
     await mediaTabs.getByRole('tab', { name: 'Inputs' }).click();
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.getByRole('button', { name: 'More media actions' }).click();
+    await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Clear', exact: true }).click();
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
     await expect(
       page.getByRole('tablist', { name: 'Main pane' }).getByRole('tab', { name: 'Compare' }),
     ).toBeDisabled();

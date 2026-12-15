@@ -489,7 +489,7 @@ describe('a sequence result', () => {
     expect(screen.queryByText(/plain\.png/)).toBeNull();
   });
 
-  it('requests cleared thumbnails on demand and shows VID placeholder for videos', () => {
+  it('requests cleared thumbnails on demand and shows a video icon placeholder for videos', () => {
     const clip = {
       ...media,
       id: 'v',
@@ -499,7 +499,7 @@ describe('a sequence result', () => {
       probe_status: 'ready',
     } as MediaItem;
     const requestThumbnail = vi.fn();
-    render(OutputsList, {
+    const { container } = render(OutputsList, {
       ...props([]),
       groups: outputGroups([clip], [
         { media_id: 'v', results: [result('v1', { kind: 'video' })] },
@@ -507,7 +507,12 @@ describe('a sequence result', () => {
       thumbnailsActive: true,
       requestThumbnail,
     });
-    expect(screen.getAllByText('VID').length).toBeGreaterThan(0);
+    const thumbs = [...container.querySelectorAll('.thumb')];
+    expect(thumbs.length).toBeGreaterThan(0);
+    for (const thumb of thumbs) {
+      expect((thumb.textContent ?? '').trim()).toBe('');
+      expect(thumb.querySelector('svg')).not.toBeNull();
+    }
     expect(requestThumbnail).toHaveBeenCalledWith(clip);
   });
 });
@@ -550,4 +555,21 @@ it('shows the output image format so PNG and JPEG results of the same photo are 
     (row) => row.children[1]?.textContent,
   );
   expect(rows).toEqual(['1600 × 1067', 'Quick · 4× · JPEG · 31 s', 'Quick · 4× · PNG · 31 s']);
+});
+
+it('a skipped fix is named on the card', () => {
+  mount([
+    result('skip-1', {
+      model_label: 'SPAN ×4',
+      skipped: [
+        { step: 'Faces', reason: 'not enough memory' },
+        { step: 'Noise', reason: 'unstable values' },
+      ],
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const notes = [...list.querySelectorAll<HTMLElement>('.media-copy .status-note')].map(
+    (node) => node.textContent,
+  );
+  expect(notes).toEqual(['Skipped: Faces, not enough memory', 'Skipped: Noise, unstable values']);
 });

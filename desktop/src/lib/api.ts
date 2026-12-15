@@ -975,6 +975,7 @@ export const requestPatchPreview = (request: {
   input: import('./types').StartBatchInput;
   replace?: import('./types').PatchReplace | null;
   alternative?: string | null;
+  alternativeOffers?: string[] | null;
   stageLimit?: number | null;
   force?: boolean;
 }): Promise<void> =>
@@ -986,6 +987,7 @@ export const requestPatchPreview = (request: {
     input: request.input,
     replace: request.replace ?? null,
     alternative: request.alternative ?? null,
+    ...(request.alternativeOffers?.length ? { alternativeOffers: request.alternativeOffers } : {}),
     stageLimit: request.stageLimit ?? null,
     force: request.force ?? false,
   });

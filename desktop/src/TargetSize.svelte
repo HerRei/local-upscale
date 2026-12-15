@@ -42,6 +42,23 @@
   let ppiText = '';
   let invalid: { field: 'pixels' | 'width' | 'height' | 'ppi'; message: string } | null = null;
   let first: HTMLInputElement | undefined;
+  const DEBOUNCE_MS = 400;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearDebounce(): void {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  function scheduleTake(field: 'pixels' | 'width' | 'height' | 'ppi'): void {
+    clearDebounce();
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      take(field, true);
+    }, DEBOUNCE_MS);
+  }
 
   function load(from: TargetSizeSetting): void {
     pixelsText = from.pixels != null ? String(from.pixels) : '';
@@ -85,6 +102,7 @@
   }
 
   function flush(): boolean {
+    clearDebounce();
     const next = draftCandidate(setting, pixelsText, widthText, heightText, ppiText, isPrint);
     const check = targetProblem(next, format, one);
     if (check) {
@@ -128,6 +146,7 @@
   });
 
   onDestroy(() => {
+    clearDebounce();
     registerTargetSizeFlush(null);
     targetSizeDraftProblem.set('');
   });
@@ -142,7 +161,8 @@
     return next;
   }
 
-  function take(field: 'pixels' | 'width' | 'height' | 'ppi'): void {
+  function take(field: 'pixels' | 'width' | 'height' | 'ppi', fromDebounce = false): void {
+    clearDebounce();
     const text = { pixels: pixelsText, width: widthText, height: heightText, ppi: ppiText }[field];
     const saved = {
       pixels: setting.pixels != null ? String(setting.pixels) : '',
@@ -167,12 +187,14 @@
       invalid = { field, message: problem };
       return;
     }
+    invalid = null;
     commit(next);
     if (next.pixels != null && next.kind !== 'print') rememberPixels(next.pixels);
-    load(next);
+    if (!fromDebounce) load(next);
   }
 
   function restore(field: 'pixels' | 'width' | 'height' | 'ppi', event: KeyboardEvent): void {
+    clearDebounce();
     const saved = {
       pixels: setting.pixels != null ? String(setting.pixels) : '',
       width: setting.width != null ? sizeNumber(setting.width) : '',
@@ -199,6 +221,7 @@
   }
 
   function changeKind(kind: TargetSizeSetting['kind']): void {
+    clearDebounce();
     if (kind === setting.kind) return;
     let next: TargetSizeSetting;
     if (kind === 'print') {
@@ -222,6 +245,7 @@
   }
 
   function changeUnit(unit: 'cm' | 'in'): void {
+    clearDebounce();
     if (unit === setting.unit) return;
     const next = candidate({ unit });
     const problem = targetProblem(next, format, one);
@@ -276,9 +300,11 @@
       inputmode="decimal"
       aria-label="Width"
       aria-invalid={invalid?.field === 'width' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'width' ? 'size-status' : undefined}
       bind:value={widthText}
       bind:this={first}
       data-autofocus
+      on:input={() => scheduleTake('width')}
       on:keydown={(event) => keydown('width', event)}
       on:blur={() => take('width')}
     />
@@ -289,7 +315,9 @@
       inputmode="decimal"
       aria-label="Height"
       aria-invalid={invalid?.field === 'height' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'height' ? 'size-status' : undefined}
       bind:value={heightText}
+      on:input={() => scheduleTake('height')}
       on:keydown={(event) => keydown('height', event)}
       on:blur={() => take('height')}
     />
@@ -309,9 +337,11 @@
       inputmode="numeric"
       aria-label={KINDS.find((kind) => kind.value === setting.kind)?.label ?? 'Pixels'}
       aria-invalid={invalid?.field === 'pixels' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'pixels' ? 'size-status' : undefined}
       bind:value={pixelsText}
       bind:this={first}
       data-autofocus
+      on:input={() => scheduleTake('pixels')}
       on:keydown={(event) => keydown('pixels', event)}
       on:blur={() => take('pixels')}
     />
@@ -327,11 +357,18 @@
     inputmode="numeric"
     aria-label="Pixels per inch"
     aria-invalid={invalid?.field === 'ppi' ? 'true' : undefined}
+    aria-describedby={invalid?.field === 'ppi' ? 'size-status' : undefined}
     bind:value={ppiText}
+    on:input={() => scheduleTake('ppi')}
     on:keydown={(event) => keydown('ppi', event)}
     on:blur={() => take('ppi')}
   />
 </div>
-<p class="size-status" class:inline-warning={Boolean(invalid ?? problem)} role="status">
+<p
+  id="size-status"
+  class="size-status"
+  class:inline-warning={Boolean(invalid ?? problem)}
+  role="status"
+>
   {shownStatus}
 </p>
