@@ -14,6 +14,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from localsr.core.disk_space import format_size
+from localsr.core.kandinsky_i2i_memory import (
+    HOST_STREAM_LIMIT_BYTES,
+    HOST_STREAM_NEED_BYTES,
+    resident_stream_text,
+)
+from localsr.core.kandinsky_i2i_memory import (
+    choose_plan as choose_i2i_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +83,7 @@ class EditPlan:
     stream_text_encoder: bool = False
     stream_dit_blocks: bool = False
     use_flash_attention: bool = False
+    kandinsky_memory_plan: str | None = None
 
 
 PLACEMENT_CHOICES = ("auto", "gpu", "cpu")
@@ -647,6 +656,45 @@ def plan_edit(
     if cpu_only:
         return _plan_on_host(model, memory, reserve, requested_limit, total_bytes, allow_any_size)
 
+    if is_kandinsky_i2i(model):
+        budget = memory.gpu_free
+        if vram_limit_mb:
+            max_vram_mb = memory.gpu_total // (1024**2)
+            if vram_limit_mb > max_vram_mb:
+                raise ValueError(
+                    f"edit_vram_limit_mb must be at most {max_vram_mb} MiB for this GPU."
+                )
+            budget = min(budget, vram_limit_mb * 1024**2)
+        runtime = choose_i2i_plan(budget, requested_limit)
+        required = (
+            HOST_STREAM_NEED_BYTES
+            if runtime.block_slots
+            else estimate_edit_memory(model, False, requested_limit)
+        )
+        if memory.free_ram - reserve < required:
+            raise MemoryError(
+                f"Editing needs about {required / GIB:.1f} GiB available plus "
+                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
+                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
+                "Close apps or choose a smaller model or edit size, and retry."
+            )
+        return EditPlan(
+            required,
+            reserve,
+            budget,
+            requested_limit,
+            HOST_STREAM_LIMIT_BYTES,
+            text_encoder="gpu",
+            vae="gpu",
+            offload=False,
+            vae_tiling=bool(runtime.vae_tile_for(requested_limit)),
+            stream_text_encoder=bool(runtime.block_slots)
+            or resident_stream_text(memory.gpu_free, memory.gpu_total, vram_limit_mb * 1024**2),
+            stream_dit_blocks=bool(runtime.block_slots),
+            use_flash_attention=bool(model.get("use_flash_attention", True)),
+            kandinsky_memory_plan=runtime.name,
+        )
+
     # Drivers may report a little less than the card's nominal capacity.
     capacity = memory.gpu_total + 256 * 1024**2
     min_vram = model.get("min_vram_gb")
@@ -671,38 +719,6 @@ def plan_edit(
             min_budget = max(1 * GIB, int(memory.gpu_total * 0.50))
         if budget < min_budget:
             raise MemoryError("Too little VRAM is free. Close GPU apps before editing.")
-
-    if is_kandinsky_i2i(model):
-        limit = ALLOWED_EDIT_DIMENSIONS[-1] if over_minimum else requested_limit
-        required = estimate_edit_memory(model, False, limit, text_encoder="gpu", vae="gpu")
-        if memory.free_ram - reserve < required:
-            raise MemoryError(
-                f"Editing needs about {required / GIB:.1f} GiB available plus "
-                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-                "Close apps or choose a smaller model or edit size, and retry."
-            )
-        # Host RSS guard limit: pread streaming holds <= 3.3 GiB on 16 GB cards; allow extra
-        # host room when DiT blocks stream from RAM on an over-minimum override.
-        host_cap = (
-            KANDINSKY_I2I_INT8_RESIDENT_BYTES + required
-            if over_minimum
-            else max(6 * GIB, int(required * 1.6))
-        )
-        return EditPlan(
-            required,
-            reserve,
-            budget,
-            limit,
-            host_cap,
-            text_encoder="gpu",
-            vae="gpu",
-            offload=False,
-            vae_tiling=over_minimum,
-            stream_text_encoder=over_minimum or budget < int(13.0 * GIB),
-            stream_dit_blocks=over_minimum,
-            use_flash_attention=bool(model.get("use_flash_attention", True)),
-        )
 
     if over_minimum:
         limit = ALLOWED_EDIT_DIMENSIONS[-1]

@@ -202,23 +202,23 @@ class ChunkedKandinskyAttention:
     """``Kandinsky5AttnProcessor`` for self-attention without a sparse mask, with the queries
     in chunks of ``chunk`` (Diffusers' native backend: one SDPA call over all of them)."""
 
-    def __init__(self, chunk: int) -> None:
+    def __init__(self, chunk: int, *, cross_attention: bool = False) -> None:
         if chunk < 1:
             raise ValueError("The attention chunk must be at least one query.")
         self.chunk = chunk
+        self.cross_attention = cross_attention
 
     def __call__(
         self, attn, hidden_states, encoder_hidden_states=None, rotary_emb=None, sparse_params=None
     ):
-        if encoder_hidden_states is not None or sparse_params is not None:
+        if sparse_params is not None or (
+            encoder_hidden_states is not None and not self.cross_attention
+        ):
             raise ValueError("The chunked attention covers self-attention without a mask only.")
-        query = attn.to_query(hidden_states)
-        key = attn.to_key(hidden_states)
-        value = attn.to_value(hidden_states)
-        shape = query.shape[:-1]
-        query = query.reshape(*shape, attn.num_heads, -1)
-        key = key.reshape(*shape, attn.num_heads, -1)
-        value = value.reshape(*shape, attn.num_heads, -1)
+        source = hidden_states if encoder_hidden_states is None else encoder_hidden_states
+        query = attn.to_query(hidden_states).unflatten(-1, (attn.num_heads, -1))
+        key = attn.to_key(source).unflatten(-1, (attn.num_heads, -1))
+        value = attn.to_value(source).unflatten(-1, (attn.num_heads, -1))
         query = attn.query_norm(query.float()).type_as(query)
         key = attn.key_norm(key.float()).type_as(key)
 
@@ -239,12 +239,14 @@ class ChunkedKandinskyAttention:
         return attn.out_layer(hidden_states.flatten(-2, -1))
 
 
-def chunk_transformer_attention(transformer: nn.Module, chunk: int) -> None:
+def chunk_transformer_attention(
+    transformer: nn.Module, chunk: int, *, cross_attention: bool = False
+) -> None:
     from diffusers.models.transformers.transformer_kandinsky import Kandinsky5Attention
 
     for module in transformer.modules():
         if isinstance(module, Kandinsky5Attention):
-            module.set_processor(ChunkedKandinskyAttention(chunk))
+            module.set_processor(ChunkedKandinskyAttention(chunk, cross_attention=cross_attention))
 
 
 # ----- banded VAE -----------------------------------------------------------------------------

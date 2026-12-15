@@ -33,6 +33,15 @@ from diffusers.models.transformers.transformer_kandinsky import (
 from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
 from PIL import Image
 
+from localsr.core.disk_space import require_room
+from localsr.core.kandinsky_i2i_memory import (
+    GIB,
+    HOST_STREAM_NEED_BYTES,
+    I2IMemoryPlan,
+    choose_plan,
+    plan_ladder,
+    resident_stream_text,
+)
 from localsr.core.kandinsky_sr import empty_device_cache
 from localsr.core.rocm_env import (
     ROCM_AOTRITON_ENV,
@@ -44,6 +53,7 @@ from localsr.core.rocm_env import (
     should_use_rocm_flash_attention,
 )
 
+from .block_stream import StreamedVisualBlocks
 from .pread_loader import (
     Q8_BLOCK,
     PreadSafetensorsReader,
@@ -307,6 +317,9 @@ def load_kandinsky_dit(
     *,
     quantize_int8: bool = True,
     stream_blocks: bool = False,
+    block_slots: int = 2,
+    attention_queries: int = 0,
+    scratch_dir: Path | None = None,
     config: dict[str, Any] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Kandinsky5Transformer3DModel:
@@ -315,28 +328,27 @@ def load_kandinsky_dit(
     with torch.device("meta"):
         model = Kandinsky5Transformer3DModel(**cfg)
 
-    load_device = torch.device("cpu") if stream_blocks else device
     with PreadSafetensorsReader(path) as reader:
-        for name in reader.keys():
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Editing cancelled while loading Kandinsky DiT.")
-            tensor = reader.get_tensor(name, clone=False)
-            if (
-                quantize_int8
-                and should_quantize_dit_linear(name)
-                and tensor.ndim == 2
-                and tensor.shape[1] % Q8_BLOCK == 0
-            ):
-                replace_linear_with_q8(
-                    model,
-                    name,
-                    tensor,
-                    device=load_device,
-                    compute_dtype=compute_dtype,
-                )
-            else:
-                target_dtype = torch.float32 if dit_keeps_fp32(name) else compute_dtype
-                assign_tensor(model, name, tensor.to(device=load_device, dtype=target_dtype))
+        names = reader.keys()
+        for name in names:
+            if stream_blocks and name.startswith("visual_transformer_blocks."):
+                continue
+            _load_dit_tensor(
+                model, reader, name, name, device, compute_dtype, quantize_int8, cancel_event
+            )
+
+        if stream_blocks:
+            _spill_visual_blocks(
+                model,
+                reader,
+                names,
+                device,
+                compute_dtype,
+                quantize_int8,
+                block_slots,
+                scratch_dir or Path(path).parent,
+                cancel_event,
+            )
 
     # Rebuild non-persistent frequency tables and RoPE buffers on the execution device.
     head_dim = sum(cfg["axes_dims"])
@@ -346,11 +358,72 @@ def load_kandinsky_dit(
     assert_no_meta_tensors(model, "Kandinsky 5.0 DiT")
     model.requires_grad_(False).eval()
 
-    if stream_blocks and device.type != "cpu":
-        from localsr.image_models.kandinsky_sr.lowmem import stream_transformer_blocks
+    if attention_queries:
+        from localsr.image_models.kandinsky_sr.lowmem import chunk_transformer_attention
 
-        stream_transformer_blocks(model, device)
+        chunk_transformer_attention(model, attention_queries, cross_attention=True)
     return model
+
+
+def _load_dit_tensor(model, reader, key, name, device, compute_dtype, quantize_int8, cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Editing cancelled while loading Kandinsky DiT.")
+    tensor = reader.get_tensor(key, clone=False)
+    if (
+        quantize_int8
+        and should_quantize_dit_linear(key)
+        and tensor.ndim == 2
+        and tensor.shape[1] % Q8_BLOCK == 0
+    ):
+        replace_linear_with_q8(model, name, tensor, device=device, compute_dtype=compute_dtype)
+    else:
+        dtype = torch.float32 if dit_keeps_fp32(key) else compute_dtype
+        assign_tensor(model, name, tensor.to(device=device, dtype=dtype, copy=device.type == "cpu"))
+
+
+def _spill_visual_blocks(
+    model, reader, names, device, compute_dtype, quantize_int8, slots, scratch_dir, cancel_event
+):
+    groups: list[list[tuple[str, str]]] = [[] for _ in model.visual_transformer_blocks]
+    nbytes = 0
+    for name in names:
+        if name.startswith("visual_transformer_blocks."):
+            _, index, key = name.split(".", 2)
+            groups[int(index)].append((name, key))
+            shape = reader.tensor_shape(name)
+            elements = int(np.prod(shape))
+            if (
+                quantize_int8
+                and len(shape) == 2
+                and shape[1] % Q8_BLOCK == 0
+                and should_quantize_dit_linear(name)
+            ):
+                nbytes += elements + 2 * (elements // Q8_BLOCK)
+            else:
+                dtype = torch.float32 if dit_keeps_fp32(name) else compute_dtype
+                nbytes += elements * torch.empty((), dtype=dtype, device="meta").element_size()
+    require_room([(scratch_dir, nbytes)])
+    blocks = StreamedVisualBlocks(device, slots, scratch_dir)
+    try:
+        for index, keys in enumerate(groups):
+            block = model.visual_transformer_blocks[index]
+            for name, key in keys:
+                _load_dit_tensor(
+                    block, reader, name, key, device, compute_dtype, quantize_int8, cancel_event
+                )
+            assert_no_meta_tensors(block, "Kandinsky visual block")
+            blocks.append(block)
+            block.to("meta")
+    except BaseException:
+        blocks.close()
+        raise
+    model.visual_transformer_blocks = blocks
+
+
+def _close_dit_spill(transformer: Kandinsky5Transformer3DModel | None) -> None:
+    blocks = getattr(transformer, "visual_transformer_blocks", None)
+    if isinstance(blocks, StreamedVisualBlocks):
+        blocks.close()
 
 
 def load_flux_vae(
@@ -368,7 +441,9 @@ def load_flux_vae(
     with PreadSafetensorsReader(path) as reader:
         for name in reader.keys():
             tensor = reader.get_tensor(name, clone=False)
-            assign_tensor(vae, name, tensor.to(device=device, dtype=dtype))
+            assign_tensor(
+                vae, name, tensor.to(device=device, dtype=dtype, copy=device.type == "cpu")
+            )
     assert_no_meta_tensors(vae, "FLUX.1-schnell VAE")
     vae.requires_grad_(False).eval()
     if tiling:
@@ -470,6 +545,9 @@ def run_two_phase_edit(
     stream_text_encoder: bool = False,
     stream_dit_blocks: bool = False,
     vae_tiling: bool = False,
+    memory_plan: str | None = None,
+    allocator_budget_bytes: int = 0,
+    scratch_dir: str | Path | None = None,
     use_flash_attention: bool | None = None,
     cancel_event: threading.Event | None = None,
     on_log: Callable[[str], None] | None = None,
@@ -484,6 +562,48 @@ def run_two_phase_edit(
     torch_device = torch.device(device)
     compute_dtype = _choose_compute_dtype(torch_device)
     started = time.monotonic()
+    selected_plan: I2IMemoryPlan | None = None
+    edge = max(width, height)
+    if memory_plan == "auto":
+        if torch_device.type == "cuda":
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = resident_stream_text(available, total, allocator_budget_bytes)
+            if allocator_budget_bytes:
+                fraction = min(1.0, allocator_budget_bytes / total)
+                torch.cuda.set_per_process_memory_fraction(fraction, torch_device)
+                available = min(available, allocator_budget_bytes)
+        elif allocator_budget_bytes:
+            available = allocator_budget_bytes
+        else:
+            raise ValueError(
+                "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
+            )
+        selected_plan = choose_plan(available, edge)
+        if torch_device.type == "cuda" and selected_plan.block_slots:
+            from localsr.core.edit_memory import read_host_memory, reserve_for
+
+            host = read_host_memory(False)
+            available_host = max(0, host.free_ram - reserve_for(host.total_ram))
+            if available_host < HOST_STREAM_NEED_BYTES:
+                raise MemoryError(
+                    f"Only {available_host / GIB:.2f} GiB host RAM is available for editing after "
+                    f"the system reserve. Kandinsky I2I needs {HOST_STREAM_NEED_BYTES / GIB:.2f} GiB."
+                )
+    elif memory_plan is not None:
+        selected_plan = next((plan for plan in plan_ladder() if plan.name == memory_plan), None)
+        if selected_plan is None:
+            raise ValueError(f"Unknown Kandinsky I2I memory plan {memory_plan!r}.")
+    if selected_plan is not None:
+        stream_dit_blocks = bool(selected_plan.block_slots)
+        vae_tiling = False
+        if stream_dit_blocks:
+            stream_text_encoder = True
+        log(f"Kandinsky I2I memory plan: {selected_plan.name}")
+    tight_text = bool(selected_plan and selected_plan.tight_text)
+    vae_tile_edge = selected_plan.vae_tile_for(edge) if selected_plan else 0
+    vae_band_rows = (
+        selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge > 512 else 0
+    )
 
     # Resolve ROCm flash attention via lane 56's rule before touching env so user values win.
     flash_enabled = resolve_i2i_flash_attention(
@@ -590,6 +710,8 @@ def run_two_phase_edit(
             device=torch_device,
             compute_dtype=compute_dtype,
             stream_text_encoder=stream_text_encoder,
+            stream_int8=bool(selected_plan and selected_plan.block_slots),
+            tight_memory=tight_text,
             qwen_config=qwen_config,
             clip_config=clip_config,
         )
@@ -614,6 +736,15 @@ def run_two_phase_edit(
             tiling=bool(vae_tiling),
             config=vae_config,
         )
+        if vae_band_rows:
+            from localsr.image_models.kandinsky_sr.lowmem import use_banded_vae
+
+            use_banded_vae(vae, vae_band_rows)
+        if vae_tile_edge:
+            log(f"Enabling VAE tiling with overlapping {vae_tile_edge} px tiles.")
+            vae.tile_sample_min_size = vae_tile_edge
+            vae.tile_latent_min_size = vae_tile_edge // 8
+            vae.enable_tiling()
         # Encode source image to conditioning latents (Kandinsky5I2IPipeline.prepare_latents).
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
         image_tensor = _preprocess_vae_image(source_image, width, height).to(
@@ -637,6 +768,9 @@ def run_two_phase_edit(
             compute_dtype=compute_dtype,
             quantize_int8=quantize_dit_int8,
             stream_blocks=stream_dit_blocks,
+            block_slots=selected_plan.block_slots if selected_plan else 2,
+            attention_queries=selected_plan.attention_queries if selected_plan else 0,
+            scratch_dir=Path(scratch_dir) if scratch_dir else Path(output_path).parent,
             config=dit_config,
             cancel_event=cancel_event,
         )
@@ -744,6 +878,7 @@ def run_two_phase_edit(
             .to(vae.dtype)
             / float(vae.config.scaling_factor)
         ).contiguous()
+        _close_dit_spill(transformer)
         transformer = None
         latents = None
         prompt_qwen = prompt_clip = prompt_cu = None
@@ -754,12 +889,19 @@ def run_two_phase_edit(
         _flush_cache(device, "before_vae_decode", on_empty_cache)
 
         before_vae_stats = _cuda_memory_stats(torch_device)
-        vae_tiled = bool(vae_tiling) or should_tile_vae_after_release(
-            torch_device,
-            width,
-            height,
-            forced_tiling=bool(vae_tiling),
-            free_bytes=before_vae_stats["free_bytes"],
+        vae_tiled = (
+            bool(vae_tile_edge and max(width, height) > vae_tile_edge)
+            or bool(vae_tiling)
+            or (
+                not (vae_band_rows or vae_tile_edge)
+                and should_tile_vae_after_release(
+                    torch_device,
+                    width,
+                    height,
+                    forced_tiling=bool(vae_tiling),
+                    free_bytes=before_vae_stats["free_bytes"],
+                )
+            )
         )
         if vae_tiled and not getattr(vae, "use_tiling", False):
             vae.enable_tiling()
@@ -801,7 +943,10 @@ def run_two_phase_edit(
             "used_flash_attention": bool(flash_enabled),
             "attention_kernel": attention_kernel,
             "flash_fallback_reason": flash_fallback_reason,
+            "memory_plan": selected_plan.name if selected_plan else None,
             "vae_tiled": bool(vae_tiled),
+            "vae_band_rows": vae_band_rows,
+            "vae_tile_edge": vae_tile_edge,
             "peak_vram_bytes": peak_vram_bytes,
             "peak_reserved_vram_bytes": peak_reserved_vram_bytes,
             "memory_allocated_before_vae_bytes": before_vae_stats["allocated_bytes"],
@@ -815,6 +960,7 @@ def run_two_phase_edit(
             source_image.close()
         if not cleaned_up:
             embeds = None
+            _close_dit_spill(transformer)
             vae = transformer = None
             image_tensor = latent_dist = noise_sample = image_latents = noise_latents = None
             latents = final_latents = decoded = None
