@@ -6,9 +6,11 @@ import { CREATIVITY_PARAM } from './photoBundles';
 import { NO_PICKS } from './picks';
 import { choosePresetModel } from './plan';
 import {
+  buildEditRecipe,
   buildRecipe,
   isRestoreRecipe,
   picksOfRecipe,
+  qualitySlot,
   recipeFixStages,
   recipeMatches,
   recipeSettingsPatch,
@@ -678,7 +680,7 @@ it('keeps only a strength below Full in a recipe stage', () => {
 });
 
 describe('buildRecipe', () => {
-  it('returns undefined when no task is active and delegates edit recipes', () => {
+  it('returns undefined when no task is active and builds edit recipes', () => {
     const snapshot = demoSnapshot();
     expect(
       buildRecipe({
@@ -695,24 +697,18 @@ describe('buildRecipe', () => {
       }),
     ).toBeUndefined();
 
-    const editStub = {
-      id: 'edit-1',
-      name: 'My edit',
-      task: 'edit' as const,
-      model_id: '',
-      output_scale: 4,
-      tile_size: 256,
-      halo: 32,
-      precision: 'fp32' as const,
-      safe_memory: false,
-      output_format: 'png' as const,
-      edit_prompt: 'brighten sky',
-    };
     expect(
       buildRecipe({
         id: 'edit-1',
         name: 'My edit',
-        settings: { ...snapshot.settings, task: 'edit' },
+        settings: {
+          ...snapshot.settings,
+          task: 'edit',
+          edit_model_id: 'flux2_klein_4b_q4_0',
+          edit_steps: 6,
+          edit_max_dimension: 768,
+          edit_seed: 42,
+        },
         catalog: snapshot.catalog,
         videoTask: 'upscale',
         restoring: false,
@@ -720,9 +716,27 @@ describe('buildRecipe', () => {
         imageFixes: [],
         activeQuality: 'quick',
         noRestoreModel: false,
-        buildEditRecipe: () => editStub,
+        editPrompt: '  brighten sky  ',
+        editSpeedNow: 'lightning',
       }),
-    ).toEqual(editStub);
+    ).toEqual({
+      id: 'edit-1',
+      name: 'My edit',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: 'brighten sky',
+      edit_model_id: 'flux2_klein_4b_q4_0',
+      edit_speed: 'lightning',
+      edit_steps: 6,
+      edit_max_dimension: 768,
+      edit_seed: 42,
+    });
   });
 
   it('builds a photo upscale recipe with fix prefix, cloned step stages, target size, creativity, and custom safetensors path', () => {
@@ -966,5 +980,74 @@ describe('picksOfRecipe', () => {
     expect(picksOfRecipe({ applied: restoreDiffering, snapshot })).toEqual({
       fixes: { noise: otherNoise.model_id },
     });
+  });
+});
+
+describe('buildEditRecipe', () => {
+  it('captures the six picture-deciding edit fields, omits speed when null, and excludes expert/hardware', () => {
+    const snapshot = demoSnapshot();
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      device_id: 'cuda:0',
+      output_directory: '/tmp/out',
+      edit_model_id: 'qwen_image_edit_2511_q4_k_m',
+      edit_steps: 20,
+      edit_max_dimension: 1024,
+      edit_seed: 99,
+      edit_text_encoder: 'cpu',
+      edit_vae: 'cpu',
+      edit_vram_limit_mb: 8192,
+      edit_allow_any_size: true,
+      edit_allow_over_minimum: true,
+    };
+
+    const withSpeed = buildEditRecipe({
+      id: 'er-1',
+      name: 'Sunset grade',
+      settings,
+      editPrompt: '\n warm evening light \t',
+      editSpeedNow: 'full',
+    });
+    expect(withSpeed).toEqual({
+      id: 'er-1',
+      name: 'Sunset grade',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: 'warm evening light',
+      edit_model_id: 'qwen_image_edit_2511_q4_k_m',
+      edit_speed: 'full',
+      edit_steps: 20,
+      edit_max_dimension: 1024,
+      edit_seed: 99,
+    });
+    expect('edit_text_encoder' in withSpeed).toBe(false);
+    expect('output_directory' in withSpeed).toBe(false);
+    expect('device_id' in withSpeed).toBe(false);
+
+    const withoutSpeed = buildEditRecipe({
+      id: 'er-2',
+      name: 'No addon',
+      settings,
+      editPrompt: 'clean dust',
+      editSpeedNow: null,
+    });
+    expect('edit_speed' in withoutSpeed).toBe(false);
+  });
+});
+
+describe('qualitySlot', () => {
+  it('returns quick or best as-is and maps custom, empty, or undefined to best', () => {
+    expect(qualitySlot('quick')).toBe('quick');
+    expect(qualitySlot('best')).toBe('best');
+    expect(qualitySlot('custom')).toBe('best');
+    expect(qualitySlot('')).toBe('best');
+    expect(qualitySlot(undefined)).toBe('best');
   });
 });
