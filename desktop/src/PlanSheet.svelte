@@ -509,6 +509,7 @@
   {settings}
   {selectedModel}
   capabilities={snapshot.capabilities}
+  build={snapshot.build}
   {usingTemporalVideo}
   {ownTiles}
   updateSettings={chooseInAdvanced}

@@ -916,4 +916,139 @@ describe('SettingsSheet', () => {
     expect(tablist.contains(document.activeElement)).toBe(false);
     expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
   });
+
+  it('the NPU note lists what the engine says it runs', () => {
+    const qnnCapabilities: CapabilityInfo = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'qnn:0',
+          type: 'npu',
+          name: 'Snapdragon X Elite NPU (QNN)',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'Qualcomm Adreno X1-85 GPU (DirectML)',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    };
+
+    const withField = renderSheet({
+      section: 'performance',
+      capabilities: qnnCapabilities,
+      settings: { ...demoSnapshot().settings, device_id: 'qnn:0' },
+    });
+    const select = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Snapdragon X Elite NPU',
+      'Qualcomm Adreno X1-85 GPU',
+      'CPU',
+    ]);
+    expect(
+      screen.getByText(
+        "The NPU runs SPAN, Real-ESRGAN and NAFNet models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.",
+      ),
+    ).toBeTruthy();
+    expect(document.getElementById('help-hardware')?.textContent).toContain(
+      ' On a Snapdragon PC the NPU runs supported models like Quick.',
+    );
+    withField.unmount();
+
+    const withoutFieldCaps: CapabilityInfo = { ...qnnCapabilities };
+    delete withoutFieldCaps.npu_architectures;
+    renderSheet({
+      section: 'performance',
+      capabilities: withoutFieldCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'qnn:0' },
+    });
+    expect(
+      screen.getByText(
+        "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it('the CPU-was-faster note names the slower GPU', async () => {
+    const user = userEvent.setup();
+    const slowGpuCaps: CapabilityInfo = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'NVIDIA GeForce GT 1030 (DirectML)',
+          total_memory: 2 * 1024 ** 3,
+          free_memory: 1.5 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 10 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      device_choice: {
+        device_id: 'cpu',
+        code: 'cpu_faster',
+        slower_name: 'GT 1030',
+      },
+    };
+    const view = renderSheet({
+      section: 'performance',
+      capabilities: slowGpuCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'cpu' },
+    });
+    expect(
+      screen.getByText('LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.'),
+    ).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText('Hardware'), 'directml:0');
+    expect(
+      screen.queryByText(
+        'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.',
+      ),
+    ).toBeNull();
+    view.unmount();
+
+    // Absent when a manual non-CPU pick is already saved.
+    renderSheet({
+      section: 'performance',
+      capabilities: slowGpuCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'directml:0' },
+    });
+    expect(
+      screen.queryByText(
+        'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.',
+      ),
+    ).toBeNull();
+  });
 });
