@@ -2013,22 +2013,47 @@ fn decide_full_recipe(
         }
     }
 
+    let active_upscaler_id = chosen_upscaler
+        .map(|model| model.model_id.as_str())
+        .unwrap_or(settings.selected_model_id.as_str());
+    let upscaler_detail = inputs
+        .catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == active_upscaler_id)
+        .map(|model| model.detail)
+        .or_else(|| {
+            crate::catalog::bundles(inputs.catalog)
+                .find(|model| model.model_id == active_upscaler_id)
+                .map(|model| model.detail)
+        })
+        .map_or("texture", |detail| match detail {
+            crate::types::ModelDetail::Faithful => "faithful",
+            crate::types::ModelDetail::Texture => "texture",
+            crate::types::ModelDetail::Generative => "generative",
+        });
+    let text_strength = rules.text_strength(upscaler_detail);
+
     if !strict
         && !is_video
         && target_scale > 1
         && sure_active("text")
         && has_feature(inputs.features, "image_text")
     {
-        if !settings.step_stages.iter().any(|s| s.step == "text") {
-            download_bytes =
-                download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+        if let Some(strength) = text_strength {
+            if !settings.step_stages.iter().any(|s| s.step == "text") {
+                download_bytes =
+                    download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+            }
+            let mut params = serde_json::Map::new();
+            params.insert("text_strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "text".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
         }
-        steps.push(StepStageSelection {
-            step: "text".into(),
-            model_id: None,
-            params: None,
-            mask_path: None,
-        });
     }
 
     if is_video && sure_active("scan") && has_feature(inputs.features, "video_deinterlace") {
@@ -2173,6 +2198,8 @@ fn decide_full_recipe(
                 )
             } else if !has_feature(inputs.features, feature) {
                 reason("engine_lacks", &[("feature", json!(feature))])
+            } else if step == "text" && text_strength.is_none() {
+                reason("faithful_upscaler", &[])
             } else {
                 reason("no_model", &[])
             };

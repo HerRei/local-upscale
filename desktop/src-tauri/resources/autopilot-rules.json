@@ -103,6 +103,21 @@
       }
     },
     {
+      "id": "text_upscaler_policy",
+      "trigger": { "finding": "text", "exclude_details": ["faithful"] },
+      "action": { "strength": 0.5 },
+      "live": true,
+      "evidence": {
+        "n": 15, "kinds": 5,
+        "medians": {
+          "hat_l_delta_lpips_1_0": 0.049,
+          "realesrgan_delta_lpips_0_5": 0.014,
+          "kandinsky_c8_delta_lpips_0_5": 0.004
+        },
+        "source": "guide/restore/FINDINGS.md (Text)"
+      }
+    },
+    {
       "id": "no_dehalo_from_halos",
       "trigger": { "finding": "halos" },
       "action": { "suggest": false },

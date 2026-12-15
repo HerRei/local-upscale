@@ -57,6 +57,10 @@ enum RuleKind {
         trigger: FindingTrigger,
         action: StrengthAction,
     },
+    TextUpscalerPolicy {
+        trigger: TextTrigger,
+        action: StrengthAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -122,6 +126,11 @@ struct StrengthAction {
 struct ColourTrigger {
     finding: String,
     allowed_tones: Vec<String>,
+}
+#[derive(Deserialize)]
+struct TextTrigger {
+    finding: String,
+    exclude_details: Vec<String>,
 }
 #[derive(Deserialize)]
 struct SuggestAction {
@@ -260,6 +269,21 @@ impl Rules {
                 _ => None,
             })
             .unwrap_or(if level == "strong" { 0.7 } else { 0.5 })
+    }
+
+    pub(super) fn text_strength(&self, upscaler_detail: &str) -> Option<f64> {
+        for rule in self.live() {
+            if let RuleKind::TextUpscalerPolicy { trigger, action } = rule {
+                if trigger.finding == "text" {
+                    return (!trigger
+                        .exclude_details
+                        .iter()
+                        .any(|detail| detail == upscaler_detail))
+                    .then_some(action.strength);
+                }
+            }
+        }
+        Some(1.0)
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {

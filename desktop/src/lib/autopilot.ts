@@ -367,7 +367,11 @@ export function describeChange(
         typeof st.params?.strength === 'number' ? ` · ${sharpenLabel(st.params.strength)}` : '';
       parts.push(hasStep ? `Change Natural sharpen${s}` : `Tick Natural sharpen${s}`);
     } else if (st.step === 'text') {
-      parts.push(hasStep ? 'Keep Text' : 'Tick Text');
+      const s =
+        typeof st.params?.text_strength === 'number' && st.params.text_strength < 0.995
+          ? ` · ${strengthLabel(st.params.text_strength)}`
+          : '';
+      parts.push(hasStep ? `Keep Text${s}` : `Tick Text${s}`);
     } else if (st.step === 'deinterlace') {
       parts.push(st.params?.mode === 'film' ? 'Scan: Film (23.976 fps)' : 'Scan: Deinterlace');
     } else if (st.step === 'stabilise') {

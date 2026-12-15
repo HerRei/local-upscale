@@ -554,6 +554,55 @@ fn lowlight_keeps_0_5_default_and_pairs_with_noise_when_flagged() {
 }
 
 #[test]
+fn text_step_skips_faithful_upscalers_and_uses_0_5_for_gan_upscalers() {
+    let defects = json!({
+        "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false}},
+        "text": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"line_count": 4, "source": "dbnet"}},
+        "upscale": {"severity": 0.8, "level": "strong", "sure": true, "evidence": {"recommended_scale": 4, "reason": "small", "long_side": 512}},
+    });
+
+    let gan = photo();
+    gan.checked(defects.clone());
+    let gan_text = gan
+        .plan()
+        .change
+        .expect("expected plan")
+        .steps
+        .into_iter()
+        .find(|step| step.step == "text")
+        .expect("expected text step for GAN upscaler");
+    assert_eq!(
+        gan_text
+            .params
+            .as_ref()
+            .and_then(|p| p.get("text_strength"))
+            .and_then(Value::as_f64),
+        Some(0.5)
+    );
+
+    for faithful_id in ["hat_l_x4_imagenet", "hat_s_x4"] {
+        let faithful = photo();
+        faithful.settings(|s| {
+            s.preset_pins
+                .insert("upscale/photo/best".into(), faithful_id.into());
+        });
+        faithful.checked(defects.clone());
+        assert!(
+            !has_step(&faithful.plan(), "text"),
+            "{faithful_id}: must not auto-enable Text"
+        );
+    }
+
+    let custom_faithful = photo();
+    custom_faithful.settings(|s| {
+        s.quality = "custom".into();
+        s.selected_model_id = "hat_l_x4_imagenet".into();
+    });
+    custom_faithful.checked(defects);
+    assert!(!has_step(&custom_faithful.plan(), "text"));
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();

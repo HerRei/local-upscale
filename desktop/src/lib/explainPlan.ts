@@ -121,6 +121,8 @@ export function explainPlan(plan: AutopilotPlan, modelName: (id: string) => stri
       sentences.push('Left off: this output bit depth cannot use de-flicker.');
     if (item.action === 'skip' && reason('no_model'))
       sentences.push('Left off: its model is not downloaded.');
+    if (item.action === 'skip' && reason('faithful_upscaler'))
+      sentences.push('Left off: this upscaler already keeps text faithful.');
     if (item.action === 'skip' && reason('engine_lacks'))
       sentences.push('Left off: this version cannot run it.');
     if (item.action === 'set' && item.estimate && item.estimate.seconds > 0)
