@@ -297,7 +297,7 @@
         role="group"
         tabindex="-1"
         aria-label={label}
-        style:width={`${width}px`}
+        style:width={`calc(${width}px * var(--col-scale, 1))`}
         style:max-width={maxWidth ? `${maxWidth}px` : undefined}
         style:max-height={maxHeight ? `${maxHeight}px` : undefined}
         style:transform={shiftX ? `translateX(${shiftX}px)` : undefined}

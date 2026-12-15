@@ -204,3 +204,50 @@ test('an open tip in the Clean up list does not cover the row below its ?', asyn
   const belowBox = (await rows.nth(1).boundingBox())!;
   expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(belowBox.y + 1);
 });
+
+test('no overlaps at 1024 × 700 and 1280 × 800 with the legible font', async ({ page }) => {
+  for (const [width, height] of [
+    [1024, 700],
+    [1280, 800],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await openApp(page, {
+      ...withEdit,
+      update: '0.3.9',
+      settings: { ...withEdit.settings, interface_font: 'legible' },
+    });
+    await expect(page.locator('html')).toHaveAttribute('data-font', 'legible');
+    await page.evaluate(() => document.fonts.ready);
+    const family = await page.evaluate(() => getComputedStyle(document.documentElement).fontFamily);
+    expect(family).toContain('Atkinson Hyperlegible Next');
+    await showPane(page, 'preview');
+    await expect(page.locator('.divider-labels')).toBeVisible();
+    await page.getByRole('application', { name: 'Media comparison canvas' }).hover();
+    await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');
+    const names = await expectNoOverlap(page);
+    expect(names).toContain('zoom HUD');
+    expect(names).toContain('result label');
+  }
+});
+
+test('no overlaps at 1024 × 700 and 1280 × 800 at 150% interface text scale', async ({ page }) => {
+  for (const [width, height] of [
+    [1024, 700],
+    [1280, 800],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await openApp(page, {
+      ...withEdit,
+      update: '0.3.9',
+      settings: { ...withEdit.settings, interface_scale: 150 },
+    });
+    await page.evaluate(() => document.fonts.ready);
+    await showPane(page, 'preview');
+    await expect(page.locator('.divider-labels')).toBeVisible();
+    await page.getByRole('application', { name: 'Media comparison canvas' }).hover();
+    await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');
+    const names = await expectNoOverlap(page);
+    expect(names).toContain('zoom HUD');
+    expect(names).toContain('result label');
+  }
+});

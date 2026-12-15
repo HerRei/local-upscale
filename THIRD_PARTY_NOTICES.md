@@ -18,6 +18,15 @@ notice, not a replacement for their license texts.
   SIL Open Font License 1.1. The interface bundles the unmodified variable font from IBM's
   `@ibm/plex-sans-variable` 0.2.0 package; the license text is in
   `desktop/src/assets/fonts/OFL.txt`.
+- **Atkinson Hyperlegible Next** — Copyright 2020-2024 The Atkinson Hyperlegible Next Project
+  Authors (Braille Institute of America, Inc.,
+  <https://github.com/googlefonts/atkinson-hyperlegible-next>), under the SIL Open Font License
+  1.1. The interface bundles the unmodified variable font
+  `desktop/src/assets/fonts/AtkinsonHyperlegibleNext[wght].woff2` (48,188 bytes, SHA-256
+  `abde1ad5cf78b9ac575ef90d991f2e9101eb0b3b6668bde9a00e2e1e27d99afd`) from commit
+  `7925f50f649b3813257faf2f4c0b381011f434f1` (version 2.001); the license text is in
+  `desktop/src/assets/fonts/AtkinsonHyperlegibleNext-OFL.txt` (4,431 bytes, SHA-256
+  `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030`).
 - **PyTorch / TorchVision** — BSD-style licenses from the PyTorch project.
 - **Core ML conversion (macOS)** — coremltools is BSD-3-Clause (Apple Inc.). The macOS worker
   uses it to convert supported checkpoints into Core ML programs on the user's Mac; Core ML

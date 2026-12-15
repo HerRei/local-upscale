@@ -5,6 +5,7 @@ import { dusty, lettered, ready, withOutputs } from './fixtures';
 
 for (const [name, appearance, colourBlind, contrast, allShots] of [
   ['light', 'light', false, undefined, true],
+  ['black', 'black', false, undefined, true],
   ['dark-colour-blind', 'dark', true, undefined, true],
   ['light-colour-blind', 'light', true, undefined, true],
   ['high-contrast-dark', 'dark', false, 'high', true],
@@ -43,6 +44,7 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
 for (const [name, appearance, colourBlind, contrast] of [
   ['light', 'light', false, undefined],
   ['dark', 'dark', false, undefined],
+  ['black', 'black', false, undefined],
   ['dark-colour-blind', 'dark', true, undefined],
   ['light-colour-blind', 'light', true, undefined],
   ['high-contrast-dark', 'dark', false, 'high'],
@@ -263,6 +265,7 @@ const contrastOf = (a: number[], b: number[]): number => {
 for (const [name, appearance, colourBlind, contrast] of [
   ['light', 'light', false, undefined],
   ['dark', 'dark', false, undefined],
+  ['black', 'black', false, undefined],
   ['dark-colour-blind', 'dark', true, undefined],
   ['light-colour-blind', 'light', true, undefined],
   ['high-contrast-dark', 'dark', false, 'high'],
@@ -474,3 +477,28 @@ for (const appearance of ['light', 'dark'] as const) {
     });
   }
 }
+
+test('black theme and 150% interface text scale apply from Settings > Appearance', async ({
+  page,
+}) => {
+  await openApp(page, withOutputs);
+  await emit(page, 'native-menu-action', 'app.settings');
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('tab', { name: 'Appearance' }).click();
+
+  await dialog.getByRole('radio', { name: 'Black' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'black');
+  await expect(page.locator('html')).toHaveAttribute('data-polarity', 'dark');
+  const stageBg = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--stage').trim(),
+  );
+  expect(stageBg).toBe('#000000');
+
+  const scaleSelect = dialog.getByLabel('Interface text');
+  await scaleSelect.selectOption('150');
+  await expect(scaleSelect).toHaveValue('150');
+  const uiScale = await page
+    .locator('.app-shell')
+    .evaluate((el) => getComputedStyle(el).getPropertyValue('--ui-scale').trim());
+  expect(uiScale).toBe('1.5');
+});

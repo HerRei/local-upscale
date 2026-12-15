@@ -27,7 +27,7 @@ it('every token a canvas reads is defined, in every theme', () => {
     for (const match of text.matchAll(/themeColor\('(--[a-z0-9-]+)'\)/g)) names.add(match[1]);
   }
   expect(names.size).toBeGreaterThan(5);
-  for (const theme of [undefined, 'light', 'christmas']) {
+  for (const theme of [undefined, 'black', 'light', 'christmas']) {
     if (theme) document.documentElement.dataset.theme = theme;
     else delete document.documentElement.dataset.theme;
     for (const name of names) expect(themeColor(name), `${name} (${theme ?? 'dark'})`).not.toBe('');

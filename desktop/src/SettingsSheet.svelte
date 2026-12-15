@@ -76,6 +76,7 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>,
   ) => void;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
@@ -674,6 +675,31 @@
                 <option value="100">100%</option>
                 <option value="110">110%</option>
                 <option value="125">125%</option>
+                <option value="150">150%</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-interface-font">Font</label>
+              <p class="setting-desc" id="settings-interface-font-desc">
+                Atkinson Hyperlegible has letter shapes that are harder to mix up.
+              </p>
+            </div>
+            <div class="setting-control">
+              <select
+                id="settings-interface-font"
+                aria-describedby="settings-interface-font-desc"
+                value={settings.interface_font ?? 'plex'}
+                on:change={(event) =>
+                  setPreference(
+                    'interface_font',
+                    event.currentTarget.value as NonNullable<UiSettings['interface_font']>,
+                  )}
+              >
+                <option value="plex">IBM Plex Sans</option>
+                <option value="legible">Atkinson Hyperlegible · easier to read</option>
               </select>
             </div>
           </div>

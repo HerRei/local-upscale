@@ -155,9 +155,10 @@ test('contrast covers state 22 and every other picked state', () => {
 });
 
 for (const spec of PICKED) {
-  for (const theme of ['dark', 'light'] as Theme[]) {
+  for (const theme of ['dark', 'light', 'black'] as Theme[]) {
     test(`contrast ${spec.id} ${theme}`, async ({ page }) => {
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+      const colorScheme = theme === 'light' ? 'light' : 'dark';
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
       const errors = await open(page, themed(spec.scenario, theme, spec.settings));
       await prepare(page, spec);
       const ready = READY[spec.id];
@@ -167,7 +168,7 @@ for (const spec of PICKED) {
       saveJson(`contrast-${spec.id}__${theme}`, result);
       expect(errors, 'page errors').toEqual([]);
       expect(result.checked, 'text elements measured').toBeGreaterThan(0);
-      if (ASSERT_ENABLED.has(spec.id)) {
+      if (ASSERT_ENABLED.has(spec.id) || theme === 'black') {
         const enabledFails = result.fails.filter((item) => !item.disabled);
         expect(enabledFails, `enabled contrast fails in ${spec.id} (${theme})`).toEqual([]);
       }
@@ -175,13 +176,17 @@ for (const spec of PICKED) {
   }
 }
 
-for (const theme of ['dark', 'light'] as Theme[]) {
+for (const theme of ['dark', 'light', 'black'] as Theme[]) {
   test(`contrast locked panel ${theme}`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    const colorScheme = theme === 'light' ? 'light' : 'dark';
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
     const base = STATES.find((s) => s.id === '13-running')!;
     const scenario = {
       ...base.scenario,
-      rows: { 1: { status: 'cancelling' as const, progress: 42 }, 2: { status: 'queued' as const } },
+      rows: {
+        1: { status: 'cancelling' as const, progress: 42 },
+        2: { status: 'queued' as const },
+      },
       settings: {
         ...(base.scenario.settings ?? {}),
         fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
@@ -271,3 +276,94 @@ for (const theme of ['dark', 'light'] as Theme[]) {
     expect(lockedFails, `locked panel contrast fails (${theme})`).toEqual([]);
   });
 }
+
+test('contrast black adjacent hover, selected and border steps stay >= 3 RGB levels apart', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  const base = STATES.find((s) => s.id === '02-queue')!;
+  const errors = await open(page, themed(base.scenario, 'black'));
+  await prepare(page, base);
+
+  const steps = await page.evaluate(() => {
+    type RGBA = [number, number, number, number];
+    const probe = document.createElement('div');
+    probe.style.display = 'none';
+    document.body.appendChild(probe);
+    const resolveColor = (expr: string): RGBA => {
+      probe.style.color = '';
+      probe.style.color = expr;
+      const computed = getComputedStyle(probe).color;
+      const m = computed.match(/rgba?\(([^)]+)\)/);
+      if (!m) throw new Error(`unparseable colour ${expr} -> ${computed}`);
+      const p = m[1]
+        .split(/[ ,/]+/)
+        .filter(Boolean)
+        .map(Number);
+      return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+    };
+    const over = (top: RGBA, under: RGBA): RGBA => {
+      const a = top[3] + under[3] * (1 - top[3]);
+      if (a === 0) return [0, 0, 0, 0];
+      return [0, 1, 2]
+        .map((i) => (top[i] * top[3] + under[i] * under[3] * (1 - top[3])) / a)
+        .concat(a) as RGBA;
+    };
+    const maxDelta = (a: RGBA, b: RGBA) =>
+      Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+    const stage = resolveColor('var(--stage)');
+    const recess = resolveColor('var(--recess)');
+    const baseCol = resolveColor('var(--base)');
+    const panel = resolveColor('var(--panel)');
+    const chrome = resolveColor('var(--chrome)');
+    const raised = resolveColor('var(--raised)');
+    const hover = resolveColor('var(--hover)');
+    const seam = over(resolveColor('var(--pane-seam)'), panel);
+    const borderOnPanel = over(resolveColor('var(--border)'), panel);
+    const borderOnRaised = over(resolveColor('var(--border)'), raised);
+    const rowHover = over(resolveColor('var(--row-hover)'), panel);
+    const rowSelected = over(resolveColor('var(--row-selected)'), panel);
+    probe.remove();
+
+    const pairs: [string, RGBA, RGBA][] = [
+      ['stage -> panel', stage, panel],
+      ['recess -> panel', recess, panel],
+      ['base -> panel', baseCol, panel],
+      ['panel -> chrome', panel, chrome],
+      ['chrome -> raised', chrome, raised],
+      ['raised -> hover', raised, hover],
+      ['panel -> row-hover', panel, rowHover],
+      ['row-hover -> row-selected', rowHover, rowSelected],
+      ['panel -> border', panel, borderOnPanel],
+      ['raised -> border', raised, borderOnRaised],
+      ['panel -> pane-seam', panel, seam],
+      ['stage -> pane-seam', stage, seam],
+    ];
+    return {
+      theme: document.documentElement.dataset.theme,
+      polarity: document.documentElement.dataset.polarity,
+      stageRgb: stage.slice(0, 3),
+      panelRgb: panel.slice(0, 3),
+      pairs: pairs.map(([name, a, b]) => ({
+        name,
+        a: a.slice(0, 3).map((v) => Math.round(v * 10) / 10),
+        b: b.slice(0, 3).map((v) => Math.round(v * 10) / 10),
+        delta: Math.round(maxDelta(a, b) * 10) / 10,
+      })),
+    };
+  });
+
+  saveJson('contrast-black-steps', steps);
+  expect(errors, 'page errors').toEqual([]);
+  expect(steps.theme).toBe('black');
+  expect(steps.polarity).toBe('dark');
+  // Black must be pitch-black on stage (darker than Dark's #0f0f0f = 15).
+  expect(Math.max(...steps.stageRgb)).toBeLessThanOrEqual(4);
+  for (const pair of steps.pairs) {
+    expect(
+      pair.delta,
+      `Black step ${pair.name} (${pair.a.join(',')} vs ${pair.b.join(',')})`,
+    ).toBeGreaterThanOrEqual(3);
+  }
+});

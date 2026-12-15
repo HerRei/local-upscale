@@ -2999,7 +2999,13 @@
   let themeForRefresh: (
     settings: Pick<
       UiSettings,
-      'appearance' | 'colour_blind_palette' | 'contrast' | 'viewer_background' | 'accent'
+      | 'appearance'
+      | 'colour_blind_palette'
+      | 'contrast'
+      | 'viewer_background'
+      | 'accent'
+      | 'interface_font'
+      | 'interface_scale'
     >,
   ) => void = () => {};
 
@@ -4323,6 +4329,7 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>,
   ): Promise<void> {
     if (!api.isTauri()) {
@@ -4332,7 +4339,9 @@
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
         name === 'viewer_background' ||
-        name === 'accent'
+        name === 'accent' ||
+        name === 'interface_font' ||
+        name === 'interface_scale'
       ) {
         themeForRefresh(snapshot.settings);
       }
@@ -4351,7 +4360,9 @@
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
         name === 'viewer_background' ||
-        name === 'accent'
+        name === 'accent' ||
+        name === 'interface_font' ||
+        name === 'interface_scale'
       ) {
         themeForRefresh(snapshot.settings);
       }

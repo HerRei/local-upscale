@@ -12,6 +12,7 @@
 
   const APPEARANCES: { id: Appearance; label: string }[] = [
     { id: 'dark', label: 'Dark' },
+    { id: 'black', label: 'Black' },
     { id: 'light', label: 'Light' },
     { id: 'system', label: 'Match system' },
     { id: 'christmas', label: 'Christmas' },

@@ -25,12 +25,18 @@ function tokensForSelector(target: string): string[] {
   return names;
 }
 
-function palette(light: boolean, accessible: boolean, high = false): Record<string, string> {
+function palette(
+  theme: 'dark' | 'black' | 'light',
+  accessible: boolean,
+  high = false,
+): Record<string, string> {
+  const light = theme === 'light';
   const wanted = [
     ':root',
     ...(light
       ? ['[data-polarity="light"]', '[data-theme="light"]']
       : ['[data-polarity="dark"]', '[data-theme="dark"]']),
+    ...(theme === 'black' ? ['[data-theme="black"]'] : []),
     ...(accessible ? ['[data-palette="colour-blind"]'] : []),
     ...(light && accessible ? ['[data-theme="light"][data-palette="colour-blind"]'] : []),
     ...(high ? ['[data-contrast="high"]'] : []),
@@ -91,13 +97,16 @@ function ratio(a: number[], b: number[]): number {
 }
 
 describe.each([
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
-])('contrast light=%s accessible=%s', (light, accessible) => {
+  ['dark', false],
+  ['black', false],
+  ['light', false],
+  ['dark', true],
+  ['black', true],
+  ['light', true],
+] as const)('contrast theme=%s accessible=%s', (theme, accessible) => {
   it('keeps text legible on its surfaces', () => {
-    const p = palette(light, accessible);
+    const light = theme === 'light';
+    const p = palette(theme, accessible);
     const pairs = ['--base', '--panel', '--raised'].flatMap((surface) =>
       ['--text', '--secondary'].map((text) => [text, surface]),
     );
@@ -147,13 +156,15 @@ describe.each([
 });
 
 describe.each([
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
-])('high contrast light=%s accessible=%s', (light, accessible) => {
+  ['dark', false],
+  ['black', false],
+  ['light', false],
+  ['dark', true],
+  ['black', true],
+  ['light', true],
+] as const)('high contrast theme=%s accessible=%s', (theme, accessible) => {
   it('meets 7:1 text contrast and 3:1 UI boundary contrast', () => {
-    const p = palette(light, accessible, true);
+    const p = palette(theme, accessible, true);
     const surfaces = ['--base', '--panel', '--raised', '--hover'];
     const textPairs: [string, string][] = ['--base', '--panel', '--raised'].flatMap((surface) =>
       ['--text', '--secondary'].map((text): [string, string] => [text, surface]),
@@ -250,18 +261,35 @@ describe('high contrast token sets', () => {
 
 describe('colour-blind palette separation', () => {
   it.each([
-    [false, false, 17],
-    [true, false, 11],
-    [false, true, 10],
-    [true, true, 11],
-  ])(
-    'separates semantic colours across normal, protan, deutan, tritan (light=%s high=%s)',
-    (light, high, minDistance) => {
-      const p = palette(light, true, high);
+    ['dark', false, 17],
+    ['black', false, 17],
+    ['light', false, 11],
+    ['dark', true, 10],
+    ['black', true, 10],
+    ['light', true, 11],
+  ] as const)(
+    'separates semantic colours across normal, protan, deutan, tritan (theme=%s high=%s)',
+    (theme, high, minDistance) => {
+      const p = palette(theme, true, high);
       const colors = ['--accent', '--danger', '--warning', '--success-strong'].map((t) => p[t]);
       expect(smallestCvdDistance(colors)).toBeGreaterThanOrEqual(minDistance);
     },
   );
+
+  it('defines a distinct pitch-black ladder for [data-theme="black"]', () => {
+    const dark = palette('dark', false);
+    const black = palette('black', false);
+    expect(black['--stage']).toBe('#000000');
+    expect(black['--panel']).not.toBe(dark['--panel']);
+    const panel = rgb(black['--panel']);
+    const rowHover = rgb(black['--row-hover'], panel);
+    const rowSelected = rgb(black['--row-selected'], panel);
+    const border = rgb(black['--border'], panel);
+    const delta = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+    expect(delta(panel, rowHover)).toBeGreaterThanOrEqual(3);
+    expect(delta(rowHover, rowSelected)).toBeGreaterThanOrEqual(3);
+    expect(delta(panel, border)).toBeGreaterThanOrEqual(3);
+  });
 
   it.each([
     [['#006a9f', '#e88b3c', '#e6b547', '#55c8a6'], 7.3],
