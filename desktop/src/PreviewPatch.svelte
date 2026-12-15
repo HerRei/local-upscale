@@ -78,6 +78,8 @@
   /** The row that opened the preview on a page of its own (1024 px): the bar names it. */
   export let backTo = '';
   export let onBack: () => void = () => {};
+  /** Set when a comparison ends because settings changed; shown in the status pill for 4 s. */
+  export let compareEnded = '';
   /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
   export let openEnhance = false;
   export let onOpenEnhance: () => void = () => {};
@@ -102,6 +104,13 @@
     moved: boolean;
   } | null = null;
   let handleEl: HTMLButtonElement | undefined;
+  let sideGroupEl: HTMLDivElement | undefined;
+  let sideABtn: HTMLButtonElement | undefined;
+  let sideBBtn: HTMLButtonElement | undefined;
+  let windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  let compareEndedNotice = '';
+  let compareEndedTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastCompareEnded = '';
   let now = Date.now();
   let runningSince = 0;
   let runningKey = '';
@@ -235,16 +244,35 @@
     canvas.width > 0 && stage.width > 0
       ? frameOnScreen(shown, image, stage, zoom, pan, canvas)
       : null;
+  $: if (compare) {
+    compareEndedNotice = '';
+    clearTimeout(compareEndedTimer);
+    compareEndedTimer = undefined;
+  }
+  $: if (compareEnded !== lastCompareEnded) {
+    lastCompareEnded = compareEnded;
+    clearTimeout(compareEndedTimer);
+    compareEndedTimer = undefined;
+    compareEndedNotice = compareEnded;
+    if (compareEnded) {
+      compareEndedTimer = setTimeout(() => {
+        compareEndedNotice = '';
+        compareEndedTimer = undefined;
+      }, 4000);
+    }
+  }
+  $: compactBack = windowWidth > 0 && windowWidth < 1100;
+
   $: handlePos = (() => {
     if (!screenRect || canvas.width <= 0 || canvas.height <= 0) return null;
     const centerX = (screenRect.left + screenRect.right) / 2;
-    const half = Math.min(canvas.width / 2, pillWidth / 2 + 8);
+    const half = Math.min(canvas.width / 2, pillWidth / 2 + 12);
     const clampedX = Math.max(half, Math.min(canvas.width - half, centerX));
     const preferredTop = screenRect.top - 32;
     const top =
-      preferredTop >= 10
-        ? Math.min(canvas.height - 40, preferredTop)
-        : Math.max(10, Math.min(canvas.height - 40, screenRect.top + 8));
+      preferredTop >= 12
+        ? Math.max(12, Math.min(canvas.height - 40, preferredTop))
+        : Math.max(12, Math.min(canvas.height - 40, screenRect.top + 8));
     return { x: clampedX, y: top };
   })();
   $: statusPos = (() => {
@@ -467,48 +495,12 @@
       (etaRemaining !== null && patchElapsed + etaRemaining >= 8)),
   );
   $: approxPercent = (() => {
-    if (!patchComputing) {
+    if (!patchComputing || !progressDeterminate) {
       lastShownPct = 0;
       return null;
     }
-    let frac: number | null = null;
-    if (stepHasGranularProgress && runningStep && (runningStep.total ?? 0) > 0) {
-      const stepTotal = Math.max(1, runningStep.total ?? 1);
-      const nextCeiling =
-        (doneSteps + Math.min(1, ((runningStep.done ?? 0) + 0.9) / stepTotal)) / totalSteps;
-      if (etaRemaining !== null && (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)) {
-        const timeFrac = patchElapsed / Math.max(1, patchElapsed + etaRemaining);
-        frac = Math.max(
-          rawFraction,
-          Math.min(Math.min(0.98, nextCeiling), 0.65 * rawFraction + 0.35 * timeFrac),
-        );
-      } else {
-        frac = Math.min(0.98, rawFraction);
-      }
-    } else if (
-      etaRemaining !== null &&
-      (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)
-    ) {
-      const timeFrac = patchElapsed / Math.max(1, patchElapsed + etaRemaining);
-      if (totalSteps > 1) {
-        const stepSpan = 1 / totalSteps;
-        const inStepFrac = Math.min(0.5, timeFrac) * stepSpan;
-        const stepCeiling = Math.min(0.88, (doneSteps + 0.5) / totalSteps);
-        frac = Math.min(stepCeiling, rawFraction + inStepFrac);
-      } else {
-        frac = Math.min(0.85, timeFrac * 0.85);
-      }
-    } else if (etaOverran) {
-      frac =
-        totalSteps > 1
-          ? Math.min(0.88, Math.max(rawFraction, lastShownPct / 100))
-          : Math.min(0.85, Math.max(rawFraction, lastShownPct / 100));
-    } else if (rawFraction > 0) {
-      frac = rawFraction;
-    }
-    if (frac === null) return lastShownPct > 0 ? lastShownPct : null;
-    const cap = stepHasGranularProgress ? 98 : totalSteps > 1 ? 88 : 85;
-    const pct = Math.min(cap, Math.max(lastShownPct, Math.round(frac * 100)));
+    const cap = stepHasGranularProgress ? 98 : 88;
+    const pct = Math.min(cap, Math.max(lastShownPct, Math.round(rawFraction * 100)));
     lastShownPct = pct;
     return pct;
   })();
@@ -529,11 +521,9 @@
           ? 'Finishing…'
           : 'Still working…'
         : '';
-  $: barDeterminate =
-    (showLongRunHud && approxPercent !== null && approxPercent > 0) || progressDeterminate;
-  $: barMax = showLongRunHud && approxPercent !== null && approxPercent > 0 ? 100 : progressMax;
-  $: barVal =
-    showLongRunHud && approxPercent !== null && approxPercent > 0 ? approxPercent : progressVal;
+  $: barDeterminate = progressDeterminate;
+  $: barMax = progressMax;
+  $: barVal = progressVal;
 
   $: canDragHandle = !spacePanning;
 
@@ -668,18 +658,25 @@
     if (event.repeat || event.defaultPrevented) return;
     if (compare && event.key.toLowerCase() === 'x') {
       event.preventDefault();
-      side = side === 'a' ? 'b' : 'a';
+      const nextSide = side === 'a' ? 'b' : 'a';
+      const active = document.activeElement;
+      const focusInside = Boolean(
+        sideGroupEl && active instanceof Node && sideGroupEl.contains(active),
+      );
+      side = nextSide;
+      if (focusInside) (nextSide === 'a' ? sideABtn : sideBBtn)?.focus();
     }
   }
 
   onDestroy(() => {
     clearTimeout(moveTimer);
     clearTimeout(holdMHintTimer);
+    clearTimeout(compareEndedTimer);
     clearInterval(clock);
   });
 </script>
 
-<svelte:window on:keydown={flipKey} />
+<svelte:window bind:innerWidth={windowWidth} on:keydown={flipKey} />
 
 {#if showFrame && !loadingPhoto}
   <div class="patch-layer">
@@ -724,6 +721,30 @@
         bind:this={pillEl}
         on:pointerdown|stopPropagation
       >
+        {#if backTo && compactBack}
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn patch-back-icon"
+            aria-label={`Back to ${backTo}`}
+            title={`Back to ${backTo}`}
+            on:click={onBack}
+          >
+            <svg
+              aria-hidden="true"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9.5 6H2.5M5.5 3 2.5 6l3 3" />
+            </svg>
+          </button>
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+        {/if}
         <button
           bind:this={handleEl}
           type="button"
@@ -772,12 +793,14 @@
         {#if compare}
           <span class="patch-handle-sep" aria-hidden="true"></span>
           <div
+            bind:this={sideGroupEl}
             class="patch-side-group"
             role="group"
             aria-label={compare.groupLabel ?? 'Compare models'}
             title="Press X to flip"
           >
             <button
+              bind:this={sideABtn}
               type="button"
               class="patch-side-btn"
               class:incomplete={Boolean(aMark)}
@@ -786,6 +809,7 @@
               on:click={() => (side = 'a')}><b>A</b> {compare.aName}</button
             >
             <button
+              bind:this={sideBBtn}
               type="button"
               class="patch-side-btn"
               class:incomplete={Boolean(bMark)}
@@ -809,10 +833,13 @@
             >
           {/if}
         {/if}
-        {#if backTo}
+        {#if backTo && !compactBack}
           <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
-            >Back to {backTo}</button
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn"
+            title={`Back to ${backTo}`}
+            on:click={onBack}>Back to {backTo}</button
           >
         {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
@@ -843,12 +870,16 @@
         <div
           class="patch-status-pill loading"
           class:with-eta={showLongRunHud}
+          class:with-notice={Boolean(compareEndedNotice)}
           role="status"
           aria-live="off"
           aria-label="Previewing"
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
+          {#if compareEndedNotice}
+            <span class="patch-status-text">{compareEndedNotice}</span>
+          {/if}
           <Progress
             class="patch-progress"
             label="Preview progress"
@@ -931,6 +962,15 @@
               onRetry();
             }}>Retry</button
           >
+        </div>
+      {:else if compareEndedNotice}
+        <div
+          class="patch-status-pill notice"
+          role="status"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">{compareEndedNotice}</span>
         </div>
       {:else if holdMHintVisible && endResultReady}
         <div

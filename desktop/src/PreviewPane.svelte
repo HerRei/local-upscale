@@ -25,11 +25,10 @@
   import {
     centreRegion,
     clampPatchPan,
-    openingZoom,
-    patchCentrePan,
     patchPanBounds,
     pickPatchRegion,
     placeRegion,
+    snapRegion,
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import {
@@ -88,7 +87,10 @@
     comparisonGeometry,
     fitSize,
     panBounds,
+    panSquareIntoView,
     pointerCenteredPan,
+    SQUARE_VIEW_MARGIN,
+    squareOpeningZoom,
     unscroll,
     zoomLimits,
   } from './lib/viewport';
@@ -194,6 +196,7 @@
   /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
   export let patchBackTo = '';
   export let patchBack: () => void = () => {};
+  export let patchCompareEnded = '';
   /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
   export let patchOpenEnhanceOffered = false;
   export let patchOpenEnhance: () => void = () => {};
@@ -856,9 +859,9 @@
   }
 
   // Room above the square for its pill (Move, On/Off, A/B, Close): the pill sits 32 px above
-  // the square and keeps 10 px from the canvas edge, so a square at the photo's top edge does
+  // the square and keeps 12 px from the canvas edge, so a square at the photo's top edge does
   // not get its pill drawn over its picture.
-  const PILL_ROOM = 42;
+  const PILL_ROOM = 32 + SQUARE_VIEW_MARGIN;
 
   function patchTopInset(): number {
     if (!patchBar) return 0;
@@ -868,36 +871,35 @@
   }
 
   /**
-   * The view the preview opens with: the zoom at which the whole square is in view (one source
-   * pixel per screen pixel, or lower; see `openingZoom`), centred below the preview bar.
+   * The view the preview opens with (W-18 #2, #3): never zooms in. Keeps the current zoom when
+   * the square is at least 240 screen px wide, otherwise goes to 100 % centred on the square,
+   * and scrolls so both the square and its pill fit inside the viewer with 12 px to spare.
    */
   function openingView(region: PatchRegion): void {
     if (!selectedMedia) return;
-    const topInset = patchTopInset();
-    centreSquare(
+    const image = {
+      width: Math.max(1, selectedMedia.width),
+      height: Math.max(1, selectedMedia.height),
+    };
+    const fitted = { width: stageWidth, height: stageHeight };
+    const nextZoom = squareOpeningZoom(image, fitted, region.width, zoom);
+    const zoomedOut = nextZoom < zoom - 0.001;
+    const pillEl = paneRoot?.querySelector<HTMLElement>('.patch-handle-bar');
+    const pillWidth = pillEl?.offsetWidth ?? (patchCompare ? 360 : 196);
+    const pillHeight = pillEl && pillEl.offsetHeight > 0 ? pillEl.offsetHeight + 4 : 32;
+    zoom = nextZoom;
+    const bounded = panSquareIntoView({
       region,
-      openingZoom(
-        { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
-        { width: stageWidth, height: stageHeight },
-        { width: canvasWidth, height: canvasHeight },
-        region.width,
-        topInset,
-      ),
-    );
-  }
-
-  /** The viewer at `next` (relative to Fit), centred on the square below the preview bar. */
-  function centreSquare(region: PatchRegion, next: number): void {
-    if (!selectedMedia) return;
-    zoom = next;
-    const bounded = patchCentrePan(
-      region,
-      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
-      { width: stageWidth, height: stageHeight },
-      next,
-      { width: canvasWidth, height: canvasHeight },
-      patchTopInset(),
-    );
+      image,
+      fitted,
+      zoom: nextZoom,
+      canvas: { width: canvasWidth, height: canvasHeight },
+      pan: { x: panX, y: panY },
+      pillHeight,
+      pillWidth,
+      margin: SQUARE_VIEW_MARGIN,
+      centre: zoomedOut || nextZoom <= 1,
+    });
     panX = bounded.x;
     panY = bounded.y;
   }
@@ -959,11 +961,14 @@
     )
       return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
-    if (!patchPressed && point) {
-      region = placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height });
+    const image = { width: selectedMedia.width, height: selectedMedia.height };
+    if (point) {
+      region = placeRegion(point, image);
       patchPositions = { ...patchPositions, [selectedMedia.id]: region };
       patchMoved(selectedMedia.id, region);
-    } else if (!region) {
+    } else if (region) {
+      region = snapRegion(region, image);
+    } else {
       region = startingPatchPosition(selectedMedia);
       if (region) {
         patchPositions = { ...patchPositions, [selectedMedia.id]: region };
@@ -2499,6 +2504,7 @@
       { width: stageWidth, height: stageHeight },
       nextZoom,
       patchTopInset(),
+      patchBar ? SQUARE_VIEW_MARGIN : 0,
     );
   }
 
@@ -2625,6 +2631,7 @@
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
         onBack={patchBack}
+        compareEnded={patchCompareEnded}
         openEnhance={patchOpenEnhanceOffered}
         onOpenEnhance={patchOpenEnhance}
         onMove={movePatchTo}
@@ -2963,7 +2970,11 @@
             tip={paintTarget.kind === 'repair'
               ? repairTip(repairModel, repairModelMissing)
               : paintTarget.kind === 'remove'
-                ? removeTip(removeModelMissing, Boolean(onRemovePreview))
+                ? removeTip(
+                    removeModelMissing,
+                    Boolean(onRemovePreview),
+                    selectedMedia?.remove_generative?.limit,
+                  )
                 : paintTarget.kind === 'text'
                   ? textTip(mac, true)
                   : paintTarget.step === EDIT_MASK_STEP
@@ -3007,7 +3018,12 @@
               />
             {/if}
             {#if paintTarget.kind === 'remove'}
-              <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
+              <RemoveFill
+                method={removeMethod}
+                blocked={removeBlocked}
+                generativeTooLarge={selectedMedia?.remove_generative ?? null}
+                choose={onRemoveMethod}
+              />
             {/if}
           </PaintBar>
         {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}

@@ -155,9 +155,12 @@ describe('paint targets', () => {
 
   it('the Remove objects tip is the spec’s and names the download only while MI-GAN is missing', () => {
     expect(removeTip('')).toBe(
-      'Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented. B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks.',
+      'Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented. B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks. Generative is for small objects: up to 15 % of the photo each.',
     );
     expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
+    expect(removeTip('', false, 0.159)).toContain(
+      ' Generative is for small objects: up to 15 % of the photo each.',
+    );
   });
 
   it('the tip names Preview only when offered', () => {

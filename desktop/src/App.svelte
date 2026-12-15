@@ -10,7 +10,7 @@
     resultActionLabels,
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
-  import { createModelDownloads } from './lib/modelDownloads';
+  import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
@@ -166,6 +166,7 @@
   import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
   import { textSearchState, textSensitivityOf } from './lib/textLines';
   import {
+    generativeTooLargeTitle,
     paintedSteps,
     REMOVE_STEP,
     removeMethodOf,
@@ -346,6 +347,8 @@
   let benchmarkTile: WorkerEnvelope | undefined;
   const modelDownloads = createModelDownloads({
     getSnapshot: () => snapshot,
+    getSelectedMediaId: () => selectedMedia?.id ?? '',
+    getNeededModelIds: () => neededDownloadModelIds,
     getDownloadMap: () => downloadMap,
     getActiveDownloads: () => activeDownloads,
     getActiveDownload: () => activeDownload,
@@ -372,6 +375,7 @@
     downloadErrors,
     downloadFailures,
     rememberedFailureIds,
+    rememberedFailureScopes,
     cancellingDownloads,
     keptDownloadBytes,
     downloadRun,
@@ -1725,7 +1729,38 @@
     restoring,
     settings.output_scale,
   );
-  $: canQueue = queueReady && !sizeProblemQueue && allReady(queueSelection);
+  $: removeGenerativeActive =
+    (settings.task === 'upscale' || settings.task === 'denoise') &&
+    Boolean(removeEntry) &&
+    removeMethod === 'generative';
+  function firstRemoveGenerative(
+    active: boolean,
+    items: readonly MediaItem[],
+  ): MediaItem | undefined {
+    if (!active) return undefined;
+    return items.find((media) => media.kind === 'image' && Boolean(media.remove_generative));
+  }
+  $: removeGenBlockQueue = firstRemoveGenerative(removeGenerativeActive, queueSelection);
+  $: removeGenBlockOne = firstRemoveGenerative(removeGenerativeActive, selectedOnly);
+  $: removeGenBlockAll = firstRemoveGenerative(removeGenerativeActive, queueableMedia);
+  $: removeProblemQueue = removeGenBlockQueue?.remove_generative
+    ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative)
+    : '';
+  $: removeProblemOne = removeGenBlockOne?.remove_generative
+    ? generativeTooLargeTitle(removeGenBlockOne.remove_generative)
+    : '';
+  $: removeProblemAll = removeGenBlockAll?.remove_generative
+    ? generativeTooLargeTitle(removeGenBlockAll.remove_generative)
+    : '';
+  $: removeGenFootMedia = scopeChoice
+    ? (removeGenBlockAll ?? removeGenBlockOne)
+    : removeGenBlockQueue;
+  $: removeGenerativeNote = removeGenFootMedia
+    ? scopeChoice || queueSelection.length > 1
+      ? `${removeGenFootMedia.name}: the painted area is too large for Generative.`
+      : 'Remove objects: the painted area is too large for Generative.'
+    : '';
+  $: canQueue = queueReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canStart = !snapshot.runtime.active_job_id && canQueue;
   // The one picture the selection names, and the batch the task could take: the two scopes
   // the status bar offers side by side when there is a choice.
@@ -1744,9 +1779,17 @@
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
     !snapshot.runtime.active_job_id;
   $: canStartOne =
-    !snapshot.runtime.active_job_id && queueReady && !sizeProblemOne && allReady(selectedOnly);
+    !snapshot.runtime.active_job_id &&
+    queueReady &&
+    !sizeProblemOne &&
+    !removeProblemOne &&
+    allReady(selectedOnly);
   $: canStartAll =
-    !snapshot.runtime.active_job_id && queueReady && !sizeProblemAll && allReady(queueableMedia);
+    !snapshot.runtime.active_job_id &&
+    queueReady &&
+    !sizeProblemAll &&
+    !removeProblemAll &&
+    allReady(queueableMedia);
   // The last Edit batch of this session: after a stop or failures, `Edit the other 3` edits the
   // photos of it that have no result yet, with the same instruction and settings. It goes with
   // any other start, and is not offered once the settings or the list differ from the batch's.
@@ -2534,6 +2577,7 @@
     anyDownloadBlockingStart &&
     planTargetsDownloading &&
     !sizeProblemQueue &&
+    !removeProblemQueue &&
     !preparing &&
     !snapshot.runtime.active_job_id &&
     queueSelection.length > 0 &&
@@ -2590,10 +2634,23 @@
       await start(undefined, [], undefined, undefined, false, chosen);
     else downloadedNote = 'Downloaded. Press Start.';
   }
+  $: neededDownloadModelIds = new Set<string>([
+    ...downloads.stages.flatMap((stage) => stageTargets(stage).map((target) => target.model_id)),
+    ...(patchOn && patchMissingStepId ? [patchMissingStepId] : []),
+    ...(patchOn && patchMissingTarget ? [patchMissingTarget.model_id] : []),
+    ...(snapshot.runtime.autopilot?.reason?.code === 'model_missing' &&
+    typeof snapshot.runtime.autopilot.reason.args?.model_id === 'string'
+      ? [snapshot.runtime.autopilot.reason.args.model_id]
+      : []),
+  ]);
   $: downloadFailureLine = (() => {
-    const failures = $rememberedFailureIds
-      .map((id) => $downloadFailures[id])
-      .filter((entry): entry is DownloadFailure => Boolean(entry));
+    const failures = visibleDownloadFailures({
+      ids: $rememberedFailureIds,
+      failures: $downloadFailures,
+      scopes: $rememberedFailureScopes,
+      selectedMediaId: selectedMedia?.id ?? '',
+      neededModelIds: neededDownloadModelIds,
+    });
     if (!failures.length) return null;
     const first = failures[0];
     const copy = downloadFailureText(first, true);
@@ -2641,9 +2698,11 @@
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
-  $: canPrepare = prepareReady && !sizeProblemQueue && allReady(queueSelection);
-  $: canPrepareOne = prepareReady && !sizeProblemOne && allReady(selectedOnly);
-  $: canPrepareAll = prepareReady && !sizeProblemAll && allReady(queueableMedia);
+  $: canPrepare =
+    prepareReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
+  $: canPrepareOne = prepareReady && !sizeProblemOne && !removeProblemOne && allReady(selectedOnly);
+  $: canPrepareAll =
+    prepareReady && !sizeProblemAll && !removeProblemAll && allReady(queueableMedia);
   $: startVerb =
     settings.task === 'video'
       ? 'start video'
@@ -2879,6 +2938,7 @@
   $: singleHint = startReasons.singleHint({
     planState: $planState,
     sizeProblemQueue,
+    removeProblemQueue,
     hasNothingToRun,
     nothingToRunReason,
     anyDownloadBlockingStart,
@@ -2897,6 +2957,7 @@
     planState: $planState,
     anyDownloadBlockingStart,
     sizeProblemOne,
+    removeProblemOne,
     oneUnready,
     hasNothingToRun,
     nothingToRunReason,
@@ -2914,6 +2975,7 @@
     planState: $planState,
     anyDownloadBlockingStart,
     sizeProblemAll,
+    removeProblemAll,
     allUnready,
     queueHasNothingToRun,
     hasReadableTaskMedia,
@@ -2960,6 +3022,7 @@
     unreadyMedia,
     scopeHint,
     sizeProblemQueue,
+    removeProblemQueue,
     tailBlockReason,
   });
   $: allBlockReason = startReasons.allBlockReason({
@@ -2971,6 +3034,7 @@
     unreadableTaskMedia,
     allUnready,
     sizeProblemAll,
+    removeProblemAll,
     tailBlockReason,
   });
   // Show why the all-button is disabled in the status bar whenever nothing runs and the reason
@@ -5161,8 +5225,9 @@
   function runDownload(
     target: CatalogModel | CatalogVideoModel | EditModel | undefined = currentDownloadTarget,
     accepted?: boolean,
+    options?: { fromLibrary?: boolean },
   ): Promise<void> {
-    return modelDownloads.runDownload(target, accepted);
+    return modelDownloads.runDownload(target, accepted, options);
   }
 
   function makeStartInput(
@@ -5461,6 +5526,8 @@
   // A photo bundle (Kandinsky ImageSR) can be B for the size step too.
   $: patchBBundle = patchBBundleFor(snapshot.catalog, patchBPick);
   $: patchBName = patchBNameFor(patchBModel, patchBBundle);
+  let patchCompareEnded = '';
+  let usingSuggestion = false;
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
@@ -5476,13 +5543,20 @@
       ) ||
       ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix)))
   ) {
+    const slotRemoved =
+      patchOn &&
+      patchAvailable &&
+      $planState.status !== 'loading' &&
+      !patchSlotStage(patchBPick.fix);
     patchBPick = null;
+    if (slotRemoved) patchCompareEnded = 'Comparison ended: the settings changed.';
   }
   $: if (patchShown !== patchSeen.shown) {
     // Turning the patch off ends a comparison; a candidate chosen while it was off waits for it.
     if (!patchShown && patchSeen.shown) {
       patchBPick = null;
       suggestionPick = null;
+      patchCompareEnded = '';
     }
     patchSeen.shown = patchShown;
   }
@@ -5492,7 +5566,15 @@
       patchMedia?.id !== suggestionPick.mediaId ||
       !carriesOn(suggestionPick, snapshot.runtime.autopilot))
   ) {
+    const settingsChanged =
+      patchOn &&
+      patchAvailable &&
+      patchMedia?.id === suggestionPick.mediaId &&
+      !usingSuggestion &&
+      !snapshot.runtime.autopilot?.applied &&
+      !carriesOn(suggestionPick, snapshot.runtime.autopilot);
     suggestionPick = null;
+    if (settingsChanged) patchCompareEnded = 'Comparison ended: the settings changed.';
   } else if (suggestionPick) {
     const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
     if (next !== suggestionPick) suggestionPick = next;
@@ -5696,6 +5778,7 @@
     patchOpener = '';
     patchBPick = null;
     suggestionPick = null;
+    patchCompareEnded = '';
     previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
     if (wasOn) void queuePatchShown(false);
@@ -5750,6 +5833,7 @@
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
   async function tryOnPhoto(model: { model_id: string }, fix: string): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
+    patchCompareEnded = '';
     suggestionPick = null;
     patchBPick = { slot: 'b', fix, model_id: model.model_id };
     patchSide = 'b';
@@ -5771,6 +5855,7 @@
       previewPane?.showPatch(place);
       return;
     }
+    patchCompareEnded = '';
     patchBPick = null;
     suggestionPick = {
       planId: plan.plan_id,
@@ -5792,6 +5877,7 @@
     const pick = patchBPick;
     const model = patchBModel;
     const bundle = patchBBundle;
+    patchCompareEnded = '';
     patchBPick = null;
     void focusShowSquare();
     if (pick?.fix === 'upscale' && bundle) {
@@ -7387,16 +7473,21 @@
     checkPhoto: api.requestDiagnosis,
     cancelCheckDownload: cancelDownloadById,
     useSuggestion: async (planId) => {
+      usingSuggestion = true;
+      patchCompareEnded = '';
       try {
         await api.useSuggestion(planId);
       } catch (error) {
         if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
+      } finally {
+        usingSuggestion = false;
       }
     },
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
     dismissSuggestion: () => {
+      patchCompareEnded = '';
       suggestionPick = null;
     },
     loadSpeeds: api.modelSpeeds,
@@ -7411,6 +7502,7 @@
     setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
     paintRemove: () => void paintRemove(),
+    useRemoveMiGan: () => chooseRemoveMethod('gan'),
     paintText: () => void paintText(),
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
@@ -7514,6 +7606,7 @@
     hasNothingToRun,
     nothingToRunReason,
     temporalUnavailableReason,
+    removeGenerativeNote,
     chosenPhotoModel,
     photoModelReason,
     fixPlanSupported,
@@ -7959,6 +8052,7 @@
           patchEmptyReason={nothingToRunReason}
           {patchBackTo}
           patchBack={() => void backToPatchRow()}
+          {patchCompareEnded}
           patchOpenEnhanceOffered={compactLayout}
           patchOpenEnhance={() => (page = 'enhance')}
           patchMoved={(mediaId, region) => (patchRegions = { ...patchRegions, [mediaId]: region })}
@@ -8035,8 +8129,8 @@
     {useEditModel}
     setEditSpeed={(speed) => updateSettings({ edit_speed: speed })}
     pin={pinPreset}
-    download={(model, accepted) => runDownload(model, accepted ?? false)}
-    importFile={(model, accepted) => runDownload(model, accepted)}
+    download={(model, accepted) => runDownload(model, accepted ?? false, { fromLibrary: true })}
+    importFile={(model, accepted) => runDownload(model, accepted, { fromLibrary: true })}
     remove={removeModel}
     chooseCustom={chooseCustomModel}
     {selectCustomModel}

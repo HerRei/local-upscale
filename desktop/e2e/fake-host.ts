@@ -86,6 +86,8 @@ export interface Scenario {
   probeErrorCode?: string;
   /** C12: Oversized Remove objects painted area warning per photo (1-based). */
   removeGenerative?: Record<number, { share: number; limit: number } | null>;
+  /** C12: Include an installed generative Remove objects step model in `edit.step_models`. */
+  removeGenerativeInstalled?: boolean;
   /** C9: Override `edit.edit_kinds`. */
   editKinds?: EditKindRule[];
   platform?: string;
@@ -1382,6 +1384,34 @@ function hostScript(scenario: Scenario): void {
       if (scenario.benchmark === 'finished') s.latest_benchmark = benchmarkResult();
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    if (scenario.removeGenerativeInstalled) {
+      s.edit.step_models = [
+        ...(s.edit.step_models ?? []),
+        {
+          model_id: 'remove_gen_fill',
+          kind: 'step_model',
+          task: 'remove',
+          name: 'Generative Fill',
+          family: 'remove-gen-fill',
+          quantization: 'Q4_K_M',
+          files: [],
+          total_size_bytes: 0,
+          default_steps: 4,
+          cfg_scale: 1,
+          min_vram_gb: 8,
+          min_unified_memory_gb: 16,
+          author: 'LocalSR',
+          license_name: 'Apache-2.0',
+          license_url: 'https://www.apache.org/licenses/LICENSE-2.0',
+          source_url: 'https://example.invalid',
+          commercial_use_allowed: true,
+          attribution_required: false,
+          terms_acceptance_required: false,
+          automated_download_allowed: true,
+          installed: true,
+        },
+      ];
+    }
     if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
     if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
     s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
@@ -1598,6 +1628,34 @@ function hostScript(scenario: Scenario): void {
       s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    if (scenario.removeGenerativeInstalled) {
+      s.edit.step_models = [
+        ...(s.edit.step_models ?? []),
+        {
+          model_id: 'remove_gen_fill',
+          kind: 'step_model',
+          task: 'remove',
+          name: 'Generative Fill',
+          family: 'remove-gen-fill',
+          quantization: 'Q4_K_M',
+          files: [],
+          total_size_bytes: 0,
+          default_steps: 4,
+          cfg_scale: 1,
+          min_vram_gb: 8,
+          min_unified_memory_gb: 16,
+          author: 'LocalSR',
+          license_name: 'Apache-2.0',
+          license_url: 'https://www.apache.org/licenses/LICENSE-2.0',
+          source_url: 'https://example.invalid',
+          commercial_use_allowed: true,
+          attribution_required: false,
+          terms_acceptance_required: false,
+          automated_download_allowed: true,
+          installed: true,
+        },
+      ];
+    }
     if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
     if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
     s.edit.references = (scenario.editReferences?.references ?? []).map((entry) =>
@@ -3803,6 +3861,9 @@ function hostScript(scenario: Scenario): void {
         if (args.step === 'repair' || args.step === 'remove') {
           media[`${args.step}_marks`] = paintMarks(args.strokes);
           media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
+          if (args.step === 'remove' && paintMarks(args.strokes) === 0) {
+            media.remove_generative = null;
+          }
         } else {
           // The area of any other step (or text edit mask): its active stroke count, listed only above zero.
           const count =
