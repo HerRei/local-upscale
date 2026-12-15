@@ -862,7 +862,7 @@ pub fn resolve_plan(
             size_bytes: if video.installed {
                 0
             } else {
-                video.total_size_bytes
+                video.missing_size_bytes.unwrap_or(video.total_size_bytes)
             },
         });
     } else if target_only_resizes(settings, options) {
@@ -940,7 +940,7 @@ pub fn resolve_plan(
             size_bytes: if bundle.installed {
                 0
             } else {
-                bundle.total_size_bytes
+                bundle.missing_size_bytes.unwrap_or(bundle.total_size_bytes)
             },
         });
     } else {
@@ -1042,7 +1042,9 @@ pub fn resolve_plan(
                 size_bytes: if interpolation.installed {
                     0
                 } else {
-                    interpolation.total_size_bytes
+                    interpolation
+                        .missing_size_bytes
+                        .unwrap_or(interpolation.total_size_bytes)
                 },
             };
             if settings.video_interpolation_order == "before_upscale" {
@@ -1096,7 +1098,7 @@ pub fn resolve_plan(
                     size_bytes: if audio.installed {
                         0
                     } else {
-                        audio.total_size_bytes
+                        audio.missing_size_bytes.unwrap_or(audio.total_size_bytes)
                     },
                 },
             );

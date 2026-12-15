@@ -214,4 +214,39 @@ describe('bytes kept by an interrupted download', () => {
     expect(picked?.model_id).not.toBe(soonBlur.model_id);
     expect(picked?.availability).not.toBe('coming_soon');
   });
+
+  it('never picks an impossible Fix model or impossible pin on a 2 GB GPU', () => {
+    const snapshot = demoSnapshot();
+    const gpu = (gib: number) => ({
+      id: 'cuda:0',
+      type: 'cuda',
+      name: `GPU ${gib} GB`,
+      total_memory: gib * 1024 ** 3,
+      free_memory: Math.round(Math.min(gib - 0.5, gib * 0.9) * 1024 ** 3),
+      supports_fp16: true,
+      is_integrated: false,
+      recommended_tile_sizes: [256],
+    });
+    const gpu2 = gpu(2);
+    const gpu3 = gpu(3);
+    const gpu16 = gpu(16);
+
+    // FBCNN Color (2500 MiB) exceeds a 2 GB GPU: must not be chosen for Quick or Best.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu2)).toBeUndefined();
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu2)).toBeUndefined();
+    // On a 3 GB GPU (3072 MiB >= 2500 MiB), FBCNN Color fits.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu3)?.model_id).toBe('fbcnn_color');
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu3)?.model_id).toBe('fbcnn_color');
+
+    // An impossible noise pin (NAFNet SIDD 4000 MiB) is ignored on a 2 GB GPU for this job
+    // while preserved in pins for the original 16 GB machine.
+    const pins = { 'fix/noise/best': 'nafnet_sidd_width64' };
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins, gpu2)?.model_id).toBe(
+      'scunet_color_real_psnr',
+    );
+    expect(pins['fix/noise/best']).toBe('nafnet_sidd_width64');
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins, gpu16)?.model_id).toBe(
+      'nafnet_sidd_width64',
+    );
+  });
 });

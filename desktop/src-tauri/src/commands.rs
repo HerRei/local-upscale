@@ -12378,7 +12378,9 @@ fn apply_effective_tile_size(
     }
     for step in step_models {
         if let Some(model) = find_model(&step.model_id) {
-            stage_models.push(model);
+            if model_uses_job_tile_size(model) {
+                stage_models.push(model);
+            }
         }
     }
     if stage_models.is_empty() {
@@ -12392,9 +12394,36 @@ fn apply_effective_tile_size(
     Ok(())
 }
 
-/// Whether 512 px tiles fit: every model has a catalog memory estimate and no shared tile
+/// Whether a catalog model runs through the tiled image engine (`tile_size`).
+/// Step models with their own geometry (background removal, inpainting, RAW denoise,
+/// diagnosis, low light, face recovery, text) never use the job's tile size and must not
+/// veto 512 px tiles for tiled stages.
+fn model_uses_job_tile_size(model: &crate::types::CatalogModel) -> bool {
+    const UNTILED_STAGES: &[&str] = &[
+        "background",
+        "inpaint",
+        "rawdenoise",
+        "diagnosis",
+        "lowlight",
+        "face_recovery",
+        "text",
+        "raw",
+    ];
+    if !model.stage.is_empty() {
+        return !UNTILED_STAGES.contains(&model.stage.as_str());
+    }
+    if model.purposes.is_empty() {
+        return true;
+    }
+    !model
+        .purposes
+        .iter()
+        .all(|purpose| UNTILED_STAGES.contains(&purpose.as_str()))
+}
+
+/// Whether 512 px tiles fit: every tiled model has a catalog memory estimate and no shared tile
 /// statistics, Core ML takes the tile with its halo, and `free_memory` is at least four times
-/// the largest estimate (4 GiB at least).
+/// the largest tiled estimate (4 GiB at least). Untiled step models are ignored.
 fn large_tile_fits(
     free_memory: u64,
     is_coreml: bool,
@@ -12409,8 +12438,13 @@ fn large_tile_fits(
     if free_memory == 0 || models.is_empty() {
         return false;
     }
+    let mut has_tiled = false;
     let mut max_vram_mb = 0u64;
     for model in models {
+        if !model_uses_job_tile_size(model) {
+            continue;
+        }
+        has_tiled = true;
         if model.shared_tile_statistics || model.vram_estimate_mb == 0 {
             return false;
         }
@@ -12423,6 +12457,9 @@ fn large_tile_fits(
             }
         }
         max_vram_mb = max_vram_mb.max(model.vram_estimate_mb);
+    }
+    if !has_tiled {
+        return false;
     }
     let required_bytes = max_vram_mb
         .saturating_mul(1024 * 1024)
@@ -12463,10 +12500,12 @@ pub(crate) fn tile_at_turn(state: &AppState, request_json: &str) -> AppResult<Op
         let mut models = Vec::new();
         for stage in data["stages"].as_array().into_iter().flatten() {
             let id = stage["model_id"].as_str().unwrap_or_default();
+            let is_step_stage = stage.get("step").is_some_and(Value::is_string);
             match catalog.models.iter().find(|model| model.model_id == id) {
+                Some(model) if is_step_stage && !model_uses_job_tile_size(model) => {}
                 Some(model) => models.push(model),
-                // A step without a catalog model of its own (a filter) adds no memory.
-                None if stage.get("step").is_some_and(Value::is_string) => {}
+                // A step without a catalog model of its own (a filter or native bundle) adds no tiled memory.
+                None if is_step_stage => {}
                 None => return Ok(None),
             }
         }
