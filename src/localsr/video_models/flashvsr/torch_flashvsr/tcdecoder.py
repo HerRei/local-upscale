@@ -98,10 +98,70 @@ class PixelShuffle3d(nn.Module):
         ).transpose(1, 2)
 
 
-def apply_model_with_memblocks(model, x, parallel, show_progress_bar, mem=None):
+def _apply_parallel_chunk(model, x_chunk, mem, *, channels_last: bool = False):
+    """Apply ``model`` to one temporal chunk ``(N, T_c, C, H, W)`` while carrying ``mem``."""
+    N, T, C, H, W = x_chunk.shape
+    x = x_chunk.reshape(N * T, C, H, W)
+    if channels_last:
+        x = x.contiguous(memory_format=torch.channels_last)
+    for i, b in enumerate(model):
+        if isinstance(b, MemBlock):
+            NT, C, H, W = x.shape
+            T = NT // N
+            x_nchw = x.contiguous() if channels_last else x
+            _x = x_nchw.reshape(N, T, C, H, W)
+            if mem[i] is None:
+                prev = torch.zeros((N, 1, C, H, W), dtype=_x.dtype, device=_x.device)
+            else:
+                prev = mem[i].unsqueeze(1)
+            mem_t = torch.cat([prev, _x[:, :-1]], dim=1).reshape(NT, C, H, W)
+            if channels_last:
+                mem_t = mem_t.contiguous(memory_format=torch.channels_last)
+            mem[i] = _x[:, -1].clone()
+            x = b(x, mem_t)
+        elif isinstance(b, TGrow):
+            # TGrow.forward does x.reshape(-1, C, H, W) assuming NCHW contiguity.
+            x_in = x.contiguous() if channels_last else x
+            x = b(x_in)
+            if channels_last:
+                x = x.contiguous(memory_format=torch.channels_last)
+        else:
+            x = b(x)
+    NT, C, H, W = x.shape
+    T = NT // N
+    if channels_last:
+        x = x.contiguous()
+    return x.view(N, T, C, H, W)
+
+
+def apply_model_with_memblocks(
+    model,
+    x,
+    parallel,
+    show_progress_bar,
+    mem=None,
+    *,
+    parallel_chunk_size: int | None = None,
+    channels_last: bool = False,
+    empty_cache_per_chunk: bool = False,
+):
     """Apply a sequential model with memblocks to an NTCHW tensor."""
     assert x.ndim == 5, f"TAEHV operates on NTCHW tensors, but got {x.ndim}-dim tensor"
     N, T, C, H, W = x.shape
+    if parallel_chunk_size is not None and parallel_chunk_size > 0:
+        del show_progress_bar
+        if mem is None:
+            mem = [None] * len(model)
+        outs = []
+        for t0 in range(0, T, parallel_chunk_size):
+            outs.append(
+                _apply_parallel_chunk(
+                    model, x[:, t0 : t0 + parallel_chunk_size], mem, channels_last=channels_last
+                )
+            )
+            if empty_cache_per_chunk and x.device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        return torch.cat(outs, dim=1), mem
     if parallel:
         x = x.reshape(N * T, C, H, W)
         for b in model:
@@ -242,7 +302,17 @@ class TAEHV(nn.Module):
                     sd[key] = sd[key][-new_sd[key].shape[0] :]
         return sd
 
-    def decode_video(self, x, parallel=True, show_progress_bar=False, cond=None):
+    def decode_video(
+        self,
+        x,
+        parallel=True,
+        show_progress_bar=False,
+        cond=None,
+        *,
+        parallel_chunk_size: int | None = None,
+        channels_last: bool = False,
+        empty_cache_per_chunk: bool = False,
+    ):
         """Decode a sequence of frames from NTCHW latents; returns NTCHW RGB in ~[0, 1]."""
         trim_flag = self.mem[-8] is None
 
@@ -250,7 +320,14 @@ class TAEHV(nn.Module):
             x = torch.cat([self.pixel_shuffle(cond), x], dim=2)
 
         x, self.mem = apply_model_with_memblocks(
-            self.decoder, x, parallel, show_progress_bar, mem=self.mem
+            self.decoder,
+            x,
+            parallel,
+            show_progress_bar,
+            mem=self.mem,
+            parallel_chunk_size=parallel_chunk_size,
+            channels_last=channels_last,
+            empty_cache_per_chunk=empty_cache_per_chunk,
         )
 
         if trim_flag:

@@ -721,9 +721,15 @@ class FlashVSREngine:
 
             from .mlx_flashvsr.pipeline import FlashVSRTinyPipeline
 
+            mlx_dtype_name = os.environ.get("LOCALSR_FLASHVSR_MLX_DTYPE", "bfloat16")
+            if mlx_dtype_name not in ("bfloat16", "float16"):
+                raise ValueError(
+                    f"LOCALSR_FLASHVSR_MLX_DTYPE must be 'bfloat16' or 'float16', got {mlx_dtype_name!r}"
+                )
+            self._mlx_dtype = getattr(mx, mlx_dtype_name)
             self.pipeline: Any = FlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
-                dtype="bfloat16",
+                dtype=mlx_dtype_name,
             )
             # Materialize every weight and precomputed tensor on the constructing
             # thread so WorkerServer's bounded_preparation helper thread never
@@ -828,7 +834,8 @@ class FlashVSREngine:
             prev_cache_limit = mx.set_cache_limit(MPS_CACHE_LIMIT_BYTES)
             if prev_cache_limit < MPS_CACHE_LIMIT_BYTES:
                 mx.set_cache_limit(prev_cache_limit)
-            lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mx.bfloat16)
+            mlx_dtype = getattr(self, "_mlx_dtype", mx.bfloat16)
+            lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mlx_dtype)
             mx.eval(lq_arr)
             del lq_np
 
