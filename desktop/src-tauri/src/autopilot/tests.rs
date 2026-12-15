@@ -1831,6 +1831,7 @@ fn patch_ask(slot: &str, alternative: Option<String>) -> crate::patch_preview::P
         input: patch_input(),
         replace: None,
         alternative,
+        alternative_offers: None,
         stage_limit: None,
         force: true,
     }

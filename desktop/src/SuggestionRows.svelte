@@ -13,14 +13,25 @@
   import { modelDisplayName } from './lib/modelNames';
   import { measurement, measurementOutcome, partialMeasurement } from './lib/improveEstimate';
   import {
+    ALSO_POSSIBLE_TIP,
     CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
     changeNamesComingSoon,
     contentDisplayName,
+    offerRows,
     runUse,
     suggestionView,
     type CheckDownload,
+    type OfferStep,
   } from './lib/autopilot';
+  import { available } from './lib/comingSoon';
+  import {
+    DEREFLECT_FAMILY,
+    dereflectDefault,
+    dereflectModels,
+    dereflectSizeName,
+  } from './lib/dereflect';
+  import { editDevice } from './lib/editing';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { formatBytes, formatRoughDuration } from './lib/format';
   import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
@@ -32,6 +43,7 @@
     AppSnapshot,
     AutopilotAlternative,
     AutopilotPlan,
+    AutopilotPlanCost,
     MediaItem,
     ModelDownloadStatus,
     UiSettings,
@@ -78,13 +90,16 @@
   /** The downloads running now, and what the failed ones said, by model id. */
   export let downloads: Map<string, ModelDownloadStatus> = new Map();
   export let downloadFailures: Record<string, DownloadFailure> = {};
-  export let use: (planId: string) => Promise<void>;
+  export let use: (planId: string, offers?: string[]) => Promise<void>;
   export let undo: () => Promise<void>;
+  /** Refreshes time and download cost when optional offers are added (W-11). */
+  export let suggestionCost:
+    ((planId: string, offers: string[]) => Promise<AutopilotPlanCost>) | undefined = undefined;
   /** Whether Preview in the Suggested block is offered for the open photo. */
   export let previewOffered = false;
   /** Whether this suggestion's comparison is open in the preview. */
   export let previewing = false;
-  export let preview: (plan: AutopilotPlan) => void = () => {};
+  export let preview: (plan: AutopilotPlan, offers?: string[]) => void = () => {};
   /** Dismiss also ends a comparison of this plan on the photo. */
   export let dismiss: (() => void) | undefined = undefined;
   /** Render as the Custom Recipe card under the Recipe bar. */
@@ -106,6 +121,10 @@
   /** The plan a `Switch … & suggest` click answered; a new plan that is still not offered ends the wait. */
   let pendingFromPlanId = '';
   let seenMediaId = '';
+  /** Optional offers the user moved into the suggestion via `Add` (W-11). */
+  let addedOffers: OfferStep[] = [];
+  let offerCost: AutopilotPlanCost | null = null;
+  let offerCostToken = 0;
   type LookChoice = NonNullable<UiSettings['suggest_look']>;
   const lookLabels: Record<LookChoice, string> = {
     strict: 'Strict',
@@ -126,6 +145,9 @@
     pendingCheckMediaId = '';
     lookPending = null;
     lookAnnouncement = '';
+    addedOffers = [];
+    offerCost = null;
+    offerCostToken += 1;
   }
   $: if (
     pendingCheckMediaId &&
@@ -225,6 +247,9 @@
   $: if ((plan?.plan_id ?? '') !== seenPlan) {
     seenPlan = plan?.plan_id ?? '';
     problem = null;
+    addedOffers = [];
+    offerCost = null;
+    offerCostToken += 1;
   }
 
   // The first click on `Check this photo · … download` asks for the model and, once it has
@@ -409,6 +434,70 @@
   );
   $: tickedSteps = new Set((settings.step_stages ?? []).map((stage) => stage.step));
   $: isVideo = selectedMedia?.kind === 'video' || settings.task === 'video';
+  $: defaultColourModel = available(models).find(
+    (entry) => entry.native_scale === 1 && entry.fixes?.includes('colour'),
+  );
+  $: reflectionSizes = dereflectModels(snapshot.edit);
+  $: defaultDereflectModel = dereflectDefault(
+    reflectionSizes,
+    snapshot.capabilities,
+    editDevice(snapshot.capabilities, settings),
+  );
+  $: availableOffers = offerRows(plan, {
+    ticked,
+    tickedSteps,
+    isVideo,
+    features: snapshot.engine?.features,
+    colourModelName: defaultColourModel ? displayName(defaultColourModel) : null,
+    dereflectModelName: defaultDereflectModel
+      ? `${DEREFLECT_FAMILY.label} · ${dereflectSizeName(defaultDereflectModel, reflectionSizes)}`
+      : null,
+  });
+  $: if (addedOffers.length > 0) {
+    const valid = addedOffers.filter((step) =>
+      availableOffers.some((offer) => offer.step === step),
+    );
+    if (valid.length !== addedOffers.length) {
+      addedOffers = valid;
+      if (valid.length === 0) {
+        offerCost = null;
+        offerCostToken += 1;
+      }
+    }
+  }
+  $: addedOfferRows = availableOffers.filter((offer) => addedOffers.includes(offer.step));
+  $: remainingOfferRows = availableOffers.filter((offer) => !addedOffers.includes(offer.step));
+
+  async function refreshOfferCost(planId: string, nextOffers: OfferStep[]): Promise<void> {
+    offerCostToken += 1;
+    const token = offerCostToken;
+    if (!nextOffers.length || !suggestionCost || !planId) {
+      offerCost = null;
+      return;
+    }
+    try {
+      const next = await suggestionCost(planId, [...nextOffers]);
+      if (offerCostToken === token && plan?.plan_id === planId) {
+        offerCost = next;
+      }
+    } catch {
+      if (offerCostToken === token) offerCost = null;
+    }
+  }
+
+  function addOffer(step: OfferStep): void {
+    if (locked || addedOffers.includes(step)) return;
+    const next = [...addedOffers, step];
+    addedOffers = next;
+    void refreshOfferCost(plan?.plan_id ?? '', next);
+  }
+
+  function removeOffer(step: OfferStep): void {
+    if (locked || !addedOffers.includes(step)) return;
+    const next = addedOffers.filter((entry) => entry !== step);
+    addedOffers = next;
+    void refreshOfferCost(plan?.plan_id ?? '', next);
+  }
   $: allCatalogModels = [
     ...models,
     ...(snapshot.catalog.video_models ?? []),
@@ -603,9 +692,17 @@
       lookPending = null;
     }
   }
+  $: effectiveEstimate =
+    addedOffers.length > 0 && offerCost && 'estimate' in offerCost
+      ? offerCost.estimate
+      : plan && 'estimate' in plan
+        ? plan.estimate
+        : undefined;
+  $: effectiveDownloadBytes =
+    addedOffers.length > 0 && offerCost ? offerCost.download_bytes : (plan?.download_bytes ?? 0);
   $: planTime =
-    plan && 'estimate' in plan
-      ? timeText(plan.estimate, {
+    effectiveEstimate !== undefined
+      ? timeText(effectiveEstimate, {
           form: 'line',
           modelName: (id) => modelDisplayName(snapshot, id, true),
           deviceName: snapshot.capabilities.devices.find((entry) => entry.id === settings.device_id)
@@ -627,20 +724,22 @@
         snapshot.runtime.speed_probe.scope_key === $measurement.id)),
   );
   $: planCost =
-    plan && 'estimate' in plan
+    effectiveEstimate !== undefined
       ? [
-          planTime && plan.estimate
-            ? plan.estimate?.seconds
+          planTime && effectiveEstimate
+            ? effectiveEstimate?.seconds
               ? `adds ${planTime.text}${planTime.label ? ` · ${planTime.label}` : ''}`
               : 'no extra time'
             : 'No time yet',
-          plan.download_bytes > 0 ? `${formatBytes(plan.download_bytes)} download` : '',
+          effectiveDownloadBytes > 0 ? `${formatBytes(effectiveDownloadBytes)} download` : '',
         ]
           .filter(Boolean)
           .join(' · ')
       : suggested && 'cost' in suggested
         ? suggested.cost
-        : '';
+        : effectiveDownloadBytes > 0
+          ? `${formatBytes(effectiveDownloadBytes)} download`
+          : '';
   $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
   $: hasMultiChange = Boolean(
     change &&
@@ -753,7 +852,8 @@
         (view.other ||
           Boolean(checkDownload) ||
           plan?.check === 'checking' ||
-          (plan?.state === 'suggest' && dismissedPlanId !== (plan?.plan_id ?? '')) ||
+          ((plan?.state === 'suggest' || availableOffers.length > 0) &&
+            dismissedPlanId !== (plan?.plan_id ?? '')) ||
           (suggested && 'undo' in suggested && suggested.undo) ||
           Boolean(problem)))),
   );
@@ -766,12 +866,17 @@
     });
   }
 
-  async function doUse(planId: string): Promise<void> {
+  async function doUse(planId: string, offers?: readonly string[]): Promise<void> {
     problem = null;
     const alternative = planId !== plan?.plan_id;
-    const outcome = await runUse(use, planId);
+    const outcome = await runUse(use, planId, offers);
     if (outcome.ok) return;
-    problem = { where: 'use', alternative, message: outcome.message, retry: () => doUse(planId) };
+    problem = {
+      where: 'use',
+      alternative,
+      message: outcome.message,
+      retry: () => doUse(planId, offers),
+    };
   }
 
   async function run(where: 'check' | 'undo', task: () => Promise<void>): Promise<void> {
@@ -833,6 +938,9 @@
                 revealed = false;
                 lookPending = null;
                 lookAnnouncement = '';
+                addedOffers = [];
+                offerCost = null;
+                offerCostToken += 1;
                 dismiss?.();
               }}>Dismiss</button
             >
@@ -871,34 +979,81 @@
                 text={view.found.tip}
               />{/if}
           </div>
-          {#if stepRow}
+          {#if stepRow || addedOfferRows.length > 0}
+            {#if !stepRow}
+              <span class="suggestion-text"
+                >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
+              >
+            {/if}
             <ul class="recipe-draft-steps">
-              <li>
-                <span class="recipe-step-name">+ {stepRow.name}</span>
-                <span class="recipe-step-detail">{stepRow.detail}</span>
-              </li>
+              {#if stepRow}
+                <li>
+                  <span class="recipe-step-name">+ {stepRow.name}</span>
+                  <span class="recipe-step-detail">{stepRow.detail}</span>
+                </li>
+              {/if}
+              {#each addedOfferRows as offer (offer.step)}
+                <li title={offer.title}>
+                  <span class="recipe-step-name">+ {offer.rowLabel}</span>
+                  <span class="recipe-step-end">
+                    <span class="recipe-step-detail">{offer.defaultValue}</span>
+                    <button
+                      type="button"
+                      class="link-button"
+                      disabled={locked}
+                      title={locked ? lockedTitle : undefined}
+                      aria-label={`Remove ${offer.rowLabel}`}
+                      on:click={() => removeOffer(offer.step)}>Remove</button
+                    >
+                  </span>
+                </li>
+              {/each}
             </ul>
           {:else}
             <span class="suggestion-text"
               >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
             >
           {/if}
+          {#if remainingOfferRows.length > 0}
+            <div class="offers-block">
+              <div class="offers-head">
+                <span>Also possible</span><HelpTip label="Also possible" text={ALSO_POSSIBLE_TIP} />
+              </div>
+              <ul class="offers-list" role="list">
+                {#each remainingOfferRows as offer (offer.step)}
+                  <li class="offer-row" title={offer.title}>
+                    <span class="offer-label">{offer.label}</span>
+                    <button
+                      type="button"
+                      class="link-button"
+                      disabled={locked}
+                      title={locked ? lockedTitle : undefined}
+                      aria-label={`Add ${offer.rowLabel}`}
+                      on:click={() => addOffer(offer.step)}>Add</button
+                    >
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
           {#if slower && !lookPending}
             <div class="suggestion-cost"><span>Slower · {keepUnits(slower)}</span></div>
           {/if}
           {#if lookPending}
             <div class="suggestion-cost estimate-cost"><span>Updating…</span></div>
-          {:else if planCost || plan?.estimate?.improve}<div class="suggestion-cost estimate-cost">
+          {:else if planCost || effectiveEstimate?.improve}<div
+              class="suggestion-cost estimate-cost"
+            >
               {#if !ownsProbe}<span
                   title={planTitle}
                   aria-describedby="suggest-estimate-description"
-                  >{#if planTime && plan?.estimate}<span aria-hidden="true">{planCost}</span><span
-                      class="visually-hidden"
-                      >{`${plan.estimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${plan.download_bytes > 0 ? `, ${formatBytes(plan.download_bytes)} download` : ''}`}</span
+                  >{#if planTime && effectiveEstimate}<span aria-hidden="true">{planCost}</span
+                    ><span class="visually-hidden"
+                      >{`${effectiveEstimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${effectiveDownloadBytes > 0 ? `, ${formatBytes(effectiveDownloadBytes)} download` : ''}`}</span
                     >{:else}{planCost}{/if}</span
                 ><span id="suggest-estimate-description" class="visually-hidden">{planTitle}</span
-                >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || plan?.estimate?.improve}<ImproveEstimate
-                  estimate={plan?.estimate}
+                >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || effectiveEstimate?.improve}<ImproveEstimate
+                  estimate={effectiveEstimate}
                   scope={planScope}
                   progress={snapshot.runtime.speed_probe}
                   busy={Boolean(snapshot.runtime.active_job_id) ||
@@ -913,7 +1068,7 @@
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
           <div class="suggestion-buttons">
-            {#if canPreviewMain}<button
+            {#if canPreviewMain || (previewOffered && addedOffers.length > 0)}<button
                 type="button"
                 class="button compact"
                 disabled={locked}
@@ -921,14 +1076,16 @@
                 title={locked
                   ? 'Available when the job finishes.'
                   : 'Shows one square of the photo with and without the custom recipe'}
-                on:click={() => plan && preview(plan)}>Preview</button
+                on:click={() =>
+                  plan && preview(plan, addedOffers.length > 0 ? [...addedOffers] : undefined)}
+                >Preview</button
               >{/if}
             <button
               type="button"
               class="button compact suggestion-use"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
-              on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
+              on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
             >
           </div>
         {:else if suggested && suggested.undo}
@@ -974,10 +1131,15 @@
                 type="button"
                 class="link-button muted"
                 on:click={() => {
+                  dismissedPlanId = plan?.plan_id ?? '';
                   revealed = false;
                   pendingCheckMediaId = '';
                   lookPending = null;
                   lookAnnouncement = '';
+                  addedOffers = [];
+                  offerCost = null;
+                  offerCostToken += 1;
+                  dismiss?.();
                 }}>Close</button
               >
             {/if}
@@ -1090,6 +1252,79 @@
               {plan}
               modelName={(id) => modelDisplayName(snapshot, id, true)}
             />{/if}
+          {#if availableOffers.length > 0 && !appliedHere}
+            {#if addedOfferRows.length > 0}
+              <ul class="recipe-draft-steps">
+                {#each addedOfferRows as offer (offer.step)}
+                  <li title={offer.title}>
+                    <span class="recipe-step-name">+ {offer.rowLabel}</span>
+                    <span class="recipe-step-end">
+                      <span class="recipe-step-detail">{offer.defaultValue}</span>
+                      <button
+                        type="button"
+                        class="link-button"
+                        disabled={locked}
+                        title={locked ? lockedTitle : undefined}
+                        aria-label={`Remove ${offer.rowLabel}`}
+                        on:click={() => removeOffer(offer.step)}>Remove</button
+                      >
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if remainingOfferRows.length > 0}
+              <div class="offers-block">
+                <div class="offers-head">
+                  <span>Also possible</span><HelpTip
+                    label="Also possible"
+                    text={ALSO_POSSIBLE_TIP}
+                  />
+                </div>
+                <ul class="offers-list" role="list">
+                  {#each remainingOfferRows as offer (offer.step)}
+                    <li class="offer-row" title={offer.title}>
+                      <span class="offer-label">{offer.label}</span>
+                      <button
+                        type="button"
+                        class="link-button"
+                        disabled={locked}
+                        title={locked ? lockedTitle : undefined}
+                        aria-label={`Add ${offer.rowLabel}`}
+                        on:click={() => addOffer(offer.step)}>Add</button
+                      >
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+            {#if addedOffers.length > 0 && planCost}
+              <div class="suggestion-cost"><span>{planCost}</span></div>
+            {/if}
+            <div class="suggestion-buttons">
+              {#if previewOffered && addedOffers.length > 0}<button
+                  type="button"
+                  class="button compact"
+                  disabled={locked}
+                  aria-pressed={previewing}
+                  title={locked
+                    ? 'Available when the job finishes.'
+                    : 'Shows one square of the photo with and without the custom recipe'}
+                  on:click={() => plan && preview(plan, [...addedOffers])}>Preview</button
+                >{/if}
+              <button
+                type="button"
+                class="button compact suggestion-use"
+                disabled={locked || addedOffers.length === 0}
+                title={locked
+                  ? lockedTitle
+                  : addedOffers.length === 0
+                    ? 'Add an offer above to use it.'
+                    : undefined}
+                on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
+              >
+            </div>
+          {/if}
         {/if}
       {/if}
       {#if insteadShown && plan}
@@ -1503,6 +1738,45 @@
     color: var(--secondary);
     font-size: var(--text-sm);
     text-align: right;
+  }
+  .recipe-step-end {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    flex-shrink: 0;
+  }
+  .offers-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .offers-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .offers-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .offer-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .offer-label {
+    min-width: 0;
+    color: var(--text);
   }
   .link-button.muted {
     color: var(--secondary);

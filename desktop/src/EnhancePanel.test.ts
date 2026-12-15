@@ -529,4 +529,150 @@ describe('EnhancePanel', () => {
     ]);
     expect(items[1].disabled).toBe(true);
   });
+
+  it("Use it switches the edit model to the family's fitting size", async () => {
+    vi.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const { snapshot, view } = makeView(
+        {},
+        {
+          task: 'edit',
+          suggestions: true,
+          edit_model_id: 'qwen_edit_2511_q4_k_m',
+          edit_max_dimension: 512,
+        },
+      );
+      snapshot.capabilities.devices = [
+        {
+          id: 'mps',
+          type: 'mps',
+          name: 'Apple M1 Max',
+          total_memory: 48 * 1024 ** 3,
+          free_memory: 36 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [256, 512],
+        },
+      ];
+      snapshot.capabilities.system_ram_total = 48 * 1024 ** 3;
+      snapshot.capabilities.system_ram_available = 36 * 1024 ** 3;
+      snapshot.edit.edit_kinds = demoSnapshot({ editKinds: true }).edit.edit_kinds;
+      const qwen = snapshot.edit.models.find((m) => m.model_id === 'qwen_edit_2511_q4_k_m')!;
+      const actions = makeActions();
+      render(EnhancePanel, {
+        props: {
+          view: {
+            ...view,
+            snapshot,
+            editModel: qwen,
+            editingDevice: snapshot.capabilities.devices[0],
+            plan: [
+              {
+                role: 'primary',
+                kind: 'edit',
+                label: 'Edit',
+                editModel: qwen,
+                installed: true,
+                canDownload: true,
+                needsFile: false,
+                sizeBytes: 0,
+              },
+            ],
+          },
+          actions,
+          editPrompt: '',
+          recipeName: '',
+          recipeEditorOpen: false,
+          termsAccepted: {},
+        },
+      });
+
+      const promptBox = screen.getByLabelText('What to change');
+      await user.type(promptBox, 'remove the cable');
+      // Not shown before the 600 ms debounce settles.
+      expect(screen.queryByText(/suits this better/)).toBeNull();
+      vi.advanceTimersByTime(600);
+      await tick();
+
+      expect(screen.getByText('FLUX.2 klein 4B suits this better')).toBeTruthy();
+      const useIt = screen.getByRole('button', { name: /^Use it/ });
+      await user.click(useIt);
+      expect(actions.updateSettings).toHaveBeenCalledWith({
+        edit_model_id: 'flux2_klein_4b_q8_0',
+        edit_steps: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a size above the recommended one gets the note above Start', () => {
+    const { snapshot, view } = makeView(
+      {},
+      {
+        task: 'edit',
+        edit_model_id: 'flux2_klein_4b_q4_0',
+        edit_max_dimension: 1024,
+        edit_allow_any_size: true,
+      },
+    );
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'NVIDIA GeForce GTX 1650 (CUDA)',
+        total_memory: 4 * 1024 ** 3,
+        free_memory: 3.5 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256, 512],
+      },
+    ];
+    snapshot.capabilities.system_ram_total = 32 * 1024 ** 3;
+    snapshot.capabilities.system_ram_available = 24 * 1024 ** 3;
+    snapshot.engine = {
+      ...snapshot.engine!,
+      features: ['image_edit', 'edit_placement', 'edit_expert'],
+    };
+    const flux = snapshot.edit.models.find((m) => m.model_id === 'flux2_klein_4b_q4_0')!;
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        view: {
+          ...view,
+          snapshot,
+          editModel: flux,
+          editingDevice: snapshot.capabilities.devices[0],
+          editRuntime: '/fixture/sd-cli',
+          editSupported: true,
+          editBlockReason: '',
+          editOverMinimum: false,
+          plan: [
+            {
+              role: 'primary',
+              kind: 'edit',
+              label: 'Edit',
+              editModel: flux,
+              installed: true,
+              canDownload: true,
+              needsFile: false,
+              sizeBytes: 0,
+            },
+          ],
+        },
+        actions,
+        editPrompt: 'make it warmer',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    expect(
+      screen.getByText(
+        '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
+      ),
+    ).toBeTruthy();
+  });
 });

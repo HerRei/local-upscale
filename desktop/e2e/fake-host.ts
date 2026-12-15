@@ -98,6 +98,8 @@ export interface Scenario {
   editRuntime?: string;
   /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
   memoryGb?: number;
+  /** Override total system RAM in GB (independent of discrete GPU `memoryGb`). */
+  systemRamGb?: number;
   /**
    * What `estimate_edit` answers once two `start_edit` calls of the same model, quality,
    * steps, size and device were made (the host's rule of two measured runs); else none.
@@ -264,6 +266,8 @@ export interface Scenario {
       fixes?: string[];
       /** Stopped and kept: the finished tiles in pixels of the saved 6400 × 4268 file. */
       partial?: { tiles: [number, number, number, number][]; total: number };
+      /** Fixes skipped during the run (W-12, L169). */
+      skipped?: { step: string; reason: string }[];
     }[]
   >;
   /** The host reports pair slots, as the real one does: results are compared by job id. */
@@ -1418,7 +1422,8 @@ function hostScript(scenario: Scenario): void {
     }
     if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
     if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
-    s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
+    s.capabilities.system_ram_total =
+      (scenario.systemRamGb ?? (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16)) * GIB;
     if (kind === 'mac' && scenario.memoryGb) {
       s.capabilities.devices[0].total_memory = scenario.memoryGb * GIB;
       s.capabilities.devices[0].free_memory = (scenario.memoryGb - 4) * GIB;
@@ -1874,6 +1879,7 @@ function hostScript(scenario: Scenario): void {
             model_label: label,
           })),
           notes: '',
+          ...(entry.skipped ? { skipped: entry.skipped } : {}),
           elapsed_seconds: entry.seconds ?? 12,
           ...(entry.stages ? { device: 'mps', neural_engine: true } : {}),
           ...(entry.partial
@@ -2430,6 +2436,15 @@ function hostScript(scenario: Scenario): void {
       ];
       return refuse('busy');
     }
+    if (config.offers?.length) {
+      const stepList: Json[] = settings.step_stages ?? [];
+      plan.offers = structuredClone(config.offers).filter((offer: Json) => {
+        if (offer.step === 'colour') return !stages.some((stage: Json) => stage.fix === 'colour');
+        if (offer.step === 'repair' || offer.step === 'dereflect')
+          return !stepList.some((stage: Json) => stage.step === offer.step);
+        return true;
+      });
+    }
     if (kind === 'none') {
       plan.reason = { code: 'no_confident_finding', args: {} };
       plan.plan_id = `ap-none-${plan.media_id}`;
@@ -2462,7 +2477,6 @@ function hostScript(scenario: Scenario): void {
       });
     }
     if (config.notes?.length) plan.notes.push(...structuredClone(config.notes));
-    if (config.offers?.length) plan.offers = structuredClone(config.offers);
     const row = stages.find((stage: Json) => stage.fix === fix);
     const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
     plan.state = same ? 'matches' : 'suggest';
@@ -2475,11 +2489,12 @@ function hostScript(scenario: Scenario): void {
   function useSuggestion(planId: string, offers: string[] = []): void {
     const plan = autopilotPlan(true);
     const alternative = plan?.alternatives?.find((entry: Json) => entry.plan_id === planId);
+    const hasOffers = offers.length > 0;
     if (
       scenario.suggestions?.refuseUse ||
       !plan ||
-      (!alternative && (plan.plan_id !== planId || plan.state !== 'suggest')) ||
-      !plan.change
+      (!alternative && (plan.plan_id !== planId || (plan.state !== 'suggest' && !hasOffers))) ||
+      (!plan.change && !alternative && !hasOffers)
     )
       throw new Error('The photo or the settings changed.');
     const settings = snapshot!.settings;
@@ -2497,6 +2512,9 @@ function hostScript(scenario: Scenario): void {
       delete lookCard.alternatives;
       delete lookCard.more_detail_too_slow;
     }
+    const baseChange = alternative
+      ? alternative.change
+      : (plan.change ?? { fix: '', model_id: '', strength: 1 });
     if (alternative) {
       plan.change = alternative.change;
       if (alternative.sets_preset) settings.quality = alternative.sets_preset;
@@ -2516,25 +2534,29 @@ function hostScript(scenario: Scenario): void {
         };
       }
     }
-    if (plan.change.look === 'strict') settings.selected_model_id = plan.change.upscaler_model_id;
+    if (baseChange.look === 'strict') settings.selected_model_id = baseChange.upscaler_model_id;
     const stages: Json[] = (settings.fix_stages ??= []);
-    const found = plan.change.fix
-      ? stages.find((stage: Json) => stage.fix === plan.change.fix)
+    const found = baseChange.fix
+      ? stages.find((stage: Json) => stage.fix === baseChange.fix)
       : undefined;
     const before = found ? structuredClone(found) : null;
-    if (plan.change.fix && plan.change.model_id) {
-      if (found) found.model_id = plan.change.model_id;
-      else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    if (baseChange.fix && baseChange.model_id) {
+      if (found) found.model_id = baseChange.model_id;
+      else stages.push({ fix: baseChange.fix, model_id: baseChange.model_id });
     }
+    const addedOfferFixes: string[] = [];
+    const addedOfferSteps: string[] = [];
     for (const offerStep of offers) {
       if (offerStep === 'colour') {
         if (!stages.some((stage: Json) => stage.fix === 'colour')) {
           stages.push({ fix: 'colour', model_id: 'ddcolor' });
+          addedOfferFixes.push('colour');
         }
       } else if (offerStep === 'repair' || offerStep === 'dereflect') {
         const steps: Json[] = (settings.step_stages ??= []);
         if (!steps.some((stage: Json) => stage.step === offerStep)) {
           steps.push({ step: offerStep });
+          addedOfferSteps.push(offerStep);
         }
       }
     }
@@ -2542,7 +2564,7 @@ function hostScript(scenario: Scenario): void {
     suggestion.applied = {
       media_id: plan.media_id,
       plan_id: planId,
-      kind: alternative?.kind ?? plan.change.look,
+      kind: alternative?.kind ?? baseChange.look,
       previousQuality,
       previousUpscaler,
       previousScale,
@@ -2551,19 +2573,22 @@ function hostScript(scenario: Scenario): void {
       previousPrimaryParams,
       writtenScale: alternative?.change.output_scale,
       writtenTask: alternative ? settings.task : undefined,
-      writtenUpscaler: plan.change.upscaler_model_id,
+      writtenUpscaler: baseChange.upscaler_model_id,
       writtenCreativity: alternative?.generative
         ? alternative.generative.creativity === 'balanced'
           ? 4
           : 0
         : undefined,
+      addedOfferFixes,
+      addedOfferSteps,
       lookCard,
       fields: {
-        fix: plan.change.fix,
+        fix: baseChange.fix,
         tick: before === null,
-        model_id: plan.change.model_id,
-        strength: plan.change.strength,
+        model_id: baseChange.model_id,
+        strength: baseChange.strength,
         previous_model: before?.model_id ?? '',
+        ...(hasOffers && !baseChange.fix ? { multi: true } : {}),
       },
     };
   }
@@ -2579,6 +2604,16 @@ function hostScript(scenario: Scenario): void {
           settings.fix_stages = stages.filter((stage: Json) => stage !== row);
         else row.model_id = applied.fields.previous_model;
       }
+    }
+    if (applied.addedOfferFixes?.length) {
+      settings.fix_stages = (settings.fix_stages ?? []).filter(
+        (stage: Json) => !applied.addedOfferFixes.includes(stage.fix),
+      );
+    }
+    if (applied.addedOfferSteps?.length) {
+      settings.step_stages = (settings.step_stages ?? []).filter(
+        (stage: Json) => !applied.addedOfferSteps.includes(stage.step),
+      );
     }
     if (applied.kind === 'quicker' && settings.quality === 'quick')
       settings.quality = applied.previousQuality;
@@ -3241,19 +3276,22 @@ function hostScript(scenario: Scenario): void {
           const selectedAlternative = altPlan?.alternatives?.find(
             (entry: Json) => entry.plan_id === args.alternative,
           );
+          const altOffers: string[] = Array.isArray(args.alternativeOffers)
+            ? args.alternativeOffers
+            : [];
           if (
             !altPlan ||
             (altPlan.plan_id !== args.alternative && !selectedAlternative) ||
             altPlan.media_id !== args.mediaId ||
-            !['suggest', 'matches'].includes(altPlan.state) ||
-            (!altPlan.change && !selectedAlternative)
+            (!['suggest', 'matches'].includes(altPlan.state) && altOffers.length === 0) ||
+            (!altPlan.change && !selectedAlternative && altOffers.length === 0)
           ) {
             throw 'The photo or the settings changed.';
           }
           const FIX_ORDER = ['jpeg', 'noise', 'blur', 'colour'];
           const next = structuredClone(effectiveInput);
           const stages: Json[] = (next.fix_stages ??= []);
-          const change = selectedAlternative?.change ?? altPlan.change;
+          const change = selectedAlternative?.change ?? altPlan.change ?? {};
           if (change.upscaler_model_id) next.model_id = change.upscaler_model_id;
           if (change.output_scale !== undefined) next.output_scale = change.output_scale;
           if (selectedAlternative?.generative) {
@@ -3276,6 +3314,16 @@ function hostScript(scenario: Scenario): void {
               const stage: Json = { fix: change.fix, model_id: change.model_id };
               if (params) stage.params = params;
               stages.splice(at < 0 ? stages.length : at, 0, stage);
+            }
+          }
+          for (const offerStep of altOffers) {
+            if (offerStep === 'colour' && !stages.some((stage: Json) => stage.fix === 'colour')) {
+              stages.push({ fix: 'colour', model_id: 'ddcolor' });
+            } else if (offerStep === 'repair' || offerStep === 'dereflect') {
+              const steps: Json[] = (next.step_stages ??= []);
+              if (!steps.some((stage: Json) => stage.step === offerStep)) {
+                steps.push({ step: offerStep });
+              }
             }
           }
           if (next.task === 'denoise' && !selectedAlternative?.generative) {

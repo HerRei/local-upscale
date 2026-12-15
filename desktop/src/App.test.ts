@@ -230,8 +230,18 @@ const api = vi.hoisted(() => ({
   requestPatchPreview: vi.fn(async (_request: Record<string, unknown>): Promise<void> => undefined),
   cancelPatchPreview: vi.fn(async (_slot: string): Promise<void> => undefined),
   requestDiagnosis: vi.fn(async (_mediaId: string): Promise<void> => undefined),
-  useSuggestion: vi.fn(async (_planId: string): Promise<void> => undefined),
+  useSuggestion: vi.fn(async (_planId: string, _offers?: string[]): Promise<void> => undefined),
   undoSuggestion: vi.fn(async (): Promise<void> => undefined),
+  suggestionCost: vi.fn(
+    async (
+      _planId: string,
+      _offers?: string[],
+    ): Promise<{ added_cost: number; download_bytes: number; estimate?: null }> => ({
+      added_cost: 0,
+      download_bytes: 0,
+      estimate: null,
+    }),
+  ),
   clearPreviewRegions: vi.fn(async () => undefined),
   startModelTrials: vi.fn(
     async (_mediaId: string, _modelIds: string[], _base: StartBatchInput): Promise<string[]> => [],

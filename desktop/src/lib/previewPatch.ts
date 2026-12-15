@@ -376,6 +376,7 @@ export function patchRequestKey(request: {
   input: Partial<StartBatchInput>;
   replace?: { slot: 'a' | 'b'; fix: string; model_id: string } | null;
   alternative?: string | null;
+  alternativeOffers?: string[] | null;
   stageLimit?: number | null;
   /** The photo's `repair_rev`: new paint is a new mask, so the same plan asks again. */
   repairRev?: number;
@@ -411,6 +412,7 @@ export function patchRequestKey(request: {
     input.safe_memory,
     request.replace ?? null,
     request.alternative ?? null,
+    request.alternativeOffers?.length ? request.alternativeOffers : null,
     request.stageLimit ?? null,
     request.repairRev ?? 0,
     request.removeRev ?? 0,

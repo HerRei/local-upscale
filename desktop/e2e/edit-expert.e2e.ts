@@ -428,4 +428,22 @@ test.describe('Edit memory notes', () => {
       '1024 px · may not fit',
     );
   });
+
+  test('case 5 note', async ({ page }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      memoryGb: 4,
+      systemRamGb: 32,
+      installed: ['flux2_klein_4b_q4_0'],
+      settings: {
+        edit_model_id: 'flux2_klein_4b_q4_0',
+        edit_max_dimension: 1024,
+        edit_allow_any_size: true,
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
+      '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
+    );
+  });
 });

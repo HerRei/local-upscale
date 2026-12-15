@@ -8,6 +8,7 @@
   import { followAllowed } from './lib/rowRun';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { needThumbnail } from './lib/needThumbnail';
+  import { skippedFixLines } from './lib/results';
   import type { ComparePick, MediaItem, ResultSummary } from './lib/types';
   export let groups: OutputGroup[];
   export let thumbnailsActive = false;
@@ -207,6 +208,9 @@
                     ? detail(entry.result, group.media)
                     : `${group.media.width} × ${group.media.height}`}</span
                 >
+                {#each skippedFixLines(entry.result) as line}
+                  <span class="status-note">{line}</span>
+                {/each}
               </div>
               <span class="visually-hidden">, {group.media.name}</span>
             </button>
@@ -303,6 +307,12 @@
   }
   .media-select {
     cursor: pointer;
+  }
+  .media-copy .status-note {
+    color: var(--text);
+    font-size: var(--text-sm);
+    white-space: normal;
+    line-height: 1.35;
   }
   /* The box at the row's end: empty until picked, then the slot number, like a checkbox. */
   .pick-box {

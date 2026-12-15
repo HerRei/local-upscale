@@ -288,6 +288,7 @@
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
+    AutopilotChange,
     AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
@@ -5918,11 +5919,51 @@
   }
 
   /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
-  async function previewSuggestion(plan: AutopilotPlan): Promise<void> {
+  async function previewSuggestion(plan: AutopilotPlan, offers?: string[]): Promise<void> {
     if (!patchMedia || !patchAvailable || patchJobBusy) return;
-    if (plan.state !== 'suggest' || !plan.change) return;
-    const place = strongestPlace(plan.regions, plan.change.fix);
-    if (suggestionPick && suggestionPick.planId === plan.plan_id) {
+    const chosenOffers = offers?.filter(Boolean) ?? [];
+    if ((plan.state !== 'suggest' || !plan.change) && chosenOffers.length === 0) return;
+    const baseChange: AutopilotChange = plan.change
+      ? {
+          ...plan.change,
+          fixes: plan.change.fixes ? [...plan.change.fixes] : undefined,
+          steps: plan.change.steps ? [...plan.change.steps] : undefined,
+        }
+      : { fix: '', model_id: '', strength: 1, fixes: [], steps: [] };
+    if (chosenOffers.length > 0) {
+      const fixes = baseChange.fixes
+        ? [...baseChange.fixes]
+        : baseChange.fix && baseChange.model_id
+          ? [
+              {
+                fix: baseChange.fix as Exclude<FixKind, 'faces'>,
+                model_id: baseChange.model_id,
+                strength: baseChange.strength,
+              },
+            ]
+          : [];
+      const steps = baseChange.steps ? [...baseChange.steps] : [];
+      for (const offer of chosenOffers) {
+        if (offer === 'colour' && !fixes.some((entry) => entry.fix === 'colour')) {
+          const colourModel = available(snapshot.catalog.models).find(
+            (entry) => entry.native_scale === 1 && entry.fixes?.includes('colour'),
+          );
+          if (colourModel) {
+            fixes.push({ fix: 'colour', model_id: colourModel.model_id, strength: 1 });
+          }
+        } else if (offer === 'repair' && !steps.some((entry) => entry.step === 'repair')) {
+          steps.push({ step: 'repair' });
+        } else if (offer === 'dereflect' && !steps.some((entry) => entry.step === 'dereflect')) {
+          steps.push({ step: 'dereflect' });
+        }
+      }
+      baseChange.fixes = fixes;
+      baseChange.steps = steps;
+    }
+    const place = strongestPlace(plan.regions, baseChange.fix);
+    const sameOffers =
+      JSON.stringify(suggestionPick?.offers ?? []) === JSON.stringify(chosenOffers);
+    if (suggestionPick && suggestionPick.planId === plan.plan_id && sameOffers) {
       page = 'preview';
       await tick();
       previewPane?.showPatch(place);
@@ -5933,7 +5974,8 @@
     suggestionPick = {
       planId: plan.plan_id,
       mediaId: plan.media_id,
-      change: { ...plan.change },
+      change: baseChange,
+      ...(chosenOffers.length > 0 ? { offers: chosenOffers } : {}),
     };
     patchSide = 'b';
     page = 'preview';
@@ -7549,11 +7591,12 @@
     toggleFix,
     checkPhoto: api.requestDiagnosis,
     cancelCheckDownload: cancelDownloadById,
-    useSuggestion: async (planId) => {
+    useSuggestion: async (planId, offers) => {
       usingSuggestion = true;
       patchCompareEnded = '';
       try {
-        await api.useSuggestion(planId);
+        if (offers?.length) await api.useSuggestion(planId, offers);
+        else await api.useSuggestion(planId);
       } catch (error) {
         if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
@@ -7562,7 +7605,8 @@
       }
     },
     undoSuggestion: api.undoSuggestion,
-    previewSuggestion: (plan) => void previewSuggestion(plan),
+    suggestionCost: api.suggestionCost,
+    previewSuggestion: (plan, offers) => void previewSuggestion(plan, offers),
     dismissSuggestion: () => {
       patchCompareEnded = '';
       suggestionPick = null;

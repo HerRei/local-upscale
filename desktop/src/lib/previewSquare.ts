@@ -24,7 +24,12 @@ import type {
 } from './types';
 
 export type PatchSlot = 'a' | 'b';
-export type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
+export type SuggestionPick = {
+  planId: string;
+  mediaId: string;
+  change: AutopilotChange;
+  offers?: string[];
+};
 export type StepDraft = { step: string; params: Record<string, unknown> };
 export type PatchWanted = {
   mediaId: string;
@@ -34,6 +39,7 @@ export type PatchWanted = {
   input: StartBatchInput;
   replace?: PatchReplace;
   alternative?: string;
+  alternativeOffers?: string[];
   repairRev?: number;
   removeRev?: number;
   /** A slider is moving: only the stages up to and including this many are mixed again. */
@@ -267,7 +273,7 @@ export function patchSyncPlanFor(input: {
   const pickKey = input.patchBPick
     ? `replace:${input.patchBPick.fix}|${input.patchBPick.model_id}`
     : input.suggestionPick
-      ? `alt:${input.suggestionPick.planId}`
+      ? `alt:${input.suggestionPick.planId}${input.suggestionPick.offers?.length ? `:${input.suggestionPick.offers.join(',')}` : ''}`
       : '';
   const renewed = Boolean(pickKey) && pickKey !== input.seenPick;
   const bInstalled = input.suggestionPick
@@ -314,7 +320,12 @@ export function patchSyncPlanFor(input: {
           input: input.patchInput,
           ...(input.patchBPick
             ? { replace: input.patchBPick }
-            : { alternative: input.suggestionPick!.planId }),
+            : {
+                alternative: input.suggestionPick!.planId,
+                ...(input.suggestionPick!.offers?.length
+                  ? { alternativeOffers: input.suggestionPick!.offers }
+                  : {}),
+              }),
           repairRev: input.patchMedia.repair_rev ?? 0,
           removeRev: input.patchMedia.remove_rev ?? 0,
           stageLimit: input.patchStageLimit,
@@ -759,6 +770,9 @@ export class PreviewSquare {
         input: request.input,
         replace: request.replace ?? null,
         alternative: request.alternative ?? null,
+        ...(request.alternativeOffers?.length
+          ? { alternativeOffers: request.alternativeOffers }
+          : {}),
         stageLimit: request.stageLimit ?? null,
         force: forced,
       })

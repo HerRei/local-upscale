@@ -1101,9 +1101,13 @@ export function editStartNote(params: {
   model: EditModel | undefined;
   capabilities: CapabilityInfo;
   device: DeviceInfo | undefined;
-  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+  expert: Pick<
+    EditExpertState,
+    'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
+  >;
   overMinimum: boolean;
   sizeShown: number;
+  recommendedSize?: number;
   sysState: EditSystemMemoryState | undefined;
 }): EditStartNote | null {
   const {
@@ -1115,6 +1119,7 @@ export function editStartNote(params: {
     expert,
     overMinimum,
     sizeShown,
+    recommendedSize,
     sysState,
   } = params;
   const rules: { when: boolean; note: () => EditStartNote }[] = [
@@ -1143,6 +1148,12 @@ export function editStartNote(params: {
           text: `Larger than this GPU: needs ${need.gb} GB of GPU memory, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
         };
       },
+    },
+    {
+      when: Boolean(expert.allowAnySize && recommendedSize && sizeShown > recommendedSize),
+      note: () => ({
+        text: `${sizeShown} px is above the ${recommendedSize} px LocalSR recommends here. The edit may be very slow or run out of memory.`,
+      }),
     },
   ];
   return rules.find((rule) => rule.when)?.note() ?? null;
