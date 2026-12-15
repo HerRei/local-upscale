@@ -853,6 +853,7 @@
                 "speed_probe_item",
                 "speed_probe_done",
                 "scan_check",
+                "plan_preview_info",
                 "dust_found",
                 "dust_find_failed",
                 "text_detected",

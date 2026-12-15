@@ -313,3 +313,9 @@ admitted
 execution_device
 plan_lowlight
 bundle_missing_bytes
+
+# HardwareTier enum member kept aligned with desktop hardwarePreset.ts (SPEC §7/§9), and
+# PlanPreviewInfo fields serialized via dataclasses.asdict() in protocol/messages.py.
+IGPU_SMALL
+recommended_quick_id
+recommended_best_id

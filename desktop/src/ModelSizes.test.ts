@@ -57,7 +57,7 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     });
     const list = document.body.querySelector('ul.size-boxes') as HTMLElement;
     const buttons = within(list).getAllByRole('button');
-    const bf16Btn = buttons[1];
+    const bf16Btn = buttons[0];
     expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
       'graphics card 16 GB+ · Mac 24 GB+',
     );
@@ -87,7 +87,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const q8Btn = within(document.body).getAllByRole('button')[0];
+    const q8Btn = within(document.body.querySelector('ul.size-boxes') as HTMLElement).getAllByRole(
+      'button',
+    )[0];
     expect(q8Btn.querySelector('.size-need')?.textContent).toBe('graphics card 3 GB+ · Mac 12 GB+');
     expect(q8Btn.querySelector('.size-box-blurb')?.textContent).toBe(
       '8-bit quantized weights; fits 3 GB+ graphics cards and 12 GB+ Macs with near-identical detail (streams weights under 8 GB, slower).',
@@ -102,7 +104,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const bf16Btn = within(document.body).getAllByRole('button')[1];
+    const bf16Btn = within(
+      document.body.querySelector('ul.size-boxes') as HTMLElement,
+    ).getAllByRole('button')[0];
     expect(bf16Btn.querySelector('.size-need')?.textContent).toBe(
       'graphics card 8 GB+ · Mac 16 GB+',
     );
@@ -127,7 +131,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const macOnlyBtn = within(document.body).getAllByRole('button')[0];
+    const macOnlyBtn = within(
+      document.body.querySelector('ul.size-boxes') as HTMLElement,
+    ).getAllByRole('button')[0];
     expect(macOnlyBtn.querySelector('.size-need')?.textContent).toBe('Mac 16 GB+');
     expect(macOnlyBtn.querySelector('.size-box-blurb')?.textContent).toBe(
       '8-bit quantized weights; fits 16 GB+ Macs with near-identical detail.',
@@ -145,7 +151,9 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
         select: () => {},
       },
     });
-    const neitherBtn = within(document.body).getAllByRole('button')[0];
+    const neitherBtn = within(
+      document.body.querySelector('ul.size-boxes') as HTMLElement,
+    ).getAllByRole('button')[0];
     expect(neitherBtn.querySelector('.size-need')).toBeNull();
     expect(neitherBtn.querySelector('.size-box-blurb')?.textContent).toBe(
       '8-bit quantized weights with near-identical detail.',
@@ -214,5 +222,23 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 16 })).toBe('16 GB+ Mac');
     expect(formatFactMemory({ min_vram_gb: 8, min_unified_memory_gb: 0 })).toBe('8 GB+ GPU');
     expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 0 })).toBe('');
+  });
+
+  it('SPEC §5: defaults to one current box under Sizes of this model with Recommended for this computer and More sizes toggle', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines,
+        current: 'kandinsky_imagesr_2_q8',
+        recommendedId: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      } as Record<string, unknown> as never,
+    });
+    const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
+    // Collapsed by default: only the current box is rendered.
+    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    expect(list.textContent).toContain('Recommended for this computer');
+    expect(within(document.body).getByRole('button', { name: 'More sizes' })).toBeTruthy();
   });
 });

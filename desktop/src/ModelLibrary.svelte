@@ -65,7 +65,13 @@
     type SpeedEntry,
     type TimeCell,
   } from './lib/modelTime';
-  import { familyOf, formatFactMemory, type FamilyContext, type SizeLine } from './lib/families';
+  import {
+    familyOf,
+    formatFactMemory,
+    recommendedSizeForFamily,
+    type FamilyContext,
+    type SizeLine,
+  } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
@@ -602,8 +608,9 @@
     const pool = family.fitting.length > 0 ? family.fitting : family.heavy;
     return (
       pool.find((model) => model.model_id === settings.edit_model_id) ??
-      family.members.find((model) => model.model_id === settings.edit_model_id) ??
       pool.find((model) => model.installed) ??
+      recommendedInFamily(family.members) ??
+      family.members.find((model) => model.model_id === settings.edit_model_id) ??
       pool[0]
     );
   }
@@ -688,15 +695,17 @@
     );
     const bundle = photoBundles.some((item) => item.model_id === sorted[0]?.model_id);
     const unavail = bundle ? photoUnavailable : videoUnavailable;
+    const isChosen = (model: CatalogVideoModel) =>
+      bundle
+        ? model.model_id === chosenPhotoId
+        : context.task === 'video' &&
+          !restoring &&
+          model.model_id === settings.selected_video_model_id;
     return (
-      family.members.find((model) =>
-        bundle
-          ? model.model_id === chosenPhotoId
-          : context.task === 'video' &&
-            !restoring &&
-            model.model_id === settings.selected_video_model_id,
-      ) ??
+      family.members.find((model) => isChosen(model) && !unavail[model.model_id]) ??
       sorted.find((model) => model.installed && !unavail[model.model_id]) ??
+      recommendedInFamily(family.members) ??
+      family.members.find(isChosen) ??
       sorted.find((model) => model.installed) ??
       sorted.find((model) => !unavail[model.model_id]) ??
       sorted[0]
@@ -1342,6 +1351,63 @@
     const shown = selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected;
     return shown ? familyOf(shown.model_id, snapshot, familyContext) : [];
   })();
+  $: familyQuickEditFor = (model: EditModel) =>
+    editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []);
+  function recommendedInFamily<T extends { model_id: string }>(
+    members: readonly T[],
+  ): T | undefined {
+    const first = members[0];
+    if (!first || !familyContext) return undefined;
+    const lines = familyOf(first.model_id, snapshot, familyContext);
+    const recId = recommendedSizeForFamily(lines, snapshot, {
+      quality: context.quality === 'quick' ? 'quick' : 'best',
+      device,
+      editDevice: editGpu,
+      quickEditFor: familyQuickEditFor,
+    });
+    return recId ? members.find((model) => model.model_id === recId) : undefined;
+  }
+  $: familyRecommendedId = recommendedSizeForFamily(sizeLines, snapshot, {
+    quality: context.quality === 'quick' ? 'quick' : 'best',
+    device,
+    editDevice: editGpu,
+    quickEditFor: familyQuickEditFor,
+  });
+  $: familyAlternative = ((): string => {
+    if (!sizeLines.length) return '';
+    const kind = sizeLines[0].kind;
+    if (kind === 'video') {
+      const fallback = choosePresetModel(
+        snapshot,
+        'video',
+        context.quality === 'quick' ? 'quick' : 'best',
+        context.content,
+        settings.preset_pins,
+        'upscale',
+        device,
+      );
+      return fallback ? `Per frame with ${displayName(fallback)}` : 'Per frame';
+    }
+    if (kind === 'photo_bundle') {
+      const fallback = choosePresetModel(
+        snapshot,
+        'upscale',
+        context.quality === 'quick' ? 'quick' : 'best',
+        context.content,
+        settings.preset_pins,
+        'upscale',
+        device,
+      );
+      return fallback ? `Faithful with ${displayName(fallback)}` : 'Faithful';
+    }
+    if (kind === 'edit') return 'Fix';
+    return '';
+  })();
+  $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {
+    const line = sizeLines.find((entry) => entry.model_id === modelId);
+    if (!line || line.installed || line.missingBytes === undefined) return totalBytes;
+    return line.missingBytes;
+  };
 
   /** The right end of a size line: the time of that size. */
   $: sizeTime = (line: SizeLine): { text: string; spoken: string } | undefined => {
@@ -1410,7 +1476,8 @@
     (context.slot === 'primary' || context.slot === 'try') &&
     !restoring &&
     canUseForJob(model) &&
-    rightsAllowPreset(model);
+    rightsAllowPreset(model) &&
+    fitOf(model) !== 'too_heavy';
 
   // The slot the library was opened for: a fix's model, or the size step's.
   $: tryOnFix = fixing ?? (context.slot === 'primary' && !restoring ? 'upscale' : '');
@@ -2493,6 +2560,12 @@
               (isReflSelected && selectedEdit ? selectedEdit : undefined) ??
               reflectionChosen ??
               sortedRefl.find(
+                (model) =>
+                  model.installed &&
+                  dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
+              ) ??
+              recommendedInFamily(reflectionShown) ??
+              sortedRefl.find(
                 (model) => dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
               ) ??
               sortedRefl[0]}
@@ -2746,6 +2819,8 @@
               lines={sizeLines}
               current={(selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected)
                 ?.model_id ?? ''}
+              recommendedId={familyRecommendedId}
+              alternative={familyAlternative}
               timeOf={sizeTime}
               select={(modelId) => void selectSize(modelId)}
             />
@@ -2964,12 +3039,24 @@
           <p class="model-description">{selectedVideo.description}</p>
           {@const videoEst = bundleOrVideoEstimate(selectedVideo)}
           {#if selectedIsBundle}
+            {@const missingPhotoBytes = selectedSizeMissingBytes(
+              selectedVideo.model_id,
+              selectedVideo.total_size_bytes,
+            )}
             <dl class="facts">
               {#if !photoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
-                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                <dd>
+                  {selectedVideo.installed ? 'Installed' : formatBytes(missingPhotoBytes)}
+                </dd>
               </div>
+              {#if !selectedVideo.installed && missingPhotoBytes > 0 && missingPhotoBytes < selectedVideo.total_size_bytes}
+                <div>
+                  <dt>Total size</dt>
+                  <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                </div>
+              {/if}
               <div>
                 <dt>Needs</dt>
                 <dd>{photoModelRequirement(selectedVideo, settings.device_id)}</dd>
@@ -3004,12 +3091,24 @@
               {@render improveModel(selectedVideo.model_id)}
             {/if}
           {:else}
+            {@const missingVideoBytes = selectedSizeMissingBytes(
+              selectedVideo.model_id,
+              selectedVideo.total_size_bytes,
+            )}
             <dl class="facts">
               {#if !videoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
-                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                <dd>
+                  {selectedVideo.installed ? 'Installed' : formatBytes(missingVideoBytes)}
+                </dd>
               </div>
+              {#if !selectedVideo.installed && missingVideoBytes > 0 && missingVideoBytes < selectedVideo.total_size_bytes}
+                <div>
+                  <dt>Total size</dt>
+                  <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                </div>
+              {/if}
               {#if formatFactMemory(selectedVideo)}
                 <div>
                   <dt>Memory</dt>
@@ -3127,14 +3226,18 @@
               {#if !selectedVideo.installed && !isComingSoon(selectedVideo)}
                 {@const dl = downloadMap.get(selectedVideo.model_id)}
                 {@const dlError = downloadErrors[selectedVideo.model_id]}
+                {@const missingBytes = selectedSizeMissingBytes(
+                  selectedVideo.model_id,
+                  selectedVideo.total_size_bytes,
+                )}
                 {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedVideo)} />{/if}
                 <button
                   class="button primary"
                   type="button"
-                  disabled={busy || Boolean(dl)}
+                  disabled={busy || Boolean(dl) || (Boolean(videoUnavail) && !videoTooHeavy)}
                   title={videoTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                   on:click={() => void download(selectedVideo)}
-                  >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
+                  >{downloadButtonLabel(dl, missingBytes)}</button
                 >
               {/if}
               {#if selectedIsBundle && !isComingSoon(selectedVideo)}
@@ -3647,7 +3750,13 @@
                       (selectedEdit.terms_acceptance_required && !termsAccepted)}
                     title={editTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                     on:click={() => void download(selectedEdit, termsAccepted)}
-                    >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
+                    >{downloadButtonLabel(
+                      dl,
+                      selectedSizeMissingBytes(
+                        selectedEdit.model_id,
+                        selectedEdit.total_size_bytes,
+                      ),
+                    )}</button
                   >
                 {/if}
                 {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit') && !isComingSoon(selectedEdit)}

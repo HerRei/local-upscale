@@ -18,6 +18,7 @@
   "default_save_rate": 0.05,
   "safe_memory_seconds": 6.5,
   "kandinsky_tile_seconds": 28.7,
+  "vosr_tile_seconds": 3.65,
   "ordinary_probe_seconds": 8.0,
   "kandinsky_probe_seconds": 50.0
 }

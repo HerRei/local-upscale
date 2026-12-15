@@ -1112,10 +1112,10 @@ describe('Edit task', () => {
     await user.click(within(dialog).getByRole('checkbox'));
     expect(download.disabled).toBe(false);
     await user.click(download);
-    expect(api.downloadModel).toHaveBeenCalledWith('flux3_image_klein_q4_k_m', true);
+    expect(api.downloadModel).toHaveBeenCalledWith('flux3_image_klein_q8_0', true);
     await user.click(within(dialog).getByRole('button', { name: 'Use for this job' }));
     expect(api.saveSettings).toHaveBeenLastCalledWith(
-      expect.objectContaining({ edit_model_id: 'flux3_image_klein_q4_k_m' }),
+      expect.objectContaining({ edit_model_id: 'flux3_image_klein_q8_0' }),
     );
     expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull();
   });
@@ -1135,7 +1135,8 @@ describe('Edit task', () => {
     await user.click(within(dialog).getByRole('button', { name: /^Edit with a prompt/ }));
     const heavyFamily = within(dialog).getByRole('button', { name: /^Qwen Image Edit 2511/ });
     await user.click(heavyFamily);
-    const quants = within(dialog).getByRole('list', { name: 'Quantisations' });
+    const quants = within(dialog).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(dialog).getByRole('button', { name: 'More sizes' }));
     const heavy = within(quants).getByRole('button', {
       name: /^Full detail, Q8_0, .*, graphics card 24 GB\+ · Mac 48 GB\+, too heavy/,
     }) as HTMLButtonElement;
@@ -20072,10 +20073,11 @@ describe('Kandinsky ImageSR', () => {
       Array.from(familyRow.querySelectorAll('.quant-chip')).map((chip) => chip.textContent?.trim()),
     ).toEqual(['Q8', 'BF16']);
     await user.click(familyRow);
-    const quants = within(library).getByRole('list', { name: 'Quantisations' });
+    const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const buttons = within(quants).getAllByRole('button');
     expect(buttons).toHaveLength(2);
-    expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, Q8, 4\.4 GB/);
+    expect(buttons[0].getAttribute('aria-label')).toMatch(/^Compact, Q8, (?:Download )?4\.4 GB/);
     expect(buttons[1].getAttribute('aria-label')).toMatch(/^Full detail, BF16/);
   });
 
@@ -20281,9 +20283,10 @@ describe('Kandinsky ImageSR', () => {
     expect(creativityStop('Balanced').disabled).toBe(true);
     expect(creativityStop('Balanced').getAttribute('aria-checked')).toBe('true');
     const library = await openGreen2UpscalerLibrary(user);
-    const quants = within(library).getByRole('list', { name: 'Quantisations' });
+    const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
+      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 24 gb memory/i,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -20317,14 +20320,15 @@ describe('Kandinsky ImageSR', () => {
     const user = await mountWith(kandinskySnapshot({ gpuGb: 4 }));
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
-    const quants = within(library).getByRole('list', { name: 'Quantisations' });
+    const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(library).getByRole('button', { name: 'More sizes' }));
     const q8Btn = within(quants).getByRole('button', {
       name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
     });
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
+        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, needs 16 gb gpu/i,
       }),
     ).toBeTruthy();
   });

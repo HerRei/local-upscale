@@ -925,6 +925,7 @@
     availablePhotoBundles,
     presetKind,
     presetDevice,
+    snapshot.capabilities.system_ram_total,
   );
   $: creativeUnavailableReason =
     photoBundleList.length > 0 && !preferredPhotoBundle
@@ -941,6 +942,7 @@
     availableVideoBundles,
     presetKind,
     presetDevice,
+    snapshot.capabilities.system_ram_total,
   );
   $: videoAiUnavailableReason =
     videoBundleList.length > 0 && !preferredVideoBundle

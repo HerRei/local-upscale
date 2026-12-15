@@ -513,6 +513,8 @@ export interface DeviceInfo {
   id: string;
   type: string;
   name: string;
+  /** Apple Silicon chip brand string (e.g. `Apple M1 Pro`) when reported by the engine. */
+  chip?: string;
   total_memory: number;
   free_memory: number;
   supports_fp16: boolean;
@@ -520,6 +522,22 @@ export interface DeviceInfo {
   recommended_tile_sizes: number[];
   /** Apple GPU entries: supported models can also run through Core ML on the Neural Engine. */
   neural_engine?: boolean;
+}
+
+/** Weight-free planner preview returned by the worker for one candidate model. */
+export interface VideoPlanPreview {
+  model_id: string;
+  engine_kind: string;
+  execution_unit: string;
+  plan: string;
+  size: number;
+  missing_bytes: number;
+  required_bytes: { gpu: number; host: number };
+  available_bytes: { gpu: number; host: number };
+  admitted: boolean;
+  preset_eligible: boolean;
+  reason_code: string;
+  reason: string;
 }
 
 /** Programs that open and write the formats LocalSR's own runtime omits. */

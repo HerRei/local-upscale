@@ -1442,3 +1442,17 @@ class DiagnosisCancelled:
 
     def to_json(self) -> str:
         return json.dumps({"type": "diagnosis_cancelled", "data": asdict(self)})
+
+
+@dataclass
+class PlanPreviewInfo:
+    """Weight-free candidate admission and preset preview using current memory readings."""
+
+    request_id: int
+    device_id: str
+    candidates: list[dict[str, object]]
+    recommended_quick_id: str | None = None
+    recommended_best_id: str | None = None
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "plan_preview_info", "data": asdict(self)})

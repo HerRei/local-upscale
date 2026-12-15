@@ -933,7 +933,8 @@ test.describe('screens @visual', () => {
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Qwen Image Edit 2511/ }).click();
-    const quants = library.getByRole('list', { name: 'Quantisations' });
+    const quants = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await quants.getByRole('button', { name: /^Balanced, Q4_K_M/ }).click();
     await quants.evaluate((list) => list.scrollIntoView({ block: 'center' }));
     await page.mouse.move(0, 0);
@@ -1034,8 +1035,9 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
     await familyRow.scrollIntoViewIfNeeded();
     await familyRow.click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Large, Q4/ })
       .click();
     await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
@@ -1054,7 +1056,8 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
-    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    await library.getByRole('button', { name: 'More sizes' }).click();
+    const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
     await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');

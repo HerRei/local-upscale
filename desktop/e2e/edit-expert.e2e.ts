@@ -394,7 +394,8 @@ test.describe('Edit memory notes', () => {
     await expect(library.locator('.detail .fit')).toHaveText(
       'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
-    const quantisations = library.getByRole('list', { name: 'Quantisations' });
+    const quantisations = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await expect(quantisations.getByRole('button', { name: /Q2_K,/ })).toContainText(
       'Larger than this GPU',
     );

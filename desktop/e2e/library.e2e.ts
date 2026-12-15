@@ -503,7 +503,8 @@ test.describe('the WindowSeat sizes', () => {
     await expect(familyRow).toBeVisible();
     await expect(familyRow).toContainText('Installed');
     await familyRow.click();
-    const quants = library.getByRole('list', { name: 'Quantisations' });
+    const quants = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     const sizes = ['Small', 'Medium', 'Large'].map((name) =>
       quants.getByRole('button', { name: new RegExp(`^${name}, Q\\d`) }),
     );
@@ -639,8 +640,9 @@ test.describe('Model library examples', () => {
     await openApp(page, ready);
     const library = await openLibrary(page, /^Video/);
     await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
       .click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
@@ -751,30 +753,31 @@ test.describe('Model library times and sizes', () => {
     );
   });
 
-  test('Tab goes from the switch to About this picture, the two size lines, then the license link', async ({
+  test('Tab goes from the switch to About this picture, the size controls, then the license link', async ({
     page,
   }) => {
     await openApp(page, { ...ready, relativeTime: {} });
     const library = await openLibrary(page, /^Upscale photos/);
     await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     const group = library.getByRole('radiogroup', { name: 'Example picture' });
     await group.getByRole('radio', { name: 'Small' }).focus();
     const order: string[] = [];
-    for (let step = 0; step < 4; step += 1) {
+    for (let step = 0; step < 8; step += 1) {
       await page.keyboard.press('Tab');
-      order.push(
-        await page.evaluate(() => {
-          const element = document.activeElement as HTMLElement;
-          return element.getAttribute('aria-label') ?? element.textContent ?? '';
-        }),
-      );
+      const label = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        return element.getAttribute('aria-label') ?? element.textContent ?? '';
+      });
+      order.push(label);
+      if (label === 'Apache-2.0 ↗') break;
     }
-    expect(order).toEqual([
-      'About this picture',
-      'Small, HAT-S ×4, 81 MB, shown',
-      'Large, HAT-L ×4 ImageNet, 166 MB',
-      'Apache-2.0 ↗',
-    ]);
+    expect(order[0]).toBe('About this picture');
+    expect(order[order.length - 1]).toBe('Apache-2.0 ↗');
+    const sizeLabels = order.filter((label) => /^(Small|Large), HAT-/.test(label));
+    expect(sizeLabels).toHaveLength(2);
+    expect(sizeLabels[0]).toMatch(/^Small, HAT-S ×4, (?:Download )?81 MB, .*shown$/);
+    expect(sizeLabels[1]).toMatch(/^Large, HAT-L ×4 ImageNet, (?:Download )?166 MB/);
     // Enter selects the other size.
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Enter');

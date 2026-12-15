@@ -1066,6 +1066,7 @@ export function choosePresetModel(
           (pins[presetSlot(task, content, quality)] ??
             (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
       );
+  // SPEC §11: Skip a saved pin that won't fit this machine for this job while preserving the pin.
   if (pinned && fitFor(pinned, device) !== 'too_heavy') return pinned;
   const eligible = candidates.filter(
     (model) =>
@@ -1076,10 +1077,36 @@ export function choosePresetModel(
   if (restoring) return rankForQuality(eligible, quality)[0];
   const bestMatch = Math.max(0, ...eligible.map((model) => contentMatch(model, content)));
   const topMatched = eligible.filter((model) => contentMatch(model, content) === bestMatch);
+  const npuArchs = snapshot.capabilities?.npu_architectures ?? undefined;
   const ranked = device
-    ? rankUpscalersForHardware(topMatched, quality, device)
+    ? rankUpscalersForHardware(topMatched, quality, device, npuArchs)
     : rankForQuality(topMatched, quality);
   return ranked[0];
+}
+
+/** SPEC §11: Notice when a saved pin fails fit on the current machine and is skipped for this job. */
+export function skippedPinNotice(
+  snapshot: AppSnapshot,
+  task: TaskKind,
+  quality: 'quick' | 'best',
+  content: ContentKind = 'photo',
+  pins: Record<string, string> = {},
+  videoTask: 'upscale' | 'denoise' = 'upscale',
+  device?: DeviceInfo,
+): string | undefined {
+  const restoring = task === 'denoise' || (task === 'video' && videoTask === 'denoise');
+  if (restoring || !device) return undefined;
+  const candidates = modelsForTask(snapshot, task, videoTask);
+  const pinned = candidates.find(
+    (model) =>
+      model.model_id ===
+      (pins[presetSlot(task, content, quality)] ??
+        (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
+  );
+  if (!pinned || fitFor(pinned, device) !== 'too_heavy') return undefined;
+  const replacement = choosePresetModel(snapshot, task, quality, content, pins, videoTask, device);
+  if (!replacement || replacement.model_id === pinned.model_id) return undefined;
+  return `${displayName(pinned)} won’t fit here. Using ${displayName(replacement)} for this job.`;
 }
 
 /** Download size for a preset, counting each model once. */
