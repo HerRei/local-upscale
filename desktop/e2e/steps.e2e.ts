@@ -441,7 +441,10 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await expect(value.locator('.area-mark')).toHaveCount(0);
 });
 
-const trigger = (page: Page) => page.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+const trigger = (page: Page) =>
+  page
+    .getByRole('toolbar', { name: 'Dust & scratches' })
+    .getByRole('button', { name: /^(Find…|\d+ marks?|Looking…)/ });
 
 async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dusty) {
   await openApp(page, scenario);
@@ -458,10 +461,10 @@ async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dus
 
 test('Find marks: after a search the Dust & scratches row reads 315 marks', async ({ page }) => {
   const { bar } = await dustBar(page);
-  await expect(trigger(page)).toHaveText('Find…');
+  await expect(trigger(page)).toHaveText('3 marks');
   await trigger(page).click();
   await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-  await expect(trigger(page)).toHaveText('312 found');
+  await expect(trigger(page)).toHaveText('315 marks');
   await expect(page.getByText('312 found · 3 painted by you')).toBeVisible();
   const calls = (await hostCalls(page, 'find_marks')).map((call) => call.args);
   expect(calls).toEqual([{ mediaId: 'photo-1', sensitivity: 0.35 }]);
@@ -478,7 +481,7 @@ test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ 
   await page.getByRole('radio', { name: 'Thorough' }).click();
   await page.getByRole('button', { name: 'Find marks', exact: true }).click();
   await expect(page.getByText('Many marks. Check them first.')).toBeVisible();
-  await expect(trigger(page)).toHaveText('900 found, many');
+  await expect(trigger(page)).toHaveText('903 marks, many');
   await page.getByRole('button', { name: 'Find again' }).click();
   await expect
     .poll(async () =>
@@ -487,8 +490,8 @@ test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ 
       ),
     )
     .toEqual([0.6, 0.6]);
-  await page.getByRole('button', { name: 'Remove found marks' }).click();
-  await expect(trigger(page)).toHaveText('Find…');
+  await page.getByRole('button', { name: 'Clear found marks' }).click();
+  await expect(trigger(page)).toHaveText('3 marks');
 });
 
 test('Find marks: the popover is inside the window and the bar keeps ? and Done on its first row', async ({

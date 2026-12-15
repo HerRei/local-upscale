@@ -19,25 +19,35 @@ import {
   emptyHistory,
   lastPaintCentre,
   paintKey,
+  roomFor,
   targetStep,
   type PaintHistory,
   type PaintTarget,
+  type RepairStroke,
 } from './maskPaint';
 import { withStepStage } from './stepRows';
 import {
+  answerStampSearch,
   answerTextSearch,
+  clearStampSearch,
   DEFAULT_TEXT_SENSITIVITY,
+  emptyStampSearches,
   emptyTextLines,
+  failStampSearch,
   failTextSearch,
   keptTextLines,
+  stampSearchState,
+  startStampSearch,
   startTextSearch,
   textSearchState,
+  toggleStampOmitted,
 } from './textLines';
 import type {
   AppSnapshot,
   CatalogModel,
   FoundMark,
   MediaItem,
+  StampKind,
   StepStageSelection,
   UiSettings,
 } from './types';
@@ -56,6 +66,8 @@ interface PaintSessionView {
   removeGenerativeInstalled: boolean;
   openPaint: PaintHistory;
   removePreviewBlocked: string;
+  removeFindOffered?: boolean;
+  removeFindDetectorMissing?: boolean;
   textEntry: StepStageSelection | undefined;
   textOffered: boolean;
   textSensitivity: number;
@@ -111,6 +123,7 @@ export function createPaintSession({
   const findSensitivity = writable(DEFAULT_SENSITIVITY);
   const answeredSearches = writable(new Set<string>());
   const textLines = writable(emptyTextLines());
+  const stampSearches = writable(emptyStampSearches());
   const foundMask = writable('');
   const foundBoxes = writable<FoundMark[]>([]);
   const foundMaskKey = writable('');
@@ -400,6 +413,54 @@ export function createPaintSession({
     }
   }
 
+  async function findStampsOpen(kinds: StampKind[]): Promise<void> {
+    const { selectedImage: photo, removeFindOffered, removeFindDetectorMissing } = read();
+    if (!photo || !removeFindOffered || kinds.length === 0) return;
+    const id = photo.id;
+    if (stampSearchState(get(stampSearches), id).status === 'searching') return;
+    stampSearches.update((current) => startStampSearch(current, id));
+    try {
+      const answer = await api.findStamps(id, kinds);
+      stampSearches.update((current) => answerStampSearch(current, id, answer));
+      if (removeFindDetectorMissing) await refresh();
+    } catch (error) {
+      stampSearches.update((current) => failStampSearch(current, id, String(error)));
+    }
+  }
+
+  async function stopFindStamps(): Promise<void> {
+    try {
+      await api.cancelFindStamps();
+    } catch (error) {
+      showModal('Could not stop the search', String(error));
+    }
+  }
+
+  function toggleStampRegion(index: number): void {
+    const { selectedImage: photo } = read();
+    if (!photo) return;
+    stampSearches.update((current) => toggleStampOmitted(current, photo.id, index));
+  }
+
+  function clearFoundStamps(): void {
+    const { selectedImage: photo } = read();
+    if (!photo) return;
+    stampSearches.update((current) => clearStampSearch(current, photo.id));
+  }
+
+  function paintOverStamps(strokes: RepairStroke[]): void {
+    const { selectedImage: photo, openPaint } = read();
+    if (!photo || strokes.length === 0) return;
+    let next = openPaint;
+    for (const stroke of strokes) {
+      if (roomFor(next.strokes, stroke)) {
+        next = commit(next, [...next.strokes, stroke]);
+      }
+    }
+    if (next !== openPaint) paintChanged(next);
+    stampSearches.update((current) => clearStampSearch(current, photo.id));
+  }
+
   async function savePaint(target: PaintTarget, id: string): Promise<void> {
     const key = paintKey(target, id);
     // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
@@ -489,6 +550,7 @@ export function createPaintSession({
     findSensitivity: readonly(findSensitivity),
     answeredSearches: readonly(answeredSearches),
     textLines: readonly(textLines),
+    stampSearches: readonly(stampSearches),
     foundMask: readonly(foundMask),
     foundBoxes: readonly(foundBoxes),
     foundMaskKey: readonly(foundMaskKey),
@@ -514,6 +576,11 @@ export function createPaintSession({
     loadFoundMask,
     stopFind,
     clearFound,
+    findStampsOpen,
+    stopFindStamps,
+    toggleStampRegion,
+    clearFoundStamps,
+    paintOverStamps,
     savePaints,
     endPainting,
     showCropGuide,

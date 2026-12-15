@@ -286,7 +286,10 @@ for (const [name, appearance, colourBlind, contrast] of [
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await page.locator('.fix-value[data-paints="repair"]').click();
-    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page
+      .getByRole('toolbar', { name: 'Dust & scratches' })
+      .getByRole('button', { name: '1 mark', exact: true })
+      .click();
     await page.getByRole('button', { name: 'Find marks', exact: true }).click();
     await expect(page.locator('.found-halo-dark')).toHaveCount(1);
     await page.keyboard.press('Escape');

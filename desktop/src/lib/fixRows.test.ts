@@ -639,7 +639,11 @@ describe('fixRows, Dust & scratches', () => {
   });
 
   it('values and titles count the marks of the open photo and of the queue', () => {
-    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual(['Paint…', '1 mark', '3 marks']);
+    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual([
+      'Nothing to fix',
+      '1 mark',
+      '3 marks',
+    ]);
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(marksTitle(facts)).toBe('Paint over the marks on this photo');
     expect(marksTitle({ ...facts, marks: 3, marked: 1 })).toBe(
