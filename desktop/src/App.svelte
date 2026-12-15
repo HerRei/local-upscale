@@ -40,6 +40,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { writable } from 'svelte/store';
   import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
@@ -236,7 +237,8 @@
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
-  import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
+  import { patchPlanEntries } from './lib/previewPatch';
+  import { PreviewSquare, type PatchSlot, type PatchWanted } from './lib/previewSquare';
   import { carriesOn, strongestPlace, suggestedEntries, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
@@ -3013,7 +3015,7 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
-      for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
+      previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
       startEstimate.dispose();
@@ -5041,39 +5043,25 @@
   // here the plan and the settings turn into requests for the host, which decides whether to run.
   let patchRegions: Record<string, PatchRegion> = {};
   let patchFrames: Record<string, number> = {};
-  // Per slot: the last request's key and place, its pending timer, and the request itself.
-  const patchKeys: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchPlaces: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const patchLatest: Record<PatchSlot, PatchWanted | null> = { a: null, b: null };
-  // Set by Download and preview: the request that follows the install must run, not wait.
-  let patchForceNext = false;
-  // A request the host refused: shown as that slot's failed state until the next request.
-  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
-  // The request of a slot that the host has not answered yet, and the force flag a request has to
-  // go out with again once its answer was dropped (the plan was worked out again meanwhile).
-  const patchInFlight: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  const patchRedo: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  // The picture on a slot is of earlier settings from the moment the wanted request differs from
-  // the last one the host answered, until the host has had time to report the new run.
-  const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchAnsweredKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSettleTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const PATCH_REPORT_DELAY = 300;
   let patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
+  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchPendingStore = writable(patchPending);
+  const patchErrorsStore = writable(patchErrors);
+  patchPendingStore.subscribe((value) => (patchPending = value));
+  patchErrorsStore.subscribe((value) => (patchErrors = value));
+  const previewSquare: PreviewSquare = new PreviewSquare({
+    isOpen: () => patchOn,
+    patchState: (slot) => snapshot.runtime.patches?.[slot],
+    setPending: patchPendingStore.set,
+    setErrors: patchErrorsStore.set,
+    // Keep the settle effect's legacy invalidations at the same writes to these records.
+    onWantedKeyChange: () => (patchWantedKey = previewSquare.patchWantedKey),
+    onAnsweredKeyChange: () => (patchAnsweredKey = previewSquare.patchAnsweredKey),
+    onSettleTimersChange: () => (patchSettleTimers = previewSquare.patchSettleTimers),
+  });
+  let { patchWantedKey, patchAnsweredKey, patchSettleTimers } = previewSquare;
   function setPatchPending(slot: PatchSlot, pending: boolean): void {
-    if (patchPending[slot] !== pending) patchPending = { ...patchPending, [slot]: pending };
-  }
-  function markPatchPending(slot: PatchSlot): void {
-    const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
-    if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
+    previewSquare.setPatchPending(slot, pending);
   }
   $: for (const slot of ['a', 'b'] as const) {
     const state = snapshot.runtime.patches?.[slot]?.state;
@@ -5087,20 +5075,6 @@
       setPatchPending(slot, false);
     }
   }
-  type PatchSlot = 'a' | 'b';
-  type PatchWanted = {
-    mediaId: string;
-    slot: PatchSlot;
-    region: PatchRegion;
-    frameIndex?: number;
-    input: StartBatchInput;
-    replace?: PatchReplace;
-    alternative?: string;
-    repairRev?: number;
-    removeRev?: number;
-    /** A slider is moving: only the stages up to and including this many are mixed again. */
-    stageLimit?: number | null;
-  };
   // Two models: the library's candidate for one slot of the plan, shown as variant B. `fix` is
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
   // hides the patch, and ends with Done, Use B, or when the plan no longer has that slot.
@@ -5440,23 +5414,7 @@
     holdPatch('b');
   }
   function holdPatch(slot: PatchSlot): void {
-    patchLatest[slot] = null;
-    patchSentCount[slot]++;
-    // The answer of a request still on its way is dropped now: the plan that follows asks again.
-    const flying = patchInFlight[slot];
-    if (flying) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = flying;
-      patchKeys[slot] = '';
-    }
-    // What is on the square is about to be of earlier settings.
-    if (patchWantedKey[slot]) setPatchPending(slot, true);
-    if (patchTimers[slot]) {
-      clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      // Never sent: the request is made again from the plan that follows.
-      patchKeys[slot] = '';
-    }
+    previewSquare.holdPatch(slot);
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
     return plan.find((stage) =>
@@ -5781,7 +5739,7 @@
     patchOpener = '';
     patchBPick = null;
     suggestionPick = null;
-    patchForceNext = false;
+    previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
     if (wasOn) void queuePatchShown(false);
   }
@@ -5923,68 +5881,6 @@
     patchRegion,
   );
 
-  function sendPatch(request: PatchWanted, force: boolean): void {
-    const { slot } = request;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    patchTimers[slot] = undefined;
-    if (!api.isTauri()) return;
-    const forced = force || patchForceNext;
-    patchForceNext = false;
-    const sentAt = ++patchSentCount[slot];
-    patchInFlight[slot] = { force: forced };
-    patchRedo[slot] = null;
-    const sentKey = patchRequestKey(request);
-    if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-    const before = snapshot.runtime.patches?.[slot];
-    const hadPicture = Boolean(
-      before &&
-      before.media_id === request.mediaId &&
-      before.region?.x === request.region.x &&
-      before.region?.y === request.region.y &&
-      before.steps.some((step) => step.url !== ''),
-    );
-    api
-      .requestPatchPreview({
-        mediaId: request.mediaId,
-        slot,
-        region: request.region,
-        frameIndex: request.frameIndex ?? null,
-        input: request.input,
-        replace: request.replace ?? null,
-        alternative: request.alternative ?? null,
-        stageLimit: request.stageLimit ?? null,
-        force: forced,
-      })
-      .then(() => {
-        if (sentAt !== patchSentCount[slot]) return;
-        patchInFlight[slot] = null;
-        patchAnsweredKey[slot] = sentKey;
-        // The host reports the run a moment after it has answered; only an older picture at this
-        // place needs to stay marked while waiting for that report.
-        clearTimeout(patchSettleTimers[slot]);
-        if (!hadPicture) {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-          return;
-        }
-        patchSettleTimers[slot] = setTimeout(() => {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-        }, PATCH_REPORT_DELAY);
-      })
-      .catch((error) => {
-        console.error('Could not ask for the preview patch', error);
-        // Only the newest request of a slot says what is on screen.
-        if (sentAt === patchSentCount[slot]) patchInFlight[slot] = null;
-        if (patchOn && sentAt === patchSentCount[slot]) {
-          patchErrors = { ...patchErrors, [slot]: String(error) };
-        }
-      });
-  }
-
-  const PATCH_DRAG_INTERVAL = 100;
-  const patchDragSent: Record<PatchSlot, number> = { a: 0, b: 0 };
-
   /** The slot shows the stage a slider moves for this photo and position, finished. */
   function patchStepDone(
     state: PatchState | undefined,
@@ -6004,80 +5900,21 @@
     renewed = false,
     dragReady = false,
   ): void {
-    patchLatest[slot] = request;
-    if (!request) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = null;
-      patchWantedKey[slot] = '';
-      patchAnsweredKey[slot] = '';
-      clearTimeout(patchSettleTimers[slot]);
-      patchSettleTimers[slot] = undefined;
-      setPatchPending(slot, false);
-      if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      if (patchKeys[slot] && api.isTauri()) {
-        void api.cancelPatchPreview(slot).catch(() => undefined);
-      }
-      patchKeys[slot] = '';
-      patchPlaces[slot] = '';
-      return;
-    }
-    patchWantedKey[slot] = patchRequestKey(request);
-    markPatchPending(slot);
-    const key = `${patchRequestKey(request)}|${installed}`;
-    if (key === patchKeys[slot]) return;
-    if (request.stageLimit != null) {
-      // The slider moves: at most one request every 100 ms, the last one always, and only
-      // once the photo has been analysed (the step is done), so the model runs no more.
-      if (!dragReady) return;
-      patchKeys[slot] = key;
-      patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - patchDragSent[slot]));
-      const fire = (): void => {
-        patchTimers[slot] = undefined;
-        const latest = patchLatest[slot];
-        if (!latest || latest.stageLimit == null) return;
-        patchDragSent[slot] = Date.now();
-        sendPatch(latest, false);
-      };
-      if (wait === 0) fire();
-      else patchTimers[slot] = setTimeout(fire, wait);
-      return;
-    }
-    patchKeys[slot] = key;
-    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    const redo = patchRedo[slot];
-    if (place !== patchPlaces[slot] || renewed) {
-      // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
-      patchPlaces[slot] = place;
-      sendPatch(request, true);
-    } else if (redo) {
-      // The answer of the request before was dropped: it goes out again as it was.
-      sendPatch(request, redo.force);
-    } else {
-      patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
-    }
+    previewSquare.syncPatch(slot, request, installed, renewed, dragReady);
   }
 
   function updatePatch(): void {
     // A move the bar has just reported reaches the requests on the next update of the window.
-    void tick().then(() => {
-      for (const slot of ['a', 'b'] as const) {
-        const request = patchLatest[slot];
-        if (request) sendPatch(request, true);
-      }
-    });
+    void tick().then(() => previewSquare.updatePatch());
   }
 
   async function downloadPatchModel(): Promise<void> {
     const target = patchMissingTarget;
     if (!target) return;
-    patchForceNext = true;
+    previewSquare.patchForceNext = true;
     await runDownload(target);
-    if (!findDownloadModel(snapshot, target.model_id)?.installed) patchForceNext = false;
+    if (!findDownloadModel(snapshot, target.model_id)?.installed)
+      previewSquare.patchForceNext = false;
   }
 
   const {
