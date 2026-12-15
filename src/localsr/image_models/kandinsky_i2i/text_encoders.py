@@ -801,9 +801,17 @@ class Qwen2_5_VLTextEncoder(nn.Module):
         pixel_values: torch.Tensor,
         image_grid_thw: torch.Tensor,
     ) -> torch.Tensor:
+        image_embeds = self.visual(pixel_values, image_grid_thw)
+        return self._encode_language(input_ids, image_embeds, image_grid_thw)
+
+    def _encode_language(
+        self,
+        input_ids: torch.Tensor,
+        image_embeds: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+    ) -> torch.Tensor:
         device = input_ids.device
         inputs_embeds = self.model.embed_tokens(input_ids)
-        image_embeds = self.visual(pixel_values, image_grid_thw).to(inputs_embeds.dtype)
         image_mask = input_ids == self.cfg.image_token_id
         n_img_tokens = int(image_mask.sum().item())
         if n_img_tokens != image_embeds.shape[0]:
@@ -811,8 +819,7 @@ class Qwen2_5_VLTextEncoder(nn.Module):
                 f"Image token count ({n_img_tokens}) != vision embeds ({image_embeds.shape[0]})."
             )
         inputs_embeds = inputs_embeds.clone()
-        inputs_embeds[image_mask] = image_embeds
-        del image_embeds
+        inputs_embeds[image_mask] = image_embeds.to(inputs_embeds.dtype)
 
         position_embeddings = self._compute_mrope(input_ids, image_grid_thw, device)
         hidden_states = inputs_embeds
@@ -1165,17 +1172,25 @@ def encode_prompts_phase1(
         config=q_cfg,
     )
     try:
-        px_dev = pixel_values.to(device=device, dtype=compute_dtype)
         grid_dev = image_grid_thw.to(device=device)
+        # CFG changes the prompt tokens but uses the same image. Keep its projected
+        # embedding for both language passes and release the device pixels first.
+        image_embeds = qwen_encoder.visual(
+            pixel_values.to(device=device, dtype=compute_dtype), grid_dev
+        )
         start = q_cfg.prompt_template_encode_start_idx
-        pos_qwen = qwen_encoder(pos_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+        pos_qwen = qwen_encoder._encode_language(pos_ids.to(device), image_embeds, grid_dev)[
+            :, start:
+        ].to("cpu")
         pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
         neg_qwen = None
         neg_cu = None
         if do_cfg and neg_ids is not None:
-            neg_qwen = qwen_encoder(neg_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+            neg_qwen = qwen_encoder._encode_language(neg_ids.to(device), image_embeds, grid_dev)[
+                :, start:
+            ].to("cpu")
             neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
-        del px_dev, grid_dev
+        del image_embeds, grid_dev
     finally:
         del qwen_encoder
         for reader in readers:

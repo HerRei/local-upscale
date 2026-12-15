@@ -357,7 +357,7 @@ def test_rocm_attention_defaults_to_math_and_excludes_gfx906():
     assert rocm_arch_supports_aotriton("") is False
 
 
-def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path):
+def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path, monkeypatch):
     """End-to-end two-phase edit (text encoders -> free -> int8 DiT + VAE + empty_cache -> PNG)."""
     from diffusers.models import AutoencoderKL
     from diffusers.models.transformers import Kandinsky5Transformer3DModel
@@ -368,9 +368,18 @@ def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path):
         CLIPTextEncoder,
         Qwen2_5_VLConfig,
         Qwen2_5_VLTextEncoder,
+        _QwenVisionTower,
     )
 
     torch.manual_seed(42)
+    vision_calls = []
+    vision_forward = _QwenVisionTower.forward
+
+    def count_vision(self, pixels, grid):
+        vision_calls.append(pixels.shape)
+        return vision_forward(self, pixels, grid)
+
+    monkeypatch.setattr(_QwenVisionTower, "forward", count_vision)
 
     # 1. Tiny vocab / merges files for both tokenizers.
     qwen_vocab = {
@@ -546,6 +555,7 @@ def test_end_to_end_two_phase_edit_with_tiny_random_weights(tmp_path):
     assert out.is_file()
     assert result_info["vae_tiled"] is False
     assert result_info["used_flash_attention"] is False
+    assert len(vision_calls) == 1
     with Image.open(out) as result:
         assert result.size == (64, 64)
         assert result.mode == "RGB"
