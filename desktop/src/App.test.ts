@@ -993,7 +993,7 @@ describe('Edit task', () => {
     await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
     expect(stages.textContent).not.toContain('May not fit right now');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
@@ -1118,7 +1118,7 @@ describe('Edit task', () => {
     await user.click(heavyFamily);
     const quants = within(dialog).getByRole('list', { name: 'Quantisations' });
     const heavy = within(quants).getByRole('button', {
-      name: /^Full detail, Q8_0, .*, needs 48 GB, too heavy/,
+      name: /^Full detail, Q8_0, .*, graphics card 24 GB\+ · Mac 48 GB\+, too heavy/,
     }) as HTMLButtonElement;
     expect(heavy.disabled).toBe(false);
     await user.click(heavy);
@@ -3613,7 +3613,7 @@ describe('LocalSR desktop interface', () => {
       'cuda:0',
       16,
       true,
-      'Needs 12 GB',
+      'Needs 12 GB GPU',
       /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
     ],
     [
@@ -3621,7 +3621,7 @@ describe('LocalSR desktop interface', () => {
       'mps',
       8,
       true,
-      'Needs 16 GB',
+      'Needs 16 GB memory',
       /^FlashVSR needs 16 GB of memory\. This Mac has 8 GB\.$/,
     ],
     [
@@ -3785,9 +3785,9 @@ describe('LocalSR desktop interface', () => {
     const kandinskyRow = within(library).getByRole('button', {
       name: /^Kandinsky VSR 2\.0 — Labs/,
     });
-    expect(within(row).getByText('Needs 16 GB')).toBeTruthy();
+    expect(within(row).getByText('Needs 16 GB memory')).toBeTruthy();
     expect(within(kandinskyRow).getByText('Unavailable')).toBeTruthy();
-    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(2);
+    expect(within(library).getAllByText(/^Needs 16 GB memory$|^Unavailable$/)).toHaveLength(2);
     await user.click(row);
     expect(
       within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),
@@ -20153,7 +20153,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Quantisations' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, needs 24 GB, too heavy/,
+      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -20188,11 +20188,13 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const quants = within(library).getByRole('list', { name: 'Quantisations' });
-    const q8Btn = within(quants).getByRole('button', { name: /^Compact, Q8, .*, needs 4 GB/ });
+    const q8Btn = within(quants).getByRole('button', {
+      name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
+    });
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, needs 16 GB, too heavy/,
+        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
       }),
     ).toBeTruthy();
   });

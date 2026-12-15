@@ -341,7 +341,7 @@ describe('Lightning', () => {
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
     const smallBox = within(quantisations).getByRole('button', { name: /^Small, Q2_K mix/ });
-    expect(smallBox.textContent).toContain('needs 16 GB');
+    expect(smallBox.textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     await user.click(smallBox);
     expect(detail.textContent).toContain('Qwen Image Edit 2511 · Small');
     expect(detail.textContent).toContain('Apache-2.0');
@@ -507,7 +507,7 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
     expect(detail.querySelector('.fit')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+      'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
     const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
     const q2Btn = within(quantisations).getByRole('button', { name: /Q2_K,/ });
@@ -750,11 +750,11 @@ describe('WindowSeat', () => {
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
     expect(within(quantisations).getByRole('button', { name: /^Small, Q2/ }).textContent).toContain(
-      'needs 16 GB',
+      'graphics card 8 GB+ · Mac 16 GB+',
     );
     expect(
       within(quantisations).getByRole('button', { name: /^Medium, Q3/ }).textContent,
-    ).toContain('needs 16 GB');
+    ).toContain('graphics card 12 GB+ · Mac 16 GB+');
     const largeBtn = within(quantisations).getByRole('button', { name: /^Large, Q4/ });
     expect(largeBtn.textContent).toContain('Too heavy');
     await user.click(largeBtn);
@@ -783,7 +783,7 @@ describe('WindowSeat', () => {
       name: 'Quantisations',
     });
     const largeBtn = within(quantisations).getByRole('button', { name: /^Large, Q4/ });
-    expect(largeBtn.textContent).toContain('needs 16 GB');
+    expect(largeBtn.textContent).toContain('graphics card 16 GB+');
     expect(largeBtn.textContent).toContain('Too heavy');
   });
 
@@ -966,7 +966,7 @@ describe('Generative', () => {
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
     const bf16 = within(quantisations).getByRole('button', { name: /^Full detail, BF16/ });
-    expect(bf16.textContent).toContain('needs 16 GB');
+    expect(bf16.textContent).toContain('graphics card 16 GB+ · Mac 24 GB+');
     await user.click(bf16);
     expect(text(detail)).toContain('needs 16 GB of GPU memory. This GPU has 12 GB.');
     expect(
@@ -2119,10 +2119,10 @@ describe('Sizes', () => {
     // Sorted by download size: Small (Q2_K mix) is a little smaller than Compact (Q2_K).
     expect(lines[0].textContent).toContain('Small');
     expect(lines[0].textContent).toContain('Q2_K mix');
-    expect(lines[0].textContent).toContain('needs 16 GB');
+    expect(lines[0].textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     expect(lines[1].textContent).toContain('Compact');
     expect(lines[1].textContent).toContain('Q2_K');
-    expect(lines[1].textContent).toContain('needs 16 GB');
+    expect(lines[1].textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
     expect(full.textContent).toContain('Too heavy');
     await user.click(full);

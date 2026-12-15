@@ -88,7 +88,7 @@ describe('FlashVSR availability', () => {
     const pc8 = { devices: [device('cpu', 32), device('cuda:0', 8)], system_ram_total: 32 * GIB };
     expect(videoModelUnavailable(flash, macEngine, pc8, 'cuda:0')).toEqual({
       reason: 'FlashVSR needs 12 GB of GPU memory. This GPU has 8 GB.',
-      tag: 'Needs 12 GB',
+      tag: 'Needs 12 GB GPU',
     });
     // Unknown VRAM leaves the check to the engine.
     const pcUnknown = { devices: [device('cuda:0', 0)], system_ram_total: 32 * GIB };
@@ -98,7 +98,7 @@ describe('FlashVSR availability', () => {
   it('does not run on a Mac with 8 GB, whatever device is chosen', () => {
     const small = {
       reason: 'FlashVSR needs 16 GB of memory. This Mac has 8 GB.',
-      tag: 'Needs 16 GB',
+      tag: 'Needs 16 GB memory',
     };
     expect(videoModelUnavailable(flash, macEngine, mac(8), 'mps')).toEqual(small);
     expect(videoModelUnavailable(flash, macEngine, mac(8), 'cpu')).toEqual(small);
