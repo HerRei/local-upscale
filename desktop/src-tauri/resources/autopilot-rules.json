@@ -39,6 +39,24 @@
       }
     },
     {
+      "id": "noise_strength",
+      "trigger": { "finding": "noise" },
+      "action": { "strength": 0.7 },
+      "live": true,
+      "evidence": {
+        "n": 212, "kinds": 6,
+        "medians": {
+          "cam_low_lpips_0_7": 0.074,
+          "cam_low_lpips_1_0": 0.164,
+          "cam_mid_lpips_0_7": 0.125,
+          "cam_mid_lpips_1_0": 0.186,
+          "gauss_s10_lpips_0_7": 0.072,
+          "gauss_s10_lpips_1_0": 0.145
+        },
+        "source": "guide/restore/FINDINGS.md (Noise, Photo Check v2); results/check_photo_0..3.jsonl (212/212 pure noise inputs read level=strong, severity=1.000)"
+      }
+    },
+    {
       "id": "no_dehalo_from_halos",
       "trigger": { "finding": "halos" },
       "action": { "suggest": false },

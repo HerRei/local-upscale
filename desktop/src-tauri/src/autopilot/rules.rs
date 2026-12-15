@@ -41,6 +41,10 @@ enum RuleKind {
         trigger: BlurTrigger,
         action: BlurAction,
     },
+    NoiseStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -97,6 +101,10 @@ pub(super) enum BlurDecision {
 #[derive(Deserialize)]
 struct FindingTrigger {
     finding: String,
+}
+#[derive(Deserialize)]
+struct StrengthAction {
+    strength: f64,
 }
 #[derive(Deserialize)]
 struct SuggestAction {
@@ -192,6 +200,15 @@ impl Rules {
             }
         }
         BlurDecision::Deblur(if blur == "strong" { 1.0 } else { 0.7 })
+    }
+
+    pub(super) fn noise_strength(&self) -> Option<f64> {
+        self.live().find_map(|rule| match rule {
+            RuleKind::NoiseStrength { trigger, action } if trigger.finding == "noise" => {
+                Some(action.strength)
+            }
+            _ => None,
+        })
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {

@@ -1848,11 +1848,16 @@ fn decide_full_recipe(
                     because.push(why);
                     return None;
                 }
-                let preserve_grain = name == "noise" && film_grain;
-                let strength = if preserve_grain && strength_runs {
-                    candidate.plan.strength.min(0.4)
+                let base_strength = if name == "noise" && strength_runs {
+                    rules.noise_strength().unwrap_or(candidate.plan.strength)
                 } else {
                     candidate.plan.strength
+                };
+                let preserve_grain = name == "noise" && film_grain;
+                let strength = if preserve_grain && strength_runs {
+                    base_strength.min(0.4)
+                } else {
+                    base_strength
                 };
                 if preserve_grain {
                     notes.push(reason("film_grain_kept", &[]));

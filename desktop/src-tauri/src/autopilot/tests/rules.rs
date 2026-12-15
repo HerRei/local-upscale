@@ -450,6 +450,25 @@ fn strict_preview_use_and_undo_exclude_existing_texture_and_generative_stages() 
 }
 
 #[test]
+fn noise_rule_uses_0_7_when_check_does_not_separate_levels() {
+    let harness = photo();
+    harness.checked(json!({
+        "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false}},
+        "noise": {"severity": 1.0, "level": "strong", "sure": true, "evidence": {"crops_over": 9}},
+        "jpeg": found("none", true),
+    }));
+    let fix = harness
+        .plan()
+        .change
+        .expect("expected noise plan")
+        .fixes
+        .into_iter()
+        .find(|fix| fix.fix == "noise")
+        .expect("expected noise fix");
+    assert_eq!(fix.strength, 0.7);
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();
