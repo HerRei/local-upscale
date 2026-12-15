@@ -2,7 +2,9 @@
   import { createEventDispatcher, tick } from 'svelte';
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import { modal } from './lib/modal';
+  import { privacyCopy } from './lib/privacyCopy';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -18,17 +20,30 @@
   export let menuBar = true;
   export let sound = false;
   export let storeBuild = false;
+  export let updatesConfigured = true;
   export let saving = false;
   export let error = '';
   let step: 1 | 2 = 1;
   let heading: HTMLHeadingElement;
+  let privacyLinkError: unknown = null;
   const os = /Mac/.test(navigator.platform)
     ? 'macos'
     : /Win/.test(navigator.platform)
       ? 'windows'
       : 'linux';
   const trayName: 'menu bar' | 'system tray' | null = os === 'macos' ? 'menu bar' : 'system tray';
-  const menu = os === 'macos' ? 'LocalSR' : 'Help';
+  const menu: 'LocalSR' | 'Help' = os === 'macos' ? 'LocalSR' : 'Help';
+  const privacy = privacyCopy(menu);
+  $: showUpdateOptions = !storeBuild && updatesConfigured;
+
+  async function openPrivacyLink(): Promise<void> {
+    privacyLinkError = null;
+    try {
+      await api.openPrivacyPage();
+    } catch (caught) {
+      privacyLinkError = caught;
+    }
+  }
   const trayTip =
     os === 'macos'
       ? 'An icon in the menu bar shows what is running and how many files wait, with Pause and Resume.'
@@ -89,7 +104,7 @@
         Your photos and videos stay on this computer. Nothing is sent until you finish setup.
       </p>
       <section class="setup-section">
-        {#if !storeBuild}
+        {#if showUpdateOptions}
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip"
@@ -97,7 +112,7 @@
                   >Check for updates when LocalSR starts</label
                 ><HelpTip
                   label="Check for updates when LocalSR starts"
-                  text={`Checks the update feed on GitHub Pages once at launch. Nothing about you or your files is sent, and GitHub sees only your IP address like any website. With this off, Check for Updates… in the ${menu} menu still works.`}
+                  text={privacy.updateCheck.full}
                 /></span
               >
             </div>
@@ -116,7 +131,7 @@
                   >Send an anonymous count with each update check</label
                 ><HelpTip
                   label="Send an anonymous count with each update check"
-                  text="Sends app version, platform, and release channel after an update check. No ID, cookies, or file data are sent, and your IP address is not stored."
+                  text={privacy.anonymousCount.full}
                 /></span
               >
             </div>
@@ -133,10 +148,7 @@
           <div class="setting-copy">
             <span class="label-with-tip"
               ><label class="setting-label" for="setup-crash-reports">Offer to report crashes</label
-              ><HelpTip
-                label="Offer to report crashes"
-                text="Asks at the next start after a crash whether you want to report it. Reports stay on this computer with file names and paths stripped until you choose to open a GitHub issue."
-              /></span
+              ><HelpTip label="Offer to report crashes" text={privacy.crashReports.full} /></span
             >
           </div>
           <input
@@ -149,14 +161,19 @@
         </div>
       </section>
       <div class="setup-footer">
-        <p class="setup-note">
-          You can change all of this later in Settings → {storeBuild
-            ? 'Privacy'
-            : 'Privacy & updates'}.
-          <button type="button" class="link-button" on:click={() => void api.openPrivacyPage()}
-            >What LocalSR sends, and why</button
-          >
-        </p>
+        <div class="setup-note-stack">
+          <p class="setup-note">
+            You can change all of this later in Settings → {storeBuild
+              ? 'Privacy'
+              : 'Privacy & updates'}.
+            <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
+              >What LocalSR sends, and why</button
+            >
+          </p>
+          {#if privacyLinkError}
+            <OpenerFeedback error={privacyLinkError} kind="link" />
+          {/if}
+        </div>
         <div class="setup-buttons">
           <button type="button" class="button primary" on:click={() => go(2)}>Continue</button>
         </div>
@@ -296,6 +313,11 @@
     margin-top: var(--space-6);
     border-top: 1px solid var(--border);
     padding-top: var(--space-5);
+  }
+  .setup-note-stack {
+    display: grid;
+    gap: var(--space-2);
+    min-width: 0;
   }
   .setup-note {
     margin: 0;

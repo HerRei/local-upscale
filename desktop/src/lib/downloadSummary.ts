@@ -4,6 +4,7 @@ import type { ModelDownloadStatus } from './types';
 export interface DownloadLine {
   title: string;
   percent: number;
+  resuming?: boolean;
   detail: string;
   names: string;
   count: number;
@@ -48,7 +49,11 @@ export class DownloadRun {
   private droppedReceived = 0;
   private runDetail = new DownloadDetail();
 
-  observe(downloads: DownloadStatusInput[], now: number): void {
+  observe(
+    downloads: DownloadStatusInput[],
+    now: number,
+    keptBytes?: Readonly<Record<string, number>>,
+  ): void {
     if (!downloads.length) {
       this.entries.clear();
       this.knownSizes.clear();
@@ -93,10 +98,16 @@ export class DownloadRun {
             ? 'verifying'
             : 'downloading';
       const done = itemDoneBytes(item, entry.totalBytes);
+      const hasKept = Boolean(keptBytes && (keptBytes[item.model_id] ?? 0) > 0);
       const received =
-        item.status === 'queued' ? 0 : (item.received_bytes ?? item.downloaded_bytes ?? done);
+        item.status === 'queued'
+          ? 0
+          : (item.received_bytes ?? (hasKept && done === 0 ? 0 : (item.downloaded_bytes ?? done)));
       entry.receivedBytes = received;
-      entry.detail.observe({ done, total: entry.totalBytes, received, phase }, now);
+      entry.detail.observe(
+        { done, total: entry.totalBytes, received, phase, resumed: hasKept },
+        now,
+      );
     }
 
     const active = [...this.entries.values()].filter((entry) => entry.present && !entry.completed);
@@ -122,8 +133,15 @@ export class DownloadRun {
       runDone += entry.completed ? entry.totalBytes : itemDoneBytes(entry.status, entry.totalBytes);
     }
 
+    const runResumed = active.some((entry) => entry.detail.isResuming());
     this.runDetail.observe(
-      { done: runDone, total: runTotal, received: runReceived, phase: runPhase },
+      {
+        done: runDone,
+        total: runTotal,
+        received: runReceived,
+        phase: runPhase,
+        resumed: runResumed,
+      },
       now,
     );
   }
@@ -212,6 +230,7 @@ export class DownloadRun {
         if (entry.completed) return `${label} · 100%`;
         if (entry.status.status === 'queued') return `${label} · waiting`;
         if (entry.status.phase === 'verifying') return `${label} · verifying`;
+        if (entry.detail.isResuming()) return `${label} · Resuming…`;
         const entryPercent =
           entry.totalBytes > 0
             ? Math.min(
@@ -224,9 +243,11 @@ export class DownloadRun {
       names = [...modelLines, ...(speedLine ? [speedLine] : [])].join('\n');
     }
 
+    const resuming = this.runDetail.isResuming();
     return {
       title,
       percent: clampedPercent,
+      ...(resuming ? { resuming: true } : {}),
       detail,
       names,
       count,

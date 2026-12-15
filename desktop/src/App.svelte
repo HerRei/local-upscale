@@ -101,12 +101,14 @@
     type EnhancePanelView,
     type PatchStepId,
   } from './lib/enhancePanel';
+  import AboutDialog from './AboutDialog.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
   import TopNotices from './TopNotices.svelte';
+  import { isNoHandlerError, OPENER_FEEDBACK_MS } from './lib/openers';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SetupScreen from './SetupScreen.svelte';
@@ -745,6 +747,39 @@
       if (modalTitle) closeModal();
     },
   });
+  let aboutOpen = false;
+  let setupFinishedInSession = false;
+  let resultOpenerError: { jobId?: string; path?: string; error: unknown } | null = null;
+  let resultOpenerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearResultOpenerError(): void {
+    if (resultOpenerTimer) clearTimeout(resultOpenerTimer);
+    resultOpenerTimer = undefined;
+    resultOpenerError = null;
+  }
+
+  async function runResultOpener(
+    title: string,
+    path: string,
+    run: () => Promise<unknown>,
+  ): Promise<void> {
+    clearResultOpenerError();
+    try {
+      await run();
+    } catch (error) {
+      if (isNoHandlerError(error)) {
+        resultOpenerError = {
+          jobId: shownPick?.kind === 'output' ? shownPick.job_id : undefined,
+          path,
+          error,
+        };
+        resultOpenerTimer = setTimeout(clearResultOpenerError, OPENER_FEEDBACK_MS);
+        return;
+      }
+      showModal(title, String(error));
+    }
+  }
+
   let setupAppearance: UiSettings['appearance'] = 'dark';
   let setupColourBlind = false;
   let setupContrast: NonNullable<UiSettings['contrast']> = 'system';
@@ -811,6 +846,7 @@
           crash_reports: choices.crashReports,
         },
       };
+      setupFinishedInSession = true;
       themeForRefresh(snapshot.settings);
       if (choices.checkAtLaunch) {
         void (async () => {
@@ -1422,7 +1458,7 @@
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
   $: if (activeDownloads.length === 0) $cancellingDownloads = false;
   $: downloadNow = downloadClock(activeDownloads, etaSecond);
-  $: downloadRun.observe(activeDownloads, downloadNow);
+  $: downloadRun.observe(activeDownloads, downloadNow, $keptDownloadBytes);
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
   $: downloadStatus = downloadRun.line(
     downloadNow,
@@ -7353,6 +7389,7 @@
     // A dialog takes the input until it is answered; only Cancel, which ends work, still acts.
     if (
       (modalTitle ||
+        aboutOpen ||
         stopPrompt ||
         $reportOpen ||
         settings.privacy_choice_made === false ||
@@ -7465,6 +7502,9 @@
           break;
         case 'app.updates':
           updateDialogOpen.set(true);
+          break;
+        case 'open_about':
+          aboutOpen = true;
           break;
       }
     } catch (error) {
@@ -8007,11 +8047,15 @@
     revealResult: () =>
       !resultActionsVisible || !selectedOutputPath
         ? Promise.resolve()
-        : attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
+        : runResultOpener('Could not show the result', selectedOutputPath, () =>
+            api.revealResult(selectedOutputPath),
+          ),
     openResult: () =>
       !resultActionsVisible || !selectedOutputPath
         ? Promise.resolve()
-        : attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
+        : runResultOpener('Could not open the result', selectedOutputPath, () =>
+            api.openResult(selectedOutputPath),
+          ),
     saveResultAs,
     useResultAsInput,
     addToQueue,
@@ -8270,6 +8314,7 @@
     livePreviewWarning,
     retryingEngine,
     resultActionsVisible,
+    resultOpenerError: resultOpenerError?.error ?? null,
     selectedOutputName,
     resultActions,
     canSaveResultAs,
@@ -8357,6 +8402,10 @@
     {engineOffer}
     engineError={$engineError.message}
     linuxMenuBusy={$linuxMenuBusy}
+    {booting}
+    setupPending={settings.privacy_choice_made === false}
+    {setupFinishedInSession}
+    onOpenHardware={() => openSettings('performance', 'hardware')}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -8396,6 +8445,7 @@
       }}
       compareActive={mainTab === 'compare'}
       historyError={bulkHistoryError}
+      openerError={resultOpenerError}
       items={snapshot.media}
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
@@ -8885,7 +8935,19 @@
     bind:reportIncludeDiagnostics={$reportIncludeDiagnostics}
     bind:reportHappened={$reportHappened}
     onClose={closeReport}
-    onOpenReport={() => openReport(snapshot.app_version)}
+    onOpenReport={() => openReport(snapshot.app_version, snapshot.build)}
+  />
+{/if}
+
+{#if aboutOpen}
+  <AboutDialog
+    about={snapshot.about}
+    version={snapshot.app_version}
+    portable={snapshot.portable ?? null}
+    build={snapshot.build}
+    onOpenLicences={() => api.openLicencesPage()}
+    onOpenSource={() => api.openSourcePage()}
+    onClose={() => (aboutOpen = false)}
   />
 {/if}
 
@@ -8917,6 +8979,7 @@
     bind:contrast={setupContrast}
     bind:sound={setupSound}
     storeBuild={Boolean($updateState.managed_by_store)}
+    updatesConfigured={Boolean($updateState.configured)}
     bind:checkAtLaunch={setupCheckAtLaunch}
     bind:anonymousCount={setupAnonymousCount}
     bind:crashReports={setupCrashReports}

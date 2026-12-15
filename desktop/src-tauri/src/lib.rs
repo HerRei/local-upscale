@@ -637,6 +637,8 @@ fn build_application(
                 commands::reveal_data_folder,
                 commands::open_custom_model_tutorial,
                 commands::open_privacy_page,
+                commands::open_licences_page,
+                commands::open_source_page,
                 commands::open_leaderboard_page,
                 commands::benchmark_leaderboard_configured,
                 commands::reveal_result,

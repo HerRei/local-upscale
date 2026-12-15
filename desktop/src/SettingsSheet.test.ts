@@ -1062,4 +1062,49 @@ describe('SettingsSheet', () => {
       ),
     ).toBeNull();
   });
+
+  it('the engine row carries Labs on the ARM build', async () => {
+    const user = userEvent.setup();
+    const snap = demoSnapshot({ armQnn: true });
+    snap.app_version = '0.8.0-beta';
+    const qnnEngines = {
+      supported: true,
+      managed_by_store: false,
+      configured: true,
+      active_backend: 'qnn',
+      active_engine_id: 'windows-arm64-qnn-080',
+      bundled_backend: 'qnn',
+      installed: [
+        {
+          id: 'windows-arm64-qnn-080',
+          backend: 'qnn',
+          bundled: true,
+          active: true,
+          path: '/engines/qnn',
+        },
+      ],
+      recommendation: { backend: 'qnn', adapter_name: 'Snapdragon X Elite NPU' },
+      catalog: [],
+      download: { stage: 'idle', backend: '', engine_id: '', downloaded: 0, total: 0 },
+    };
+    renderSheet({
+      section: 'performance',
+      snapshot: snap,
+      capabilities: snap.capabilities,
+      settings: snap.settings,
+      engines: qnnEngines,
+    });
+
+    const engineLabel = screen.getByText('Snapdragon (QNN)');
+    const engineRow = engineLabel.closest('.setting-row') as HTMLElement;
+    const enginePill = within(engineRow).getByText('Labs');
+    expect(enginePill.classList.contains('pill')).toBe(true);
+    expect(enginePill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
+
+    await user.click(screen.getByRole('tab', { name: 'Privacy & updates' }));
+    const versionText = screen.getByText('0.8.0-beta · Windows on ARM');
+    const versionRow = versionText.closest('.setting-row') as HTMLElement;
+    const versionPill = within(versionRow).getByText('Labs');
+    expect(versionPill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
+  });
 });

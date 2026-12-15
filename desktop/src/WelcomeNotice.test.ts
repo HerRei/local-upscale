@@ -81,3 +81,29 @@ it('does not mention the count where no update feed is configured', () => {
   render(WelcomeNotice, { anonymousUpdateCount: true });
   expect(screen.queryByText(/anonymous count/)).toBeNull();
 });
+
+it('no welcome while setup is pending or just finished', async () => {
+  const view = render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+
+  await view.rerender({
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+  view.unmount();
+
+  render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+});

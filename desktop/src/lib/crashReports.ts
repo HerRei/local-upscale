@@ -2,6 +2,7 @@ import { get, writable, type Writable } from 'svelte/store';
 import * as defaultApi from './api';
 import type { StoredCrashReport } from './api';
 import { crashTitle, redactDiagnostics, reportUrl } from './report';
+import type { AppSnapshot } from './types';
 
 export interface CrashReportsApi {
   diagnosticSummary: () => Promise<string>;
@@ -37,7 +38,7 @@ export function createCrashReports({
   reviewCrash: () => void;
   discardCrash: () => Promise<void>;
   removeAllCrashes: () => Promise<void>;
-  openReport: (appVersion: string) => Promise<void>;
+  openReport: (appVersion: string, build?: AppSnapshot['build']) => Promise<void>;
 } {
   const reportOpen = writable(false);
   const reportDiagnostics = writable('');
@@ -113,7 +114,7 @@ export function createCrashReports({
     }
   }
 
-  async function openReport(appVersion: string): Promise<void> {
+  async function openReport(appVersion: string, build?: AppSnapshot['build']): Promise<void> {
     try {
       const diagnostics = get(reportDiagnostics);
       let platform = '';
@@ -139,12 +140,12 @@ export function createCrashReports({
           : crashTitle(reviewed)
         : '';
       let body = get(reportIncludeDiagnostics) ? diagnostics : '';
-      let url = reportUrl(happened, appVersion, platform, body, title);
+      let url = reportUrl(happened, appVersion, platform, body, title, build);
       if (url.length > 7000 && body) {
         await navigator.clipboard.writeText(body);
         body = 'Diagnostics were copied to your clipboard; paste them here.';
         reportMessage.set(body);
-        url = reportUrl(happened, appVersion, platform, body, title);
+        url = reportUrl(happened, appVersion, platform, body, title, build);
       }
       await api.openBugReport(url);
       const activeReviewed = get(reviewedCrash);

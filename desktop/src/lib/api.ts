@@ -576,6 +576,14 @@ export async function openPrivacyPage(): Promise<void> {
   if (isTauri()) await invoke('open_privacy_page');
 }
 
+export async function openLicencesPage(): Promise<void> {
+  if (isTauri()) await invoke('open_licences_page');
+}
+
+export async function openSourcePage(): Promise<void> {
+  if (isTauri()) await invoke('open_source_page');
+}
+
 /** Opens the public board's own page; the host refuses any other address. */
 export async function openLeaderboardPage(url: string): Promise<void> {
   if (isTauri()) await invoke('open_leaderboard_page', { url });

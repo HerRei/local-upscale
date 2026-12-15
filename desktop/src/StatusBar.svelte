@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import { formatBytes } from './lib/format';
   import { fileManagerName, systemPlatform } from './lib/platform';
@@ -63,7 +64,7 @@
                 .filter(Boolean)
                 .join(' · ')
             : view.downloadStatus
-              ? `${view.downloadStatus.title} · ${Math.round(view.downloadStatus.percent)}%`
+              ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
                 : view.effectiveStatusTitle;
@@ -116,7 +117,7 @@
             view.downloadStatus.count === 1
               ? `Also downloading ${view.downloadStatus.title.slice('Downloading '.length)}`
               : `Also downloading ${view.downloadStatus.count} models`
-          } · ${Math.round(view.downloadStatus.percent)}%`
+          } · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
         : '';
       const base =
         view.activityDetail ||
@@ -388,7 +389,7 @@
       label="Download progress"
       value={view.downloadStatus.percent / 100}
       valueText={[
-        `${Math.round(view.downloadStatus.percent)}%`,
+        view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`,
         view.downloadStatus.detail.replace(/ · /g, ', '),
       ]
         .filter(Boolean)
@@ -402,18 +403,22 @@
         title="Start the inference engine again"
         on:click={() => void actions.retryEngine()}>Try again</button
       >{/if}
-    {#if showRevealDirect}<button
-        type="button"
-        class="button"
-        title={`Show ${view.selectedOutputName} in its folder`}
-        on:click={actions.revealResult}>{view.resultActions.reveal}</button
-      >{/if}
-    {#if showOpenDirect}<button
-        type="button"
-        class="button"
-        title={`Open ${view.selectedOutputName}`}
-        on:click={actions.openResult}>{view.resultActions.open}</button
-      >{/if}
+    {#if view.resultOpenerError}
+      <OpenerFeedback error={view.resultOpenerError} kind="file" />
+    {:else}
+      {#if showRevealDirect}<button
+          type="button"
+          class="button"
+          title={`Show ${view.selectedOutputName} in its folder`}
+          on:click={actions.revealResult}>{view.resultActions.reveal}</button
+        >{/if}
+      {#if showOpenDirect}<button
+          type="button"
+          class="button"
+          title={`Open ${view.selectedOutputName}`}
+          on:click={actions.openResult}>{view.resultActions.open}</button
+        >{/if}
+    {/if}
     {#if moreItems.length > 0}
       <MoreMenu
         label="More actions"

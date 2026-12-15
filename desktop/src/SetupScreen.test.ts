@@ -99,15 +99,15 @@ it('opens each privacy explanation with its exact text', async () => {
   const entries = [
     [
       'Check for updates when LocalSR starts',
-      'Checks the update feed on GitHub Pages once at launch. Nothing about you or your files is sent, and GitHub sees only your IP address like any website. With this off, Check for Updates… in the LocalSR menu still works.',
+      "Reads LocalSR's update feed once at launch. Nothing about you or your files is sent, and the server sees only your IP address, like any website. With this off, Check for Updates… in the LocalSR menu still works.",
     ],
     [
       'Send an anonymous count with each update check',
-      'Sends app version, platform, and release channel after an update check. No ID, cookies, or file data are sent, and your IP address is not stored.',
+      'Sends app version, platform and release channel with an update check, at most once a day. No ID, cookies, files or settings are sent, and your IP address is not stored.',
     ],
     [
       'Offer to report crashes',
-      'Asks at the next start after a crash whether you want to report it. Reports stay on this computer with file names and paths stripped until you choose to open a GitHub issue.',
+      'After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer, with file names and paths taken out, until you choose to open a GitHub issue.',
     ],
   ];
   for (const [label, text] of entries) {
@@ -238,4 +238,101 @@ it('opens the website privacy page from the first page', async () => {
   render(SetupScreen);
   await user.click(screen.getByRole('button', { name: 'What LocalSR sends, and why' }));
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('a missing browser shows the link to copy', async () => {
+  platform('Linux x86_64');
+  const api = await import('./lib/api');
+  vi.spyOn(api, 'openPrivacyPage').mockRejectedValueOnce({
+    code: 'no_handler',
+    path_or_url: 'https://localsr.com/privacy/',
+  });
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  render(SetupScreen);
+  await user.click(screen.getByRole('button', { name: 'What LocalSR sends, and why' }));
+  const status = await screen.findByRole('status');
+  expect(status.textContent).toContain('No web browser is set up on this system.');
+  await user.click(within(status).getByRole('button', { name: 'Copy link' }));
+  expect(writeText).toHaveBeenCalledWith('https://localsr.com/privacy/');
+  expect(within(status).getByRole('button', { name: 'Copied' })).toBeTruthy();
+});
+
+it('a build without a feed shows no update ticks in setup', () => {
+  platform('Linux x86_64');
+  render(SetupScreen, { updatesConfigured: false });
+  expect(screen.getAllByRole('switch').map((el) => el.id)).toEqual(['setup-crash-reports']);
+  expect(
+    screen.queryByRole('switch', { name: 'Check for updates when LocalSR starts' }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole('switch', { name: 'Send an anonymous count with each update check' }),
+  ).toBeNull();
+});
+
+it('setup and Settings show the same privacy sentences', async () => {
+  platform('MacIntel');
+  const { default: SettingsSheet } = await import('./SettingsSheet.svelte');
+  const { demoSnapshot } = await import('./lib/demo');
+  const user = userEvent.setup();
+
+  const setup = render(SetupScreen);
+  const setupTexts: string[] = [];
+  for (const label of [
+    'About Check for updates when LocalSR starts',
+    'About Send an anonymous count with each update check',
+    'About Offer to report crashes',
+  ]) {
+    await user.click(screen.getByRole('button', { name: label }));
+    setupTexts.push(screen.getByRole('tooltip').textContent ?? '');
+    await user.keyboard('{Escape}');
+  }
+  setup.unmount();
+
+  const snap = demoSnapshot();
+  render(SettingsSheet, {
+    settings: snap.settings,
+    capabilities: snap.capabilities,
+    snapshot: snap,
+    section: 'privacy',
+    updateStatus: {
+      configured: true,
+      managed_by_store: false,
+      managed_by_package_manager: false,
+      channel: 'beta',
+      target: '',
+      stage: 'idle',
+      version: '',
+      notes: '',
+      size: 0,
+      downloaded: 0,
+      message: '',
+      settings_recovery: false,
+    },
+    setPreference: vi.fn(),
+    updateSettings: vi.fn(),
+    onClose: vi.fn(),
+  });
+
+  const settingsTexts: string[] = [];
+  const settingsDescs = [
+    document.getElementById('settings-check-updates-desc')?.textContent?.trim() ?? '',
+    document.getElementById('settings-anonymous-count-desc')?.textContent?.trim() ?? '',
+    document.getElementById('settings-crash-reports-desc')?.textContent?.trim() ?? '',
+  ];
+  for (const label of [
+    'About Check for updates when LocalSR starts',
+    'About Send an anonymous count with each update check',
+    'About Offer to report crashes',
+  ]) {
+    await user.click(screen.getByRole('button', { name: label }));
+    settingsTexts.push(screen.getByRole('tooltip').textContent ?? '');
+    await user.keyboard('{Escape}');
+  }
+
+  expect(settingsTexts).toEqual(setupTexts);
+  for (let i = 0; i < setupTexts.length; i += 1) {
+    expect(setupTexts[i].startsWith(settingsDescs[i])).toBe(true);
+    expect(settingsDescs[i].length).toBeGreaterThan(20);
+  }
 });

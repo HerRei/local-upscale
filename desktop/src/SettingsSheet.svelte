@@ -22,6 +22,7 @@
   import { modal } from './lib/modal';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { privacyCopy } from './lib/privacyCopy';
   import type {
     AppSnapshot,
     CapabilityInfo,
@@ -103,6 +104,11 @@
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const platform = detectPlatform();
   const revealLabel = `Show the data folder in ${fileManagerName(systemPlatform())}`;
+  const privacy = privacyCopy(isMac ? 'LocalSR' : 'Help');
+  const LABS_BUILD_TITLE = 'A trial build. Tested on few devices so far.';
+
+  $: armLabsBuild = Boolean(snapshot?.build?.labs && snapshot?.build?.arch === 'arm64');
+  $: appVersion = snapshot?.about?.version || snapshot?.app_version || '';
 
   let panelEl: HTMLElement | undefined;
   let tabButtons: HTMLButtonElement[] = [];
@@ -787,6 +793,9 @@
               </div>
               <div class="engine-value">
                 <span class="engine-active-label">{engineDisplayName(engines.active_backend)}</span>
+                {#if armLabsBuild}
+                  <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+                {/if}
                 <button type="button" class="link-button" on:click={onOpenEngineManager}
                   >Change…</button
                 >
@@ -1124,11 +1133,17 @@
           {#if !storeBuild}
             <div class="setting-row">
               <div class="setting-copy">
-                <label class="setting-label" for="settings-check-updates"
-                  >Check for updates when LocalSR starts</label
-                >
+                <span class="label-with-tip">
+                  <label class="setting-label" for="settings-check-updates"
+                    >Check for updates when LocalSR starts</label
+                  >
+                  <HelpTip
+                    label="Check for updates when LocalSR starts"
+                    text={privacy.updateCheck.full}
+                  />
+                </span>
                 <p class="setting-desc" id="settings-check-updates-desc">
-                  Reads the update feed on GitHub Pages once at launch.
+                  {privacy.updateCheck.summary}
                 </p>
               </div>
               <input
@@ -1149,12 +1164,17 @@
 
             <div class="setting-row">
               <div class="setting-copy">
-                <label class="setting-label" for="settings-anonymous-count"
-                  >Send an anonymous count with each update check</label
-                >
+                <span class="label-with-tip">
+                  <label class="setting-label" for="settings-anonymous-count"
+                    >Send an anonymous count with each update check</label
+                  >
+                  <HelpTip
+                    label="Send an anonymous count with each update check"
+                    text={privacy.anonymousCount.full}
+                  />
+                </span>
                 <p class="setting-desc" id="settings-anonymous-count-desc">
-                  Sends app version, platform and channel, at most once a day. No ID, files or
-                  settings.
+                  {privacy.anonymousCount.summary}
                 </p>
               </div>
               <input
@@ -1203,11 +1223,14 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-crash-reports"
-                >Offer to report crashes</label
-              >
+              <span class="label-with-tip">
+                <label class="setting-label" for="settings-crash-reports"
+                  >Offer to report crashes</label
+                >
+                <HelpTip label="Offer to report crashes" text={privacy.crashReports.full} />
+              </span>
               <p class="setting-desc" id="settings-crash-reports-desc">
-                After a crash, LocalSR asks whether to send a report.
+                {privacy.crashReports.summary}
               </p>
             </div>
             <input
@@ -1220,6 +1243,22 @@
               on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
             />
           </div>
+
+          {#if appVersion}
+            <div class="setting-row">
+              <div class="setting-copy">
+                <span class="setting-label">Version</span>
+              </div>
+              <div class="engine-value">
+                <span class="engine-active-label"
+                  >{appVersion}{#if armLabsBuild}{' '}· Windows on ARM{/if}</span
+                >
+                {#if armLabsBuild}
+                  <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+                {/if}
+              </div>
+            </div>
+          {/if}
         {:else if section === 'labs' && labsShown}
           <h3 class="settings-section-heading">Labs</h3>
           <div class="setting-row">

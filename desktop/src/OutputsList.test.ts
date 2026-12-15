@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, expect, describe, it, vi } from 'vitest';
 import OutputsList from './OutputsList.svelte';
 import { outputGroups } from './lib/compareOutputs';
@@ -572,4 +573,52 @@ it('a skipped fix is named on the card', () => {
     (node) => node.textContent,
   );
   expect(notes).toEqual(['Skipped: Faces, not enough memory', 'Skipped: Noise, unstable values']);
+});
+
+it('a missing file manager offers Copy path', async () => {
+  vi.useFakeTimers();
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    const revealResult = vi.fn(async () => {
+      throw { code: 'no_handler', path_or_url: '/out/span.png' };
+    });
+    const histories = [{ media_id: 'a', results: [result('span')] }] as MediaResults[];
+    render(OutputsList, {
+      groups: outputGroups([media], histories),
+      picks: [],
+      togglePick: vi.fn(),
+      clearPicks: vi.fn(),
+      clearOutputs: vi.fn(),
+      openCompare: vi.fn(),
+      compareActive: false,
+      shown: null,
+      showResult: vi.fn(),
+      revealResult,
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: /Reveal/i }));
+    await Promise.resolve();
+    await tick();
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('No file manager is set up on this system.');
+    const copyBtn = within(status).getByRole('button', { name: 'Copy path' });
+    await fireEvent.click(copyBtn);
+    await Promise.resolve();
+    await tick();
+    expect(writeText).toHaveBeenCalledWith('/out/span.png');
+    expect(within(status).getByRole('button', { name: 'Copied' })).toBeTruthy();
+
+    vi.advanceTimersByTime(2000);
+    await tick();
+    expect(within(status).getByRole('button', { name: 'Copy path' })).toBeTruthy();
+    vi.advanceTimersByTime(6000);
+    await tick();
+    expect(screen.queryByRole('status')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

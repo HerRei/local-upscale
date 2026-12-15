@@ -13,6 +13,28 @@
   export let onDismiss: () => void;
 
   const downloadLine = new SingleDownloadLine();
+  let hadPartialDownload = false;
+  let wasDownloading = false;
+  let lastBackend = '';
+
+  $: {
+    if (offer.backend !== lastBackend) {
+      lastBackend = offer.backend;
+      hadPartialDownload = false;
+      wasDownloading = false;
+    }
+    const isDownloading = download.backend === offer.backend && download.stage === 'downloading';
+    if (isDownloading && download.downloaded > 0) hadPartialDownload = true;
+    if (
+      !isDownloading &&
+      wasDownloading &&
+      download.stage === 'idle' &&
+      download.downloaded === 0
+    ) {
+      // Keep partial flag across cancel/error so the next attempt reads Resuming… until bytes arrive.
+    }
+    wasDownloading = isDownloading;
+  }
 
   $: activeDownload =
     download.backend === offer.backend &&
@@ -28,7 +50,9 @@
     download.downloaded,
     download.total,
     performance.now() / 1000,
+    hadPartialDownload ? { resumed: true, received: download.downloaded } : undefined,
   );
+  $: downloadResuming = downloadLine.resuming;
   $: displayError =
     error ||
     (download.stage === 'error' && download.backend === offer.backend ? download.error || '' : '');
@@ -49,7 +73,11 @@
   <div class="text">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <span>Downloading {offer.shortName} engine · {percent}%</span>
+        <span
+          >Downloading {offer.shortName} engine · {downloadResuming
+            ? 'Resuming…'
+            : `${percent}%`}</span
+        >
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}

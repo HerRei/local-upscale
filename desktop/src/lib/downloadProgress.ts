@@ -80,6 +80,8 @@ export class DownloadDetail {
   private total = 0;
   private verifyingSince: number | null = null;
   private heldTime: string | null = null;
+  private resumed = false;
+  private hasReceivedBytes = false;
   private readonly label = new TimeLeftLabel();
 
   constructor(private readonly options: { waitForConnection?: boolean } = {}) {}
@@ -91,11 +93,23 @@ export class DownloadDetail {
     this.total = 0;
     this.verifyingSince = null;
     this.heldTime = null;
+    this.resumed = false;
+    this.hasReceivedBytes = false;
     this.label.text(null);
   }
 
+  isResuming(): boolean {
+    return this.phase === 'downloading' && this.resumed && !this.hasReceivedBytes;
+  }
+
   observe(
-    sample: { done: number; total: number; received: number; phase: DownloadPhase },
+    sample: {
+      done: number;
+      total: number;
+      received: number;
+      phase: DownloadPhase;
+      resumed?: boolean;
+    },
     now: number,
   ): void {
     const lastSample = this.samples[this.samples.length - 1];
@@ -105,6 +119,15 @@ export class DownloadDetail {
       this.samples = [];
       this.label.text(null);
       this.heldTime = null;
+    }
+
+    if (sample.phase === 'downloading') {
+      if (sample.resumed || (sample.done > 0 && sample.received === 0)) {
+        this.resumed = true;
+      }
+      if (sample.received > 0) {
+        this.hasReceivedBytes = true;
+      }
     }
 
     if (sample.phase !== 'downloading') {
@@ -165,6 +188,9 @@ export class DownloadDetail {
     if (this.phase === 'waiting') {
       return this.total > 0 ? formatBytes(this.total) : '';
     }
+    if (this.isResuming()) {
+      return 'Resuming…';
+    }
     const size = progressBytes(this.done, this.total);
     if (this.phase === 'verifying') {
       if (this.verifyingSince !== null && now - this.verifyingSince >= VERIFY_DELAY_SECONDS) {
@@ -198,7 +224,18 @@ export class SingleDownloadLine {
   private readonly detail = new DownloadDetail({ waitForConnection: false });
   private key = '';
 
-  update(active: boolean, key: string, done: number, total: number, now: number): string {
+  get resuming(): boolean {
+    return this.detail.isResuming();
+  }
+
+  update(
+    active: boolean,
+    key: string,
+    done: number,
+    total: number,
+    now: number,
+    options?: { resumed?: boolean; received?: number },
+  ): string {
     if (!active) {
       this.key = '';
       this.detail.reset();
@@ -208,7 +245,11 @@ export class SingleDownloadLine {
       this.key = key;
       this.detail.reset();
     }
-    this.detail.observe({ done, total, received: done, phase: 'downloading' }, now);
+    const received = options?.received ?? done;
+    this.detail.observe(
+      { done, total, received, phase: 'downloading', resumed: options?.resumed },
+      now,
+    );
     return this.detail.text(now);
   }
 }

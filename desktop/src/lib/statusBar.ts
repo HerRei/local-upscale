@@ -49,6 +49,7 @@ export interface StatusBarView {
   livePreviewWarning: string;
   retryingEngine: boolean;
   resultActionsVisible: boolean;
+  resultOpenerError?: unknown;
   selectedOutputName: string;
   resultActions: { reveal: string; open: string };
   canSaveResultAs: boolean;
