@@ -163,12 +163,9 @@ test.describe('screens @visual', () => {
     // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
     const facesValue = page.getByRole('button', { name: /^Faces options/ });
     await expect(facesValue).toContainText('70% · 69 MB');
-    // Ticking opens the options inline and scrolls them into view; let that land before closing,
-    // or the panel's scroll position depends on which came first.
-    await expect(facesValue).toHaveAttribute('aria-expanded', 'true');
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
-    await facesValue.click();
-    // The pointer would stay on the button, and WebKit draws its hover state only sometimes.
+    // Options open in a popover on click (U28), so ticking keeps the popover closed.
+    await expect(facesValue).toHaveAttribute('aria-expanded', 'false');
+    // The pointer would stay on the checkbox, and WebKit draws its hover state only sometimes.
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-finish-faces');
     await facesValue.click();
