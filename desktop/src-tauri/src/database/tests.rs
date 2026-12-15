@@ -2631,3 +2631,351 @@ fn apxh_13_invalid_legacy_benchmark_cv_does_not_corrupt_windows() {
         assert_eq!((row.seconds, row.samples, row.spread), (0.5, 2, 0.0));
     }
 }
+
+fn upgrade_fixture_dir(release: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/upgrade_data")
+        .join(release)
+}
+
+fn assert_table_exists(db: &Database, table: &str) {
+    let exists: bool = db
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(exists, "expected migrated table {table} to exist");
+}
+
+fn assert_column_exists(db: &Database, table: &str, column: &str) {
+    let query = format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)");
+    let exists: bool = db
+        .connection
+        .query_row(&query, [column], |row| row.get(0))
+        .unwrap();
+    assert!(exists, "expected migrated column {table}.{column} to exist");
+}
+
+#[test]
+fn t7_v064_user_data_migrates_history_settings_and_recipes_without_data_loss() {
+    let fixture = upgrade_fixture_dir("v0.6.4");
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(temp.path());
+    std::fs::create_dir_all(paths.database.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+    std::fs::copy(fixture.join("queue.db"), &paths.database).unwrap();
+    std::fs::copy(fixture.join("settings.json"), &paths.settings).unwrap();
+
+    // Opening the 0.6.4 SQLite database must migrate in place without setting aside as corrupt.
+    let (db, set_aside) = Database::open_or_set_aside(&paths.database).unwrap();
+    assert!(
+        set_aside.is_none(),
+        "v0.6.4 database was unexpectedly set aside as corrupt"
+    );
+
+    for table in [
+        "patch_timings",
+        "step_paint",
+        "media_settings",
+        "saved_model_runs",
+        "saved_engine_speeds",
+    ] {
+        assert_table_exists(&db, table);
+    }
+    for col in [
+        "field_order",
+        "image_sequence",
+        "beside_folder",
+        "thumbnail_data_url",
+        "source_format",
+        "bits",
+        "raw_cfa",
+        "fits_json",
+        "probe_error_code",
+    ] {
+        assert_column_exists(&db, "media", col);
+    }
+    for col in [
+        "queue_position",
+        "chained_from",
+        "scratch_identity_json",
+        "output_sha256",
+    ] {
+        assert_column_exists(&db, "jobs", col);
+    }
+
+    // All media rows preserved with exact metadata.
+    let media = db.list_media().unwrap();
+    assert_eq!(media.len(), 2);
+    let photo = media.iter().find(|m| m.id == "m064-photo").unwrap();
+    assert_eq!(
+        (
+            photo.name.as_str(),
+            photo.width,
+            photo.height,
+            photo.selected
+        ),
+        ("portrait.png", 1280, 960, true)
+    );
+    let video = media.iter().find(|m| m.id == "m064-video").unwrap();
+    assert_eq!(
+        (
+            video.name.as_str(),
+            video.width,
+            video.height,
+            video.hdr_format.as_str(),
+            video.has_audio
+        ),
+        ("holiday.mp4", 640, 360, "HLG", true)
+    );
+
+    // Job history preserved: completed jobs keep outputs/partial metadata; stale running job becomes interrupted.
+    let jobs = db.list_jobs().unwrap();
+    assert_eq!(jobs.len(), 3);
+    let done_photo = jobs.iter().find(|j| j.id == "j064-photo-done").unwrap();
+    assert_eq!(done_photo.status, "completed");
+    assert_eq!(
+        done_photo.output_path,
+        "/synthetic/v064/out/portrait_4x.png"
+    );
+    let done_video = jobs.iter().find(|j| j.id == "j064-video-partial").unwrap();
+    assert_eq!(done_video.status, "completed");
+    assert_eq!(done_video.output_path, "/synthetic/v064/out/holiday_2x.mp4");
+    let run_map = db.jobs_by_id(&["j064-video-partial".to_owned()]).unwrap();
+    assert!(
+        run_map["j064-video-partial"].partial,
+        "kept partial_json metadata must survive migration"
+    );
+    let interrupted = jobs.iter().find(|j| j.id == "j064-stale-running").unwrap();
+    assert_eq!(interrupted.status, "interrupted");
+
+    // Completed 0.6.4 jobs are backfilled into saved_model_runs.
+    let saved_runs: i64 = db
+        .connection
+        .query_row("SELECT COUNT(*) FROM saved_model_runs", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        saved_runs >= 2,
+        "expected completed 0.6.4 jobs backfilled into saved_model_runs"
+    );
+
+    // Re-opening is idempotent.
+    drop(db);
+    let (reopened, second_aside) = Database::open_or_set_aside(&paths.database).unwrap();
+    assert!(second_aside.is_none());
+    assert_eq!(reopened.list_media().unwrap().len(), 2);
+    assert_eq!(reopened.list_jobs().unwrap().len(), 3);
+
+    // Settings v1 + recipes migrate cleanly with zero data loss.
+    let (settings, recipes, faces_notice) = crate::settings::load_at_start(&paths);
+    assert_eq!(settings.output_directory, "/synthetic/v064/exports");
+    assert_eq!(settings.selected_model_id, "localsr_quick_x4_v1");
+    assert_eq!(
+        (
+            settings.output_scale,
+            settings.tile_size,
+            settings.halo,
+            settings.jpeg_quality
+        ),
+        (4, 256, 16, 92)
+    );
+    assert_eq!(settings.fix_stages.len(), 1);
+    assert_eq!(settings.fix_stages[0].fix, "noise");
+    assert_eq!(settings.fix_stages[0].model_id, "denoise_realplksr_1x");
+    assert_eq!(settings.video_codec, "auto");
+    assert!(settings.automatic_video_format);
+    assert!(
+        faces_notice.is_some(),
+        "expected old fused Faces migration notice"
+    );
+
+    assert_eq!(recipes.len(), 2);
+    let portrait = recipes.iter().find(|r| r.id == "r064-portrait").unwrap();
+    assert_eq!(portrait.name, "Portrait Cleanup");
+    assert_eq!(portrait.output_scale, 4);
+    assert!(
+        !portrait.fixes.iter().any(|f| f == "faces")
+            && !portrait.stages.iter().any(|s| s.kind == "face_restore"),
+        "legacy fused face_restore stage should be removed while keeping noise fix"
+    );
+    assert!(portrait
+        .stages
+        .iter()
+        .any(|s| s.fix.as_deref() == Some("noise")));
+    let clip = recipes.iter().find(|r| r.id == "r064-clip").unwrap();
+    assert_eq!(
+        (
+            clip.name.as_str(),
+            clip.task.as_str(),
+            clip.video_codec.as_str()
+        ),
+        ("Quick Clip 2x", "video", "hevc")
+    );
+    assert_eq!(settings.recipe_pins, vec!["r064-portrait", "r064-clip"]);
+
+    // Saving migrated settings and reloading round-trips cleanly.
+    crate::settings::save(&paths, &settings, &recipes).unwrap();
+    let (reloaded_settings, reloaded_recipes, reloaded_notice) =
+        crate::settings::load_at_start(&paths);
+    assert!(reloaded_notice.is_none());
+    assert_eq!(reloaded_settings.fix_stages, settings.fix_stages);
+    assert_eq!(
+        reloaded_settings.output_directory,
+        settings.output_directory
+    );
+    assert_eq!(reloaded_recipes.len(), 2);
+}
+
+#[test]
+fn t7_v074_user_data_migrates_history_paint_settings_and_recipes_without_data_loss() {
+    let fixture = upgrade_fixture_dir("v0.7.4");
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(temp.path());
+    std::fs::create_dir_all(paths.database.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+    std::fs::copy(fixture.join("queue.db"), &paths.database).unwrap();
+    std::fs::copy(fixture.join("settings.json"), &paths.settings).unwrap();
+
+    let (db, set_aside) = Database::open_or_set_aside(&paths.database).unwrap();
+    assert!(
+        set_aside.is_none(),
+        "v0.7.4 database was unexpectedly set aside as corrupt"
+    );
+
+    assert_table_exists(&db, "media_settings");
+    assert_column_exists(&db, "step_paint", "largest_share");
+    assert_column_exists(&db, "jobs", "queue_position");
+    assert_column_exists(&db, "jobs", "chained_from");
+    for col in [
+        "beside_folder",
+        "thumbnail_data_url",
+        "source_format",
+        "bits",
+        "raw_cfa",
+        "fits_json",
+        "probe_error_code",
+    ] {
+        assert_column_exists(&db, "media", col);
+    }
+
+    // Media + step_paint marks/rev preserved.
+    let media = db.list_media().unwrap();
+    assert_eq!(media.len(), 2);
+    let photo = media.iter().find(|m| m.id == "m074-photo").unwrap();
+    assert_eq!(
+        (photo.repair_marks, photo.repair_rev, photo.repair_found),
+        (5, 4, 3) // 2 painted marks in step_paint + 3 engine-found marks in media.repair_found
+    );
+    let paint = db.step_paint("m074-photo", "repair").unwrap().unwrap();
+    assert_eq!((paint.marks, paint.rev), (2, 4));
+    assert!(
+        paint.strokes.contains("\"mode\":\"paint\"")
+            || paint.strokes.contains("\"mode\": \"paint\"")
+    );
+
+    // Job history + output_sha256 + queued job queue_position backfill preserved.
+    let jobs = db.list_jobs().unwrap();
+    assert_eq!(jobs.len(), 3);
+    let photo_job = jobs.iter().find(|j| j.id == "j074-photo-done").unwrap();
+    assert_eq!(photo_job.status, "completed");
+    assert_eq!(photo_job.output_path, "/synthetic/v074/out/scan_01_4x.tif");
+    let run_map = db
+        .jobs_by_id(&["j074-photo-done".to_owned(), "j074-video-done".to_owned()])
+        .unwrap();
+    assert_eq!(run_map["j074-photo-done"].output_sha256, "a".repeat(64));
+
+    let video_job = jobs.iter().find(|j| j.id == "j074-video-done").unwrap();
+    assert_eq!(video_job.status, "completed");
+    assert!(
+        !run_map["j074-video-done"].partial,
+        "output_duration_seconds alone must not mark video as partial"
+    );
+
+    let positions: Vec<i64> = db
+        .connection
+        .prepare("SELECT queue_position FROM jobs ORDER BY created_at, rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(positions, vec![1, 2, 3]);
+
+    // Existing patch_timings & saved_engine_speeds rows preserved.
+    let patch_count: i64 = db
+        .connection
+        .query_row("SELECT COUNT(*) FROM patch_timings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(patch_count, 1);
+    let speed_count: i64 = db
+        .connection
+        .query_row("SELECT COUNT(*) FROM saved_engine_speeds", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(speed_count, 1);
+
+    // Settings v2 + 0.7.x shims + recipes preserved with zero data loss.
+    let (settings, recipes, faces_notice) = crate::settings::load_at_start(&paths);
+    assert!(faces_notice.is_none());
+    assert_eq!(settings.precision, "auto");
+    assert_eq!(settings.content, "film");
+    assert_eq!(settings.output_format, "dng");
+    assert_eq!(settings.output_directory, "/synthetic/v074/exports");
+    assert_eq!(settings.fix_stages.len(), 1);
+    assert_eq!(settings.fix_stages[0].fix, "blur");
+    assert_eq!(settings.fix_stages[0].model_id, "nafnet_gopro_deblur");
+    assert_eq!(settings.step_stages.len(), 1);
+    assert_eq!(settings.step_stages[0].step, "grain");
+    assert_eq!(settings.recipe_pins, vec!["r074-film-scan"]);
+    assert_eq!(
+        settings.recipe_recent,
+        vec!["r074-archive-video", "r074-film-scan"]
+    );
+
+    assert_eq!(recipes.len(), 2);
+    let film = recipes.iter().find(|r| r.id == "r074-film-scan").unwrap();
+    assert_eq!(
+        (
+            film.name.as_str(),
+            film.precision.as_str(),
+            film.content.as_str(),
+            film.output_format.as_str()
+        ),
+        ("35mm Film Scan", "auto", "film", "dng")
+    );
+    let target = film.target_size.as_ref().expect("target_size preserved");
+    assert_eq!(
+        (target.kind.as_str(), target.pixels, target.ppi),
+        ("long_edge", 4096, Some(300))
+    );
+    assert_eq!(film.step_stages.len(), 1);
+    assert_eq!(film.step_stages[0].step, "grain");
+    let archive = recipes
+        .iter()
+        .find(|r| r.id == "r074-archive-video")
+        .unwrap();
+    assert_eq!(
+        (
+            archive.name.as_str(),
+            archive.video_container.as_str(),
+            archive.video_codec.as_str(),
+            archive.video_hdr_mode.as_str()
+        ),
+        ("Archive Video Master", "mkv", "ffv1", "preserve")
+    );
+
+    // Save + reload round-trip preserves everything.
+    crate::settings::save(&paths, &settings, &recipes).unwrap();
+    let (reloaded_settings, reloaded_recipes, _) = crate::settings::load_at_start(&paths);
+    assert_eq!(reloaded_settings.precision, "auto");
+    assert_eq!(reloaded_settings.content, "film");
+    assert_eq!(reloaded_settings.output_format, "dng");
+    assert_eq!(reloaded_settings.step_stages, settings.step_stages);
+    assert_eq!(reloaded_recipes.len(), 2);
+}
