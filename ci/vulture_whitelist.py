@@ -294,3 +294,10 @@ window_count
 
 # Backwards-compatible 5-tuple preview probe helper kept for callers and tests/test_probe_preview.py.
 load_preview_probe
+
+# Stamp/text search (C13, engine feature remove_find) and sequence playback proxy (C16,
+# engine feature sequence_proxy): protocol request messages built by the host and serialized
+# through dataclasses.asdict().
+FindStampsRequest
+SequenceProxyRequest
+media_id

@@ -1094,6 +1094,110 @@ class TextDetectFailed:
 
 
 @dataclass
+class FindStampsRequest:
+    """Asks the engine to find date stamps and text lines on one photo (Contract C13,
+    engine feature remove_find)."""
+
+    request_id: int
+    image_path: str
+    kinds: list[str]
+    sensitivity: float = 0.5
+    media_id: str | None = None
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        if data["media_id"] is None:
+            del data["media_id"]
+        return json.dumps({"type": "find_stamps_request", "data": data})
+
+
+@dataclass
+class StampsFound:
+    """The answer to a `find_stamps_request`: photo size and classified regions
+    (`{kind: "date" | "text", corners: [x0, y0, ..., x3, y3]}`), top to bottom."""
+
+    request_id: int
+    width: int
+    height: int
+    regions: list[dict[str, object]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "stamps_found", "data": asdict(self)})
+
+
+@dataclass
+class FindStampsFailed:
+    request_id: int
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "find_stamps_failed", "data": asdict(self)})
+
+
+@dataclass
+class SequenceProxyRequest:
+    """Asks the engine to build a low-res MP4 playback proxy for an image sequence (Contract C16,
+    engine feature sequence_proxy)."""
+
+    request_id: int
+    media_path: str
+    output_path: str
+    sequence_fps: float | None = None
+    max_dimension: int = 960
+    external_ffmpeg: str | None = None
+    media_id: str | None = None
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        for key in ("sequence_fps", "external_ffmpeg", "media_id"):
+            if data[key] is None:
+                del data[key]
+        return json.dumps({"type": "sequence_proxy_request", "data": data})
+
+
+@dataclass
+class SequenceProxyProgress:
+    """Progress while building an image sequence playback proxy."""
+
+    request_id: int
+    media_path: str
+    completed_frames: int
+    total_frames: int
+    progress: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "sequence_proxy_progress", "data": asdict(self)})
+
+
+@dataclass
+class SequenceProxyReady:
+    """Completed image sequence playback proxy in the cache folder."""
+
+    request_id: int
+    media_path: str
+    output_path: str
+    width: int
+    height: int
+    frame_count: int
+    fps: float
+    duration_seconds: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "sequence_proxy_ready", "data": asdict(self)})
+
+
+@dataclass
+class SequenceProxyFailed:
+    request_id: int
+    media_path: str
+    error_message: str
+    cancelled: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "sequence_proxy_failed", "data": asdict(self)})
+
+
+@dataclass
 class RegionRequest:
     image_path: str
     slot: str

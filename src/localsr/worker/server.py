@@ -64,6 +64,7 @@ from localsr.protocol.messages import (
     DustFindFailed,
     EngineInfo,
     EngineStatus,
+    FindStampsFailed,
     JobCancelled,
     JobCompleted,
     JobFailed,
@@ -80,6 +81,7 @@ from localsr.protocol.messages import (
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
+    SequenceProxyFailed,
     SpeedProbeDone,
     SpeedProbeItem,
     TextDetectFailed,
@@ -101,6 +103,7 @@ from localsr.worker.request_validation import (
     validate_diagnose_request,
     validate_dust_find_request,
     validate_edit_job,
+    validate_find_stamps_request,
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
@@ -108,6 +111,7 @@ from localsr.worker.request_validation import (
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
+    validate_sequence_proxy_request,
     validate_speed_probe_request,
     validate_text_detect_request,
     validate_video_job,
@@ -345,6 +349,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
         features.append(GAN_FEATURE)
         features.append("text_detect")
+        features.append("remove_find")
     else:
         # Text recovery finds its lines, and RAW denoise runs TreeNet, with ONNX models on the CPU.
         features = [
@@ -389,6 +394,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
             AV1_FILM_GRAIN_FEATURE,
             SEQUENCE_OUTPUT_FEATURE,
             SEQUENCE_INPUT_FEATURE,
+            "sequence_proxy",
         ]
     )
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
@@ -654,10 +660,14 @@ class WorkerServer:
 
         self.compare_regions = RegionService(send_message)
         from localsr.worker.dust_find import DustSearches
+        from localsr.worker.sequence_proxy import SequenceProxyService
+        from localsr.worker.stamps_find import StampSearches
         from localsr.worker.text_find import TextSearches
 
         self.dust_searches = DustSearches(send_message, self.shutdown_event)
         self.text_searches = TextSearches(send_message, self.shutdown_event)
+        self.stamp_searches = StampSearches(send_message, self.shutdown_event)
+        self.sequence_proxies = SequenceProxyService(send_message, self.shutdown_event)
         from localsr.worker.diagnosis import DiagnosisService
 
         # Suggestions' photo check: its own thread, so a check never waits behind a job.
@@ -1118,6 +1128,12 @@ class WorkerServer:
         if request_type == "text_detect_request":
             self._answer_text_detect(data)
             return
+        if request_type == "find_stamps_request":
+            self._answer_find_stamps(data)
+            return
+        if request_type == "sequence_proxy_request":
+            self._answer_sequence_proxy(data)
+            return
         if (
             request_type == "cancel_request"
             and isinstance(data, dict)
@@ -1126,6 +1142,14 @@ class WorkerServer:
                 or (
                     hasattr(self, "text_searches")
                     and self.text_searches.cancel(str(data.get("job_id") or ""))
+                )
+                or (
+                    hasattr(self, "stamp_searches")
+                    and self.stamp_searches.cancel(str(data.get("job_id") or ""))
+                )
+                or (
+                    hasattr(self, "sequence_proxies")
+                    and self.sequence_proxies.cancel(str(data.get("job_id") or ""))
                 )
             )
         ):
@@ -1322,6 +1346,52 @@ class WorkerServer:
                 send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
             return
         self.text_searches.start(data)
+
+    def _answer_find_stamps(self, data: Any) -> None:
+        """Find date stamps and text lines on one photo (engine feature remove_find) off the main
+        loop."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = (
+            request_id
+            if isinstance(request_id, int) and not isinstance(request_id, bool) and request_id > 0
+            else 0
+        )
+        try:
+            validate_find_stamps_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(FindStampsFailed(request_id=request_id, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.stamp_searches.start(data)
+
+    def _answer_sequence_proxy(self, data: Any) -> None:
+        """Build a low-res MP4 playback proxy for an image sequence off the main loop."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = (
+            request_id
+            if isinstance(request_id, int) and not isinstance(request_id, bool) and request_id > 0
+            else 0
+        )
+        media_path = data.get("media_path") if isinstance(data, dict) else ""
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_sequence_proxy_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(
+                    SequenceProxyFailed(
+                        request_id=request_id,
+                        media_path=media_path,
+                        error_message=str(error),
+                        cancelled=False,
+                    )
+                )
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.sequence_proxies.start(data)
 
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
@@ -3363,7 +3433,7 @@ class WorkerServer:
             if (
                 stage.step_id not in SHARPENING_STEPS
                 and stage.step_id not in VIDEO_STEP_HANDLERS
-                and stage.step_id not in (SDR_TO_HDR_STEP, "faces")
+                and stage.step_id not in (SDR_TO_HDR_STEP, "faces", "deflicker")
             ):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} cannot run after the main model in this "
@@ -3371,6 +3441,9 @@ class WorkerServer:
                 )
         sdr_to_hdr = next((stage for stage in after_main if stage.step_id == SDR_TO_HDR_STEP), None)
         faces_stage = next((stage for stage in after_main if stage.step_id == "faces"), None)
+        deflicker_stage = next(
+            (stage for stage in after_main if stage.step_id == "deflicker"), None
+        )
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
         if callable(release_except):
@@ -3504,8 +3577,12 @@ class WorkerServer:
             face_model_path=face_model_path,
             face_model_info=face_info,
             face_fidelity=float(data.get("face_fidelity", 0.7)),
-            deflicker=bool(data.get("deflicker", False)),
-            deflicker_window=int(data.get("deflicker_window", 3)),
+            deflicker=bool(data.get("deflicker", False)) or deflicker_stage is not None,
+            deflicker_window=int(
+                deflicker_stage.params.get("deflicker_window", data.get("deflicker_window", 3))
+                if deflicker_stage is not None
+                else data.get("deflicker_window", 3)
+            ),
             output_scale=data.get("output_scale"),
             hdr_mode=str(data.get("hdr_mode", "reject")),
             external_ffmpeg=load_media_bridge(data.get("external_ffmpeg")),
@@ -3521,7 +3598,9 @@ class WorkerServer:
                     params=dict(stage.params),
                 )
                 for stage in after_main
-                if stage is not sdr_to_hdr and stage is not faces_stage
+                if stage is not sdr_to_hdr
+                and stage is not faces_stage
+                and stage is not deflicker_stage
             ),
             faces=faces_config,
             primary_time_factor=primary_time_factor,
@@ -3773,6 +3852,8 @@ DEFERRED_IMPORTS = (
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
+    "localsr.worker.sequence_proxy",
+    "localsr.worker.stamps_find",
     "localsr.worker.text_find",
     "numpy",
     "torch",
