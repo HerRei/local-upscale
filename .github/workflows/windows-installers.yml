@@ -1,13 +1,14 @@
 name: Windows installers
 
-# Builds the Windows CPU, DirectML and NVIDIA CUDA NSIS installers on GitHub-hosted
-# runners with the licensing-clean media runtime: packaging/ffmpeg/build_lgpl_media.py
-# builds FFmpeg and its royalty-free codec libraries with MSYS2's UCRT64 toolchain and
-# PyAV with MSVC, OpenCV is built without FFmpeg, and build_tauri_preview.py refuses
-# anything outside packaging/ffmpeg/codec-policy.json; this workflow never passes
-# --private-preview-media. The CUDA engine is too large for one installer, so it ships
-# as verified parts that sit next to it, and it must pass the NVIDIA redistribution
-# policy. DirectML and CUDA have not been tested on those GPUs (docs/platforms.md).
+# Builds the Windows x86_64 (CPU, DirectML, NVIDIA CUDA) and Windows ARM64 (QNN Labs) NSIS
+# installers on GitHub-hosted runners with the licensing-clean media runtime:
+# packaging/ffmpeg/build_lgpl_media.py builds FFmpeg and its royalty-free codec libraries
+# with MSYS2's UCRT64 (x64) or CLANGARM64 (ARM64) toolchain and PyAV with MSVC, OpenCV is
+# built without FFmpeg, and build_tauri_preview.py refuses anything outside
+# packaging/ffmpeg/codec-policy.json; this workflow never passes --private-preview-media.
+# The CUDA engine is too large for one installer, so it ships as verified parts that sit
+# next to it, and it must pass the NVIDIA redistribution policy. DirectML, CUDA and the
+# Windows ARM64 QNN Labs build have not been tested on physical hardware (docs/platforms.md).
 # Each installer gets its corresponding source bundle. The installers are not
 # Authenticode-signed. Every installer carries its update identity (updater public key,
 # backend, kind, engine id), so it checks its own feed entry; the installer is its own
@@ -435,9 +436,187 @@ jobs:
           if ($cleanup.ExitCode -ne 0) { throw "The administrator could not uninstall the all-users install" }
           Remove-LocalUser -Name $user
 
+  installer-arm64:
+    name: Build Windows ARM64 QNN (Labs) installer
+    runs-on: windows-11-arm
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PIP_VERSION: "26.2.1"
+      LSR: C:\lsr
+      TARGET_ID: windows-arm64-qnn
+      TARGET_SUFFIX: Windows-QNN-arm64.exe
+      TARGET_SOURCE: Windows-QNN-arm64-source-and-notices.tar.gz
+    steps:
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          architecture: arm64
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+          targets: aarch64-pc-windows-msvc
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: arm64
+
+      - name: Install the MSYS2 CLANGARM64 toolchain for the media libraries
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed make diffutils perl mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-llvm mingw-w64-clang-aarch64-meson mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-pkgconf mingw-w64-clang-aarch64-zlib"
+
+      - name: Verify or install NSIS and ARM64 VC++ runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) { choco install -y nsis }
+          if (Test-Path "C:\Program Files (x86)\NSIS") {
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          }
+          makensis.exe /VERSION
+          ./scripts/ensure_windows_vc_runtime.ps1 -Arch arm64
+
+      - name: Create the build environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:LSR, "$env:LSR\out" | Out-Null
+          python -m venv "$env:LSR\venv"
+          "$env:LSR\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Validate release identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+
+      - name: Give the build its update and Labs identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release_targets.py --update-env "$env:TARGET_ID" --commit $env:GITHUB_SHA |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install the locked QNN backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pip==$env:PIP_VERSION"
+          python scripts/backend_wheelhouse.py --target "$env:TARGET_ID" `
+            --cache-root "$env:LSR\wheelhouses" --report "$env:LSR\out\dependency-wheelhouse.json"
+          python -m pip check
+          npm ci --prefix desktop
+
+      - name: Run QNN backend validation probe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import json; from localsr.core.backend_validation import probe; print(json.dumps(probe('qnn'), indent=2))" |
+            Out-File -FilePath "$env:LSR\out\backend-validation-qnn.json" -Encoding utf8
+
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
+
+      - name: Build, verify and smoke-test the ARM64 installer and portable zip
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $name = "LocalSR-v$version-$env:TARGET_SUFFIX"
+          $artifact = Join-Path "$env:LSR\out" $name
+          python scripts/build_tauri_preview.py --skip-checks --target aarch64-pc-windows-msvc --bundles nsis
+          $bundle = "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis"
+          $sources = @(Get-ChildItem -Path $bundle -Filter '*.exe' -File)
+          if ($sources.Count -ne 1) { throw "Expected 1 NSIS installer, found $($sources.Count)" }
+          Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
+          python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
+          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist |
+            Out-File -FilePath "$artifact.nvidia.json" -Encoding utf8
+          python scripts/smoke_tauri_installer.py --backend QNN --timeout 1800 `
+            --artifact-glob $artifact --report "$artifact.smoke.json" `
+            --update-target "$env:TARGET_ID" --commit $env:GITHUB_SHA
+          python scripts/verify_tauri_release_package.py $artifact `
+            --platform windows --architecture arm64 --smoke-report "$artifact.smoke.json" `
+            --report "$artifact.architecture.json"
+          $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
+          python scripts/make_portable_zip.py build --target "$env:TARGET_ID" --out "$env:LSR\out" `
+            --host "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe" `
+            --engine "build/tauri-preview/worker-dist/engine"
+          $portable = Join-Path "$env:LSR\out" ("LocalSR-v$version-" +
+            [IO.Path]::GetFileNameWithoutExtension("$env:TARGET_SUFFIX") + "-portable.zip")
+          python scripts/make_portable_zip.py smoke $portable --report "$portable.smoke.json"
+          python scripts/prepare_engine_payload.py --target "$env:TARGET_ID" --output "$env:LSR\out" `
+            --engine build\tauri-preview\worker-dist\engine
+          $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --release --bin engine-chunks
+          & desktop/src-tauri/target/aarch64-pc-windows-msvc/release/engine-chunks.exe build `
+            --engine-dir build/tauri-preview/worker-dist/engine `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --out-dir "$env:LSR\out" --stem "$stem" |
+            Out-File -FilePath "$env:LSR\out\$stem.engine-chunks.report.json" -Encoding utf8
+          & desktop/src-tauri/target/aarch64-pc-windows-msvc/release/engine-chunks.exe verify `
+            --index "$env:LSR\out\$stem.engine-chunks.json.zst" `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --packs-dir "$env:LSR\out"
+          $extra = @(python scripts/fetch_extra_sources.py --platform windows-arm64 --destination "$env:LSR\extra-sources")
+          $sourceName = "LocalSR-v$version-$env:TARGET_SOURCE"
+          python scripts/build_source_bundle.py --inventory build/tauri-preview/worker-dist `
+            --output "$env:LSR\source" --commit $env:GITHUB_SHA `
+            --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
+            @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
+          Get-ChildItem "$env:LSR\out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-arm64-qnn
+          path: C:\lsr\out\*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-windows-arm64-qnn
+          path: |
+            C:\lsr\out\*.json
+            C:\lsr\out\*.png
+            C:\lsr\out\*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: logs-windows-arm64-qnn
+          path: |
+            C:\lm\work\logs\*
+            C:\lm\opencv\build.log
+            C:\lm\opencv\build-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   attach:
     name: Attach verified installers to the release
-    needs: installer
+    needs: [installer, installer-arm64]
     if: ${{ !cancelled() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -446,7 +625,7 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
-          pattern: windows-x86_64-*
+          pattern: windows-*
           merge-multiple: true
       - name: Upload the installers and their checksums
         env:
