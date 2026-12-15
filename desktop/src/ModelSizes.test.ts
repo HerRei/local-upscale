@@ -215,4 +215,22 @@ describe('ModelSizes catalog-derived hardware requirements', () => {
     expect(formatFactMemory({ min_vram_gb: 8, min_unified_memory_gb: 0 })).toBe('8 GB+ GPU');
     expect(formatFactMemory({ min_vram_gb: 0, min_unified_memory_gb: 0 })).toBe('');
   });
+
+  it('SPEC §5: defaults to one current box under Sizes of this model with Recommended for this computer and More sizes toggle', () => {
+    const snapshot = cloneSnapshot();
+    const lines = familyOf('kandinsky_imagesr_2_q8', snapshot, makeContext(false));
+    render(ModelSizes, {
+      props: {
+        lines,
+        current: 'kandinsky_imagesr_2_q8',
+        recommendedId: 'kandinsky_imagesr_2_q8',
+        select: () => {},
+      } as Record<string, unknown> as never,
+    });
+    const list = within(document.body).getByRole('list', { name: 'Sizes of this model' });
+    // Collapsed by default: only the current box is rendered.
+    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    expect(list.textContent).toContain('Recommended for this computer');
+    expect(within(document.body).getByRole('button', { name: 'More sizes' })).toBeTruthy();
+  });
 });

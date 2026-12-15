@@ -336,3 +336,66 @@ fn apxh_11_mixed_whole_job_delta_keeps_the_weakest_source() {
     assert_eq!(delta.low, 0.0);
     assert!(delta.high > delta.seconds);
 }
+
+#[test]
+fn apple_m1_pro_chip_matches_pro_tier_and_vosr_has_calibrated_tile_rate() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let gib = 1024u64.pow(3);
+    let m1_pro: DeviceInfo = serde_json::from_value(json!({
+        "id": "mps",
+        "type": "mps",
+        "name": "Apple GPU (Metal)",
+        "chip": "Apple M1 Pro",
+        "total_memory": 12 * gib,
+        "free_memory": 8 * gib,
+        "supports_fp16": true,
+        "is_integrated": true,
+        "recommended_tile_sizes": [256, 512],
+        "neural_engine": true,
+    }))
+    .unwrap();
+    let rx9060: DeviceInfo = serde_json::from_value(json!({
+        "id": "cuda:0",
+        "type": "rocm",
+        "name": "AMD Radeon RX 9060 XT (ROCm)",
+        "total_memory": 16 * gib,
+        "free_memory": 14 * gib,
+        "supports_fp16": true,
+        "is_integrated": false,
+        "recommended_tile_sizes": [512],
+    }))
+    .unwrap();
+    let caps = CapabilityInfo {
+        system_ram_total: 16 * gib,
+        devices: vec![m1_pro, rx9060],
+        ..CapabilityInfo::default()
+    };
+    let estimator = Estimator::new(&db, &catalog, &caps, None, false).unwrap();
+
+    // Apple M1 Pro must hit the 1.0 Pro tier, not fall back to the 1.45 base tier (VERIFIED #8).
+    let settings = crate::types::UiSettings::default();
+    let mps_work = reference_work(&catalog, &settings, "kandinsky_imagesr_2_q8", "mps", None, Some(false));
+    let (_, m1_ratio) = estimator.hardware(&mps_work);
+    assert!(
+        (m1_ratio - 1.0).abs() < 1e-6,
+        "expected Apple M1 Pro ratio 1.0, got {m1_ratio}"
+    );
+
+    // VOSR 2.0 on RX 9060 XT (16 GB, ratio 0.38) for 1 MP -> 16 MP (25 tiles) was measured at ~34.7 s,
+    // not Kandinsky's ~272 s (VERIFIED #8, SPEC §12).
+    let vosr_work = reference_work(&catalog, &settings, crate::catalog::VOSR_MODEL_ID, "cuda:0", None, Some(false));
+    let kandinsky_work = reference_work(&catalog, &settings, "kandinsky_imagesr_2_q8", "cuda:0", None, Some(false));
+    let vosr_est = estimator.model(&vosr_work, &Value::Null).0;
+    let kandinsky_est = estimator.model(&kandinsky_work, &Value::Null).0;
+    assert!(
+        (vosr_est.seconds - 34.7).abs() < 3.0,
+        "expected VOSR 4096^2 estimate near 34.7 s on RX 9060 XT, got {}",
+        vosr_est.seconds
+    );
+    assert!(
+        kandinsky_est.seconds > 200.0,
+        "expected Kandinsky estimate unchanged (>200 s), got {}",
+        kandinsky_est.seconds
+    );
+}

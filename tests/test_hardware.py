@@ -909,3 +909,30 @@ def test_cuda_cards_stay_listed_when_the_build_cannot_name_its_architectures(mon
     _fake_cuda_cards(monkeypatch, [("GeForce GTX 1070", 6, 1)], None)
     report = hardware.get_capability_report()
     assert [device["id"] for device in report["devices"]] == ["cuda:0", "cpu"]
+
+
+def test_mps_capability_report_carries_apple_chip_name(monkeypatch):
+    gib = 1024**3
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 11 * gib))
+    monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 8 * gib))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        hardware.torch,
+        "xpu",
+        SimpleNamespace(is_available=lambda: False),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        hardware.subprocess,
+        "check_output",
+        lambda cmd, **_kw: "Apple M1 Pro\n" if "machdep.cpu.brand_string" in cmd else "",
+    )
+
+    report = hardware.get_capability_report()
+    mps = next(device for device in report["devices"] if device["id"] == "mps")
+    assert mps["name"] == "Apple GPU (Metal)"
+    assert mps.get("chip") == "Apple M1 Pro"

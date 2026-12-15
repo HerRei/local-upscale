@@ -79,6 +79,25 @@ fn a_new_installation_starts_on_the_gpu_and_ranks_directml_adapters() {
         Some("directml:2")
     );
     assert_eq!(first_run_device(&[device("cpu")]), None);
+    // VERIFIED #16: fallback includes Intel XPU (same tier as CUDA/MPS) and OpenVINO (beside DirectML).
+    assert_eq!(
+        first_run_device(&[
+            device("cpu"),
+            adapter("directml:0", false, 8),
+            adapter("xpu:0", false, 16),
+        ])
+        .as_deref(),
+        Some("xpu:0")
+    );
+    assert_eq!(
+        first_run_device(&[
+            device("cpu"),
+            adapter("openvino:GPU.0", true, 16),
+            adapter("openvino:GPU.1", false, 8),
+        ])
+        .as_deref(),
+        Some("openvino:GPU.1")
+    );
 }
 
 #[test]
