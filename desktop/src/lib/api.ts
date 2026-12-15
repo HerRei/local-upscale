@@ -5,20 +5,28 @@ import { demoSnapshot } from './demo';
 import { systemPlatform } from './platform';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
+  AddFolderAdded,
+  AddFolderResponse,
   AppSnapshot,
+  AutopilotPlanCost,
   CustomEditModel,
   EnhanceSettings,
   EngineCatalogEntry,
   EngineDownloadStatus,
   FixKind,
   FoundMark,
+  FoundStamps,
   FoundSummary,
   IntegrationStatus,
   LaunchIntent,
   ModelMoveProgress,
   Recipe,
+  SequenceProxyStatus,
+  StampKind,
   StartBatchInput,
   TextLines,
+  TrashAllResult,
+  TrashResult,
   UiSettings,
   CompareVideoSources,
   VideoComparisonSources,
@@ -197,6 +205,20 @@ export async function chooseCustomModel(): Promise<string | null> {
 /** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
 export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
   invoke('add_media', { paths, replace });
+/** Adds a granted folder, or returns a sequence question when numbered frames are found (C17). */
+export const addFolder = (folder: string, replace?: boolean): Promise<AddFolderResponse> =>
+  invoke('add_folder', replace === undefined ? { folder } : { folder, replace });
+/** Adds a granted folder explicitly as `'sequence'` or `'photos'`, optionally saving the choice (C17). */
+export const addFolderAs = (
+  folder: string,
+  mode: 'sequence' | 'photos',
+  remember: boolean,
+  replace?: boolean,
+): Promise<AddFolderAdded> =>
+  invoke(
+    'add_folder_as',
+    replace === undefined ? { folder, mode, remember } : { folder, mode, remember, replace },
+  );
 /** Adds the files of a signed request file: photos that are regular files only. Ids as `addMedia`. */
 export const addRequestMedia = (paths: string[], launchId?: string): Promise<string[]> =>
   invoke('add_request_media', launchId ? { paths, launchId } : { paths });
@@ -233,6 +255,18 @@ export const textDetect = (mediaId: string, sensitivity?: number): Promise<TextL
   invoke('text_detect', sensitivity === undefined ? { mediaId } : { mediaId, sensitivity });
 /** Stops the text searches that run; each answers as failed with `Stopped.`. */
 export const cancelTextDetect = (): Promise<void> => invoke('cancel_text_detect');
+/** Looks for date stamps and text lines on a photo for Remove objects (C13). */
+export const findStamps = (
+  mediaId: string,
+  kinds: StampKind[],
+  sensitivity?: number,
+): Promise<FoundStamps> =>
+  invoke(
+    'find_stamps',
+    sensitivity === undefined ? { mediaId, kinds } : { mediaId, kinds, sensitivity },
+  );
+/** Stops any running `find_stamps` searches; each answers as failed (`Stopped.`). */
+export const cancelFindStamps = (): Promise<void> => invoke('cancel_find_stamps');
 /** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
 export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
   invoke('get_step_strokes', { mediaId, step });
@@ -248,6 +282,13 @@ export const getRepairStrokes = (mediaId: string): Promise<RepairStroke[]> =>
 export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Promise<void> =>
   setStepStrokes(mediaId, 'repair', strokes);
 export const clearResults = (): Promise<void> => invoke('clear_results');
+/** Hides a single finished result row from Outputs without touching files on disk (C26). */
+export const hideResult = (jobId: string): Promise<void> => invoke('hide_result', { jobId });
+/** Moves a single recorded output to the OS Trash by job id (C26). */
+export const trashResult = (jobId: string): Promise<TrashResult> =>
+  invoke('trash_result', { jobId });
+/** Moves all eligible listed results to the OS Trash (C26). */
+export const trashAllResults = (): Promise<TrashAllResult> => invoke('trash_all_results');
 let pendingSave: Promise<unknown> = Promise.resolve();
 
 export const saveSettings = (settings: UiSettings, onlyIfQueueIdle = false): Promise<void> => {
@@ -276,6 +317,8 @@ export type PreferenceName =
   | 'keep_awake'
   | 'stopped_job_result'
   | 'appearance'
+  | 'interface_font'
+  | 'folder_frames'
   | 'interface_scale'
   | 'preview_patch'
   | 'preview_patch_shown'
@@ -298,15 +341,20 @@ export const setPreference = (
     | NonNullable<UiSettings['viewer_background']>
     | NonNullable<UiSettings['preview_patch']>
     | NonNullable<UiSettings['accent']>
-    | NonNullable<UiSettings['stopped_job_result']>,
+    | NonNullable<UiSettings['stopped_job_result']>
+    | NonNullable<UiSettings['interface_font']>
+    | NonNullable<UiSettings['folder_frames']>,
 ): Promise<void> => invoke('set_preference', { name, value });
 
 /** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */
 export const requestDiagnosis = (mediaId: string): Promise<void> =>
   invoke('request_diagnosis', { mediaId });
-/** Applies the plan the window showed, or refuses when the photo or the settings changed. */
-export const useSuggestion = (planId: string): Promise<void> =>
-  invoke('use_suggestion', { planId });
+/** Applies the plan the window showed, optionally ticking selected offers, or refuses when changed (C8). */
+export const useSuggestion = (planId: string, offers?: string[]): Promise<void> =>
+  invoke('use_suggestion', offers === undefined ? { planId } : { planId, offers });
+/** Computes time and download cost for a suggestion plan including selected offers (C8). */
+export const suggestionCost = (planId: string, offers?: string[]): Promise<AutopilotPlanCost> =>
+  invoke('suggestion_cost', offers === undefined ? { planId } : { planId, offers });
 /** Puts back what `useSuggestion` wrote, as far as it still stands. */
 export const undoSuggestion = (): Promise<void> => invoke('undo_suggestion');
 
@@ -715,6 +763,12 @@ export const importImageSequence = (firstFrame: boolean): Promise<void> =>
 /** Sets the rate of an image sequence; `null` takes the override off, back to the sequence's own. */
 export const setImageSequenceFps = (mediaId: string, fps: number | null): Promise<void> =>
   invoke('set_image_sequence_fps', { mediaId, fps });
+/** Starts building a low-resolution MP4 playback copy for an image sequence (C16). */
+export const makeSequenceProxy = (mediaId: string): Promise<SequenceProxyStatus> =>
+  invoke('make_sequence_proxy', { mediaId });
+/** Cancels an in-progress image sequence playback proxy build (C16). */
+export const cancelSequenceProxy = (mediaId: string): Promise<void> =>
+  invoke('cancel_sequence_proxy', { mediaId });
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
 export const saveResultAs = (path: string): Promise<{ name: string } | null> =>

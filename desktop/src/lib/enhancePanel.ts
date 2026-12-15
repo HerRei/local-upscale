@@ -48,6 +48,7 @@ const PHOTO_FORMAT_NAMES: Record<UiSettings['output_format'], string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 
 const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
