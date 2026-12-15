@@ -649,9 +649,12 @@ class KandinskyImageSR(nn.Module):
                     logger.warning("Kandinsky ImageSR switched from MLX to PyTorch MPS: %s", error)
                 # Release the failed graph and MLX weights before allocating the Torch model.
                 self.transformer = None
-                from mlx import core as mx
+                try:
+                    from mlx import core as mx
 
-                mx.clear_cache()
+                    mx.clear_cache()
+                except ImportError:
+                    pass
             assert self._torch_fallback is not None
             self._torch_fallback(self)
             self.uses_mlx = False

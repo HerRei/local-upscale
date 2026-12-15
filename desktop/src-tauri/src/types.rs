@@ -2304,6 +2304,22 @@ pub struct EngineDownloadStatus {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MlxComponentSnapshot {
+    pub installed: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub size: u64,
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EngineManagerSnapshot {
     pub supported: bool,
     pub managed_by_store: bool,
@@ -2322,6 +2338,9 @@ pub struct EngineManagerSnapshot {
     /// or the offer is turned down (`engine_manager::note_engine_after_move`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_after_move: Option<String>,
+    /// On-demand macOS arm64 MLX runtime component state (FIX-PLAN P6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlx_component: Option<MlxComponentSnapshot>,
 }
 
 /// About dialog text for Windows and Linux, shared with macOS's About panel (C21).

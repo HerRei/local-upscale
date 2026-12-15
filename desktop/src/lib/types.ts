@@ -1422,6 +1422,18 @@ export interface EngineDownloadStatus {
   error?: string | null;
 }
 
+export interface MlxComponentSnapshot {
+  installed: boolean;
+  available: boolean;
+  component_id?: string | null;
+  version?: string | null;
+  size: number;
+  stage: string;
+  downloaded: number;
+  total: number;
+  error?: string | null;
+}
+
 export interface EngineManagerSnapshot {
   supported: boolean;
   managed_by_store: boolean;
@@ -1439,6 +1451,8 @@ export interface EngineManagerSnapshot {
    * this version's engine of that kind is offered until it is installed or turned down.
    */
   offer_after_move?: string | null;
+  /** On-demand macOS arm64 MLX runtime component status. */
+  mlx_component?: MlxComponentSnapshot | null;
 }
 
 export interface AppSnapshot {
