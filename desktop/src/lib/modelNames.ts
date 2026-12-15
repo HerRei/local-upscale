@@ -58,7 +58,10 @@ export function modelDownloadSize(
     ...(snapshot.edit.addons ?? []),
     ...(snapshot.edit.step_models ?? []),
   ].find((item) => item.model_id === modelId);
-  return multi?.total_size_bytes ?? 0;
+  if (!multi) return 0;
+  return 'missing_size_bytes' in multi && multi.missing_size_bytes !== undefined
+    ? multi.missing_size_bytes
+    : multi.total_size_bytes;
 }
 
 /** Find a downloadable model across catalog and edit lists in lookup order. */

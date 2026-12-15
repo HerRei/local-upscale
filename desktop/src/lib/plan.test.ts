@@ -1254,4 +1254,59 @@ describe('the Quick add-on stage of an Edit', () => {
     );
     expect(pendingDownloads(stages).bytes).toBe(38_000_000);
   });
+
+  it('ignores an impossible upscaler pin on a 2 GB GPU while keeping it for larger machines', () => {
+    const snapshot = demoSnapshot();
+    const gpu2 = {
+      id: 'cuda:0',
+      type: 'cuda',
+      name: 'GPU 2 GB',
+      total_memory: 2 * 1024 ** 3,
+      free_memory: Math.round(1.5 * 1024 ** 3),
+      supports_fp16: true,
+      is_integrated: false,
+      recommended_tile_sizes: [256],
+    };
+    const gpu16 = { ...gpu2, name: 'GPU 16 GB', total_memory: 16 * 1024 ** 3 };
+    const pins = { 'upscale/photo/best': 'hat_l_x4_imagenet' };
+
+    const picked2 = choosePresetModel(snapshot, 'upscale', 'best', 'photo', pins, 'upscale', gpu2);
+    expect(picked2?.model_id).not.toBe('hat_l_x4_imagenet');
+    expect(picked2!.vram_estimate_mb * 1024 * 1024).toBeLessThanOrEqual(gpu2.total_memory);
+    expect(pins['upscale/photo/best']).toBe('hat_l_x4_imagenet');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', pins, 'upscale', gpu16)?.model_id,
+    ).toBe('hat_l_x4_imagenet');
+  });
+
+  it('uses missing_size_bytes for partial bundle installs and total_size_bytes for fresh installs', () => {
+    const snapshot = demoSnapshot();
+    const seed3bQ4 = snapshot.catalog.video_models.find((m) => m.model_id === 'seedvr2_3b_q4')!;
+    const seed7bQ4 = snapshot.catalog.video_models.find((m) => m.model_id === 'seedvr2_7b_q4')!;
+    expect(seed3bQ4.total_size_bytes).toBe(1_995_344_224 + 501_324_814);
+    expect(seed7bQ4.total_size_bytes).toBe(4_758_306_592 + 501_324_814);
+
+    // Fresh install (missing_size_bytes omitted or equal to total_size_bytes): quotes full bundle.
+    const freshPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: 'seedvr2_3b_q4' },
+      { usingTemporalVideo: true, selectedVideoModel: { ...seed3bQ4, installed: false } },
+    );
+    expect(freshPlan[0].sizeBytes).toBe(1_995_344_224 + 501_324_814);
+
+    // Partial install (VAE already present in seedvr2_3b): quotes only the missing DiT bytes.
+    const partialPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: 'seedvr2_3b_q4' },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...seed3bQ4,
+          installed: false,
+          missing_size_bytes: 1_995_344_224,
+        },
+      },
+    );
+    expect(partialPlan[0].sizeBytes).toBe(1_995_344_224);
+  });
 });

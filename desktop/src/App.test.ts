@@ -18657,11 +18657,11 @@ describe('Low light', () => {
       const user = await mountWith(card);
       expect(box()!.disabled).toBe(true);
       expect(rowOf().getAttribute('title')).toBe(
-        'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+        'Not available on this device: Low light needs 6 GB of graphics memory.',
       );
       await user.click(screen.getByRole('button', { name: 'About Low light' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        ' Not available on this device, because it needs about 7.8 GB of graphics memory.',
+        ' Not available on this device, because it needs 6 GB of graphics memory.',
       );
     });
 

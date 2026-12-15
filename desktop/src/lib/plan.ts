@@ -532,7 +532,7 @@ export function resolvePlan(
           installed: bundle.installed,
           canDownload: !bundle.installed && bundle.automated_download_allowed,
           needsFile: !bundle.installed && !bundle.automated_download_allowed,
-          sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+          sizeBytes: bundle.installed ? 0 : (bundle.missing_size_bytes ?? bundle.total_size_bytes),
         },
         step,
       );
@@ -644,7 +644,7 @@ export function resolvePlan(
       installed: video.installed,
       canDownload: !video.installed && video.automated_download_allowed,
       needsFile: !video.installed && !video.automated_download_allowed,
-      sizeBytes: video.installed ? 0 : video.total_size_bytes,
+      sizeBytes: video.installed ? 0 : (video.missing_size_bytes ?? video.total_size_bytes),
     });
   } else if (
     settings.task === 'upscale' &&
@@ -684,7 +684,7 @@ export function resolvePlan(
       installed: bundle.installed,
       canDownload: !bundle.installed && bundle.automated_download_allowed,
       needsFile: !bundle.installed && !bundle.automated_download_allowed,
-      sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+      sizeBytes: bundle.installed ? 0 : (bundle.missing_size_bytes ?? bundle.total_size_bytes),
     });
   } else {
     const primary = byId(settings.selected_model_id);
@@ -742,7 +742,9 @@ export function resolvePlan(
       installed: interpolation.installed,
       canDownload: !interpolation.installed && interpolation.automated_download_allowed,
       needsFile: !interpolation.installed && !interpolation.automated_download_allowed,
-      sizeBytes: interpolation.installed ? 0 : interpolation.total_size_bytes,
+      sizeBytes: interpolation.installed
+        ? 0
+        : (interpolation.missing_size_bytes ?? interpolation.total_size_bytes),
     };
     if (settings.video_interpolation_order === 'before_upscale')
       stages.splice(leadingSteps, 0, stage);
@@ -770,7 +772,9 @@ export function resolvePlan(
       installed: audioModel.installed,
       canDownload: !audioModel.installed && audioModel.automated_download_allowed,
       needsFile: !audioModel.installed && !audioModel.automated_download_allowed,
-      sizeBytes: audioModel.installed ? 0 : audioModel.total_size_bytes,
+      sizeBytes: audioModel.installed
+        ? 0
+        : (audioModel.missing_size_bytes ?? audioModel.total_size_bytes),
     });
   }
   return stages;
@@ -1042,7 +1046,7 @@ export function choosePresetModel(
           (pins[presetSlot(task, content, quality)] ??
             (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
       );
-  if (pinned) return pinned;
+  if (pinned && fitFor(pinned, device) !== 'too_heavy') return pinned;
   const eligible = candidates.filter(
     (model) =>
       presetMayPick(model) &&

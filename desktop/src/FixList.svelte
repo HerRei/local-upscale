@@ -42,9 +42,13 @@
     analogCleanupModel,
     AUDIO_STEP,
     choiceShown,
+    fixRowBlockedReason,
+    fixRowFits,
     fixRows,
     fixRowValueParts,
     LOWLIGHT_FEATURE,
+    LOWLIGHT_LIGHTER_DETAIL,
+    LOWLIGHT_LIGHTER_LABEL,
     LOWLIGHT_STEP,
     lowLightDevice,
     lowLightFits,
@@ -53,6 +57,7 @@
     lowLightPercent,
     lowLightStage,
     lowLightStrength,
+    lowLightUsesLighterAnalysis,
     areasTitle,
     areasValue,
     marksTitle,
@@ -221,6 +226,7 @@
   $: lowListed = features.includes(LOWLIGHT_FEATURE);
   $: lowDevice = lowLightDevice(activeDevice, devices);
   $: lowFits = lowLightFits(lowModel, lowDevice);
+  $: lowLighter = lowFits && lowLightUsesLighterAnalysis(lowDevice, settings.safe_memory);
   $: lowNeed = lowLightNeed(lowModel, lowDevice);
   $: lowMissing = Boolean(lowModel && !lowModel.installed && !downloadMap.has(lowModel.model_id));
   $: reflectionSizes = dereflectModels({ step_models: [...stepModels] });
@@ -443,6 +449,9 @@
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
     if (row.id === DEREFLECT_STEP) return !ticked && !reflectionFits;
+    if (row.source === 'fix_stage') {
+      return !ticked && !fixRowFits(row.id as FixStageKind, models, activeDevice);
+    }
     return (
       (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
       hdrPreserved
@@ -501,6 +510,9 @@
     }
     if (row.id === REPAIR_STEP && repairDownload && repairFill) {
       return `${row.title.replace(/\.$/, '')} · ${formatBytes(repairFill.size_bytes)} download`;
+    }
+    if (row.source === 'fix_stage' && !fixRowFits(row.id as FixStageKind, models, activeDevice)) {
+      return fixRowBlockedReason(row.id as FixStageKind, activeDevice);
     }
     return row.title;
   }
@@ -981,7 +993,7 @@
                 stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
               >
             </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
+            <div class="fix-pop-head">{lowLighter ? LOWLIGHT_LIGHTER_LABEL : row.label}</div>
             <div class="range-row">
               <div class="range-head">
                 <label for="lowlight-strength">{row.amount.name}</label><b>{lowPercent}%</b>
@@ -1003,6 +1015,7 @@
               <span>Model</span><strong>{lowModel ? displayName(lowModel) : ''}</strong>
             </div>
             {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+            {#if lowLighter}<p class="fix-pop-note">{LOWLIGHT_LIGHTER_DETAIL}</p>{/if}
             <p class="fix-pop-note">
               At 100 % a night scene looks lit by day. Grain in the dark parts gets a little
               stronger: tick Noise if it shows.

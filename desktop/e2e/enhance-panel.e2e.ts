@@ -1185,10 +1185,10 @@ test('Low light: a device with too little memory has the row disabled with its r
   await expect(lowLight(page)).toBeDisabled();
   await expect(lowLight(page).locator('../..')).toHaveAttribute(
     'title',
-    'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+    'Not available on this device: Low light needs 6 GB of graphics memory.',
   );
   await page.getByRole('button', { name: 'About Low light' }).hover();
-  await expect(page.getByRole('tooltip')).toContainText('needs about 7.8 GB of graphics memory');
+  await expect(page.getByRole('tooltip')).toContainText('needs 6 GB of graphics memory');
 });
 
 test('Low light: a video has no row', async ({ page }) => {
