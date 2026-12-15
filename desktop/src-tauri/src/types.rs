@@ -183,6 +183,9 @@ pub struct CatalogVideoModel {
     pub expected_size_bytes: Option<u64>,
     #[serde(default)]
     pub total_size_bytes: u64,
+    /// Bytes still missing on disk for this bundle (excluding shared family files already present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_size_bytes: Option<u64>,
     #[serde(default)]
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

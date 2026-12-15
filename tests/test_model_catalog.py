@@ -1099,3 +1099,111 @@ def test_download_model_waits_between_early_eof_retries(tmp_path: Path):
         )
     assert calls == 2
     assert time.monotonic() - started >= 0.12
+
+
+def test_seedvr2_descriptions_have_no_stale_dit_only_sizes_and_bundle_bytes_match():
+    from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
+
+    seed_models = {m.model_id: m for m in VIDEO_MODEL_CATALOG if m.engine_kind == "seedvr2"}
+    assert set(seed_models) == {
+        "seedvr2_3b",
+        "seedvr2_3b_fp8",
+        "seedvr2_3b_q4",
+        "seedvr2_7b_q4",
+        "seedvr2_7b_sharp_q4",
+    }
+
+    # Fresh bundle byte totals: DiT + shared 501,324,814 B VAE.
+    assert seed_models["seedvr2_3b_q4"].total_size_bytes == 1_995_344_224 + 501_324_814
+    assert seed_models["seedvr2_7b_q4"].total_size_bytes == 4_758_306_592 + 501_324_814
+    assert seed_models["seedvr2_7b_sharp_q4"].total_size_bytes == 4_758_306_592 + 501_324_814
+    # 7B keeps its own family folder separate from 3B.
+    assert seed_models["seedvr2_3b_q4"].family == "seedvr2_3b"
+    assert seed_models["seedvr2_7b_q4"].family == "seedvr2_7b"
+    assert seed_models["seedvr2_7b_sharp_q4"].family == "seedvr2_7b"
+
+    # Seed descriptions must not hard-code stale DiT-only download numbers (2.0 GB / 4.8 GB).
+    for model_id, model in seed_models.items():
+        assert "2.0 GB" not in model.description, model_id
+        assert "4.8 GB" not in model.description, model_id
+        assert not re.search(r"\b\d+\.\d+\s*GB\b", model.description), (
+            f"{model_id} hard-codes a decimal GB download size: {model.description}"
+        )
+
+    # Photo bundles whose descriptions state a weight size must match their full bundle bytes.
+    for photo in PHOTO_MODEL_CATALOG:
+        expected_gb = f"{photo.total_size_bytes / 1e9:.1f} GB"
+        if re.search(r"\b\d+\.\d+\s*GB\b", photo.description):
+            assert expected_gb in photo.description, (photo.model_id, expected_gb)
+
+
+def test_model_store_bundle_missing_bytes_fresh_and_partial_shared_family_files(tmp_path: Path):
+    from localsr.core.model_catalog import CatalogVideoModel, ModelFile
+
+    shared_vae = b"shared-vae-content"
+    dit_a = b"dit-a-payload-bytes"
+    dit_b = b"dit-b-payload-bytes-longer"
+    vae_file = ModelFile(
+        role="vae",
+        filename="ema_vae_fp16.safetensors",
+        size_bytes=len(shared_vae),
+        sha256=hashlib.sha256(shared_vae).hexdigest(),
+        download_url="https://example.test/vae.safetensors",
+    )
+    bundle_3b_q4 = CatalogVideoModel(
+        model_id="seedvr2_3b_q4_test",
+        name="SeedVR2-3B Q4",
+        description="Test 3B Q4",
+        family="seedvr2_3b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="dit_3b_q4.gguf",
+                size_bytes=len(dit_a),
+                sha256=hashlib.sha256(dit_a).hexdigest(),
+                download_url="https://example.test/dit_3b_q4.gguf",
+            ),
+            vae_file,
+        ),
+        license_name="Apache-2.0",
+        author="Test",
+        source_url="https://example.test",
+        min_unified_memory_gb=16,
+        min_vram_gb=8,
+        temporal_window=9,
+        temporal_overlap=2,
+    )
+    bundle_7b_q4 = dataclasses.replace(
+        bundle_3b_q4,
+        model_id="seedvr2_7b_q4_test",
+        family="seedvr2_7b",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="dit_7b_q4.gguf",
+                size_bytes=len(dit_b),
+                sha256=hashlib.sha256(dit_b).hexdigest(),
+                download_url="https://example.test/dit_7b_q4.gguf",
+            ),
+            vae_file,
+        ),
+    )
+
+    store = ModelStore(tmp_path)
+    # Fresh install counts both DiT and VAE.
+    assert store.bundle_missing_bytes(bundle_3b_q4) == len(dit_a) + len(shared_vae)
+    assert store.bundle_missing_bytes(bundle_7b_q4) == len(dit_b) + len(shared_vae)
+
+    # Installing the shared VAE inside seedvr2_3b reduces 3B Q4 missing bytes,
+    # while leaving the separate seedvr2_7b family untouched.
+    dir_3b = tmp_path / "seedvr2_3b"
+    dir_3b.mkdir()
+    (dir_3b / vae_file.filename).write_bytes(shared_vae)
+    assert store.bundle_missing_bytes(bundle_3b_q4) == len(dit_a)
+    assert store.bundle_missing_bytes(bundle_7b_q4) == len(dit_b) + len(shared_vae)
+
+    # Once both 3B Q4 files are present, missing bytes drops to zero.
+    (dir_3b / "dit_3b_q4.gguf").write_bytes(dit_a)
+    assert store.bundle_missing_bytes(bundle_3b_q4) == 0
+    assert store.is_bundle_installed(bundle_3b_q4) is True

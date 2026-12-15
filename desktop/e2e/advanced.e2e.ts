@@ -145,6 +145,7 @@ test.describe('Settings: hardware', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const start = (await hostCalls(page, 'start_jobs')).at(-1);
     expect((start?.args as { input: { device: string } }).input.device).toBe('cpu');
   });
@@ -295,6 +296,7 @@ test('chooses the editing runtime through the host and sends that path to Start 
   expect((await hostCalls(page, 'choose_edit_runtime')).length).toBe(1);
   await page.getByLabel('What to change', { exact: true }).fill('Add snow');
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
   const start = (await hostCalls(page, 'start_edit')).at(-1);
   expect((start?.args as { input: { runtime_path: string } }).input.runtime_path).toBe(
     '/chosen/sd-cli',

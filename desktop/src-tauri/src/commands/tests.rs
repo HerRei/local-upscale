@@ -18042,5 +18042,135 @@ fn apxh_13_model_probe_clamps_the_reference_tile() {
     assert_eq!(request["data"]["items"][0]["tile"], 64);
 }
 
+#[test]
+fn untiled_step_models_do_not_veto_512_px_tiles_while_unknown_tiled_models_still_do() {
+    let catalog = crate::catalog::bundled_catalog().unwrap();
+    let upscaler = catalog
+        .models
+        .iter()
+        .find(|m| m.model_id == "localsr_best_x4_v1")
+        .unwrap();
+    let free_24g = 24u64 * 1024 * 1024 * 1024;
+
+    // The five zero-VRAM untiled step models (and untiled Low light / Faces) must never clamp
+    // a known tiled upscaler back to 256 px on a 24 GB card.
+    for step_id in [
+        "birefnet_general",
+        "migan",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
+        "localsr_diagnosis_v2",
+        "cidnet_lowlight",
+        "localsr_faces_x1",
+    ] {
+        let step_model = catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == step_id)
+            .unwrap_or_else(|| panic!("missing catalog model {step_id}"));
+        assert!(
+            large_tile_fits(free_24g, false, 16, &[upscaler, step_model]),
+            "untiled step {step_id} must not veto 512 px tiles on 24 GB free"
+        );
+    }
+
+    // Only untiled steps with no tiled stage at all does not promote tile_size.
+    let birefnet = catalog
+        .models
+        .iter()
+        .find(|m| m.model_id == "birefnet_general")
+        .unwrap();
+    assert!(!large_tile_fits(free_24g, false, 16, &[birefnet]));
+
+    // An unknown tiled stage (vram_estimate_mb == 0 on an upscale/restore model) MUST keep 256 px.
+    let mut unknown_tiled = upscaler.clone();
+    unknown_tiled.model_id = "custom_unknown_tiled".into();
+    unknown_tiled.vram_estimate_mb = 0;
+    assert!(!large_tile_fits(
+        free_24g,
+        false,
+        16,
+        &[upscaler, &unknown_tiled]
+    ));
+
+    // Verify both initial (`apply_effective_tile_size`) and queued (`tile_at_turn`) promotion
+    // promote to 512 px when BiRefNet accompanies a known upscaler on 24 GB free.
+    let (_directory, state) = estimate_state();
+    {
+        let mut caps = lock(&state.capabilities).unwrap();
+        caps.devices = vec![crate::types::DeviceInfo {
+            id: "cuda:0".into(),
+            name: "GPU 24 GB".into(),
+            device_type: "cuda".into(),
+            total_memory: free_24g,
+            free_memory: free_24g,
+            ..Default::default()
+        }];
+    }
+    let mut input = StartBatchInput {
+        device: "cuda:0".into(),
+        tile_size: DEFAULT_TILE_SIZE,
+        safe_memory: false,
+        halo: 16,
+        ..estimate_input(4)
+    };
+    let selection = ModelSelection::Image {
+        model_id: "localsr_best_x4_v1".into(),
+        path: "/models/localsr_best_x4_v1.safetensors".into(),
+        approved_checkpoint_sha256: None,
+        preprocess: Vec::new(),
+        step_models: vec![ResolvedStepModel {
+            step: "remove_background".into(),
+            model_id: "birefnet_general".into(),
+            path: "/models/birefnet_general.safetensors".into(),
+        }],
+        native_scale: 4,
+        skip_upscale: false,
+        interpolation: None,
+        audio_denoise: None,
+    };
+    apply_effective_tile_size(&state, &mut input, &selection).unwrap();
+    assert_eq!(input.tile_size, AUTO_LARGE_TILE_SIZE);
+
+    // Queued job (`tile_at_turn`) with BiRefNet step + upscaler promotes to 512 px.
+    let queued_with_birefnet = json!({
+        "type": "job_request",
+        "data": {
+            "device": "cuda:0",
+            "tile_size": DEFAULT_TILE_SIZE,
+            "safe_memory": false,
+            "halo": 16,
+            "neural_engine": false,
+            "stages": [
+                { "kind": "remove_background", "step": "remove_background", "model_id": "birefnet_general" },
+                { "kind": "upscale", "role": "primary", "model_id": "localsr_best_x4_v1" }
+            ]
+        }
+    });
+    let promoted = tile_at_turn(&state, &queued_with_birefnet.to_string())
+        .unwrap()
+        .expect("queued job with BiRefNet + upscaler must promote to 512 px");
+    let promoted_json: Value = serde_json::from_str(&promoted).unwrap();
+    assert_eq!(promoted_json["data"]["tile_size"], AUTO_LARGE_TILE_SIZE);
+
+    // Queued job with an unknown tiled stage stays at 256 px.
+    let queued_with_unknown = json!({
+        "type": "job_request",
+        "data": {
+            "device": "cuda:0",
+            "tile_size": DEFAULT_TILE_SIZE,
+            "safe_memory": false,
+            "halo": 16,
+            "neural_engine": false,
+            "stages": [
+                { "kind": "upscale", "role": "primary", "model_id": "custom_unlisted_model" }
+            ]
+        }
+    });
+    assert!(tile_at_turn(&state, &queued_with_unknown.to_string())
+        .unwrap()
+        .is_none());
+}
+
 mod c26_trash;
 mod c27_save_destinations;

@@ -7005,7 +7005,8 @@
         startingJob = false;
         releaseOptimistic();
         await tick();
-        document.querySelector<HTMLElement>('.status-actions .button.start')?.focus();
+        const startButton = settings.batch_mode ? '.button.start:not(.scope-one)' : '.button.start';
+        document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
         showModal('Could not start', String(error));
       }
       return false;
