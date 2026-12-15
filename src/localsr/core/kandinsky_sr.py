@@ -681,13 +681,20 @@ def _preview_vosr_model(
 ) -> dict[str, Any]:
     from localsr.core import vosr_sr
 
+    resolved_backend = vosr_sr.backend_for(device)
     host_need = _vosr_host_need_bytes(vosr_sr, kind, output_shape)
     try:
         plan = vosr_sr.choose_plan(
-            device, budget, host_free, total_ram=total_ram, output_shape=output_shape
+            device,
+            budget,
+            host_free,
+            total_ram=total_ram,
+            output_shape=output_shape,
+            backend=resolved_backend,
         )
     except vosr_sr.VosrRefused:
-        min_gpu = int(vosr_sr.plan_ladder(output_shape=output_shape)[-1].need_bytes)
+        ladder = vosr_sr.plan_ladder(output_shape=output_shape, backend=resolved_backend)
+        min_gpu = int(min(item.need_bytes for item in ladder))
         if budget < min_gpu:
             return _preview_entry(
                 model.model_id,
@@ -724,7 +731,9 @@ def _preview_vosr_model(
         )
     uses_host_ram = bool(kind == "cuda" and plan.offload)
     runs_in_parts = bool(plan.stream_blocks or plan.offload)
-    may_change_seams = bool(plan.vae_tile and plan.vae_tile < vosr_sr.DEFAULT_VAE_TILE)
+    may_change_seams = bool(
+        not plan.lossless or (plan.vae_tile and plan.vae_tile < vosr_sr.DEFAULT_VAE_TILE)
+    )
     return _preview_entry(
         model.model_id,
         admitted=True,

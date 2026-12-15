@@ -199,23 +199,29 @@ describe('VOSR 2.0', () => {
     );
   });
 
-  it('refuses VOSR offload on 4 GB or 6 GB GPUs with 8 GB installed or <8 GiB available RAM', () => {
+  it('refuses VOSR offload on 4 GB or offloaded 6 GB GPUs with 8 GB installed or <8 GiB available RAM', () => {
     const gpu4 = { ...device('cuda:0', 4), free_memory: Math.floor(3.5 * GIB) };
-    const gpu6 = { ...device('cuda:1', 6), free_memory: Math.floor(5.4 * GIB) };
+    const gpu6Cuda = { ...device('cuda:1', 6), free_memory: Math.floor(5.4 * GIB) };
+    const gpu6CudaBusy = { ...device('cuda:2', 6), free_memory: Math.floor(4.5 * GIB) };
+    const gpu6Rocm = {
+      ...device('cuda:3', 6),
+      type: 'rocm',
+      free_memory: Math.floor(5.4 * GIB),
+    };
     const pc8 = {
       system_ram_total: 8 * GIB,
       system_ram_available: Math.floor(5.6 * GIB),
-      devices: [gpu4, gpu6],
+      devices: [gpu4, gpu6Cuda, gpu6CudaBusy, gpu6Rocm],
     };
     const pc16 = {
       system_ram_total: 16 * GIB,
       system_ram_available: Math.floor(11.2 * GIB),
-      devices: [gpu4, gpu6],
+      devices: [gpu4, gpu6Cuda, gpu6CudaBusy, gpu6Rocm],
     };
     const pc16Busy = {
       system_ram_total: 16 * GIB,
       system_ram_available: Math.floor(6.5 * GIB),
-      devices: [gpu4, gpu6],
+      devices: [gpu4, gpu6Cuda, gpu6CudaBusy, gpu6Rocm],
     };
 
     // 4 GB + 8 GB RAM blocks (VERIFIED #4 remainder: engine needs 8 GiB available, never fits on 8 GB PC).
@@ -229,13 +235,17 @@ describe('VOSR 2.0', () => {
       'Needs 8 GB RAM',
     );
 
-    // 6 GB card with 5.4 GiB free VRAM also needs offload, so 8 GB RAM blocks.
-    expect(photoModelUnavailable(vosr, { features }, pc8, 'cuda:1')?.tag).toBe('Needs 8 GB RAM');
+    // 6 GB CUDA with 5.4 GiB free fits the 5.15 GiB resident budget (no host offload needed),
+    // while 4.5 GiB free CUDA and 5.4 GiB free ROCm (< 6.00 GiB) need offload and block 8 GB RAM.
+    expect(photoModelUnavailable(vosr, { features }, pc8, 'cuda:1')).toBeUndefined();
+    expect(photoModelUnavailable(vosr, { features }, pc8, 'cuda:2')?.tag).toBe('Needs 8 GB RAM');
+    expect(photoModelUnavailable(vosr, { features }, pc8, 'cuda:3')?.tag).toBe('Needs 8 GB RAM');
+    expect(photoModelUnavailable(vosr, { features }, pc16, 'cuda:3')).toBeUndefined();
 
     // 3 GB + 8 GB RAM reports installed GPU minimum first (consistent with worker preview).
-    const gpu3 = { ...device('cuda:2', 3), free_memory: Math.floor(2.5 * GIB) };
+    const gpu3 = { ...device('cuda:4', 3), free_memory: Math.floor(2.5 * GIB) };
     expect(
-      photoModelUnavailable(vosr, { features }, { ...pc8, devices: [gpu3] }, 'cuda:2')?.tag,
+      photoModelUnavailable(vosr, { features }, { ...pc8, devices: [gpu3] }, 'cuda:4')?.tag,
     ).toBe('Needs 4 GB GPU');
 
     // 4 GB + 16 GB RAM (11.2 GiB free) admits offload.
@@ -394,6 +404,89 @@ describe('VOSR 2.0', () => {
         host_available_bytes: 0,
       }),
     ).toBe('Checks memory when this job starts');
+
+    // VOSR per-backend worker preview verdicts: lossless streamed omits seam note, compact keeps it,
+    // and busy_gpu surfaces backend-specific floors (1.3 GB CUDA vs 2 GB ROCm).
+    expect(
+      photoModelPlanNote({
+        model_id: vosr.model_id,
+        admitted: true,
+        execution_unit: 'cuda',
+        plan: 'streamed',
+        runs_in_parts: true,
+        uses_host_ram: true,
+        may_change_seams: false,
+        reason_code: '',
+        pool: '',
+        required_bytes: Math.floor(1.6 * GIB),
+        available_bytes: 2 * GIB,
+        host_required_bytes: 8 * GIB,
+        host_available_bytes: Math.floor(11.2 * GIB),
+      }),
+    ).toBe('Uses RAM as well as GPU memory · slower');
+    expect(
+      photoModelPlanNote({
+        model_id: vosr.model_id,
+        admitted: true,
+        execution_unit: 'cuda',
+        plan: 'compact',
+        runs_in_parts: true,
+        uses_host_ram: true,
+        may_change_seams: true,
+        reason_code: '',
+        pool: '',
+        required_bytes: Math.floor(1.3 * GIB),
+        available_bytes: Math.floor(1.5 * GIB),
+        host_required_bytes: 8 * GIB,
+        host_available_bytes: Math.floor(11.2 * GIB),
+      }),
+    ).toBe(
+      'Uses RAM as well as GPU memory · slower · Fine details may change where sections meet.',
+    );
+    expect(
+      photoModelUnavailable(vosr, { features }, pc8, 'cuda:0', {
+        plan: {
+          model_id: vosr.model_id,
+          admitted: false,
+          execution_unit: 'cuda',
+          plan: '',
+          runs_in_parts: false,
+          uses_host_ram: false,
+          may_change_seams: false,
+          reason_code: 'busy_gpu',
+          pool: 'gpu',
+          required_bytes: Math.floor(1.3 * GIB),
+          available_bytes: 1 * GIB,
+          host_required_bytes: 0,
+          host_available_bytes: Math.floor(11.2 * GIB),
+        },
+      }),
+    ).toEqual({
+      reason: 'VOSR 2.0 needs 1.3 GB of free GPU memory. 1.0 GB is free now. Use Faithful.',
+      tag: 'Needs 1.3 GB free GPU memory',
+    });
+    expect(
+      photoModelUnavailable(vosr, { features }, pc8, 'cuda:0', {
+        plan: {
+          model_id: vosr.model_id,
+          admitted: false,
+          execution_unit: 'cuda',
+          plan: '',
+          runs_in_parts: false,
+          uses_host_ram: false,
+          may_change_seams: false,
+          reason_code: 'busy_gpu',
+          pool: 'gpu',
+          required_bytes: 2 * GIB,
+          available_bytes: Math.floor(1.5 * GIB),
+          host_required_bytes: 0,
+          host_available_bytes: Math.floor(11.2 * GIB),
+        },
+      }),
+    ).toEqual({
+      reason: 'VOSR 2.0 needs 2 GB of free GPU memory. 1.5 GB is free now. Use Faithful.',
+      tag: 'Needs 2 GB free GPU memory',
+    });
   });
 
   it('admits a 16 GB Apple Silicon Mac and refuses 8 GB Macs', () => {

@@ -345,6 +345,7 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     BF16 and VOSR verdicts directly from the worker planners."""
     monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     monkeypatch.setattr(kandinsky_sr, "runtime_issue", lambda: None)
+    monkeypatch.setattr(torch.version, "hip", None)
 
     # 4 GB GPU + 8 GB RAM (3.5 GiB GPU free, 5.6 GiB RAM free): both Q8 and VOSR block on host RAM; BF16 blocks on installed VRAM.
     entries_4_8 = {
@@ -383,21 +384,56 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     assert entries_4_16["vosr_2"]["uses_host_ram"] is True
     assert entries_4_16["vosr_2"]["may_change_seams"] is False
 
-    # 6 GB GPU (5.4 GiB free) + 16 GB RAM -> VOSR staged; 4 GB GPU at 3.0 GiB free -> VOSR compact (seams note).
-    entries_6_16 = {
+    # CUDA recalibrated VOSR budgets: 6 GB (5.4 GiB free) fits resident (5.15 GiB, no offload RAM charge),
+    # 4.5 GiB -> staged (3.90 GiB), 3.0 & 2.0 GiB -> lossless streamed (1.60 GiB), 1.5 GiB -> compact (1.30 GiB),
+    # 1.0 GiB -> refused busy_gpu (needs 1.30 GiB).
+    entries_cuda_6_8 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=8 * GIB,
+            ram_free=int(5.6 * GIB),
+            device_total=6 * GIB,
+            device_free=int(5.4 * GIB),
+        )
+    }
+    assert entries_cuda_6_8["vosr_2"]["admitted"] is True
+    assert entries_cuda_6_8["vosr_2"]["plan"] == "resident"
+    assert entries_cuda_6_8["vosr_2"]["uses_host_ram"] is False
+    assert entries_cuda_6_8["vosr_2"]["may_change_seams"] is False
+    assert entries_cuda_6_8["kandinsky_imagesr_2_q8"]["admitted"] is False
+    assert entries_cuda_6_8["kandinsky_imagesr_2_q8"]["reason_code"] == "host_shortage"
+
+    entries_cuda_staged = {
         row["model_id"]: row
         for row in kandinsky_sr.preview_photo_plans(
             "cuda:0",
             total_ram=16 * GIB,
             ram_free=int(11.2 * GIB),
             device_total=6 * GIB,
-            device_free=int(5.4 * GIB),
+            device_free=int(4.5 * GIB),
         )
     }
-    assert entries_6_16["vosr_2"]["admitted"] is True
-    assert entries_6_16["vosr_2"]["plan"] == "staged"
-    assert entries_6_16["vosr_2"]["uses_host_ram"] is True
-    assert entries_6_16["vosr_2"]["may_change_seams"] is False
+    assert entries_cuda_staged["vosr_2"]["admitted"] is True
+    assert entries_cuda_staged["vosr_2"]["plan"] == "staged"
+    assert entries_cuda_staged["vosr_2"]["uses_host_ram"] is True
+    assert entries_cuda_staged["vosr_2"]["may_change_seams"] is False
+
+    for free_gib in (3.0, 2.0):
+        entries_streamed = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=4 * GIB,
+                device_free=int(free_gib * GIB),
+            )
+        }
+        assert entries_streamed["vosr_2"]["admitted"] is True
+        assert entries_streamed["vosr_2"]["plan"] == "streamed"
+        assert entries_streamed["vosr_2"]["uses_host_ram"] is True
+        assert entries_streamed["vosr_2"]["may_change_seams"] is False
 
     entries_compact = {
         row["model_id"]: row
@@ -406,12 +442,101 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
             total_ram=16 * GIB,
             ram_free=int(11.2 * GIB),
             device_total=4 * GIB,
-            device_free=int(3.0 * GIB),
+            device_free=int(1.5 * GIB),
         )
     }
     assert entries_compact["vosr_2"]["admitted"] is True
     assert entries_compact["vosr_2"]["plan"] == "compact"
     assert entries_compact["vosr_2"]["may_change_seams"] is True
+
+    entries_cuda_busy = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=4 * GIB,
+            device_free=int(1.0 * GIB),
+        )
+    }
+    assert entries_cuda_busy["vosr_2"]["admitted"] is False
+    assert entries_cuda_busy["vosr_2"]["reason_code"] == "busy_gpu"
+    assert entries_cuda_busy["vosr_2"]["required_bytes"] == int(1.30 * GIB)
+
+    # ROCm budgets (resident 6.00 / staged 4.00 / streamed 2.50 / compact 2.00 GiB):
+    # 6 GB (5.4 GiB free) stages (blocks 8 GB RAM, admits 16 GB RAM); 3.0 GiB -> streamed;
+    # 2.2 GiB -> compact; 1.5 GiB -> busy_gpu reporting ROCm's 2.00 GiB minimum (not CUDA's 1.30 GiB).
+    with monkeypatch.context() as rocm_ctx:
+        rocm_ctx.setattr(torch.version, "hip", "6.4")
+        entries_rocm_6_16 = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=6 * GIB,
+                device_free=int(5.4 * GIB),
+            )
+        }
+        assert entries_rocm_6_16["vosr_2"]["admitted"] is True
+        assert entries_rocm_6_16["vosr_2"]["plan"] == "staged"
+        assert entries_rocm_6_16["vosr_2"]["uses_host_ram"] is True
+        assert entries_rocm_6_16["vosr_2"]["may_change_seams"] is False
+
+        entries_rocm_6_8 = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=8 * GIB,
+                ram_free=int(5.6 * GIB),
+                device_total=6 * GIB,
+                device_free=int(5.4 * GIB),
+            )
+        }
+        assert entries_rocm_6_8["vosr_2"]["admitted"] is False
+        assert entries_rocm_6_8["vosr_2"]["reason_code"] == "host_shortage"
+
+        entries_rocm_3 = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=4 * GIB,
+                device_free=int(3.0 * GIB),
+            )
+        }
+        assert entries_rocm_3["vosr_2"]["admitted"] is True
+        assert entries_rocm_3["vosr_2"]["plan"] == "streamed"
+        assert entries_rocm_3["vosr_2"]["may_change_seams"] is False
+
+        entries_rocm_2_2 = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=4 * GIB,
+                device_free=int(2.2 * GIB),
+            )
+        }
+        assert entries_rocm_2_2["vosr_2"]["admitted"] is True
+        assert entries_rocm_2_2["vosr_2"]["plan"] == "compact"
+        assert entries_rocm_2_2["vosr_2"]["may_change_seams"] is True
+
+        entries_rocm_1_5 = {
+            row["model_id"]: row
+            for row in kandinsky_sr.preview_photo_plans(
+                "cuda:0",
+                total_ram=16 * GIB,
+                ram_free=int(11.2 * GIB),
+                device_total=4 * GIB,
+                device_free=int(1.5 * GIB),
+            )
+        }
+        assert entries_rocm_1_5["vosr_2"]["admitted"] is False
+        assert entries_rocm_1_5["vosr_2"]["reason_code"] == "busy_gpu"
+        assert entries_rocm_1_5["vosr_2"]["required_bytes"] == 2 * GIB
 
     # 8 GB GPU (7.2 GiB free) + 8 GB RAM (5.6 GiB free): VOSR resident passes without offload RAM charge,
     # while streamed Q8 blocks on host RAM.
@@ -446,7 +571,8 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     assert entries_3_8["kandinsky_imagesr_2_q8"]["reason_code"] == "installed_gpu_too_small"
 
     # Busy 16 GB Mac: 6 GiB free admits Q8 mapped whole_vae (and VOSR resident); 5 GiB free blocks VOSR with
-    # required > available (host offload need, not 2.9 GiB); 4 GiB free blocks Q8 with busy_mac.
+    # required > available (host offload need, not 2.9 GiB); 2.5 GiB free blocks VOSR with MPS's 2.90 GiB GPU floor;
+    # 4 GiB free blocks Q8 with busy_mac.
     entries_mac_6 = {
         row["model_id"]: row
         for row in kandinsky_sr.preview_photo_plans(
@@ -475,6 +601,19 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     assert entries_mac_5["vosr_2"]["admitted"] is False
     assert entries_mac_5["vosr_2"]["reason_code"] == "busy_mac"
     assert entries_mac_5["vosr_2"]["required_bytes"] > entries_mac_5["vosr_2"]["available_bytes"]
+
+    entries_mac_2_5 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "mps",
+            total_ram=16 * GIB,
+            ram_free=int(2.5 * GIB),
+            device_free=int(11.84 * GIB),
+        )
+    }
+    assert entries_mac_2_5["vosr_2"]["admitted"] is False
+    assert entries_mac_2_5["vosr_2"]["reason_code"] == "busy_mac"
+    assert entries_mac_2_5["vosr_2"]["required_bytes"] == int(2.90 * GIB)
 
     entries_mac_4 = {
         row["model_id"]: row

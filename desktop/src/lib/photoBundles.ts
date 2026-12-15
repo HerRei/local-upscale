@@ -224,8 +224,10 @@ export function photoModelUnavailable(
           tag: `Needs ${model.min_vram_gb} GB GPU`,
         };
       }
+      const residentNeed = gpu?.type === 'rocm' ? 6 * GIB : Math.floor(5.15 * GIB);
       const gpuFree = gpu?.free_memory ?? 0;
-      const needsOffload = gpuFree > 0 ? gpuFree < 6 * GIB : memory > 0 && memory <= 6;
+      const needsOffload =
+        gpuFree > 0 ? gpuFree < residentNeed : memory > 0 && memory * GIB <= residentNeed;
       if (needsOffload) {
         if (installed > 0 && installed <= 8) {
           return {
