@@ -316,6 +316,8 @@ export interface MediaItem {
   sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
+  /** The host's small media-list thumbnail, when available. */
+  thumbnail_data_url?: string;
   probe_status: 'pending' | 'ready' | 'failed';
   hdr_format?: '' | 'HLG' | 'PQ';
   audio_warning?: string;
