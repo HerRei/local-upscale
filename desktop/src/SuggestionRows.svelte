@@ -903,7 +903,7 @@
               >{/if}
             <button
               type="button"
-              class="button compact"
+              class="button compact suggestion-use"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
               on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
@@ -1001,7 +1001,7 @@
               <div class="suggestion-buttons">
                 <button
                   type="button"
-                  class="button compact"
+                  class="button compact suggestion-use"
                   disabled={locked}
                   on:click={async () => {
                     const targetId = selectedMedia?.id ?? '';
@@ -1379,6 +1379,15 @@
     justify-content: flex-end;
     gap: var(--space-3);
     margin-top: var(--space-2);
+  }
+  .suggestion-use {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent-text);
+  }
+  .suggestion-use:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
   }
   .suggestion-action {
     color: var(--accent-text, var(--text));

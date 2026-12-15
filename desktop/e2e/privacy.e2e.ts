@@ -8,7 +8,7 @@ test('first launch setup screens @visual', async ({ page }) => {
   await expect(setup).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(page).toHaveScreenshot('setup-privacy-dark.png');
-  await setup.getByRole('button', { name: 'About Offer to report crashes' }).focus();
+  await setup.getByRole('button', { name: 'About Offer to report crashes' }).click();
   await expect(page).toHaveScreenshot('setup-privacy-tip-dark.png');
   await setup.getByRole('button', { name: 'Continue' }).click();
   await expect(page).toHaveScreenshot('setup-look-dark.png');

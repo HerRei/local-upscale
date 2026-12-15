@@ -245,6 +245,8 @@ pub struct MediaItem {
     pub sequence_fps: Option<f64>,
     pub duration_seconds: f64,
     pub preview_data_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thumbnail_data_url: String,
     pub probe_status: String,
     #[serde(default)]
     pub hdr_format: String,
@@ -308,6 +310,9 @@ pub struct EnhanceSettings {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobRecord {
+    /// The edit whose saved result is this upscale's input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chained_from: Option<String>,
     /// The primary model of the recorded request, and its catalog name.
     #[serde(default)]
     pub model_id: String,
@@ -749,6 +754,10 @@ pub struct UiSettings {
     pub edit_steps: u32,
     #[serde(default = "default_edit_seed")]
     pub edit_seed: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub then_upscale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then_scale: Option<u32>,
     #[serde(default = "default_edit_placement")]
     pub edit_text_encoder: String,
     #[serde(default = "default_edit_placement")]
@@ -1060,6 +1069,8 @@ impl Default for UiSettings {
             edit_max_dimension: default_edit_dimension(),
             edit_steps: default_edit_steps(),
             edit_seed: default_edit_seed(),
+            then_upscale: false,
+            then_scale: None,
             edit_text_encoder: default_edit_placement(),
             edit_vae: default_edit_placement(),
             edit_vram_limit_mb: 0,
@@ -1555,6 +1566,8 @@ pub struct OutputFallbackNote {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timing_stamps_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<crate::benchmark_speeds::BenchmarkProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1934,6 +1947,7 @@ impl RuntimeStatus {
 impl Default for RuntimeStatus {
     fn default() -> Self {
         Self {
+            timing_stamps_enabled: false,
             benchmark: None,
             speed_probe: None,
             speed_revision: 0,
@@ -2256,6 +2270,8 @@ pub struct VideoRange {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct StartBatchInput {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append: bool,
     /// Host-only: "Try others…" names each output after its model. The UI
     /// cannot set it, so Start, Finder and the CLI keep their names.
     #[serde(skip)]
@@ -2345,6 +2361,27 @@ pub struct WorkerEnvelope {
     pub message_type: String,
     #[serde(default)]
     pub data: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrashCode {
+    Moved,
+    Missing,
+    NoTrash,
+    InUse,
+    Blocked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TrashResult {
+    pub code: TrashCode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TrashAllResult {
+    pub moved: u64,
+    pub stayed: u64,
 }
 
 fn preset_eligible_default() -> bool {

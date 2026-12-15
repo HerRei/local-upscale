@@ -35,6 +35,7 @@ import type {
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
   FolderScan,
+  RetryJobOptions,
 } from './types';
 import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
@@ -89,6 +90,7 @@ export async function chooseMediaFolder(): Promise<{
   paths: string[];
   outputDirectory?: string;
   resultsLeftOut?: number;
+  queueRunning?: boolean;
 } | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
@@ -104,6 +106,7 @@ export async function chooseMediaFolder(): Promise<{
     paths: result.paths,
     outputDirectory: result.output_directory,
     resultsLeftOut: result.results_left_out,
+    ...(result.queue_running ? { queueRunning: true } : {}),
   };
 }
 
@@ -247,8 +250,11 @@ export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Prom
 export const clearResults = (): Promise<void> => invoke('clear_results');
 let pendingSave: Promise<unknown> = Promise.resolve();
 
-export const saveSettings = (settings: UiSettings): Promise<void> => {
-  const next = invoke<void>('save_settings', { settings });
+export const saveSettings = (settings: UiSettings, onlyIfQueueIdle = false): Promise<void> => {
+  const next = invoke<void>('save_settings', {
+    settings,
+    ...(onlyIfQueueIdle ? { onlyIfQueueIdle } : {}),
+  });
   pendingSave = next.catch(() => undefined);
   return next;
 };
@@ -363,7 +369,14 @@ export const planJob = (
   options: PlanJobOptions = {},
 ): Promise<HostPlanStage[]> => invoke('plan_job', { settings, options });
 
-export const startJobs = (input: StartBatchInput): Promise<void> => invoke('start_jobs', { input });
+export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<void> =>
+  invoke('start_jobs', {
+    input,
+    ...(pressedAt === undefined ? {} : { timingPressAgeMs: performance.now() - pressedAt }),
+  });
+export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
+  invoke('reorder_queue', { jobIds });
+export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
 export interface AddEditReferencesResult {
   added: number;
@@ -400,6 +413,9 @@ export const saveCustomEditModel = (custom: CustomEditModel, runtimePath: string
 export const retryEngine = (): Promise<void> => invoke('retry_engine');
 export const retryJobOnCpu = (jobId: string): Promise<void> =>
   invoke('retry_job_on_cpu', { jobId });
+export const retryJob = (jobId: string): Promise<void> => invoke('retry_job', { jobId });
+export const retryJobWith = (jobId: string, options: RetryJobOptions): Promise<void> =>
+  invoke('retry_job_with', { jobId, options });
 /** Low priority for this session's work, without changing the saved default. */
 export const setRunLowPriority = (enabled: boolean): Promise<void> =>
   invoke('set_run_low_priority', { enabled });
@@ -708,7 +724,8 @@ export const revealSavedCopy = (): Promise<void> => invoke('reveal_saved_copy');
 export const useResultAsInput = (path: string): Promise<string> =>
   invoke('use_result_as_input', { path });
 export const openBugReport = (url: string): Promise<void> => invoke('open_bug_report', { url });
-export const diagnosticSummary = (): Promise<string> => invoke('diagnostic_summary');
+export const diagnosticSummary = (localTimings = false): Promise<string> =>
+  invoke('diagnostic_summary', { localTimings });
 export const openOutputDirectory = (): Promise<void> => invoke('open_output_directory');
 export const previewOutputName = async (
   pattern: string,

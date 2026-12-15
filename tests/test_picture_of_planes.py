@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from localsr.core import image_io, png_writer, video_io
+from localsr.core import image_io, png_writer, video_io, vimage_resize
 from localsr.core.output_writer import OutputWriter
 
 
@@ -119,26 +119,70 @@ def test_picture_of_planes_parity_all_channels_and_dtypes(channels: int, dtype):
         assert actual.tobytes() == expected.tobytes()
 
 
-def test_resize_rgb_planes_parity(tmp_path):
+def _psnr(reference: np.ndarray, candidate: np.ndarray) -> float:
+    diff = reference.astype(np.float64) - candidate.astype(np.float64)
+    mse = float(np.mean(diff * diff))
+    return float("inf") if mse == 0.0 else float(10.0 * np.log10((255.0 * 255.0) / mse))
+
+
+def test_resize_rgb_planes_parity(tmp_path, monkeypatch):
     rng = np.random.default_rng(404)
-    for dtype in (np.uint8, np.uint16):
-        planes = rng.integers(0, 256, (3, 300, 53), dtype=dtype)
-        expected = _old_resize_rgb_planes(planes, (29, 140))
-        actual = image_io.resize_rgb_planes(planes, (29, 140))
-        assert actual.dtype == expected.dtype
-        assert actual.shape == expected.shape
-        assert actual.tobytes() == expected.tobytes()
+    # 16-bit always uses Pillow and must remain byte-identical on every platform.
+    planes16 = rng.integers(0, 65536, (3, 300, 53), dtype=np.uint16)
+    expected16 = _old_resize_rgb_planes(planes16, (29, 140))
+    actual16 = image_io.resize_rgb_planes(planes16, (29, 140))
+    assert actual16.dtype == expected16.dtype
+    assert actual16.shape == expected16.shape
+    assert actual16.tobytes() == expected16.tobytes()
 
-    non_contig = rng.integers(0, 256, (3, 600, 80), dtype=np.uint8)[:, ::-2, ::2]
-    expected = _old_resize_rgb_planes(non_contig, (25, 111))
-    actual = image_io.resize_rgb_planes(non_contig, (25, 111))
-    assert actual.tobytes() == expected.tobytes()
+    # Smooth 8-bit planes achieve >= 50 dB PSNR against Pillow on macOS vImage and
+    # exact byte identity everywhere when Pillow fallback is active.
+    yy, xx = np.mgrid[0:300, 0:53]
+    smooth = np.stack(
+        [
+            np.clip(np.rint(127.5 + 100 * np.sin(xx / 7.0) * np.cos(yy / 11.0)), 0, 255),
+            np.clip(np.rint(127.5 + 95 * np.cos((xx + yy) / 13.0)), 0, 255),
+            np.clip(np.rint(np.linspace(20, 235, 53)[None, :] * np.ones((300, 1))), 0, 255),
+        ],
+        axis=0,
+    ).astype(np.uint8)
+    expected_smooth = _old_resize_rgb_planes(smooth, (29, 140))
+    actual_smooth = image_io.resize_rgb_planes(smooth, (29, 140))
+    assert actual_smooth.dtype == expected_smooth.dtype
+    assert actual_smooth.shape == expected_smooth.shape
+    assert _psnr(expected_smooth, actual_smooth) >= 50.0
 
+    # Non-contiguous and memmap inputs match contiguous input identically on the active path.
+    non_contig = smooth[:, ::-2, ::2]
+    assert np.array_equal(
+        image_io.resize_rgb_planes(non_contig, (25, 111)),
+        image_io.resize_rgb_planes(np.ascontiguousarray(non_contig), (25, 111)),
+    )
+    with OutputWriter((3, 300, 41), temporary_directory=tmp_path) as writer:
+        writer.mmap[:] = smooth[:, :, :41]
+        assert np.array_equal(
+            image_io.resize_rgb_planes(writer.mmap, (20, 120)),
+            image_io.resize_rgb_planes(np.ascontiguousarray(writer.mmap), (20, 120)),
+        )
+
+    # Under the Pillow fallback, uint8 planes remain byte-identical to the reference.
+    monkeypatch.setattr(vimage_resize.sys, "platform", "linux")
+    planes8 = rng.integers(0, 256, (3, 300, 53), dtype=np.uint8)
+    assert (
+        image_io.resize_rgb_planes(planes8, (29, 140)).tobytes()
+        == _old_resize_rgb_planes(planes8, (29, 140)).tobytes()
+    )
+    non_contig8 = rng.integers(0, 256, (3, 600, 80), dtype=np.uint8)[:, ::-2, ::2]
+    assert (
+        image_io.resize_rgb_planes(non_contig8, (25, 111)).tobytes()
+        == _old_resize_rgb_planes(non_contig8, (25, 111)).tobytes()
+    )
     with OutputWriter((3, 300, 41), temporary_directory=tmp_path) as writer:
         writer.mmap[:] = rng.integers(0, 256, (3, 300, 41), dtype=np.uint8)
-        expected = _old_resize_rgb_planes(writer.mmap, (20, 120))
-        actual = image_io.resize_rgb_planes(writer.mmap, (20, 120))
-        assert actual.tobytes() == expected.tobytes()
+        assert (
+            image_io.resize_rgb_planes(writer.mmap, (20, 120)).tobytes()
+            == _old_resize_rgb_planes(writer.mmap, (20, 120)).tobytes()
+        )
 
 
 @pytest.mark.parametrize("grayscale", [False, True])
@@ -235,6 +279,7 @@ def test_picture_of_planes_uses_merge_without_transpose_for_uint8_rgb(monkeypatc
 
 
 def test_resize_rgb_planes_splits_without_transpose_copy(monkeypatch):
+    monkeypatch.setattr(vimage_resize.sys, "platform", "linux")
     planes = np.random.default_rng(2).integers(0, 256, (3, 40, 60), dtype=np.uint8)
     splits = []
     real_split = Image.Image.split

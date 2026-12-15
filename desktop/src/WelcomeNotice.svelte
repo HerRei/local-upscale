@@ -109,6 +109,14 @@
     gap: var(--space-3);
   }
   .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    border-color: var(--notice-outline);
+    background: var(--tint-subtle);
+    font-weight: 500;
     white-space: nowrap;
+  }
+  .buttons :global(.button:hover:not(:disabled)) {
+    background: var(--control-hover);
   }
 </style>

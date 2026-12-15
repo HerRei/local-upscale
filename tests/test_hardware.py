@@ -815,7 +815,10 @@ def test_an_npu_without_its_compiler_is_not_offered_but_named_in_a_hint(monkeypa
     devices = []
     hardware._detect_openvino(devices, 8 * 1024**3)
     assert devices == []
-    assert hardware._npu_hint() == {"name": "Intel(R) AI Boost", "missing": "compiler"}
+    hint = hardware._npu_hint()
+    assert hint is not None
+    assert hint["name"] == "Intel(R) AI Boost"
+    assert hint["missing"] == "compiler"
     monkeypatch.setattr(openvino_devices, "npu_devices", lambda: [_npu()])
     assert hardware._npu_hint() is None
 

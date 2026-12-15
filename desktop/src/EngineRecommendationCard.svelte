@@ -141,6 +141,20 @@
     gap: var(--space-3);
     flex-wrap: wrap;
   }
+  .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    font-weight: 400;
+  }
+  .buttons :global(.button.primary) {
+    border-color: var(--accent);
+    box-shadow: none;
+    font-weight: 600;
+  }
+  .buttons :global(.button.primary:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
   @media (max-width: 899px) {
     .gpu-download-notice {
       grid-template-columns: auto minmax(0, 1fr);

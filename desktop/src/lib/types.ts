@@ -196,6 +196,8 @@ export interface EditSetup {
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
+  then_upscale?: boolean;
+  then_scale?: number;
   media_id: string;
   /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
   media_ids?: string[];
@@ -314,6 +316,8 @@ export interface MediaItem {
   sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
+  /** The host's small media-list thumbnail, when available. */
+  thumbnail_data_url?: string;
   probe_status: 'pending' | 'ready' | 'failed';
   hdr_format?: '' | 'HLG' | 'PQ';
   audio_warning?: string;
@@ -370,6 +374,7 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  chained_from?: string;
   estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
@@ -448,7 +453,7 @@ export interface CapabilityInfo {
   media?: MediaCapabilities | null;
   gpu_suggestion?: { name: string; download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver' } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
-  npu_hint?: { name: string; missing: 'compiler' } | null;
+  npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
 }
 
 export interface EngineInfo {
@@ -697,6 +702,8 @@ export interface UiSettings {
   edit_max_dimension: number;
   edit_steps: number;
   edit_seed: number;
+  then_upscale?: boolean;
+  then_scale?: number;
   edit_text_encoder?: EditPlacement;
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
@@ -1001,6 +1008,7 @@ export interface SpeedProbeProgress {
 export interface FolderScan {
   paths: string[];
   results_left_out: number;
+  queue_running?: boolean;
   /** When adding this folder should also change Save to. */
   output_directory?: string;
 }
@@ -1013,6 +1021,7 @@ export interface OutputFallbackNote {
 }
 
 export interface RuntimeStatus {
+  timing_stamps_enabled?: boolean;
   /** The picker choice from the current Ask run, for appending without another picker. */
   active_ask_output_directory?: string;
   /** Files redirected to the stored folder by the latest successful Start or Add. */
@@ -1410,6 +1419,7 @@ export interface BenchmarkModelSpeedEvent extends WorkerEnvelope {
 }
 
 export interface StartBatchInput {
+  append?: boolean;
   ui?: ResultUi;
   media_ids: string[];
   /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
@@ -1461,6 +1471,11 @@ export interface StartBatchInput {
   video_audio_model?: string;
   /** Run only this part of the single video chosen (frames of the source, `end_frame` after the last one). Its result is a short clip in LocalSR's cache; `ResultSummary.section` is true for it. */
   video_range?: VideoRange | null;
+}
+
+export interface RetryJobOptions {
+  safe_memory?: boolean;
+  scale?: number;
 }
 
 /** A part of a video in frames of the source; the end is exclusive. */

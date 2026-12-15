@@ -45,6 +45,7 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
     pub exit_requested: AtomicU64,
@@ -83,6 +84,7 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
             disk_stop: AtomicBool::new(false),
@@ -123,6 +125,8 @@ pub struct AppState {
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
     pub scheduler: Mutex<()>,
+    pub(crate) quit: Mutex<crate::QuitProgress>,
+    pub(crate) photo_timings: Option<Mutex<crate::run_report::PhotoTimings>>,
     // One writer of the settings file at a time, from taking the copy to writing it, so an
     // older copy can never land after a newer one.
     pub settings_io: Mutex<()>,
@@ -289,6 +293,8 @@ impl AppState {
         if let Err(error) = database.backfill_beside_folders(&folders) {
             eprintln!("LocalSR could not recover previous save folders: {error}");
         }
+        let timing_stamps_enabled =
+            std::env::var_os("LOCALSR_TIMING_STAMPS").as_deref() == Some(std::ffi::OsStr::new("1"));
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
@@ -305,6 +311,7 @@ impl AppState {
             engine: Mutex::new(None),
             runtime: Mutex::new(RuntimeStatus {
                 resumed_queued_jobs,
+                timing_stamps_enabled,
                 ..RuntimeStatus::default()
             }),
             latest_benchmark: Mutex::new(latest_benchmark),
@@ -314,6 +321,8 @@ impl AppState {
             bundled_engine_path: Mutex::new(None),
             worker,
             scheduler: Mutex::new(()),
+            quit: Mutex::default(),
+            photo_timings: timing_stamps_enabled.then(Mutex::default),
             settings_io: Mutex::new(()),
             downloads: Mutex::new(HashMap::new()),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -411,10 +420,19 @@ impl AppState {
             .collect();
         {
             let reasons = lock(&self.skip_reasons)?;
-            if !reasons.is_empty() {
-                for item in &mut media {
-                    item.skip_reason = reasons.get(&item.id).cloned();
-                }
+            let mut latest = HashMap::new();
+            for job in &jobs {
+                latest.entry(&job.media_id).or_insert(job);
+            }
+            for item in &mut media {
+                item.skip_reason = reasons.get(&item.id).cloned().or_else(|| {
+                    let job = latest.get(&item.id)?;
+                    if !matches!(job.status.as_str(), "cancelled" | "failed") {
+                        return None;
+                    }
+                    crate::cancellation::SkipReason::from_sentence(&job.error)
+                        .map(|reason| reason.sentence().to_owned())
+                });
             }
         }
         let patching = lock(&self.engine)?

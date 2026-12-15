@@ -140,7 +140,7 @@ class CatalogModel:
     # One plain-language line for the model library ("Everyday photos").
     role: str = ""
     # Pipeline stage the checkpoint serves: upscale, deblock, restore, or
-    # face_restore. Derived from purposes and scale when left empty.
+    # a step stage such as face_recovery. Derived from purposes and scale when left empty.
     stage: str = ""
     # False keeps a checkpoint out of the Quick and Best presets: the library offers it,
     # and a user can pin it, but no preset picks it on its own (a slow specialist).
@@ -167,8 +167,6 @@ class CatalogModel:
     def stage_kind(self) -> str:
         if self.stage:
             return self.stage
-        if ModelPurpose.FACE in self.purposes:
-            return "face_restore"
         if self.native_scale > 1:
             return "upscale"
         if ModelPurpose.DENOISE in self.purposes or ModelPurpose.DEBLUR in self.purposes:
@@ -273,6 +271,7 @@ FACE_DETECTOR_MODEL = CatalogModel(
     model_id="face_landmarker_bundle",
     name="Face Landmarker bundle",
     filename="face_landmarker.task",
+    stage="face_recovery",
     description="Small CPU face detector and landmarks that find and align the faces to restore.",
     size_bytes=3_758_596,
     sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
@@ -1734,6 +1733,33 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=48,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_linear_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR RAW Linear",
+        filename="",
+        role="Linear-light denoise for demosaiced and linear DNG RAWs",
+        stage="raw",
+        description=(
+            "Linear-light 1× RAW denoiser (NAFNet) for linear DNG and other non-Bayer/non-X-Trans "
+            "camera RAWs, writing Linear DNG output. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (Linear)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
         source_url="https://github.com/HerRei/localsr-models",
         license_name="CC BY 4.0",
         author="Hermes Reisner",

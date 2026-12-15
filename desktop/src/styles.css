@@ -1202,6 +1202,17 @@ select:focus-visible {
   background: transparent;
   text-align: left;
 }
+.installed-row .link-button.danger {
+  min-height: 28px;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-weight: 500;
+}
+.installed-row .link-button.danger:where(:not(:disabled)):hover {
+  background: var(--danger-hover-bg);
+  text-decoration: none;
+}
 
 /* Narrow windows: the panes become pages, chosen with pane tabs (view-switch words). */
 .compact-nav {
@@ -5784,9 +5795,22 @@ select {
   gap: var(--space-4);
   min-width: 0;
 }
-.library-download-top .button {
+.library-download-top .button,
+.library-download-top .link-button {
   flex: none;
   white-space: nowrap;
+}
+.library-download-top .link-button {
+  min-height: 28px;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-weight: 500;
+}
+.library-download-top .link-button:where(:not(:disabled)):hover {
+  background: var(--hover);
+  text-decoration: none;
 }
 .library-download-top .eyebrow-actions {
   flex: none;
@@ -6498,6 +6522,10 @@ select {
 }
 .actions .button {
   justify-content: center;
+}
+.actions > .button.danger {
+  border-color: transparent;
+  background: transparent;
 }
 .pill {
   display: inline-flex;
@@ -8347,7 +8375,7 @@ label.setting-label {
   margin-right: -7px;
   color: var(--secondary);
   background: transparent;
-  border-color: transparent;
+  border: 1px solid transparent;
 }
 .top-settings-btn:hover {
   color: var(--text);

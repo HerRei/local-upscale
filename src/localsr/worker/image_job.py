@@ -84,6 +84,7 @@ from localsr.protocol.messages import (
     StageResult,
     WarningMessage,
     WorkerMessage,
+    timing_now_ns,
 )
 from localsr.worker.job_progress import ImageJobProgress, region_pixels
 from localsr.worker.result_preview import PICTURE_PREVIEW_FORMATS, picture_preview
@@ -500,6 +501,7 @@ class SavePipeline:
                     output_path=task.data["output_path"],
                     notes=" ".join(notes),
                     output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
+                    timing_ns=getattr(task.manager, "last_published_ns", None),
                 )
             )
         finally:
@@ -536,6 +538,7 @@ def save_output(
     bit_depth = int(data.get("output_bit_depth") or 8)
     try:
         _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, preview)
+        manager.last_published_ns = timing_now_ns()
     except BaseException:
         if preview is not None:
             preview.drop()
@@ -2065,6 +2068,7 @@ class ImageJobRunner:
                     output_path=data["output_path"],
                     notes=" ".join(notes),
                     output_sha256=getattr(manager, "last_published_sha256", None) or "",
+                    timing_ns=getattr(manager, "last_published_ns", None),
                 )
             )
         except InterruptedError:

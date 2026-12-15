@@ -76,6 +76,7 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
         "localsr_astro_deconv_x1",
         "localsr_raw_bayer_x1",
         "localsr_raw_xtrans_x1",
+        "localsr_raw_linear_x1",
     }
     coming_by_id = {model.model_id: model for model in COMING_SOON_MODELS}
     assert expected_image_ids <= set(coming_by_id)
@@ -106,6 +107,8 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
     assert coming_by_id["localsr_astro_deconv_x1"].stage_kind == "astro"
     assert coming_by_id["localsr_raw_bayer_x1"].stage_kind == "raw"
     assert coming_by_id["localsr_raw_xtrans_x1"].stage_kind == "raw"
+    assert coming_by_id["localsr_raw_linear_x1"].stage_kind == "raw"
+    assert coming_by_id["localsr_raw_linear_x1"].display_name == "LocalSR RAW Linear"
 
     expected_video_ids = {
         "localsr_video_denoise",
@@ -144,6 +147,7 @@ def test_held_vintage_models_stay_unchanged_and_presets_ignore_coming_soon() -> 
     for mode in (PresetMode.QUICK_UPSCALE, PresetMode.BEST_UPSCALE, PresetMode.BEST_DENOISE):
         ranked = rank_models_for_preset(combined, mode)
         assert all(model.availability == "available" for model in ranked)
+        assert all(model.model_id != "localsr_raw_linear_x1" for model in ranked)
 
 
 def test_coming_soon_models_are_exported_and_export_check_passes() -> None:
@@ -166,6 +170,8 @@ def test_coming_soon_models_are_exported_and_export_check_passes() -> None:
         "localsr_face_realistic_x1",
         "localsr_astro_denoise_x1",
         "localsr_raw_bayer_x1",
+        "localsr_raw_xtrans_x1",
+        "localsr_raw_linear_x1",
     ):
         entry = models_by_id[model_id]
         assert entry["availability"] == "coming_soon"
@@ -439,6 +445,7 @@ def test_docs_model_licenses_lists_planned_models() -> None:
         "localsr_astro_deconv_x1",
         "localsr_raw_bayer_x1",
         "localsr_raw_xtrans_x1",
+        "localsr_raw_linear_x1",
         "localsr_video_denoise",
         "localsr_vsr_x2",
         "localsr_vsr_x4",

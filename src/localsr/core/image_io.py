@@ -58,6 +58,11 @@ from localsr.core.output_publish import (
 from localsr.core.pixel_budget import MAX_INPUT_PIXELS as MAX_INPUT_PIXELS
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
 from localsr.core.raw_metadata import clean_text, read_raw_metadata
+from localsr.core.vimage_resize import (
+    resize_image,
+    resize_rgb_chw_to_chw,
+    resize_rgb_chw_to_hwc,
+)
 
 
 class UnreadableImageError(OSError):
@@ -1035,6 +1040,8 @@ def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
         return np.stack([_resize_float32_plane(plane, size) for plane in planes])
     if planes.dtype == np.uint16:
         return np.stack([_resize_uint16_plane(plane, size) for plane in planes])
+    if planes.ndim == 3 and planes.shape[0] == 3 and planes.dtype == np.uint8:
+        return resize_rgb_chw_to_chw(planes, size)
     picture = _picture_of_planes(planes).resize(size, Image.Resampling.LANCZOS)
     if picture.mode == "RGB":
         return np.stack([np.asarray(band) for band in picture.split()])
@@ -1043,6 +1050,7 @@ def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 
 class ImageManager:
     def __init__(self):
+        self.last_published_ns: int | None = None
         self.original_mode = "RGB"
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
@@ -1888,17 +1896,29 @@ class ImageManager:
             out_img: Any = png_writer.PlanesPicture(writer_mmap, grayscale=self.grayscale)
             self.wrote_in_strips = True
         else:
-            out_img = _picture_of_planes(writer_mmap)
-
+            resize_target: tuple[int, int] | None = None
             if target_pixels is not None:
-                if out_img.size != tuple(target_pixels):
-                    out_img = out_img.resize(tuple(target_pixels), Image.Resampling.LANCZOS)
+                if planes_size != tuple(target_pixels):
+                    resize_target = tuple(target_pixels)
             elif final_scale != scale:
-                target_size = (
-                    round(out_img.width * final_scale / scale),
-                    round(out_img.height * final_scale / scale),
+                resize_target = (
+                    round(planes_size[0] * final_scale / scale),
+                    round(planes_size[1] * final_scale / scale),
                 )
-                out_img = out_img.resize(target_size, Image.Resampling.LANCZOS)
+
+            if (
+                resize_target is not None
+                and writer_mmap.ndim == 3
+                and writer_mmap.shape[0] == 3
+                and writer_mmap.dtype == np.uint8
+            ):
+                out_img = Image.fromarray(
+                    resize_rgb_chw_to_hwc(writer_mmap, resize_target), mode="RGB"
+                )
+            else:
+                out_img = _picture_of_planes(writer_mmap)
+                if resize_target is not None:
+                    out_img = resize_image(out_img, resize_target)
 
             if self.grayscale:
                 # Colour-trained models add chroma to grey pages; a grey source

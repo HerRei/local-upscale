@@ -209,7 +209,21 @@
     font-variant-numeric: tabular-nums;
   }
   .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    font-weight: 500;
     white-space: nowrap;
+  }
+  .buttons :global(.button:hover:not(:disabled)) {
+    background: var(--panel);
+  }
+  .buttons :global(.button.primary) {
+    border-color: var(--border);
+    box-shadow: none;
+  }
+  .buttons :global(.button.primary:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
   }
   @keyframes arrive {
     from {

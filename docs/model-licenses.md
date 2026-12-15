@@ -872,9 +872,10 @@ download or run them in normal jobs until real weights are trained, cleared, and
   linear-light 1× astrophotography denoiser (`AstroDenoise-NAFNet`, 18.01M parameters) and star PSF
   deconvolution (`AstroDeconv-NAFNet`, 21.73M parameters) for 32-bit FITS masters and nightscapes,
   planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
-- **LocalSR RAW Bayer & RAW X-Trans (`localsr_raw_bayer_x1`, `localsr_raw_xtrans_x1`)** —
-  sensor-space 1× joint demosaic and denoise models (`RAW-NAFNet` 2×2 Bayer 28.02M and 6×6 X-Trans
-  21.75M) writing Linear DNG output, planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **LocalSR RAW Bayer, RAW X-Trans & RAW Linear (`localsr_raw_bayer_x1`, `localsr_raw_xtrans_x1`, `localsr_raw_linear_x1`)** —
+  sensor-space and linear-light 1× RAW denoise models (`RAW-NAFNet` 2×2 Bayer 28.02M,
+  6×6 X-Trans 21.75M, and linear) writing Linear DNG output, planned under CC BY 4.0 in
+  `HerRei/localsr-models`. No weights yet.
 - **Planned temporal video models (in `video_models`):**
   - **LocalSR Video Denoise (`localsr_video_denoise`)** — 1× temporal video denoiser
     (`Gated Shift-NAFNet`, 7-frame window, 6.45M parameters), planned under CC BY 4.0. No weights yet.

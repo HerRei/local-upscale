@@ -50,6 +50,18 @@ TIMEOUT_SECONDS = 300.0
 STALE_NOTE_SECONDS = 3600.0
 # The child could not run its test (a Python error before or around the GPU call).
 UNTESTED = 2
+_NPU_COMPILER_MISSING_FRAGMENTS = (
+    "ze_result_error_unsupported_feature",
+    "0x78000003",
+)
+# torch's bundled libdrm_amdgpu.so writes this when /opt/amdgpu/.../amdgpu.ids is absent.
+_IGNORABLE_STDERR_LINE = "(null): No such file or directory"
+
+
+def _filter_stderr_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.strip() != _IGNORABLE_STDERR_LINE]
+
+
 # Crash records in this process, in case the cache cannot be written.
 _CRASHED: dict[str, str] = {}
 # GPUs whose preflight ran in this process, whatever its outcome.
@@ -390,9 +402,15 @@ def compile_npu(device: str, graph: bytes, architecture: str, stop: threading.Ev
         code = process.returncode
         if code == 0:
             return "done"
-        tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        tail = _filter_stderr_lines(log_text.splitlines())[-12:]
         logger.warning("The NPU compile ended with exit code %s:\n%s", code, "\n".join(tail))
-        return "crashed" if native_fault(code) else "failed"
+        if native_fault(code):
+            return "crashed"
+        lowered = log_text.lower()
+        if any(fragment in lowered for fragment in _NPU_COMPILER_MISSING_FRAGMENTS):
+            return "compiler-missing"
+        return "failed"
 
 
 def run(
@@ -459,7 +477,9 @@ def run(
         if code == 0:
             return "passed"
         during_gpu_call = bool(CrashNotes(Path(directory)).running())
-        tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
+        tail = _filter_stderr_lines(
+            log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        )[-12:]
         logger.warning(
             "The GPU preflight on %s ended with exit code %s%s:\n%s",
             device,
