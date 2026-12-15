@@ -124,16 +124,24 @@ describe('outputSummary and slow motion', () => {
 });
 
 describe('outputSummary', () => {
-  it('adds transparent and explains a replaced format in the title', () => {
+  it('with Remove background and JPEG the Output row says PNG, not JPEG', () => {
     const { settings } = demoSnapshot();
     settings.task = 'upscale';
     settings.output_directory = '/tmp/Desktop';
     settings.step_stages = [{ step: 'remove_background', model_id: 'birefnet_general' }];
     settings.output_format = 'jpg';
-    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputSummary(settings)).toBe('PNG, not JPEG · transparent');
     expect(outputTitle(settings)).toBe(
-      'PNG · transparent · Desktop · Saved as PNG to keep the transparent background.',
+      'PNG, not JPEG · transparent · Desktop · Saved as PNG to keep the transparent background.',
     );
+    settings.output_format = 'heic';
+    expect(outputSummary(settings)).toBe('PNG, not HEIC · transparent');
+    expect(outputTitle(settings)).toBe(
+      'PNG, not HEIC · transparent · Desktop · Saved as PNG to keep the transparent background.',
+    );
+    settings.output_format = 'png';
+    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputTitle(settings)).toBe('PNG · transparent · Desktop');
     settings.output_format = 'tif';
     expect(outputSummary(settings)).toBe('TIFF · transparent · Desktop');
     expect(outputTitle(settings)).toBe('TIFF · transparent · Desktop');

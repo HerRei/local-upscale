@@ -652,6 +652,7 @@
                 caption={exampleCaption(
                   { example: workflowCard.example, borrowed: false },
                   snapshot.catalog.models,
+                  { scale: selectedWorkflow.output_scale },
                 )}
                 modelLabel={selectedWorkflow.name}
                 openSource={openExampleSource}

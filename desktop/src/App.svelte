@@ -27,7 +27,7 @@
   import { createLaunchIntentsController } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
-  import { duplicateName, recordUse, togglePin } from './lib/recipeList';
+  import { duplicateName, nextRecipeName, recordUse, togglePin } from './lib/recipeList';
   import {
     without,
     mediaNamesFor as mediaNamesForPaths,
@@ -6578,7 +6578,8 @@
   }
 
   async function addRecipe(): Promise<void> {
-    const name = recipeName.trim() || `My Recipe ${snapshot.recipes.length + 1}`;
+    const name = recipeName.trim();
+    if (!name) return;
     const recipe = buildCurrentRecipe(crypto.randomUUID(), name);
     if (!recipe) return;
     try {
@@ -6620,9 +6621,12 @@
   }
 
   async function openRecipeEditor(): Promise<void> {
+    recipeName = nextRecipeName(snapshot.recipes);
     recipeEditorOpen = true;
     await tick();
-    document.querySelector<HTMLInputElement>('.enhance-pane .recipe-input input')?.focus();
+    const input = document.querySelector<HTMLInputElement>('.enhance-pane .recipe-input input');
+    input?.focus();
+    input?.select();
   }
 
   // An Edit recipe matches the Quality that runs, which the settings leave unset until chosen.

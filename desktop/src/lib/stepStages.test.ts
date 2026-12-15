@@ -212,10 +212,10 @@ describe('step stages with a model or a matte', () => {
       expect(outputFormatKeepingAlpha(stepStages, format, steps)).toBe(saved);
     }
     expect(outputSummary(photo({ step_stages: stepStages }), { steps })).toBe(
-      'PNG · transparent · Desktop',
+      'PNG, not JPEG · transparent',
     );
     expect(outputTitle(photo({ step_stages: stepStages }), { steps })).toBe(
-      `PNG · transparent · Desktop · ${ALPHA_FORMAT_NOTE}`,
+      `PNG, not JPEG · transparent · Desktop · ${ALPHA_FORMAT_NOTE}`,
     );
     expect(outputSummary(photo({ output_format: 'tif', step_stages: stepStages }), { steps })).toBe(
       'TIFF · transparent · Desktop',
