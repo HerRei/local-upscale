@@ -60,7 +60,7 @@ its model (`step_base`, `src-tauri/src/patch_preview.rs:306`; `_remix`,
 | Slider range | 10 to 100 %. No 0. | At 0 the step runs and changes nothing; unticking does that. |
 | Default | Unticked. Ticking starts at 50 %. Unticking forgets the strength. | Nothing ticks itself (`size-decides.md:46`). At 50 % night stays night and a lit photo changes little, so a first tick cannot ruin a picture. Forgetting follows fix strength (`tools-wave.md`, "Unticking"). |
 | Boost | Not offered in 0.7.0. | 100 % already turns night into day. Boost needs a new analysis for every change, so the slider could no longer be followed, and it raises noise further. See "Later". |
-| Order | `Dust & scratches`, `Low light`, `Background`, then Blur, JPEG, Noise, Colour, the upscale, Faces. Registry: phase `cleanup`, order 4. | See "Order". |
+| Order | `Dust & scratches`, `Low light`, `Background`, then JPEG, Noise, Blur, Colour, the upscale, Faces. Registry: phase `cleanup`, order 4. | See "Order". |
 | Model | HVI-CIDNet is the step's one model, chosen by the row. No `Change…`. | As BiRefNet and MI-GAN (`scan-and-background.md`, "Backgr. model"). |
 | Download | With the first start that has the row ticked. Nothing downloads on the tick. The size is in the row's value, the cost line and the Start label. | The rule of every fix. |
 | Video | No row. | The step's `media` is `image`. A video in the same queue ignores the tick (`active_step_stages`, `job_plan.rs:260`). |
@@ -196,7 +196,7 @@ memory mode saves little of its need.
 
 ## Order
 
-`Dust & scratches → Low light → Background → Blur, JPEG, Noise, Colour → Upscale → Faces`.
+`Dust & scratches → Low light → Background → JPEG, Noise, Blur, Colour → Upscale → Faces`.
 
 | Against | Low light runs | Reason |
 | --- | --- | --- |

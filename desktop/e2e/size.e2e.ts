@@ -62,7 +62,7 @@ test.describe('Size decides', () => {
     };
     expect(input.task).toBe('denoise');
     expect(input.output_scale).toBe(1);
-    expect(input.fix_stages.map((s) => s.fix)).toEqual(['blur', 'noise']);
+    expect(input.fix_stages.map((s) => s.fix)).toEqual(['noise', 'blur']);
 
     // Click 4×: Upscale row and enabled Content come back, result is 6400 × 4268, both fixes stay on.
     await showPane(page, 'enhance');
