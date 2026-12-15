@@ -186,8 +186,7 @@ class RMSNorm(nn.Module):
         return x * mx.rsqrt(mx.mean(x * x, axis=-1, keepdims=True) + self.eps)
 
     def __call__(self, x: mx.array) -> mx.array:
-        dtype = x.dtype
-        return self.norm(x.astype(mx.float32)).astype(dtype) * self.weight
+        return mx.fast.rms_norm(x, self.weight, self.eps)
 
 
 class AttentionModule(nn.Module):
@@ -230,6 +229,41 @@ class SelfAttention(nn.Module):
         self.local_attn_mask_h = None
         self.local_attn_mask_w = None
         self.local_range = None
+        self._compiled_qkv_rope = None
+
+    def fuse_qkv(self) -> None:
+        """Fuse q, k, v Linear layers into one (3*D, D) Linear without duplicating memory."""
+        if "qkv" in self:
+            return
+        w = mx.concatenate([self.q.weight, self.k.weight, self.v.weight], axis=0)
+        has_bias = "bias" in self.q and "bias" in self.k and "bias" in self.v
+        fused = nn.Linear(self.dim, self.dim * 3, bias=has_bias)
+        fused.weight = w
+        if has_bias:
+            fused.bias = mx.concatenate([self.q.bias, self.k.bias, self.v.bias], axis=0)
+        self.qkv = fused
+        del self["q"]
+        del self["k"]
+        del self["v"]
+        self._compiled_qkv_rope = None
+        mx.eval(fused.parameters())
+
+    def _get_qkv_rope_fn(self):
+        if self._compiled_qkv_rope is None:
+            num_heads = self.num_heads
+            eps_q = self.norm_q.eps
+            eps_k = self.norm_k.eps
+
+            @mx.compile
+            def _fused_qkv_rope(x, freqs, w_qkv, b_qkv, w_nq, w_nk):
+                qkv = mx.addmm(b_qkv, x, w_qkv.T) if b_qkv is not None else x @ w_qkv.T
+                q, k, v = mx.split(qkv, 3, axis=-1)
+                q = rope_apply(mx.fast.rms_norm(q, w_nq, eps_q), freqs, num_heads)
+                k = rope_apply(mx.fast.rms_norm(k, w_nk, eps_k), freqs, num_heads)
+                return q, k, v
+
+            self._compiled_qkv_rope = _fused_qkv_rope
+        return self._compiled_qkv_rope
 
     def __call__(
         self,
@@ -256,11 +290,22 @@ class SelfAttention(nn.Module):
             assert f == 6, "start f must be 6"
         assert L == f * h * w, "Sequence length mismatch with provided (f, h, w)."
 
-        q = self.norm_q(self.q(x))
-        k = self.norm_k(self.k(x))
-        v = self.v(x)
-        q = rope_apply(q, freqs, self.num_heads)
-        k = rope_apply(k, freqs, self.num_heads)
+        if "qkv" in self:
+            fn = self._get_qkv_rope_fn()
+            q, k, v = fn(
+                x,
+                freqs,
+                self.qkv.weight,
+                self.qkv.bias if "bias" in self.qkv else None,
+                self.norm_q.weight,
+                self.norm_k.weight,
+            )
+        else:
+            q = self.norm_q(self.q(x))
+            k = self.norm_k(self.k(x))
+            v = self.v(x)
+            q = rope_apply(q, freqs, self.num_heads)
+            k = rope_apply(k, freqs, self.num_heads)
 
         win = (2, 8, 8)
         q = q.reshape(B, f, h, w, D)
@@ -343,22 +388,53 @@ class CrossAttention(nn.Module):
 
         self.cache_k = None
         self.cache_v = None
+        self._compiled_fwd = None
 
     def init_cache(self, ctx: mx.array):
-        self.cache_k = self.norm_k(self.k(ctx))
-        self.cache_v = self.v(ctx)
+        k = self.norm_k(self.k(ctx))
+        v = self.v(ctx)
+        b, l_kv, _ = k.shape
+        # Pre-transpose KV once to [B, H, L_kv, head_dim] to skip per-step transposes.
+        self.cache_k = k.reshape(b, l_kv, self.num_heads, self.head_dim).transpose(0, 2, 1, 3)
+        self.cache_v = v.reshape(b, l_kv, self.num_heads, self.head_dim).transpose(0, 2, 1, 3)
 
     def clear_cache(self):
         self.cache_k = None
         self.cache_v = None
 
+    def _get_compiled_fwd(self):
+        if self._compiled_fwd is None:
+            num_heads = self.num_heads
+            head_dim = self.head_dim
+            dim = self.dim
+            scale = head_dim**-0.5
+            eps_q = self.norm_q.eps
+
+            @mx.compile
+            def _fwd(x, ck, cv, w_q, b_q, w_nq, w_o, b_o):
+                q = mx.addmm(b_q, x, w_q.T) if b_q is not None else x @ w_q.T
+                q = mx.fast.rms_norm(q, w_nq, eps_q)
+                b, l_q, _ = q.shape
+                q_h = q.reshape(b, l_q, num_heads, head_dim).transpose(0, 2, 1, 3)
+                out = mx.fast.scaled_dot_product_attention(q_h, ck, cv, scale=scale)
+                out = out.transpose(0, 2, 1, 3).reshape(b, l_q, dim)
+                return mx.addmm(b_o, out, w_o.T) if b_o is not None else out @ w_o.T
+
+            self._compiled_fwd = _fwd
+        return self._compiled_fwd
+
     def __call__(
         self, x: mx.array, y: Optional[mx.array] = None, is_stream: bool = False
     ) -> mx.array:
-        q = self.norm_q(self.q(x))
         assert self.cache_k is not None and self.cache_v is not None
-        k = self.cache_k
-        v = self.cache_v
-
-        out = self.attn(q, k, v)
-        return self.o(out)
+        fn = self._get_compiled_fwd()
+        return fn(
+            x,
+            self.cache_k,
+            self.cache_v,
+            self.q.weight,
+            self.q.bias if "bias" in self.q else None,
+            self.norm_q.weight,
+            self.o.weight,
+            self.o.bias if "bias" in self.o else None,
+        )
