@@ -301,3 +301,6 @@ load_preview_probe
 FindStampsRequest
 SequenceProxyRequest
 media_id
+
+# Invoked from src/localsr/video_models/seedvr2/vendor/core/generation_phases.py (excluded by vulture).
+convert_runner_dit_to_mlx

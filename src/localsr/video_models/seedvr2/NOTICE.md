@@ -19,13 +19,25 @@ derive from the HuggingFace diffusers library.
   and `models/video_vae_v3/modules/attn_video_vae.py`, where optional preview callbacks
   report the actual encoding/decoding regions without modifying model tensors, and
   `utils/color_fix.py`, where equivalent channel arithmetic avoids incorrect tall
-  colour-matrix GEMM results observed on ROCm 7.2/gfx1200, and
+  colour-matrix GEMM results observed on ROCm 7.2/gfx1200 and O(N) inverse-permutation
+  scatter replaces O(N log N) double `argsort` with cached wavelet/RGB-XYZ constants, and
   `core/model_configuration.py`, where a DiT file name containing "1.4b" selects
-  `configs_1_4b/main.yaml`).
+  `configs_1_4b/main.yaml`, and `models/video_vae_v3/modules/{causal_inflation_lib,attn_video_vae}.py`,
+  where MPS 3D convolutions decompose into contiguous 2D convolutions to avoid PyTorch
+  MPS's unoptimized `F.conv3d` kernel and Metal buffer leak, and
+  `models/dit_7b/nadit.py`, where `NaDiT.forward` enables block caching by default
+  (`disable_cache=False`, matching `dit_3b` and `NaDiTUpscaler`), and
+  `models/dit_{3b,7b}/{modulation,rope,attention,normalization}.py`,
+  `models/dit_3b/nablocks/attention/mmattn.py`, and `optimization/gguf_{dequant,ops}.py`,
+  where bit-identical single-clip modulation broadcast, cached RoPE cos/sin tables,
+  zero-sync text repeat, batched varlen SDPA, and optional GGUF/RMSNorm toggles reduce
+  host/device syncs and peak memory, and `core/generation_phases.py`, where Apple
+  Silicon MPS hands the materialized DiT off to `../mlx_dit.py` when free RAM allows).
 - Upstream's last code commit is the vendored one; its later commit
   (`f7362118d6`, 2026-11-26) only changes documentation. GGUF loading and
   dequantisation (`core/model_loader.py`, `optimization/gguf_*.py`, adapted from
-  ComfyUI-GGUF) are part of the vendored revision and unmodified.
+  ComfyUI-GGUF) are part of the vendored revision (with opt-in benchmark toggles
+  noted above in `optimization/gguf_{dequant,ops}.py`).
 - `configs_1_4b/main.yaml` (LocalSR) is `configs_7b/main.yaml` with `num_layers: 6`,
   for the community SeedVR2-1.4B distillation of the 7B "sharp" model
   (https://huggingface.co/lvladikov/SeedVR2-1.4B, Apache-2.0, a derivative of

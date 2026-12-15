@@ -59,6 +59,62 @@ def ignore_padding(model):
         model.padding = orig_padding
 
 
+# Modified for LocalSR: PyTorch MPS F.conv3d falls back to an unoptimized kernel
+# (~10x slower than F.conv2d and leaks Metal buffers per pytorch/pytorch#155060).
+# Decomposing 3D convolution into kT contiguous 2D convolutions is mathematically
+# equivalent and uses accelerated MPS 2D convolution kernels.
+MPS_CONV3D_AS_CONV2D = True
+
+
+def mps_conv3d_as_conv2d(
+    input: Tensor,
+    weight: Tensor,
+    bias: Optional[Tensor],
+    stride: tuple[int, int, int],
+    padding: tuple[int, int, int],
+) -> Tensor:
+    """Compute Conv3d on MPS as a sum of kT contiguous Conv2d calls."""
+    b, cin, t_in, h_in, w_in = input.shape
+    cout, _, kt, _, _ = weight.shape
+    st, sh, sw = stride
+    pt, ph, pw = padding
+    if pt > 0:
+        input = F.pad(input, (0, 0, 0, 0, pt, pt))
+        t_in = input.shape[2]
+    t_out = (t_in - kt) // st + 1
+
+    if kt == 1 and st == 1:
+        x2d = (
+            input.squeeze(2)
+            if t_in == 1
+            else input.permute(0, 2, 1, 3, 4).reshape(b * t_in, cin, h_in, w_in)
+        )
+        y2d = F.conv2d(x2d, weight[:, :, 0, :, :].contiguous(), bias, stride=(sh, sw), padding=(ph, pw))
+        if t_in == 1:
+            return y2d.unsqueeze(2)
+        h_out, w_out = y2d.shape[-2:]
+        return y2d.reshape(b, t_in, cout, h_out, w_out).permute(0, 2, 1, 3, 4)
+
+    out: Optional[Tensor] = None
+    for dt in range(kt):
+        xs = input[:, :, dt : dt + t_out * st : st, :, :]
+        x2d = (
+            xs.squeeze(2)
+            if t_out == 1
+            else xs.permute(0, 2, 1, 3, 4).reshape(b * t_out, cin, h_in, w_in)
+        )
+        w2d = weight[:, :, dt, :, :].contiguous()
+        y2d = F.conv2d(x2d, w2d, bias if dt == 0 else None, stride=(sh, sw), padding=(ph, pw))
+        if out is None:
+            out = y2d
+        else:
+            out.add_(y2d)
+    if t_out == 1:
+        return out.unsqueeze(2)
+    h_out, w_out = out.shape[-2:]
+    return out.reshape(b, t_out, cout, h_out, w_out).permute(0, 2, 1, 3, 4)
+
+
 class InflatedCausalConv3d(Conv3d):
     def __init__(
         self,
@@ -109,6 +165,16 @@ class InflatedCausalConv3d(Conv3d):
                 # Fallback if direct cuDNN call fails (dev builds, edge cases)
                 pass
         
+        # Modified for LocalSR: decompose Conv3d to Conv2d on MPS (~10x faster).
+        if (
+            MPS_CONV3D_AS_CONV2D
+            and input.device.type == "mps"
+            and self.groups == 1
+            and self.dilation == (1, 1, 1)
+            and self.padding_mode == "zeros"
+        ):
+            return mps_conv3d_as_conv2d(input, weight, bias, self.stride, self.padding)
+
         # Use standard path for unaffected configurations or if workaround failed
         return super()._conv_forward(input, weight, bias, *args, **kwargs)
 

@@ -31,6 +31,11 @@ else:
         return tensor
 
 
+# Modified for LocalSR: optional direct-to-compute-dtype GGUF dequantization
+# (avoids allocating both fp16 and bf16 weight buffers on every linear layer).
+FAST_GGUF_DIRECT_DTYPE = False
+
+
 class _GGUFQuantizedBase(nn.Module):
     """Base class for GGUF quantized layers with shared dequantization logic"""
     
@@ -124,8 +129,10 @@ class _GGUFQuantizedBase(nn.Module):
         device = input.device
         compute_dtype = input.dtype
         
-        # Dequantize GGUF to FP16 first (original precision), then convert to compute dtype
-        # This preserves maximum precision during dequantization
+        # Dequantize directly into compute_dtype when enabled, or via FP16 first.
+        if FAST_GGUF_DIRECT_DTYPE and compute_dtype in (torch.float16, torch.bfloat16, torch.float32):
+            return self.dequantize_weight(device, compute_dtype)
+
         dequant_dtype = torch.float16
         weight = self.dequantize_weight(device, dequant_dtype)
         
