@@ -12,6 +12,8 @@ pub enum AppError {
     Worker(String),
     #[error("{0}")]
     Download(String),
+    #[error("{0}")]
+    Coded(serde_json::Value),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("database error: {0}")]
@@ -27,6 +29,9 @@ impl serde::Serialize for AppError {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        match self {
+            Self::Coded(value) => value.serialize(serializer),
+            _ => serializer.serialize_str(&self.to_string()),
+        }
     }
 }

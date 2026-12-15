@@ -46,7 +46,7 @@ test.describe('Size decides', () => {
       installed: [
         'span_photo_x4',
         'denoise_realplksr_1x',
-        'nafnet_reds_deblur',
+        'nafnet_gopro_deblur',
         'nafnet_sidd_width64',
       ],
     });
@@ -62,7 +62,7 @@ test.describe('Size decides', () => {
     };
     expect(input.task).toBe('denoise');
     expect(input.output_scale).toBe(1);
-    expect(input.fix_stages.map((s) => s.fix)).toEqual(['blur', 'noise']);
+    expect(input.fix_stages.map((s) => s.fix)).toEqual(['noise', 'blur']);
 
     // Click 4×: Upscale row and enabled Content come back, result is 6400 × 4268, both fixes stay on.
     await showPane(page, 'enhance');
@@ -95,8 +95,8 @@ test.describe('Size decides', () => {
     await fix(page, 'Noise').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const quick = page.getByRole('button', { name: /^Quick/ });
-    const best = page.getByRole('button', { name: /^Best/ });
+    const quick = page.getByRole('radio', { name: /^Quick/ });
+    const best = page.getByRole('radio', { name: /^Best/ });
     const stages = page.getByRole('list', { name: 'Stages' });
     await expect(quick).toHaveAttribute('title', /30 MB download/);
     await expect(best).toHaveAttribute('title', /72 MB download/);

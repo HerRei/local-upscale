@@ -332,9 +332,6 @@ describe('design tokens: base fixes', () => {
       'styles.css: .switch:disabled: 0.45',
       'styles.css: .patch-toggle-btn:disabled: 0.52',
       'styles.css: .patch-back-btn:disabled: 0.52',
-      'EngineRecommendationCard.svelte: .notice-button:disabled: 0.5',
-      'LinuxMenuNotice.svelte: .notice-button:disabled: 0.5',
-      'UpdateNotice.svelte: .notice-button:disabled: 0.5',
       'ModelPicker.svelte: .picker-option:disabled: 0.6',
       'ModelPicker.svelte: .picker-option.chosen:disabled: 1',
       'OutputsList.svelte: .pick-box:disabled: 0.45',
@@ -351,5 +348,38 @@ describe('design tokens: base fixes', () => {
       .map((m) => m[1])
       .filter((w) => !['400', '500', '600'].includes(w));
     expect(odd).toEqual([]);
+  });
+
+  it('consolidates button variant class signatures to at most 10', () => {
+    const VARIANT_CLASSES = new Set([
+      'button',
+      'link-button',
+      'notice-button',
+      'primary',
+      'danger',
+      'ghost',
+      'compact',
+      'accent-outline',
+      'icon-only',
+      'icon-button',
+      'full',
+    ]);
+    const signatures = new Set<string>();
+    for (const file of collectSvelteFiles(SRC_DIR)) {
+      const source = readFileSync(file, 'utf8');
+      for (const match of source.matchAll(/<button\b([^>]*)>/g)) {
+        const attrs = match[1];
+        const staticClasses = /\bclass="([^"]*)"/.exec(attrs)?.[1].split(/\s+/) ?? [];
+        const dynamicClasses = [...attrs.matchAll(/\bclass:([\w-]+)/g)].map((m) => m[1]);
+        const variants = [...new Set([...staticClasses, ...dynamicClasses])]
+          .filter((token) => VARIANT_CLASSES.has(token))
+          .sort();
+        if (variants.length > 0) signatures.add(variants.join(' '));
+      }
+    }
+    expect(
+      [...signatures].sort().length,
+      `signatures: ${[...signatures].sort().join(', ')}`,
+    ).toBeLessThanOrEqual(10);
   });
 });

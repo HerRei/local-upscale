@@ -49,7 +49,7 @@ test.describe('Inputs and Outputs tabs', () => {
     await expect(outputs.getByText('512 × 320 · PNG · 48 s')).toBeVisible();
     await expect(outputs.getByText('Quick · 4× · PNG · 31 s')).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' }).first(),
+      page.getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ }).first(),
     ).toHaveAttribute('title', 'Show this result\nMake it dusk');
     await tick(page, 'Original, Alpine lake 1.jpg').check();
     await edits.first().check();
@@ -103,14 +103,14 @@ test.describe('Inputs and Outputs tabs', () => {
   }) => {
     await openApp(page, withEdits);
     await mediaTabs(page).getByRole('tab', { name: 'Outputs 3' }).click();
-    const row = page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' });
+    const row = page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ });
     await row.click();
     await expect(row.locator('xpath=..')).toHaveClass(/selected/);
     await expect(page.locator('.result-image')).toBeVisible();
     await expect(page.locator('.divider-labels')).toContainText('SPAN ×4');
     await expect(page.getByText(/of 4 chosen/)).toHaveCount(0);
     const edit = page
-      .getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' })
+      .getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ })
       .first();
     await tick(page, 'FLUX.2 klein 4B, Alpine lake 1.jpg').first().click();
     await expect(page.getByText(/^1 of 4 chosen/)).toBeVisible();
@@ -238,6 +238,13 @@ test.describe('Compare', () => {
     await expect(page.getByRole('slider')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(3);
 
+    // W-19 starts with the Media list hidden below 1100 px when Compare opens with 3+ slots.
+    const mediaBtn = page
+      .locator('.compare-pane')
+      .getByRole('button', { name: 'Media', exact: true });
+    if ((await mediaBtn.count()) > 0 && (await mediaBtn.getAttribute('aria-pressed')) === 'false')
+      await mediaBtn.click();
+
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
@@ -317,14 +324,13 @@ test.describe('Help buttons', () => {
     const tip = page.getByRole('button', { name: 'About Compare' });
     await tip.click();
     await expectShown(page, 'About Compare');
-    await page.mouse.move(0, 0);
-    await tip.focus();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
-    await tip.blur();
-    await page.keyboard.press('Tab');
     await tip.focus();
+    await page.keyboard.press('?');
     await expectShown(page, 'About Compare');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
   });
 
   test('the ? next to Try others shows its text inside the Plan sheet', async ({ page }) => {
@@ -543,30 +549,30 @@ test.describe('Model library examples', () => {
     expect(large).toEqual(small);
     // Three segments: the model's own picture and the other size, in place.
     const switchGroup = library.getByRole('radiogroup', { name: 'Example picture' });
-    await expect(switchGroup.getByRole('radio')).toHaveText(['Before', 'Large', 'Small']);
+    await expect(switchGroup.getByRole('radio')).toHaveText(['Original', 'Large', 'Small']);
     await switchGroup.getByRole('radio', { name: 'Small' }).click();
-    await expect(frame.locator('img')).toHaveAttribute('src', /hat-s-x4-after/);
+    await expect(frame.locator('img.example-after-img')).toHaveAttribute('src', /hat-s-x4-after/);
     expect(await frame.boundingBox()).toEqual(small);
   });
 
-  test('DDColor flips between Whole and Detail and Before holds in both', async ({ page }) => {
+  test('DDColor flips between Whole and Detail and Original holds in both', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 700 });
     await openApp(page, ready);
     const library = await openLibrary(page, /^Fix noise, blur, JPEG, colour/);
     await library.getByRole('button', { name: /^DDColor/ }).click();
-    const picture = library.locator('.example-frame img');
+    const picture = library.locator('.example-frame img.example-after-img');
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-whole-after/);
     const views = library.getByRole('radiogroup', { name: 'View' });
     await views.getByRole('radio', { name: 'Detail' }).click();
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-after/);
-    // Press and hold shows Before, in the detail and in the whole picture.
+    // Press and hold away from the split handle shows Original, in the detail and in the whole picture.
     const box = (await library.locator('.example-frame').boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-before/);
     await page.mouse.up();
     await views.getByRole('radio', { name: 'Whole' }).click();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-whole-before/);
     await page.mouse.up();
@@ -635,10 +641,13 @@ test.describe('Model library examples', () => {
       .getByRole('button', { name: /^Full detail/ })
       .click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute('src', /seedvr2-3b-after/);
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
+      'src',
+      /seedvr2-3b-after/,
+    );
     await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
     await library.getByRole('button', { name: /^FlashVSR/ }).click();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /flashvsr-v11-after/,
     );
@@ -646,7 +655,7 @@ test.describe('Model library examples', () => {
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }).click();
     await expect(library.getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /mage-flow-edit-turbo-q6-k-after/,
     );

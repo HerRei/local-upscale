@@ -57,8 +57,9 @@ describe('video comparison player', () => {
 
     expect(screen.getByRole('slider', { name: 'Video position' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Playback speed' }).textContent).toBe('1×');
-    // Like a photo comparison, a split view carries no side labels.
-    expect(screen.queryByText('Original')).toBeNull();
+    // Split view renders top corner labels using Original and Result (never Enhanced).
+    expect(screen.getByText('Original')).toBeTruthy();
+    expect(screen.getByText('Result')).toBeTruthy();
     expect(screen.queryByText('Enhanced')).toBeNull();
   });
 
@@ -358,7 +359,7 @@ describe('video comparison player', () => {
     });
     expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
     await rerender({ view: 'enhanced', peeking: true });
-    expect(container.querySelector('.original-chip')?.textContent).toBe('Enhanced');
+    expect(container.querySelector('.original-chip')?.textContent).toBe('Result');
     await rerender({ view: 'original', peeking: true });
     expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
     await rerender({ view: 'enhanced', peeking: false });

@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import TextFind from './TextFind.svelte';
+import { demoSnapshot } from './lib/demo';
 
 afterEach(cleanup);
 
@@ -56,5 +57,28 @@ describe('TextFind', () => {
     expect(setSensitivity).toHaveBeenLastCalledWith(0.75);
     await user.click(screen.getByRole('radio', { name: 'Careful' }));
     expect(setSensitivity).toHaveBeenLastCalledWith(0.25);
+  });
+
+  it('shows Redraw under the sensitivity stops with coming-soon stand-in disabled', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    render(TextFind, {
+      status: 'found',
+      count: 4,
+      sensitivity: 0.5,
+      setSensitivity: vi.fn(),
+      models: snapshot.catalog.models,
+      settings: { step_stages: [{ step: 'text' }] },
+      updateSettings: vi.fn(),
+    });
+    await user.click(screen.getByRole('button', { name: /4 lines/ }));
+    const menu = screen.getByRole('menu', { name: 'Redraw' });
+    const items = menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+    expect(
+      Array.from(items, (item) => item.querySelector('.picker-name')?.textContent?.trim()),
+    ).toEqual(['Standard', 'LocalSR Text v3 · soon']);
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[1].disabled).toBe(true);
+    expect(items[1].getAttribute('title')).toBe('Coming in an update.');
   });
 });

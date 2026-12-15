@@ -70,7 +70,7 @@ export const STEP_LIMITS = rawSteps.limits;
 export const MULTI_FIX_FEATURE = rawSteps.limits.multi_fix_feature;
 export const STAGE_PARAMS_FEATURE = rawSteps.limits.stage_params_feature;
 
-/** The order a fix takes when it is turned on: deblur first, colour last. */
+/** The order a fix takes when it is turned on: JPEG, noise, blur, colour. */
 export const DEFAULT_FIX_ORDER: FixStageKind[] = fixStageSteps.map(
   (step) => step.fix_kind as FixStageKind,
 );

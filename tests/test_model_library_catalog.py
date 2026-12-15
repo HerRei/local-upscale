@@ -39,9 +39,9 @@ def test_every_catalog_model_has_a_role_and_a_stage() -> None:
         if ModelPurpose.RAWDENOISE in model.purposes:
             assert model.stage_kind == "rawdenoise" and not model.fixes and not model.content
             continue
-        assert model.stage_kind in {"upscale", "deblock", "restore", "face_restore"}, model.model_id
+        assert model.stage_kind in {"upscale", "deblock", "restore"}, model.model_id
         if model.native_scale > 1:
-            assert model.stage_kind in {"upscale", "face_restore"}
+            assert model.stage_kind == "upscale"
         else:
             assert model.stage_kind in {"deblock", "restore"}
             assert model.fixes, f"{model.model_id} must serve at least one Fix chip"
@@ -96,7 +96,6 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "upscale",
             "deblock",
             "restore",
-            "face_restore",
             "rawdenoise",
             "background",
             "inpaint",
@@ -119,6 +118,8 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "raw",
         }
         assert entry["rights_status"] in {"verified", "attribution", "unresolved", "non_commercial"}
+    for entry in manifest["step_downloads"]:
+        assert entry["stage"] != "face_restore", entry["model_id"]
 
 
 def test_every_desktop_catalog_entry_has_a_source_and_license_name() -> None:

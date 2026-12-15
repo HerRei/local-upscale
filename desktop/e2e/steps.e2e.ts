@@ -151,9 +151,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 0);
     await expect(stepLabelOf(page)).toHaveText('Step 1 of 4 · JPEG');
     await expect(statusTitle(page)).toContainText('Step 1 of 4 · JPEG');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG running, Colour, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG running, Colour, Noise, Upscale 4×',
     );
 
     // A small full-image picture of step 2 never replaces the sharp source.
@@ -165,9 +164,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 1);
     await expect(stepLabelOf(page)).toHaveText('Step 2 of 4 · Colour');
     await expect(statusTitle(page)).toContainText('Step 2 of 4 · Colour');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG done, Colour running, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG done, Colour running, Noise, Upscale 4×',
     );
     // The base is now the picture of step 1, 2048 px wide.
     await expect.poll(() => baseWidth(page)).toBe(2048);
@@ -195,9 +193,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 3);
     await expect(stepLabelOf(page)).toHaveText('Step 4 of 4 · Upscale 4×');
     await expect(statusTitle(page)).toContainText('Step 4 of 4 · Upscale 4×');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
     );
 
     // The base never was smaller than 1000 px at any frame of the run.
@@ -236,7 +233,7 @@ test.describe('steps of a job', () => {
 
     // Against the original: the switch still compares the chosen step with it.
     const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Enhanced']);
+    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
     await views.getByRole('radio', { name: 'Split' }).click();
     await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toBeVisible();
     await expect(chips.getByRole('button', { name: 'Noise' })).toHaveAttribute(
@@ -257,9 +254,8 @@ test.describe('steps of a job', () => {
     await finishStep(page, 0, { skipped: true, note });
     await expect(stepLabelOf(page)).toHaveText('Step 1 of 4 · JPEG skipped');
     expect(await sourceSrc(page)).toBe(original);
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG skipped, Colour, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG skipped, Colour, Noise, Upscale 4×',
     );
 
     await startStep(page, 1);

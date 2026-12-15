@@ -15,11 +15,12 @@
   import PreviewActivity from './PreviewActivity.svelte';
   import SplitComparison from './SplitComparison.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
-  import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import StepChips from './StepChips.svelte';
   import HelpTip from './HelpTip.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
+  import { radioGroupKeydown } from './lib/keyboard';
   import { isSequenceName } from './lib/outputFormats';
   import {
     centreRegion,
@@ -92,9 +93,12 @@
     zoomLimits,
   } from './lib/viewport';
   import type {
+    CatalogModel,
+    DeviceInfo,
     MediaItem,
     PatchRegion,
     PatchState,
+    UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
     WorkerEnvelope,
@@ -273,6 +277,11 @@
   export let textSensitivity = 0.5;
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
+  export let catalogModels: readonly CatalogModel[] = [];
+  export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let settingsLocked = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
   export let videoEngineBusy = false;
   export let videoWaiting = false;
   export let videoPlayerReady = false;
@@ -296,6 +305,8 @@
   export let addFiles: () => void = () => {};
   export let openWorkflows: () => void = () => {};
   export let dropping = false;
+  export let photoFocus = false;
+  export let onExitPhotoFocus: (() => void) | undefined = undefined;
 
   let videoRequestId = '';
   let videoPreparation = false;
@@ -381,7 +392,7 @@
           },
           {
             id: 'enhanced',
-            label: 'Enhanced',
+            label: 'Result',
             title: 'Show only the result · hold M for the original',
           },
         ]
@@ -393,13 +404,21 @@
   $: loading = loadingLabel !== '';
   $: pairShown = referenceIsResult && !singleFrame && selectedMedia?.kind === 'image' && !loading;
   $: hasLiveTiles = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
+  // W-22 #9: a video shows Original | Split | Result only once it has a completed result or a finished section preview.
+  $: hasVideoResult = Boolean(
+    selectedMedia?.kind === 'video' &&
+    (completedVideoOutput || (sectionClipShown && sectionState.kind === 'done')),
+  );
   $: canCompare =
     !loading &&
-    Boolean(
-      (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
-      pairShown ||
-      (selectedMedia?.kind === 'video' && videoComparison?.enhanced_url),
-    );
+    (selectedMedia?.kind === 'video'
+      ? selectedMedia.image_sequence
+        ? Boolean(completedVideoOutput && resultPreview && !singleFrame)
+        : Boolean(hasVideoResult && videoComparison?.enhanced_url)
+      : Boolean(
+          (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
+          pairShown,
+        ));
   $: canPeek =
     painting ||
     canCompare ||
@@ -579,24 +598,31 @@
   $: liveTilesShown = hasLiveTiles && !holdingOriginal;
   let holdMHintVisible = false;
   let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
-  let wasMainHoldMReady = false;
+  let holdMHintClaimedHere = false;
   $: mainHoldMReady = canCompare && !slowResult && !painting && !processing && !patchBar;
+  $: headerZoom =
+    Boolean(selectedMedia && sourcePreview && (!videoComparison || patchBar)) &&
+    selectedMedia?.kind !== 'video' &&
+    !painting &&
+    canvasWidth >= VIEWER_HEADER_ZOOM_MIN_WIDTH;
   function dismissHoldMHint(): void {
     holdMHintVisible = false;
     clearTimeout(holdMHintTimer);
     holdMHintTimer = undefined;
   }
-  $: if (mainHoldMReady && !wasMainHoldMReady) {
-    wasMainHoldMReady = true;
-    if (claimHoldMHint()) {
+  $: if (mainHoldMReady && pointerOverCanvas && !holdingOriginal) {
+    if (!holdMHintClaimedHere && claimHoldMHint()) {
+      holdMHintClaimedHere = true;
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
       holdMHintTimer = setTimeout(() => {
         holdMHintVisible = false;
       }, 4000);
     }
-  } else if (!mainHoldMReady && wasMainHoldMReady) {
-    wasMainHoldMReady = false;
+  } else if (!mainHoldMReady) {
+    holdMHintClaimedHere = false;
+    dismissHoldMHint();
+  } else if (!pointerOverCanvas || holdingOriginal) {
     dismissHoldMHint();
   }
   $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
@@ -2138,6 +2164,7 @@
     if (event.button !== 0 || !splitActive) return;
     draggingComparison = true;
     dragging = false;
+    dismissHoldMHint();
     updateComparisonFromPointer(event.clientX);
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
     event.preventDefault();
@@ -2220,7 +2247,7 @@
 
   function compareKeyDown(event: KeyboardEvent): void {
     // Keys step through the visible image, the range the slider reports.
-    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key);
+    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key, event.shiftKey);
     if (next === null) return;
     const x = comparison.left + ((comparison.right - comparison.left) * next) / 100;
     compare = (x / canvasWidth) * 100;
@@ -2506,6 +2533,20 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointermove={(event) => {
+    if (!pointerOverCanvas || !canvasWell) return;
+    const rect = canvasWell.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    if (
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom
+    ) {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }
+  }}
   on:blur={() => {
     holdingOriginal = false;
     spaceHeld = false;
@@ -2515,20 +2556,42 @@
 <section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
     {#if canCompare}
-      <div class="view-switch" role="radiogroup" aria-label="Comparison view">
+      <div class="view-switch seg-inline" role="radiogroup" aria-label="Comparison view">
         {#each comparisonViews as option (option.id)}
           <button
+            type="button"
             role="radio"
             aria-checked={comparisonView === option.id}
             class:active={comparisonView === option.id}
+            tabindex={comparisonView === option.id ? 0 : -1}
             disabled={slowResult && option.id !== 'enhanced'}
             title={slowResult && option.id !== 'enhanced'
               ? 'A slow-motion result plays on its own.'
               : option.title}
+            on:keydown={radioGroupKeydown}
             on:click={() => (comparisonView = option.id)}>{option.label}</button
           >
         {/each}
       </div>
+    {/if}
+  {/snippet}
+
+  {#snippet zoomHeader()}
+    {#if headerZoom}
+      <ViewerHud
+        placement="header"
+        label="Preview zoom readout"
+        {zoom}
+        {minZoom}
+        {maxZoom}
+        {actualPixelZoom}
+        onZoomOut={() => setZoom(zoom / 1.25)}
+        onZoomIn={() => setZoom(zoom * 1.25)}
+        onFit={fitView}
+        onActualSize={() => setZoom(actualPixelZoom)}
+        {viewerBackground}
+        {setViewerBackground}
+      />
     {/if}
   {/snippet}
 
@@ -2555,6 +2618,7 @@
         plan={patchPlan}
         bind:picked={patchPicked}
         {holdingOriginal}
+        pointerOver={pointerOverCanvas}
         spacePanning={spaceHeld}
         downloadSize={patchDownloadSize}
         expectedSeconds={patchEstimateSeconds}
@@ -2601,6 +2665,18 @@
     {/if}
   {/snippet}
 
+  {#snippet focusRestore()}
+    {#if photoFocus && onExitPhotoFocus}
+      <button
+        type="button"
+        class="photo-focus-restore"
+        aria-keyshortcuts="F"
+        title="Show media list and Enhance panel (F)"
+        on:click={onExitPhotoFocus}>Show panels</button
+      >
+    {/if}
+  {/snippet}
+
   <div
     class="preview-header"
     class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
@@ -2630,11 +2706,17 @@
       </span>
     {/if}
     {#if painting}
-      <!-- While painting the head names the photo only. -->
+      {#if photoFocus && onExitPhotoFocus}
+        <div class="header-tools" data-tauri-drag-region>{@render focusRestore()}</div>
+      {/if}
     {:else if patchPressed || sectionPressed}
       <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
-      {@render patchButton()}
-      {@render sectionButton()}
+      <div class="header-tools" data-tauri-drag-region>
+        {@render focusRestore()}
+        {@render zoomHeader()}
+        {@render patchButton()}
+        {@render sectionButton()}
+      </div>
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips
@@ -2644,13 +2726,19 @@
           onSelect={selectStepChip}
         />
         {@render viewSwitch()}
+        {@render focusRestore()}
+        {@render zoomHeader()}
         {@render patchButton()}
         {@render sectionButton()}
       </div>
-    {:else}
-      {@render viewSwitch()}
-      {@render patchButton()}
-      {@render sectionButton()}
+    {:else if canCompare || headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
+      <div class="header-tools" data-tauri-drag-region>
+        {@render viewSwitch()}
+        {@render focusRestore()}
+        {@render zoomHeader()}
+        {@render patchButton()}
+        {@render sectionButton()}
+      </div>
     {/if}
   </div>
 
@@ -2668,6 +2756,10 @@
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }}
+    on:mouseleave={() => {
       pointerOverCanvas = false;
       paintRing = null;
     }}
@@ -2696,7 +2788,7 @@
             originalSrc={videoComparison.original_url}
             sourceWidth={selectedMedia.width}
             sourceHeight={selectedMedia.height}
-            enhancedSrc={videoComparison.enhanced_url}
+            enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
             cropGuide={processing ? null : cropGuide}
             fps={sectionClipShown ? selectedMedia.fps : videoFps}
@@ -2722,6 +2814,7 @@
                 : sectionView
               : shownView}
             peeking={holdingOriginal && !painting}
+            resultLabel={showingLabel || 'Result'}
             onCanvasPress={dismissHoldMHint}
             {viewerBackground}
             {setViewerBackground}
@@ -2740,7 +2833,7 @@
           reference={referenceSide}
           showingAlt={referenceIsResult || showingLabel
             ? `Showing: ${showingLabel || 'result'}`
-            : 'Enhanced result'}
+            : 'Result'}
           divider={{ ...comparison, percent: dividerPercent }}
           dividerDown={comparisonPointerDown}
           dividerMove={comparisonPointerMove}
@@ -2885,6 +2978,11 @@
                 sensitivity={textSensitivity}
                 setSensitivity={onTextSensitivity}
                 retry={onRetryTextFind}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'repair' && findOffered}
@@ -2901,6 +2999,11 @@
                 find={onFind}
                 stop={onStopFind}
                 clearFound={onClearFound}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'remove'}
@@ -2945,28 +3048,21 @@
               frame={patchScrubFrame}
               seekFrame={(index) => commitPatchFrame(index)}
             />
-            <div class="zoom-hud" role="group" aria-label="Preview zoom">
-              <button
-                aria-label="Zoom out"
-                disabled={zoom <= minZoom}
-                on:click={() => setZoom(zoom / 1.25)}>−</button
-              >
-              <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
-                >{Math.round(zoom * 100)}%</span
-              >
-              <button
-                aria-label="Zoom in"
-                disabled={zoom >= maxZoom}
-                on:click={() => setZoom(zoom * 1.25)}>+</button
-              >
-              <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
-              <button
-                class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
-                title="One source pixel per screen pixel"
-                on:click={() => setZoom(actualPixelZoom)}>1:1</button
-              >
-              <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-            </div>
+            <ViewerHud
+              placement="bar"
+              label="Preview zoom"
+              {zoom}
+              {minZoom}
+              {maxZoom}
+              {actualPixelZoom}
+              onZoomOut={() => setZoom(zoom / 1.25)}
+              onZoomIn={() => setZoom(zoom * 1.25)}
+              onFit={fitView}
+              onActualSize={() => setZoom(actualPixelZoom)}
+              {viewerBackground}
+              {setViewerBackground}
+              stopEvents={false}
+            />
           </div>
         {/if}
         {#if loading}<div class="pair-loading">
@@ -2990,35 +3086,22 @@
               lit={tilesLit('reference', referenceUnfinished)}
             />{/if}
         {/if}
-        {#if selectedMedia?.kind !== 'video'}<div
-            class="zoom-hud"
-            class:shown={pointerOverCanvas}
-            role="group"
-            aria-label="Preview zoom"
-            on:pointerdown|stopPropagation
-            on:wheel|stopPropagation
-          >
-            <button
-              aria-label="Zoom out"
-              disabled={zoom <= minZoom}
-              on:click={() => setZoom(zoom / 1.25)}>−</button
-            >
-            <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
-              >{Math.round(zoom * 100)}%</span
-            >
-            <button
-              aria-label="Zoom in"
-              disabled={zoom >= maxZoom}
-              on:click={() => setZoom(zoom * 1.25)}>+</button
-            >
-            <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
-            <button
-              class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
-              title="One source pixel per screen pixel"
-              on:click={() => setZoom(actualPixelZoom)}>1:1</button
-            >
-            <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-          </div>{/if}
+        {#if selectedMedia?.kind !== 'video'}<ViewerHud
+            placement="hud"
+            headerActive={headerZoom}
+            shown={pointerOverCanvas}
+            label="Preview zoom"
+            {zoom}
+            {minZoom}
+            {maxZoom}
+            {actualPixelZoom}
+            onZoomOut={() => setZoom(zoom / 1.25)}
+            onZoomIn={() => setZoom(zoom * 1.25)}
+            onFit={fitView}
+            onActualSize={() => setZoom(actualPixelZoom)}
+            {viewerBackground}
+            {setViewerBackground}
+          />{/if}
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
@@ -3191,6 +3274,9 @@
     line-height: 1.3;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .canvas-well:has(:global(.divider-labels)) .unfinished-chip {
+    top: calc(16px + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
   }
   .canvas-well:has(:global(.patch-bar)) .unfinished-chip {
     top: 52px;

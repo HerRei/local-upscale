@@ -2,7 +2,7 @@
 
 The step replaces `rawpy.postprocess` for its photo (`_develop_raw` in `core/image_io.py`) and
 hands the pipeline what that returns, a 16-bit or 8-bit sRGB picture of the same size and
-orientation, so everything after it (Low light, Blur, JPEG, Colour, the upscale) is unchanged.
+orientation, so everything after it (Low light, JPEG, Blur, Colour, the upscale) is unchanged.
 Design, measurements and fallbacks: `docs/design/raw-denoise.md`.
 
 The networks are RawForge's TreeNet denoisers on ONNX Runtime (CPU; MIT, see

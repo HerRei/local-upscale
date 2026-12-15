@@ -1506,7 +1506,7 @@
         return;
       }
       document
-        .querySelector<HTMLButtonElement>('.detail .actions .danger.ghost')
+        .querySelector<HTMLButtonElement>('.detail .actions .button.danger')
         ?.focus({ focusVisible: true } as FocusOptions);
     });
   }
@@ -1642,7 +1642,7 @@
                   {/if}
                 </span>
                 <button
-                  class="button compact ghost"
+                  class="link-button"
                   type="button"
                   aria-label={`Cancel ${name} download`}
                   on:click={() => void cancelDownload(item.model_id)}>Cancel</button
@@ -1676,14 +1676,14 @@
                 >
                 <div class="eyebrow-actions">
                   <button
-                    class="button compact ghost"
+                    class="link-button"
                     type="button"
                     disabled={busy}
                     aria-label={`Try ${name} again`}
                     on:click={() => void retryDownload(modelId)}>Try again</button
                   >
                   <button
-                    class="button compact ghost"
+                    class="link-button"
                     type="button"
                     aria-label={`Dismiss ${name} error`}
                     on:click={() => dismissDownloadError(modelId)}>Dismiss</button
@@ -2335,7 +2335,7 @@
                   <b>{formatBytes(model.size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2476,7 +2476,7 @@
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2498,7 +2498,7 @@
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2520,7 +2520,7 @@
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2542,7 +2542,7 @@
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2572,7 +2572,7 @@
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
                 </div>
                 <button
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   type="button"
                   disabled={busy || removing || inQueue(model)}
                   title={inQueue(model) ? IN_QUEUE : undefined}
@@ -2599,6 +2599,7 @@
             <ModelExample
               example={choice.example}
               caption={exampleCaption(choice, models)}
+              modelLabel={choice.maker ?? subject.label}
               partner={choice.borrowed ? undefined : examplePartner(subject, examplePool)}
               openSource={openExampleSource}
             />
@@ -2697,7 +2698,7 @@
             </div>
           {:else}
             <button
-              class="button danger ghost"
+              class="button danger"
               type="button"
               disabled={busy || removing || inQueue(model)}
               title={inQueue(model) ? IN_QUEUE : undefined}

@@ -74,6 +74,13 @@ test.describe('Compare on small windows: hide the original', () => {
       page,
     }) => {
       await openThreeInBoxes(page, width, height);
+      // W-19 starts with Details folded below 720 px height and Media hidden below 1100 px with 3 slots;
+      // unfold them here so this test checks the expanded-details / Media-visible geometry.
+      const detailsBtn = page.locator('.compare-pane').getByRole('button', { name: 'Details' });
+      if ((await detailsBtn.getAttribute('aria-pressed')) === 'false') await detailsBtn.click();
+      const mediaBtn = page.locator('.compare-pane').getByRole('button', { name: 'Media' });
+      if ((await mediaBtn.count()) > 0 && (await mediaBtn.getAttribute('aria-pressed')) === 'false')
+        await mediaBtn.click();
 
       const wellBox = await box(page.locator('.compare-well'));
       expect(Math.round(wellBox.width)).toBe(canvas.width);
@@ -237,5 +244,49 @@ test.describe('Compare on small windows: hide the original', () => {
       page.locator('.compare-pane').getByRole('button', { name: /(Hide|Show) the original/i }),
     ).toHaveCount(0);
     await expect(boxes).toHaveCount(3);
+  });
+
+  test('at 880 × 640, two results with the original and details hidden fill the canvas', async ({
+    page,
+  }) => {
+    await openThreeInBoxes(page, 880, 640);
+    // Below 720 px height, Details starts folded; ensure it is folded.
+    const detailsToggle = page.locator('.compare-pane').getByRole('button', { name: 'Details' });
+    await expect(detailsToggle).toBeVisible();
+    await expect(detailsToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.compare-details')).toHaveClass(/folded/);
+    const foldedHeight = (await box(page.locator('.compare-details'))).height;
+    expect(foldedHeight).toBeLessThanOrEqual(28);
+
+    // With 3 boxes and details folded, each image is already taller than with details expanded (217 × 145).
+    const imgs = page.locator('.compare-pane .box-well img');
+    const threeFolded = await box(imgs.nth(1));
+    expect(Math.round(threeFolded.width)).toBeGreaterThan(217);
+    expect(Math.round(threeFolded.height)).toBeGreaterThan(145);
+
+    // Hide the original so the two results take the full canvas height.
+    await page
+      .locator('.compare-pane')
+      .getByRole('button', { name: 'Hide the original from the boxes' })
+      .click();
+    await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(2);
+
+    const firstBox = await box(page.locator('.compare-pane .boxes .box').nth(0));
+    const first = await box(imgs.nth(0));
+    const second = await box(imgs.nth(1));
+    // Today (with details expanded at 880 x 640), the well is 367 px tall and each box is 367 px tall.
+    // With details folded to 22 px, the well and result boxes gain > 50 px of height.
+    const wellBox = await box(page.locator('.compare-well'));
+    expect(wellBox.height).toBeGreaterThan(410);
+    expect(firstBox.height).toBeGreaterThan(410);
+    expect(Math.round(first.width)).toBeGreaterThanOrEqual(427);
+    expect(Math.round(first.height)).toBeGreaterThanOrEqual(285);
+    expect(Math.round(second.width)).toBeGreaterThanOrEqual(427);
+    expect(Math.round(second.height)).toBeGreaterThanOrEqual(285);
+    // Unfolding details shrinks the well and box height back down.
+    await page.keyboard.press('d');
+    await expect(detailsToggle).toHaveAttribute('aria-pressed', 'true');
+    const expandedWell = await box(page.locator('.compare-well'));
+    expect(expandedWell.height).toBeLessThan(wellBox.height - 30);
   });
 });

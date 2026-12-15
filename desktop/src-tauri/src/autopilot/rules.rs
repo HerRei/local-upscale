@@ -41,6 +41,26 @@ enum RuleKind {
         trigger: BlurTrigger,
         action: BlurAction,
     },
+    NoiseStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
+    JpegStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
+    ColourBwOnly {
+        trigger: ColourTrigger,
+        action: SuggestAction,
+    },
+    LowlightStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
+    TextUpscalerPolicy {
+        trigger: TextTrigger,
+        action: StrengthAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -78,14 +98,39 @@ struct ScaleAction {
 struct BlurTrigger {
     blur_levels: Vec<String>,
     noise_level: String,
+    deblur_kind: String,
+    deblur_levels: Vec<String>,
 }
 #[derive(Deserialize)]
 struct BlurAction {
     strength: f64,
+    soft_step: String,
+    soft_strength: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BlurDecision {
+    None,
+    Deblur(f64),
+    Sharpen(f64),
 }
 #[derive(Deserialize)]
 struct FindingTrigger {
     finding: String,
+}
+#[derive(Deserialize)]
+struct StrengthAction {
+    strength: f64,
+}
+#[derive(Deserialize)]
+struct ColourTrigger {
+    finding: String,
+    allowed_tones: Vec<String>,
+}
+#[derive(Deserialize)]
+struct TextTrigger {
+    finding: String,
+    exclude_details: Vec<String>,
 }
 #[derive(Deserialize)]
 struct SuggestAction {
@@ -161,15 +206,84 @@ impl Rules {
             .unwrap_or(scale)
     }
 
-    pub(super) fn blur_strength(&self, blur: &str, noise: &str) -> Option<f64> {
+    pub(super) fn blur_decision(&self, blur: &str, kind: &str, noise: &str) -> BlurDecision {
         for rule in self.live() {
             if let RuleKind::BlurNeedsNoNoise { trigger, action } = rule {
-                return (trigger.blur_levels.iter().any(|level| level == blur)
-                    && trigger.noise_level == noise)
-                    .then_some(action.strength);
+                if !trigger.blur_levels.iter().any(|level| level == blur)
+                    || trigger.noise_level != noise
+                {
+                    return BlurDecision::None;
+                }
+                if kind == trigger.deblur_kind
+                    && trigger.deblur_levels.iter().any(|level| level == blur)
+                {
+                    return BlurDecision::Deblur(action.strength);
+                }
+                if action.soft_step == "sharpen" {
+                    return BlurDecision::Sharpen(action.soft_strength);
+                }
+                return BlurDecision::None;
             }
         }
-        Some(if blur == "strong" { 1.0 } else { 0.7 })
+        BlurDecision::Deblur(if blur == "strong" { 1.0 } else { 0.7 })
+    }
+
+    pub(super) fn noise_strength(&self) -> Option<f64> {
+        self.live().find_map(|rule| match rule {
+            RuleKind::NoiseStrength { trigger, action } if trigger.finding == "noise" => {
+                Some(action.strength)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn jpeg_strength(&self) -> Option<f64> {
+        self.live().find_map(|rule| match rule {
+            RuleKind::JpegStrength { trigger, action } if trigger.finding == "jpeg" => {
+                Some(action.strength)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn offers_colour(&self, monochrome: bool, tone: &str) -> bool {
+        if !monochrome {
+            return false;
+        }
+        for rule in self.live() {
+            if let RuleKind::ColourBwOnly { trigger, action } = rule {
+                if trigger.finding == "monochrome" {
+                    return action.suggest && trigger.allowed_tones.iter().any(|t| t == tone);
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn lowlight_strength(&self, level: &str) -> f64 {
+        self.live()
+            .find_map(|rule| match rule {
+                RuleKind::LowlightStrength { trigger, action } if trigger.finding == "lowlight" => {
+                    Some(action.strength)
+                }
+                _ => None,
+            })
+            .unwrap_or(if level == "strong" { 0.7 } else { 0.5 })
+    }
+
+    pub(super) fn text_strength(&self, upscaler_detail: &str) -> Option<f64> {
+        for rule in self.live() {
+            if let RuleKind::TextUpscalerPolicy { trigger, action } = rule {
+                if trigger.finding == "text" {
+                    return (!trigger
+                        .exclude_details
+                        .iter()
+                        .any(|detail| detail == upscaler_detail))
+                    .then_some(action.strength);
+                }
+            }
+        }
+        Some(1.0)
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {

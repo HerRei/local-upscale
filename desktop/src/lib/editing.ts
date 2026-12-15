@@ -5,6 +5,7 @@ import type {
   DeviceInfo,
   EditModel,
   EditPlacement,
+  EditSetup,
   EditSpeed,
   ModelFile,
   UiSettings,
@@ -1145,4 +1146,45 @@ export function editStartNote(params: {
     },
   ];
   return rules.find((rule) => rule.when)?.note() ?? null;
+}
+
+// Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
+function editNeedsText(
+  model: EditModel,
+  device: DeviceInfo,
+  capabilities: CapabilityInfo,
+  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
+): string {
+  const need = editNeededMemory(model, device, capabilities, expert);
+  if (need.where === 'unified') return `${need.gb} GB of unified memory`;
+  return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
+}
+
+/** Block reason text when the chosen edit model exceeds this computer's memory. */
+export function editBlockMemoryMessage(params: {
+  model: EditModel;
+  device: DeviceInfo;
+  capabilities: CapabilityInfo;
+  editModels: readonly EditModel[];
+  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+  sysState?: EditSystemMemoryState;
+}): string {
+  const { model, device, capabilities, editModels, expert, sysState } = params;
+  const pickLine = editModels.some((candidate) => editModelFits(candidate, capabilities, device))
+    ? 'Choose a smaller model.'
+    : 'No listed model fits this computer yet.';
+  if (sysState?.minimumExceedsTotal) {
+    return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
+  }
+  return `${model.name} needs ${editNeedsText(model, device, capabilities, expert)} and ${editHardwareLabel(capabilities, device, model)}. ${pickLine}`;
+}
+
+/** Whether a model id belongs to the edit catalog (models, speed add-ons, or step models). */
+export function isEditModelId(
+  modelId: string,
+  edit: Pick<EditSetup, 'models' | 'addons' | 'step_models'>,
+): boolean {
+  return [...edit.models, ...(edit.addons ?? []), ...(edit.step_models ?? [])].some(
+    (model) => model.model_id === modelId,
+  );
 }

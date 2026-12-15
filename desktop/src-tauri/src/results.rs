@@ -77,6 +77,13 @@ pub const SUMMARY_FROM: &str = "jobs LEFT JOIN media ON media.id = jobs.media_id
 /// How many columns `SUMMARY_COLUMNS` has: a query that appends its own reads them after.
 pub const SUMMARY_COLUMN_COUNT: usize = 11;
 
+/// One fix skipped during a job, with its label and reason (W-12).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SkippedStep {
+    pub step: String,
+    pub reason: String,
+}
+
 /// Host-only labels recorded when a job is queued. They never enter the worker
 /// request, so the protocol and the timing profile stay as they were.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -96,6 +103,13 @@ pub struct ResultUi {
     /// The job was one of a model trial's ("Try others"), listed with the kind `trial`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trial: bool,
+    /// Fixes skipped at run time with their reasons (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
+    /// Steps dropped before start (e.g. unpainted `repair`) so `JobStep` can mark them
+    /// `skipped_before_start: true` without sending them to the engine (C14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_before_start: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -154,6 +168,9 @@ pub struct ResultSummary {
     pub stages: Vec<ResultStage>,
     /// Completion notes (such as a skipped fix) or the failure reason.
     pub notes: String,
+    /// Fixes skipped during the run, each with its label and reason (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
     /// Run time, including model loading and saving; 0 when unknown.
     pub elapsed_seconds: f64,
     /// Device and Neural Engine preference recorded in the request, not the actual route.
@@ -453,12 +470,21 @@ fn video_timing(request: &Value, source_fps: f64, source_duration: f64) -> (f64,
     } else {
         source_duration
     };
-    let output_fps = match data["interpolation"].as_str().unwrap_or("off") {
-        "x2" => fps * 2.0,
-        "x4" => fps * 4.0,
-        "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
-        "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
-        _ => fps,
+    let slow_motion = data["slow_motion"].as_bool().unwrap_or(false);
+    let interpolation = data["interpolation"].as_str().unwrap_or("off");
+    let (duration, output_fps) = if slow_motion && matches!(interpolation, "x2" | "x4") {
+        // Slow motion writes the extra frames at the source frame rate (080-list.md:113).
+        let factor = if interpolation == "x4" { 4.0 } else { 2.0 };
+        (duration * factor, fps)
+    } else {
+        let output_fps = match interpolation {
+            "x2" => fps * 2.0,
+            "x4" => fps * 4.0,
+            "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
+            "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
+            _ => fps,
+        };
+        (duration, output_fps)
     };
     (duration.max(0.0), output_fps.max(0.0))
 }
@@ -769,6 +795,20 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     } else {
         std::fs::metadata(&output_path).ok()
     };
+    let ui: Option<ResultUi> = {
+        let mut ui: Option<ResultUi> = if ui_json.is_empty() {
+            edit_quality(&request, kind)
+        } else {
+            serde_json::from_str(&ui_json).ok()
+        };
+        if resized_only {
+            if let Some(ui) = &mut ui {
+                ui.quality.clear();
+            }
+        }
+        ui
+    };
+    let skipped = ui.as_ref().map(|u| u.skipped.clone()).unwrap_or_default();
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,
@@ -822,22 +862,11 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             request_stages(&request)
         },
         notes,
+        skipped,
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
-        ui: {
-            let mut ui: Option<ResultUi> = if ui_json.is_empty() {
-                edit_quality(&request, kind)
-            } else {
-                serde_json::from_str(&ui_json).ok()
-            };
-            if resized_only {
-                if let Some(ui) = &mut ui {
-                    ui.quality.clear();
-                }
-            }
-            ui
-        },
+        ui,
         section: is_section_request(&request),
     })
 }

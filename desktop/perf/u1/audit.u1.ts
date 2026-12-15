@@ -23,6 +23,14 @@ const RUNS: {
 // that goes missing or a run that stops being generated changes these numbers and fails here.
 const EXPECTED_STATES = 29;
 const EXPECTED_AXE_CASES = 58;
+const ZERO_VIOLATION_RULES = new Set([
+  'aria-allowed-attr',
+  'label-content-name-mismatch',
+  'aria-required-children',
+  'aria-prohibited-attr',
+  'landmark-unique',
+  'landmark-no-duplicate-contentinfo',
+]);
 
 test('the audit covers every state and runs 58 axe cases', () => {
   const ids = STATES.map((s) => s.id);
@@ -77,7 +85,18 @@ for (const spec of STATES) {
       // The record is saved first so a failing case can still be inspected.
       expect(setupError, 'state setup').toBeUndefined();
       expect(errors, 'page errors').toEqual([]);
-      if (run.axe) expect((record.axe as { passes: number }).passes, 'axe ran').toBeGreaterThan(0);
+      if (run.axe) {
+        const axe = record.axe as {
+          passes: number;
+          violations: Array<{ id: string; count: number; nodes: Array<{ target: string }> }>;
+        };
+        expect(axe.passes, 'axe ran').toBeGreaterThan(0);
+        const failures = axe.violations.filter((v) => ZERO_VIOLATION_RULES.has(v.id));
+        expect(
+          failures.map((v) => `${v.id} (${v.count}): ${v.nodes.map((n) => n.target).join(', ')}`),
+          `axe violations in ${spec.id} (${run.theme})`,
+        ).toEqual([]);
+      }
     });
   }
 }

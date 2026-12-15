@@ -119,6 +119,11 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
         if local_children.contains(&sections) {
             section_paths.extend(children(&sections)?);
         }
+        // Low-resolution playback proxies of image sequences (C16).
+        let sequence_proxies = localsr.join("sequence-proxies");
+        if local_children.contains(&sequence_proxies) {
+            section_paths.extend(children(&sequence_proxies)?);
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -236,6 +241,11 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
         if clear { 0 } else { MAX_SECTION_SIZE },
     )?;
     crate::preview_cache::prune_missing_references(state)?;
+    if clear {
+        if let Ok(mut proxies) = lock(&state.sequence_proxies) {
+            proxies.clear_ready();
+        }
+    }
     let mut remaining = 0u64;
     for base in bases {
         remaining = remaining.saturating_add(entries(base)?.iter().map(|entry| entry.size).sum());
@@ -661,5 +671,98 @@ mod tests {
         );
         assert_eq!(state.edit_reference_preview_urls(), vec![ref_url]);
         assert_eq!(remaining, ref_file.metadata().unwrap().len());
+    }
+
+    #[test]
+    fn cache_cleanup_tracks_and_clears_96px_media_thumbnails() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+
+        // Build a minimal 160x160 PNG to generate a <= 96 px JPEG thumbnail.
+        let mut row = Vec::with_capacity(1 + 160 * 3);
+        row.push(0);
+        for _ in 0..160u32 {
+            row.extend_from_slice(&[64, 128, 192]);
+        }
+        let mut raw = Vec::with_capacity(row.len() * 160);
+        for _ in 0..160u32 {
+            raw.extend_from_slice(&row);
+        }
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&raw).unwrap();
+        let idat = enc.finish().unwrap();
+        let mut png = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+        for (kind, data) in [
+            (
+                *b"IHDR",
+                [
+                    160u32.to_be_bytes().as_slice(),
+                    160u32.to_be_bytes().as_slice(),
+                    &[8, 2, 0, 0, 0],
+                ]
+                .concat(),
+            ),
+            (*b"IDAT", idat),
+            (*b"IEND", Vec::new()),
+        ] {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            png.extend_from_slice(&kind);
+            png.extend_from_slice(&data);
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in kind.iter().chain(data.iter()) {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            png.extend_from_slice(&(!crc).to_be_bytes());
+        }
+
+        let thumb_url =
+            crate::preview_cache::save_thumbnail_bytes(&paths.preview_root, &png).unwrap();
+        let thumb_file =
+            crate::preview_cache::confined_preview_path(&paths.preview_root, &thumb_url).unwrap();
+        assert!(thumb_file.is_file());
+        {
+            let db = crate::state::lock(&state.database).unwrap();
+            db.insert_media("m1", "/a.png", "a.png", "image").unwrap();
+            db.set_media_thumbnail("/a.png", &thumb_url).unwrap();
+        }
+        // Make the thumbnail look old: startup cleanup must keep it while referenced.
+        let old = SystemTime::now() - Duration::from_secs(40 * 86400);
+        fs::File::options()
+            .write(true)
+            .open(&thumb_file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+        crate::state::lock(&state.settings)
+            .unwrap()
+            .auto_cache_cleanup = true;
+        cleanup_at_start_in(&state, &[dir.path().to_path_buf()]).unwrap();
+        assert!(
+            thumb_file.exists(),
+            "referenced 96 px thumbnail must survive startup cleanup"
+        );
+
+        // Manual clear removes the thumbnail file and clears thumbnail_data_url in DB.
+        let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!thumb_file.exists());
+        let db = crate::state::lock(&state.database).unwrap();
+        assert!(db
+            .get_media("m1")
+            .unwrap()
+            .unwrap()
+            .thumbnail_data_url
+            .is_empty());
     }
 }

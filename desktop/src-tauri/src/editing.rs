@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::AppResult,
     paths::AppPaths,
-    types::{CustomEditModel, ModelFile, UiSettings},
+    types::{CapabilityInfo, CustomEditModel, DeviceInfo, ModelFile, UiSettings},
 };
 
-const EDIT_CATALOG: &str = include_str!("../../../src/localsr/core/edit_catalog.json");
+const EDIT_CATALOG: &str = include_str!("../resources/edit-catalog.json");
 pub const CUSTOM_EDIT_MODEL_ID: &str = "__custom__";
 const GIB: u64 = 1024 * 1024 * 1024;
 const MAC_TIERS: &[u64] = &[16, 24, 32, 36, 48, 64, 96, 128];
@@ -281,6 +281,14 @@ impl StoredEditReference {
     }
 }
 
+/// Model family hint for a kind of editing instruction (`remove`, `restyle`, `light`, C9).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EditKindRule {
+    pub kind: String,
+    pub family: String,
+    pub words: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditSetup {
     /// The editing bundles a user can choose.
@@ -292,6 +300,9 @@ pub struct EditSetup {
     /// models. An entry is in one of the three lists only.
     #[serde(default)]
     pub step_models: Vec<EditModel>,
+    /// Instruction-kind to preferred-family hints (C9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_kinds: Vec<EditKindRule>,
     pub runtime_path: String,
     #[serde(default)]
     pub custom_model: Option<EditModel>,
@@ -301,6 +312,10 @@ pub struct EditSetup {
 
 #[derive(Clone, Deserialize)]
 pub struct StartEditInput {
+    #[serde(default)]
+    pub then_upscale: bool,
+    #[serde(default)]
+    pub then_scale: Option<u32>,
     pub media_id: String,
     /// The photos of a batch, edited one after another in this order with the same request.
     /// Absent or empty means `[media_id]`.
@@ -388,25 +403,53 @@ fn edit_catalog_parse_count() -> usize {
     EDIT_CATALOG_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-pub(crate) fn bundled_entries() -> AppResult<&'static [EditModel]> {
-    static BUNDLED: std::sync::OnceLock<Result<Vec<EditModel>, String>> =
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EditCatalogRaw {
+    Document {
+        models: Vec<EditModel>,
+        #[serde(default)]
+        edit_kinds: Vec<EditKindRule>,
+    },
+    List(Vec<EditModel>),
+}
+
+struct BundledEditCatalog {
+    models: Vec<EditModel>,
+    edit_kinds: Vec<EditKindRule>,
+}
+
+fn bundled_catalog() -> AppResult<&'static BundledEditCatalog> {
+    static BUNDLED: std::sync::OnceLock<Result<BundledEditCatalog, String>> =
         std::sync::OnceLock::new();
     let parsed = BUNDLED.get_or_init(|| {
         #[cfg(test)]
         record_edit_catalog_parse();
-        let mut models: Vec<EditModel> =
-            serde_json::from_str(EDIT_CATALOG).map_err(|err| err.to_string())?;
+        let (mut models, edit_kinds) = match serde_json::from_str::<EditCatalogRaw>(EDIT_CATALOG)
+            .map_err(|err| err.to_string())?
+        {
+            EditCatalogRaw::Document { models, edit_kinds } => (models, edit_kinds),
+            EditCatalogRaw::List(models) => (models, Vec::new()),
+        };
         for model in &mut models {
             model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         }
-        Ok(models)
+        Ok(BundledEditCatalog { models, edit_kinds })
     });
     match parsed {
-        Ok(models) => Ok(models.as_slice()),
+        Ok(doc) => Ok(doc),
         Err(message) => Err(crate::error::AppError::Config(format!(
             "Invalid bundled edit catalog: {message}"
         ))),
     }
+}
+
+pub(crate) fn bundled_entries() -> AppResult<&'static [EditModel]> {
+    Ok(bundled_catalog()?.models.as_slice())
+}
+
+pub(crate) fn bundled_edit_kinds() -> AppResult<&'static [EditKindRule]> {
+    Ok(bundled_catalog()?.edit_kinds.as_slice())
 }
 
 /// Every catalog entry, bundles and add-ons, with its install state under `model_root`:
@@ -586,6 +629,127 @@ pub fn estimate_edit_memory(files: &[ModelFile], unified: bool, limit: u64) -> u
         + activation_memory(unified, limit)
         + if unified { size("diffusion") } else { 0 };
     ((conditioning.max(sampling) as f64) * 1.1) as u64
+}
+
+fn cpu_edit_host_memory(model: &EditModel, limit: u64) -> u64 {
+    if !model.files.is_empty() {
+        estimate_edit_memory(&model.files, true, limit)
+    } else if model.peak_unified_bytes > 0 {
+        let extra = activation_memory(true, limit).saturating_sub(activation_memory(true, 512));
+        model
+            .peak_unified_bytes
+            .saturating_add(((extra as f64) * 1.1) as u64)
+    } else {
+        0
+    }
+}
+
+/// Largest edit size (`1024`, `768`, `512`) a CPU-run edit model fits in available system RAM,
+/// or `None` when even 512 px exceeds available RAM plus the OS reserve (#219).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn recommended_cpu_edit_size(
+    model: &EditModel,
+    total_ram: u64,
+    available_ram: u64,
+    unified: bool,
+) -> Option<u32> {
+    let effective_ram = if available_ram > 0 {
+        available_ram
+    } else {
+        total_ram
+    };
+    if effective_ram == 0 {
+        return Some(1024);
+    }
+    let reserve = reserve_for(total_ram.max(effective_ram), unified);
+    [1024_u32, 768, 512].into_iter().find(|&limit| {
+        let needed = cpu_edit_host_memory(model, u64::from(limit)).saturating_add(reserve);
+        needed <= effective_ram
+    })
+}
+
+/// Pre-start memory check for CPU-run edit models (sized by available system RAM) and custom GGUF
+/// models (estimated from file sizes before Start, #219).
+pub fn validate_edit_memory(
+    model: &EditModel,
+    capabilities: &CapabilityInfo,
+    device: &DeviceInfo,
+    max_dimension: u32,
+    allow_any_size: bool,
+    allow_over_minimum: bool,
+) -> Result<(), String> {
+    let limit = u64::from(max_dimension);
+    let unified = device.id == "mps";
+    let effective_ram = if capabilities.system_ram_available > 0 {
+        capabilities.system_ram_available
+    } else {
+        capabilities.system_ram_total
+    };
+
+    if model.cpu_only {
+        if effective_ram > 0 && !allow_any_size {
+            let required = cpu_edit_host_memory(model, limit);
+            let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), unified);
+            let needed = required.saturating_add(reserve);
+            if required > 0 && needed > effective_ram {
+                return Err(format!(
+                    "This {max_dimension} px edit needs about {:.1} GB of RAM, but only {:.1} GB is available. Close other apps or choose a smaller edit size.",
+                    needed as f64 / GIB as f64,
+                    effective_ram as f64 / GIB as f64
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    if model.model_id == CUSTOM_EDIT_MODEL_ID && !model.files.is_empty() {
+        if unified {
+            if effective_ram > 0 && !allow_over_minimum {
+                let required = estimate_edit_memory(&model.files, true, limit);
+                let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), true);
+                let needed = required.saturating_add(reserve);
+                if needed > effective_ram {
+                    return Err(format!(
+                        "Your edit model needs about {:.1} GB of unified memory at {max_dimension} px, but only {:.1} GB is available. Choose a smaller model or edit size.",
+                        needed as f64 / GIB as f64,
+                        effective_ram as f64 / GIB as f64
+                    ));
+                }
+            }
+        } else {
+            let diffusion: u64 = model
+                .files
+                .iter()
+                .filter(|file| file.role == "diffusion")
+                .map(|file| file.size_bytes)
+                .sum();
+            let vram_need = diffusion.saturating_add(activation_memory(false, limit));
+            if device.total_memory > 0
+                && !allow_over_minimum
+                && (diffusion > (device.total_memory as f64 * 0.87) as u64
+                    || vram_need > device.total_memory)
+            {
+                return Err(format!(
+                    "Your edit model needs about {:.1} GB of GPU memory at {max_dimension} px, but this GPU has {:.1} GB. Choose a smaller model or edit size.",
+                    vram_need as f64 / GIB as f64,
+                    device.total_memory as f64 / GIB as f64
+                ));
+            }
+            if effective_ram > 0 && !allow_any_size {
+                let host_req = estimate_edit_memory(&model.files, false, limit);
+                let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), false);
+                let needed = host_req.saturating_add(reserve);
+                if needed > effective_ram {
+                    return Err(format!(
+                        "Your edit model needs about {:.1} GB of RAM at {max_dimension} px, but only {:.1} GB is available. Close other apps or choose a smaller edit size.",
+                        needed as f64 / GIB as f64,
+                        effective_ram as f64 / GIB as f64
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn custom_memory_tiers(files: &[ModelFile]) -> (u64, u64) {
@@ -1279,7 +1443,7 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
 mod tests {
     #[test]
     fn only_the_catalogs_cpu_only_bundle_runs_on_the_cpu_everywhere() {
-        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let cpu: Vec<&str> = models
             .iter()
             .filter(|model| model.cpu_only)
@@ -1392,7 +1556,7 @@ mod tests {
 
     #[test]
     fn recorded_edit_jobs_are_labelled_with_the_bundle_name() {
-        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         assert_eq!(
             model_name(&models[0].model_id).as_deref(),
             Some(models[0].name.as_str())
@@ -1404,7 +1568,7 @@ mod tests {
     fn removing_a_bundle_keeps_components_shared_with_an_installed_sibling() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
-        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let (q2, q3) = (&models[0], &models[1]);
         assert_eq!(q2.family, q3.family);
         install(&paths, q2);
@@ -1435,7 +1599,7 @@ mod tests {
 
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
-        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let entries: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         assert_eq!(entries.len(), 17);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
@@ -1678,7 +1842,7 @@ mod tests {
 
     #[test]
     fn quick_is_the_default_unless_the_model_is_installed_without_its_add_on() {
-        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let entries: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let mut model = entries[0].clone();
         let mut addon = entries
             .iter()
@@ -1701,10 +1865,12 @@ mod tests {
 
     #[test]
     fn edit_validation_requires_a_complete_bundle_and_explicit_license_acceptance() {
-        let mut models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let mut models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let model = &mut models[0];
         model.terms_acceptance_required = true;
         let mut input = StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: "image".into(),
             media_ids: Vec::new(),
             launch_ids: Vec::new(),
@@ -2049,7 +2215,7 @@ mod tests {
     fn the_catalog_carries_the_engines_peaks_to_the_window() {
         use super::*;
         let cases = memory_cases();
-        let catalog: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let catalog: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let peaks = cases["peaks"].as_object().unwrap();
         let mut seen = 0;
         for model in catalog
@@ -2130,7 +2296,7 @@ mod tests {
     fn snapshot_parses_edit_catalog_at_most_once_and_tracks_installs() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::AppState::from_paths(AppPaths::under(dir.path())).unwrap();
-        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let entries: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let bundle = entries.iter().find(|m| m.kind.is_none()).unwrap();
         let addon = entries
             .iter()
@@ -2156,6 +2322,7 @@ mod tests {
                 models: catalog_in(root).unwrap(),
                 addons: addons_in(root).unwrap(),
                 step_models: step_models_in(root).unwrap(),
+                edit_kinds: bundled_edit_kinds().unwrap().to_vec(),
                 runtime_path: String::new(),
                 custom_model: None,
                 references: Vec::new(),

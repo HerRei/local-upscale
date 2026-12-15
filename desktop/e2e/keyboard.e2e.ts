@@ -118,6 +118,72 @@ test.describe('keyboard navigation', () => {
     }
     expect(missing).toEqual([]);
   });
+
+  test('radiogroups take one Tab stop, arrows move and skip disabled options, tips stay out of Tab order, and Output sheet closes on one Esc', async ({
+    page,
+    browserName,
+  }) => {
+    await showPane(page, 'enhance');
+    // Tips never appear in the Tab order.
+    const tabbableTips = await page.evaluate(
+      () =>
+        Array.from(document.querySelectorAll<HTMLElement>('.help-tip')).filter(
+          (el) => el.tabIndex >= 0,
+        ).length,
+    );
+    expect(tabbableTips).toBe(0);
+
+    // Task, Preset and Size (including Custom) are radiogroups with exactly one tabindex="0" stop.
+    for (const groupName of ['Task', 'Preset', 'Size']) {
+      const group = page.getByRole('radiogroup', { name: groupName });
+      await expect(group).toBeVisible();
+      const radios = group.getByRole('radio');
+      const count = await radios.count();
+      expect(count).toBeGreaterThanOrEqual(2);
+      const tabbable = await radios.evaluateAll(
+        (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+      );
+      expect(tabbable, `${groupName} should have 1 Tab stop`).toBe(1);
+    }
+
+    // Arrows move across Preset and keep roving tabindex updated.
+    const preset = page.getByRole('radiogroup', { name: 'Preset' });
+    const quick = preset.getByRole('radio', { name: 'Quick' });
+    const best = preset.getByRole('radio', { name: 'Best' });
+    await quick.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(best).toBeFocused();
+    await expect(best).toHaveAttribute('aria-checked', 'true');
+    await expect(best).toHaveAttribute('tabindex', '0');
+    await expect(quick).toHaveAttribute('tabindex', '-1');
+
+    // Arrows in Size move through radios and Custom has no aria-expanded.
+    const size = page.getByRole('radiogroup', { name: 'Size' });
+    const custom = size.getByRole('radio', { name: 'Custom' });
+    if ((await custom.count()) > 0) {
+      expect(await custom.getAttribute('aria-expanded')).toBeNull();
+    }
+
+    // Output sheet opens with keyboard and closes on a single Escape (not swallowed by a HelpTip).
+    const outputBtn = page.locator('.foot-output');
+    await outputBtn.focus();
+    await page.keyboard.press('Enter');
+    const sheet = page.locator('.enhance-pane .sheet');
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await expect(outputBtn).toBeFocused();
+
+    // Tabbing through the Enhance panel never lands on a HelpTip.
+    await preset.getByRole('radio', { name: 'Best' }).focus();
+    for (let i = 0; i < 15; i++) {
+      await page.keyboard.press(tabKey(browserName));
+      const isTip = await page.evaluate(
+        () => document.activeElement?.classList.contains('help-tip') ?? false,
+      );
+      expect(isTip).toBe(false);
+    }
+  });
 });
 
 test.describe('keyboard navigation, the preview on the photo', () => {
@@ -141,7 +207,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     const compact = (page.viewportSize()?.width ?? 1024) < 1280;
     const headLead = compact
       ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.preview-header').getByRole('button', { name: 'About Preview' });
+      : page.locator('.preview-header button:visible:not(:disabled)').last();
 
     // Single-square preview: floating square controls and status pill in reading order.
     await showPane(page, 'preview');

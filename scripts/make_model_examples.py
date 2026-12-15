@@ -171,7 +171,8 @@ def list_catalog() -> list[Listed]:
                 )
                 name = model.name.split(" — ", 1)[0]
             listed.append(Listed(model.model_id, catalog, name, fields, files, model))
-    for entry in json.loads(edit_catalog_path().read_text(encoding="utf-8")):
+    raw_edit = json.loads(edit_catalog_path().read_text(encoding="utf-8"))
+    for entry in raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit:
         fields = {
             "family": entry.get("family", ""),
             "kind": entry.get("kind", "edit_model"),

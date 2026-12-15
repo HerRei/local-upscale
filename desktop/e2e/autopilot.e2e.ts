@@ -330,7 +330,7 @@ test('a refused Use reads Not used, with no instruction', async ({ page }, testI
 
 test('Edit draws no Custom recipe card or Suggest button', async ({ page }) => {
   await open(page, scenario());
-  await page.getByRole('group', { name: 'Task' }).getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('radiogroup', { name: 'Task' }).getByRole('radio', { name: 'Edit' }).click();
   await expect(card(page)).toHaveCount(0);
   await expect(suggestButton(page)).toHaveCount(0);
 });
@@ -690,12 +690,12 @@ test('Quicker Use switches to Quick and Undo restores the preset', async ({ page
   expect((await hostCalls(page, 'use_suggestion')).at(-1)?.args.planId).toBe('quicker-1');
   await expect(card(page).getByText('Quicker plan in use')).toBeVisible();
   await expect(
-    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }),
-  ).toHaveAttribute('aria-pressed', 'true');
+    page.getByRole('radiogroup', { name: 'Preset' }).getByRole('radio', { name: 'Quick' }),
+  ).toHaveAttribute('aria-checked', 'true');
   await card(page).getByRole('button', { name: 'Undo' }).click();
   await expect(
-    page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }),
-  ).toHaveAttribute('aria-pressed', 'true');
+    page.getByRole('radiogroup', { name: 'Preset' }).getByRole('radio', { name: 'Best' }),
+  ).toHaveAttribute('aria-checked', 'true');
   await expect(card(page).getByText('Quicker plan in use')).toHaveCount(0);
   await expect(fix(page, 'Noise')).not.toBeChecked();
   await expect(page.locator('.upscale-model-name-text')).toHaveText(modelBefore ?? '');

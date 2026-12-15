@@ -483,7 +483,8 @@ def test_catalog_entries_are_no_edit_models():
 def test_the_catalog_has_the_generators_windowseat_entries():
     """The single revision constant decides every hosted URL (scripts/refresh_edit_catalog.py)."""
     refresh = _script("refresh_edit_catalog")
-    raw = json.loads((ROOT / "src/localsr/core/edit_catalog.json").read_text(encoding="utf-8"))
+    doc = json.loads((ROOT / "src/localsr/core/edit_catalog.json").read_text(encoding="utf-8"))
+    raw = doc["models"] if isinstance(doc, dict) else doc
     vae = next(f for f in raw[0]["files"] if f["role"] == "vae")
     assert [entry for entry in raw if entry.get("kind") == "step_model"] == (
         refresh.windowseat_entries(vae)
@@ -917,7 +918,8 @@ def test_the_catalog_has_the_generators_reference_limits():
     """A refresh writes each editor's reference limit (image 2, 3, ...): Qwen Image Edit 2511
     takes two, FLUX.2 klein three, every other editor none. Step models take no references."""
     refresh = _script("refresh_edit_catalog")
-    raw = json.loads((ROOT / "src/localsr/core/edit_catalog.json").read_text(encoding="utf-8"))
+    doc = json.loads((ROOT / "src/localsr/core/edit_catalog.json").read_text(encoding="utf-8"))
+    raw = doc["models"] if isinstance(doc, dict) else doc
     editors = [entry for entry in raw if entry.get("kind") != "step_model"]
     expected = json.loads(json.dumps(editors))
     refresh.apply_reference_limits(expected)

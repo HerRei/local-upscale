@@ -15,6 +15,7 @@
   import {
     CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
+    changeNamesComingSoon,
     contentDisplayName,
     runUse,
     suggestionView,
@@ -407,11 +408,17 @@
   );
   $: tickedSteps = new Set((settings.step_stages ?? []).map((stage) => stage.step));
   $: isVideo = selectedMedia?.kind === 'video' || settings.task === 'video';
+  $: allCatalogModels = [
+    ...models,
+    ...(snapshot.catalog.video_models ?? []),
+    ...(snapshot.catalog.photo_models ?? []),
+  ];
   $: view = suggestionView(plan, {
     ticked,
     tickedSteps,
     isVideo,
     deflicker: settings.deflicker,
+    models: allCatalogModels,
     modelName: (id) => {
       const model = models.find((entry) => entry.model_id === id);
       if (model) return displayName(model);
@@ -464,12 +471,18 @@
   $: quicker = canShowAlternatives
     ? plan?.alternatives?.find(
         (entry) =>
-          entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
+          entry.kind === 'quicker' &&
+          entry.saved_seconds > 0 &&
+          entry.estimate.seconds > 0 &&
+          !changeNamesComingSoon(entry.change, allCatalogModels),
       )
     : undefined;
   $: moreDetail = canShowAlternatives
     ? plan?.alternatives?.find(
-        (entry) => entry.kind === 'more_detail' && entry.estimate.seconds > 0,
+        (entry) =>
+          entry.kind === 'more_detail' &&
+          entry.estimate.seconds > 0 &&
+          !changeNamesComingSoon(entry.change, allCatalogModels),
       )
     : undefined;
   $: deviceName = snapshot.capabilities.devices.find(
@@ -903,7 +916,7 @@
               >{/if}
             <button
               type="button"
-              class="button compact accent-outline"
+              class="button compact suggestion-use"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
               on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
@@ -1001,7 +1014,7 @@
               <div class="suggestion-buttons">
                 <button
                   type="button"
-                  class="button compact accent-outline"
+                  class="button compact suggestion-use"
                   disabled={locked}
                   on:click={async () => {
                     const targetId = selectedMedia?.id ?? '';
@@ -1379,6 +1392,15 @@
     justify-content: flex-end;
     gap: var(--space-3);
     margin-top: var(--space-2);
+  }
+  .suggestion-use {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent-text);
+  }
+  .suggestion-use:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
   }
   .suggestion-action {
     color: var(--accent-text, var(--text));

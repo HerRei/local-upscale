@@ -28,6 +28,8 @@ from localsr.core.model_catalog import (  # noqa: E402
 )
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "model-catalog.json"
+EDIT_CATALOG_SOURCE = ROOT / "src" / "localsr" / "core" / "edit_catalog.json"
+DEFAULT_EDIT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "edit-catalog.json"
 
 
 def _license_policy(name: str, commercial_status: str, license_url: str) -> dict:
@@ -173,31 +175,61 @@ def encoded_manifest() -> str:
     return json.dumps(build_manifest(), indent=2, sort_keys=True) + "\n"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    content = encoded_manifest()
+def build_edit_manifest() -> dict:
+    raw = json.loads(EDIT_CATALOG_SOURCE.read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        return {"models": raw, "edit_kinds": []}
+    return {
+        "models": list(raw.get("models", ())),
+        "edit_kinds": list(raw.get("edit_kinds", ())),
+    }
 
-    if args.check:
+
+def encoded_edit_manifest() -> str:
+    return json.dumps(build_edit_manifest(), indent=2) + "\n"
+
+
+def _write_or_check(target: Path, content: str, *, check: bool, label: str) -> int:
+    if check:
         try:
-            current = args.output.read_text(encoding="utf-8")
+            current = target.read_text(encoding="utf-8")
         except OSError:
-            print(f"missing generated desktop catalog: {args.output}", file=sys.stderr)
+            print(f"missing generated desktop {label}: {target}", file=sys.stderr)
             return 1
         if current != content:
             print(
-                "desktop model catalog is stale; run python scripts/export_desktop_catalog.py",
+                f"desktop {label} is stale; run python scripts/export_desktop_catalog.py",
                 file=sys.stderr,
             )
             return 1
         return 0
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
     temporary.write_text(content, encoding="utf-8")
-    temporary.replace(args.output)
+    temporary.replace(target)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--edit-output", type=Path, default=None)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    edit_output = (
+        args.edit_output
+        if args.edit_output is not None
+        else DEFAULT_EDIT_OUTPUT
+        if args.output == DEFAULT_OUTPUT
+        else args.output.with_name("edit-catalog.json")
+    )
+
+    if _write_or_check(args.output, encoded_manifest(), check=args.check, label="model catalog"):
+        return 1
+    if _write_or_check(
+        edit_output, encoded_edit_manifest(), check=args.check, label="edit catalog"
+    ):
+        return 1
     return 0
 
 

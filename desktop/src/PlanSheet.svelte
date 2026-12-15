@@ -318,7 +318,7 @@
               label="Colour"
               text={settings.task === 'video'
                 ? "Adds colour to black-and-white videos. Colours are the model's guess and carry from frame to frame so they stay steady."
-                : "Adds colour to black-and-white photos, where colours are the model's guess. Colour photos get recoloured too."}
+                : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.'}
             /></span
           >{:else}{stepNames[index] ?? stage.label}{/if}</span
       >
@@ -383,8 +383,8 @@
               class="link-button"
               type="button"
               aria-label={restoring
-                ? 'Try other restoration models on this photo'
-                : 'Try other upscalers on this photo'}
+                ? 'Try others: restoration models on this photo'
+                : 'Try others: upscalers on this photo'}
               disabled={settingsLocked || !canOpenTrials}
               on:click={() => openFromSheet('try', stage.fix)}>Try others…</button
             ><HelpTip

@@ -1263,13 +1263,13 @@
       </div>
     </div>
 
-    <footer class="settings-footer">
+    <div class="settings-footer">
       {#if movingModels}
         <span class="settings-footer-note" role="status">Wait for the model move to finish.</span>
       {/if}
       <button type="button" class="button primary" disabled={movingModels} on:click={requestClose}
         >Done</button
       >
-    </footer>
+    </div>
   </div>
 </div>

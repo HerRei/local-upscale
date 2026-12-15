@@ -34,6 +34,12 @@ pub(crate) const DEBIAN_PACKAGE_KIND: &str = "deb";
 const PACKAGE_MANAGER_UPDATES: &str =
     "This copy of LocalSR was installed as a .deb package. Download the new .deb from the download page and install it with apt.";
 
+pub(crate) const DEFAULT_PRIMARY_FEED: &str = "https://localsr.com/updates";
+/// Secondary signed feed host used when `localsr.com` cannot be reached (C23).
+/// Uses GitHub release assets rather than `herrei.github.io`, which 301-redirects to `localsr.com`.
+pub(crate) const DEFAULT_FALLBACK_FEED: &str =
+    "https://github.com/HerRei/local-upscale/releases/latest/download";
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct UpdateConfig {
     pub public_key: String,
@@ -48,7 +54,7 @@ impl UpdateConfig {
         if let Ok(path) = std::env::var("LOCALSR_TEST_UPDATE_CONFIG") {
             if let Ok(bytes) = fs::read(path) {
                 if let Ok(config) = serde_json::from_slice::<Self>(&bytes) {
-                    if config.feed.starts_with("http://127.0.0.1:") {
+                    if config.allow_loopback_http() {
                         return config;
                     }
                 }
@@ -59,7 +65,7 @@ impl UpdateConfig {
                 .unwrap_or("")
                 .into(),
             feed: option_env!("LOCALSR_UPDATE_FEED")
-                .unwrap_or("https://localsr.com/updates")
+                .unwrap_or(DEFAULT_PRIMARY_FEED)
                 .into(),
             backend: option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or("").into(),
             engine_id: option_env!("LOCALSR_ENGINE_ID").unwrap_or("").into(),
@@ -67,6 +73,60 @@ impl UpdateConfig {
                 .unwrap_or("native")
                 .into(),
         }
+    }
+    /// Ordered feed base URLs to try (primary first, then signed fallback host, C23).
+    /// Excludes `herrei.github.io`, which redirects to `localsr.com`.
+    pub(crate) fn feed_bases(&self) -> Vec<String> {
+        let mut bases: Vec<String> = self
+            .feed
+            .split(',')
+            .map(|part| part.trim().trim_end_matches('/').to_owned())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if bases.len() == 1 && bases[0].eq_ignore_ascii_case(DEFAULT_PRIMARY_FEED) {
+            if let Some(extra) = option_env!("LOCALSR_UPDATE_FALLBACK_FEEDS") {
+                for item in extra.split(',') {
+                    let trimmed = item.trim().trim_end_matches('/');
+                    if !trimmed.is_empty() {
+                        bases.push(trimmed.to_owned());
+                    }
+                }
+            } else {
+                bases.push(DEFAULT_FALLBACK_FEED.to_owned());
+            }
+        }
+        let mut unique = Vec::new();
+        for base in bases {
+            if reqwest::Url::parse(&base).ok().and_then(|u| {
+                u.host_str()
+                    .map(|h| h.eq_ignore_ascii_case("herrei.github.io"))
+            }) == Some(true)
+            {
+                continue;
+            }
+            if !unique.contains(&base) {
+                unique.push(base);
+            }
+        }
+        unique
+    }
+    /// Channel-specific feed URLs in fallback order (`<base>/<channel>.json`, C23).
+    pub(crate) fn feed_urls(&self, channel: &str) -> AppResult<Vec<reqwest::Url>> {
+        if !matches!(channel, "stable" | "beta") {
+            return Err(invalid("Unknown update channel"));
+        }
+        let bases = self.feed_bases();
+        if bases.is_empty() {
+            return Err(invalid("Invalid update feed URL: empty feed list"));
+        }
+        bases
+            .into_iter()
+            .map(|base| {
+                format!("{base}/{channel}.json")
+                    .parse::<reqwest::Url>()
+                    .map_err(|e| invalid(format!("Invalid update feed URL: {e}")))
+            })
+            .collect()
     }
     /// Whether apt, not LocalSR, installs this build's updates.
     pub(crate) fn installed_by_package_manager(&self) -> bool {
@@ -93,8 +153,42 @@ impl UpdateConfig {
         !self.public_key.is_empty() && !self.backend.is_empty() && !self.engine_id.is_empty()
     }
     pub(crate) fn allow_loopback_http(&self) -> bool {
-        cfg!(any(debug_assertions, test)) && self.feed.starts_with("http://127.0.0.1:")
+        if !cfg!(any(debug_assertions, test)) {
+            return false;
+        }
+        let bases = self.feed_bases();
+        !bases.is_empty()
+            && bases
+                .iter()
+                .all(|base| base.starts_with("http://127.0.0.1:"))
     }
+}
+
+/// Distinct host labels tried for a feed fetch, in order (C23).
+pub(crate) fn feed_host_labels(urls: &[reqwest::Url]) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for url in urls {
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let label = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        if !hosts.contains(&label) {
+            hosts.push(label);
+        }
+    }
+    hosts
+}
+
+/// Coded error returned only when every configured update/engine feed host fails (C23).
+pub(crate) fn unreachable_feed_error(hosts: Vec<String>) -> AppError {
+    AppError::Coded(serde_json::json!({
+        "code": "unreachable",
+        "hosts": hosts,
+        "portable_url": crate::portable_copy::DOWNLOAD_PAGE_URL,
+    }))
 }
 
 /// The feed's platform key, `<os>-<arch>-<backend>-<kind>`, with "darwin" for macOS:
@@ -1086,7 +1180,7 @@ pub async fn check_update(
     // The .deb reads the native entry of its edition; status and count keep its own target.
     let installed = config;
     let config = installed.feed_config();
-    let endpoint = format!("{}/{}.json", config.feed.trim_end_matches('/'), channel);
+    let endpoints = config.feed_urls(&channel)?;
     let mut status = UpdateStatus {
         configured: true,
         channel: channel.clone(),
@@ -1100,36 +1194,39 @@ pub async fn check_update(
         (windows_install_dir(), uuid::Uuid::new_v4().to_string());
     publish(&state, &app, &mut status);
     let result = async {
-        let builder = app
-            .updater_builder()
-            .pubkey(&config.public_key)
-            .target(config.target());
-        #[cfg(target_os = "windows")]
-        let builder = {
-            let builder = builder.restart_after_install(false);
-            if let Some(dir) = windows_install_dir.as_deref() {
-                builder.installer_args(windows_updater_installer_args_os(
-                    dir,
-                    &windows_update_token,
-                ))
-            } else {
-                builder
+        for endpoint in &endpoints {
+            let builder = app
+                .updater_builder()
+                .pubkey(&config.public_key)
+                .target(config.target());
+            #[cfg(target_os = "windows")]
+            let builder = {
+                let builder = builder.restart_after_install(false);
+                if let Some(dir) = windows_install_dir.as_deref() {
+                    builder.installer_args(windows_updater_installer_args_os(
+                        dir,
+                        &windows_update_token,
+                    ))
+                } else {
+                    builder
+                }
+            };
+            let checked = builder
+                .endpoints(vec![endpoint.clone()])
+                .map_err(|e| invalid(e.to_string()))?
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| invalid(e.to_string()))?
+                .check()
+                .await;
+            if let Ok(update) = checked {
+                return Ok(update);
             }
-        };
-        builder
-            .endpoints(vec![endpoint
-                .parse()
-                .map_err(|e| invalid(format!("Invalid update URL: {e}")))?])
-            .map_err(|e| invalid(e.to_string()))?
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| invalid(e.to_string()))?
-            .check()
-            .await
-            .map_err(|e| invalid(e.to_string()))
+        }
+        Err(unreachable_feed_error(feed_host_labels(&endpoints)))
     }
     .await;
-    if result.is_ok() && !config.feed.starts_with("http://127.0.0.1:") {
+    if result.is_ok() && !config.allow_loopback_http() {
         send_usage_ping(&state, &app, &installed, &channel);
     }
     let update = match result {

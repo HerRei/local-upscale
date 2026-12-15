@@ -35,7 +35,8 @@ def lightning():
 
 
 def test_catalog_lists_the_lora_as_an_add_on_and_never_as_an_edit_model():
-    raw = json.loads(image_edit.CATALOG_PATH.read_text(encoding="utf-8"))
+    doc = json.loads(image_edit.CATALOG_PATH.read_text(encoding="utf-8"))
+    raw = doc["models"] if isinstance(doc, dict) else doc
     addon = lightning()
     assert addon in raw
     assert addon["model_id"] == "qwen_edit_2511_lightning_4step"

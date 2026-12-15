@@ -3,10 +3,13 @@
  * strings of docs/design/autopilot-window-copy.md): the host sends a state, reason codes and
  * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
+import { available } from './comingSoon';
+import { sharpenLabel } from './finishRows';
 import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
 import type {
+  AutopilotApplied,
   AutopilotChange,
   AutopilotFinding,
   AutopilotFixChange,
@@ -14,8 +17,30 @@ import type {
   AutopilotReason,
   AutopilotRegion,
   FixKind,
+  FixStageSelection,
+  ModelAvailability,
   PatchStep,
 } from './types';
+
+type CatalogAvailabilityEntry = { model_id: string; availability?: ModelAvailability };
+
+/** True when a suggested change names any coming-soon stand-in in the provided catalog. */
+export function changeNamesComingSoon(
+  change: AutopilotChange | undefined,
+  models: readonly CatalogAvailabilityEntry[] | undefined,
+): boolean {
+  if (!change || !models?.length) return false;
+  const availableIds = new Set(available(models).map((entry) => entry.model_id));
+  const knownIds = new Set(models.map((entry) => entry.model_id));
+  const isStandIn = (id: string | undefined): boolean =>
+    Boolean(id && knownIds.has(id) && !availableIds.has(id));
+  return (
+    isStandIn(change.model_id) ||
+    isStandIn(change.upscaler_model_id) ||
+    (change.fixes ?? []).some((entry) => isStandIn(entry.model_id)) ||
+    (change.steps ?? []).some((entry) => isStandIn(entry.model_id))
+  );
+}
 
 /** The sentence the host refuses `Use` with when the photo or the settings changed (`CHANGED`). */
 export const CHANGED_SENTENCE = 'The photo or the settings changed.';
@@ -187,6 +212,8 @@ export interface SuggestionContext {
   download?: CheckDownload;
   /** Whether Preview in the Suggested block is offered for the open photo. */
   previewOffered?: boolean;
+  /** Known catalog models so suggestions never name or offer a coming-soon stand-in. */
+  models?: readonly CatalogAvailabilityEntry[];
 }
 
 export type FoundAction = 'check' | 'retry' | 'download' | 'cancel' | 'retry_download';
@@ -359,8 +386,16 @@ export function describeChange(
       parts.push(hasStep ? 'Change Low light' : 'Tick Low light');
     } else if (st.step === 'dehalo') {
       parts.push(hasStep ? 'Change Dehalo' : 'Tick Dehalo');
+    } else if (st.step === 'sharpen') {
+      const s =
+        typeof st.params?.strength === 'number' ? ` · ${sharpenLabel(st.params.strength)}` : '';
+      parts.push(hasStep ? `Change Natural sharpen${s}` : `Tick Natural sharpen${s}`);
     } else if (st.step === 'text') {
-      parts.push(hasStep ? 'Keep Text' : 'Tick Text');
+      const s =
+        typeof st.params?.text_strength === 'number' && st.params.text_strength < 0.995
+          ? ` · ${strengthLabel(st.params.text_strength)}`
+          : '';
+      parts.push(hasStep ? `Keep Text${s}` : `Tick Text${s}`);
     } else if (st.step === 'deinterlace') {
       parts.push(st.params?.mode === 'film' ? 'Scan: Film (23.976 fps)' : 'Scan: Deinterlace');
     } else if (st.step === 'stabilise') {
@@ -727,6 +762,9 @@ export function suggestionView(
 
   switch (plan.state) {
     case 'suggest': {
+      if (changeNamesComingSoon(plan.change, context.models)) {
+        return view(found);
+      }
       const changeText = changeLine(plan, context).trim();
       if (!changeText) {
         return view(found, {
@@ -1043,4 +1081,27 @@ export function suggestedEntries(
     }
   }
   return next;
+}
+
+/**
+ * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
+ * 4.3): a later tick or Quality changes the other rows but not this one.
+ */
+export function suggestionHolds(
+  selection: Pick<FixStageSelection, 'fix' | 'model_id'>,
+  applied: AutopilotApplied | undefined,
+  selectedMediaId: string | undefined,
+): boolean {
+  if (!applied || !selectedMediaId || applied.media_id !== selectedMediaId) return false;
+  if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
+    return true;
+  }
+  const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
+  return fixes.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      (entry as Record<string, unknown>).fix === selection.fix &&
+      (entry as Record<string, unknown>).model_id === selection.model_id,
+  );
 }

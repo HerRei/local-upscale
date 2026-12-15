@@ -37,7 +37,9 @@ interface Cases {
 
 const FIXTURE_PATH = path.resolve(__dirname, '../../../tests/fixtures/edit_memory_cases.json');
 const cases = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf-8')) as Cases;
-const catalog = (rawCatalog as unknown as EditModel[]).map((model) => ({
+const catalog = (
+  (Array.isArray(rawCatalog) ? rawCatalog : rawCatalog.models) as unknown as EditModel[]
+).map((model) => ({
   ...model,
   installed: false,
   total_size_bytes: 0,

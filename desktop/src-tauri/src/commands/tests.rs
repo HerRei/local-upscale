@@ -251,6 +251,7 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -264,6 +265,13 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         error: String::new(),
         selected: true,
     }
@@ -772,7 +780,7 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert!(apply_preference(&state, "viewer_background", &serde_json::json!("blue")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!("red")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!(true)).is_err());
-    assert!(apply_preference(&state, "interface_scale", &serde_json::json!(150)).is_err());
+    assert!(apply_preference(&state, "interface_scale", &serde_json::json!(200)).is_err());
     assert!(apply_preference(&state, "interface_scale", &serde_json::json!("125")).is_err());
     let still_saved = crate::settings::load(&state.paths).0;
     assert_eq!(still_saved.contrast, "high");
@@ -1025,6 +1033,7 @@ fn revisiting_video_comparisons_keeps_only_explicit_files_authorized() {
 
 fn input(task: &str) -> StartBatchInput {
     StartBatchInput {
+        append: false,
         name_by_model: false,
         ui: None,
         media_ids: vec!["media".into()],
@@ -1040,6 +1049,8 @@ fn input(task: &str) -> StartBatchInput {
         ask_output_directory: None,
         output_format: "png".into(),
         output_bit_depth: 8,
+        photo_bit_depth: None,
+        fits_stretch: "auto".into(),
         output_scale: 4,
         target_size: None,
         preserve_metadata: true,
@@ -1205,6 +1216,7 @@ fn model_trials_queue_ordinary_jobs_in_order_named_by_model() {
         fixes: vec![],
         launch_folder: false,
         trial: false,
+        ..ResultUi::default()
     });
     let jobs = admit_model_trials(&state, "media", &ids, &base).unwrap();
     assert_eq!(jobs.len(), 3);
@@ -2317,6 +2329,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2329,6 +2342,13 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2490,6 +2510,7 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2502,6 +2523,13 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2695,6 +2723,7 @@ fn recipe_stage_validation_accepts_legacy_and_rejects_ambiguous_order() {
         custom_model_path: String::new(),
         output_format: "png".into(),
         output_bit_depth: None,
+        photo_bit_depth: None,
         preserve_metadata: Some(true),
         jpeg_quality: Some(98),
         deflicker: None,
@@ -2804,6 +2833,7 @@ fn video_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 2.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -2816,6 +2846,13 @@ fn video_media() -> crate::types::MediaItem {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3665,6 +3702,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -3677,6 +3715,13 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -4042,6 +4087,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         sequence_fps: None,
         duration_seconds: 0.4,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         has_audio: true,
@@ -4053,6 +4099,13 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
@@ -4320,6 +4373,8 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
             start_edit_checked(
                 &state,
                 crate::editing::StartEditInput {
+                    then_upscale: false,
+                    then_scale: None,
                     media_id: "media".into(),
                     media_ids: Vec::new(),
                     launch_ids: Vec::new(),
@@ -4348,6 +4403,8 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
             start_edit_checked(
                 &state,
                 crate::editing::StartEditInput {
+                    then_upscale: false,
+                    then_scale: None,
                     media_id: "media".into(),
                     media_ids: Vec::new(),
                     launch_ids: Vec::new(),
@@ -5034,6 +5091,8 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
     start_edit_checked(
         &reloaded,
         crate::editing::StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: "m1".into(),
             media_ids: Vec::new(),
             launch_ids: Vec::new(),
@@ -5124,6 +5183,8 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
     }
 
     let make_input = |te: &str, vae: &str| crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "m1".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -5280,6 +5341,8 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         .unwrap();
     }
     let input = |speed: &str| crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "m1".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -5429,6 +5492,8 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
     let dir = tempfile::tempdir().unwrap();
     let state = own_qwen_edit_state(dir.path());
     let input = |speed: &str| crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "m1".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -5678,6 +5743,8 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
     save_settings_checked(&state, ok_settings).unwrap();
 
     let base_input = || crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "m1".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -6235,6 +6302,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
         let db = lock(&state.database).unwrap();
         db.admit_jobs(|_| {
             Ok(vec![NewJob {
+                chained_from: None,
                 id: launched.clone(),
                 media_id: media_id.clone(),
                 request_json: request_json.clone(),
@@ -6927,6 +6995,7 @@ fn photo_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -6939,6 +7008,13 @@ fn photo_media() -> crate::types::MediaItem {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7400,6 +7476,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -7412,6 +7489,13 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7665,6 +7749,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         total_size_bytes: 0,
     };
     let catalog_edit_input = crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "media".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -7692,6 +7778,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         ..catalog_edit_model.clone()
     };
     let custom_edit_input = crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "media".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -8048,6 +8136,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -8060,6 +8149,13 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -8619,6 +8715,8 @@ fn estimate_start_waits_for_two_measured_runs_of_the_same_work() {
 fn estimate_edit_needs_two_runs() {
     let (_directory, state) = estimate_state();
     let input = |speed: &str, steps: u32| crate::editing::StartEditInput {
+        then_upscale: false,
+        then_scale: None,
         media_id: "c".into(),
         media_ids: Vec::new(),
         launch_ids: Vec::new(),
@@ -10405,6 +10503,8 @@ pub(crate) mod edit_batches {
 
     pub(crate) fn edit_input(ids: &[&str]) -> crate::editing::StartEditInput {
         crate::editing::StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: ids.first().copied().unwrap_or("a").into(),
             media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
             launch_ids: Vec::new(),
@@ -10882,6 +10982,123 @@ pub(crate) mod edit_batches {
         assert!(Path::new(mask_a).is_file());
         assert!(jobs[1].1["data"].get("mask_path").is_none());
         assert!(jobs[2].1["data"].get("mask_path").is_none());
+    }
+
+    #[test]
+    fn queue_contract_batch_chains_each_edit_with_its_own_mask_and_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_MASK_FEATURE.into());
+        let stroke = crate::repair_mask::RepairStroke {
+            mode: crate::repair_mask::StrokeMode::Paint,
+            size: 60.0,
+            points: vec![100.0, 100.0, 200.0, 100.0],
+        };
+        set_step_strokes_checked(&state, "a", "edit", &[stroke]).unwrap();
+        set_chained_upscale_model(&state);
+        let input = serde_json::from_value(json!({
+            "media_id": "a", "media_ids": ["a", "b"], "model_id": "qwen_edit_2511_q2_k",
+            "prompt": "Add natural colour", "runtime_path": "", "device": "mps",
+            "max_dimension": 512, "steps": 40, "seed": 42, "accepted_terms": false,
+            "output_directory": "", "then_upscale": true, "then_scale": 2
+        }))
+        .unwrap();
+        start_edit_checked(&state, input).unwrap();
+        let jobs = queued(&state);
+        assert_eq!(jobs.len(), 4);
+        let records = lock(&state.database).unwrap().list_jobs().unwrap();
+        for (i, pair) in jobs.chunks_exact(2).enumerate() {
+            assert_eq!(pair[0].0, pair[1].0);
+            let edit = &pair[0].1;
+            let upscale = &pair[1].1;
+            assert_eq!(edit["type"], "edit_job_request");
+            assert_eq!(upscale["type"], "job_request");
+            assert_eq!(edit["data"]["mask_path"].is_string(), i == 0);
+            assert_eq!(upscale["data"]["image_path"], edit["data"]["output_path"]);
+            assert_eq!(upscale["data"]["output_scale"], 2);
+            assert!(!upscale.to_string().contains("mask_path"));
+            let child = records
+                .iter()
+                .find(|job| upscale["data"]["job_id"] == job.id)
+                .unwrap();
+            assert_eq!(
+                child.chained_from.as_deref(),
+                edit["data"]["job_id"].as_str()
+            );
+        }
+    }
+
+    pub(crate) fn set_chained_upscale_model(state: &AppState) {
+        let checkpoint = state.model_root().join("hat.pth");
+        fs::write(&checkpoint, b"weights").unwrap();
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|model| model.model_id == "hat_s_x4")
+            .unwrap();
+        model.installed = true;
+        model.installed_path = Some(checkpoint.to_string_lossy().into_owned());
+        let mut settings = lock(&state.settings).unwrap();
+        settings.selected_model_id = model.model_id.clone();
+        settings.device_id = "mps".into();
+        settings.output_scale = 4;
+    }
+
+    #[test]
+    fn queue_contract_removes_only_the_waiting_job_and_releases_its_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let reference = ready_reference(&state, directory.path(), "ref.png");
+        let mut edit = edit_input(&["a"]);
+        edit.reference_ids = vec![reference];
+        start_edit_checked(&state, edit).unwrap();
+        let waiting = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let request: Value = serde_json::from_str(&waiting.request_json).unwrap();
+        let copy = Path::new(request["data"]["reference_paths"][0].as_str().unwrap());
+        assert!(copy.is_file());
+        let custom = directory.path().join("custom.safetensors");
+        fs::write(&custom, b"weights").unwrap();
+        state
+            .grants
+            .reconcile_models(custom.to_str().unwrap(), &[], &Default::default(), &[]);
+        state
+            .grants
+            .hold_models_for_job(&waiting.id, std::slice::from_ref(&custom));
+        state
+            .grants
+            .reconcile_models("", &[], &Default::default(), &[]);
+        assert!(state
+            .grants
+            .check_queued_model_path(&custom, &waiting.id)
+            .is_ok());
+
+        // The engine can already own a batch member that SQLite still calls queued.
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .job_ids
+            .push(waiting.id.clone());
+        assert!(remove_queued_checked(&state, &waiting.id).is_err());
+        lock(&state.worker.cancellation).unwrap().job_ids.clear();
+        remove_queued_checked(&state, &waiting.id).unwrap();
+
+        let db = lock(&state.database).unwrap();
+        assert!(db.job_request(&waiting.id).unwrap().is_none());
+        assert!(db.get_media("a").unwrap().is_some());
+        assert!(!copy.exists());
+        assert!(state
+            .grants
+            .check_queued_model_path(&custom, &waiting.id)
+            .is_err());
     }
 
     #[test]
@@ -12075,7 +12292,7 @@ fn adding_already_listed_media_during_an_inflight_job_returns_its_id_without_err
         .to_string()
         .contains("wait for the current queue to finish or cancel it before changing media"));
 
-    let new_err = add_media_with_ids(
+    let (to_probe, new_ids) = add_media_with_ids(
         &state,
         vec![
             listed.to_string_lossy().into_owned(),
@@ -12084,10 +12301,188 @@ fn adding_already_listed_media_during_an_inflight_job_returns_its_id_without_err
         false,
         false,
     )
-    .unwrap_err();
-    assert!(new_err
-        .to_string()
-        .contains("wait for the current queue to finish or cancel it before changing media"));
+    .unwrap();
+    assert_eq!(to_probe.len(), 1);
+    assert_eq!(new_ids.len(), 2);
+    assert_eq!(new_ids[0], ids[0]);
+}
+
+#[test]
+fn queue_contract_adds_files_and_folder_during_a_run_without_changing_its_destination() {
+    let (directory, state) = estimate_state();
+    let mut input = estimate_input(4);
+    input.media_ids = vec!["a".into()];
+    start_jobs_checked(&state, input).unwrap();
+    let running = {
+        let db = lock(&state.database).unwrap();
+        let job = db.next_queued_job().unwrap().unwrap();
+        db.set_job_status(&job.id, "running").unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(job.id.clone());
+        job
+    };
+    let before = serde_json::to_value(&*lock(&state.settings).unwrap()).unwrap();
+    let single = directory.path().join("single.png");
+    fs::write(&single, b"source").unwrap();
+    state.grants.grant_media_file(&single);
+    let folder = directory.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("extra.png"), b"source").unwrap();
+    state.grants.grant_media_folder(&folder);
+    let scan = scan_media_folder_details(&state, folder.to_str().unwrap()).unwrap();
+    assert!(scan.output_directory.is_none());
+    assert_eq!(scan.paths.len(), 1);
+    let (_, folder_ids) = add_media_with_ids(&state, scan.paths, false, false).unwrap();
+    let (_, single_ids) = add_media_with_ids(
+        &state,
+        vec![single.to_string_lossy().into_owned()],
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(folder_ids.len(), 1);
+    assert_eq!(single_ids.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&*lock(&state.settings).unwrap()).unwrap(),
+        before
+    );
+    let db = lock(&state.database).unwrap();
+    assert_eq!(db.list_jobs().unwrap()[0].status, "running");
+    assert_eq!(
+        db.job_request(&running.id).unwrap().unwrap(),
+        serde_json::from_str::<Value>(&running.request_json).unwrap()
+    );
+}
+
+#[test]
+fn queue_contract_reorders_waiting_jobs_and_persists_the_order_after_appending() {
+    let (_directory, state) = estimate_state();
+    let mut first = estimate_input(4);
+    first.media_ids = vec!["a".into()];
+    start_jobs_checked(&state, first).unwrap();
+    let running = {
+        let db = lock(&state.database).unwrap();
+        let job = db.next_queued_job().unwrap().unwrap();
+        db.set_job_status(&job.id, "running").unwrap();
+        db.insert_job("finished", "a", "{}").unwrap();
+        db.finish_job("finished", "completed", "", "").unwrap();
+        job
+    };
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job(running.id.clone());
+    let mut batch = estimate_input(2);
+    batch.media_ids = vec!["b".into(), "c".into()];
+    batch.batch_mode = true;
+    batch.append = true;
+    start_jobs_checked(&state, batch).unwrap();
+    let jobs = lock(&state.database).unwrap().queued_job_window(2).unwrap();
+    let [b, c] = jobs.as_slice() else {
+        panic!("two appended jobs expected")
+    };
+    let wanted = vec![c.id.clone(), b.id.clone()];
+    for fixed in [&running.id, &"finished".to_owned()] {
+        assert!(reorder_queue_checked(&state, &[c.id.clone(), fixed.clone()]).is_err());
+        assert!(remove_queued_checked(&state, fixed).is_err());
+    }
+    assert_eq!(reorder_queue_checked(&state, &wanted).unwrap(), wanted);
+    {
+        let db = lock(&state.database).unwrap();
+        let jobs = db.list_jobs().unwrap();
+        let seen: Vec<_> = jobs
+            .iter()
+            .rev()
+            .filter(|job| job.status == "queued")
+            .map(|job| &job.id)
+            .collect();
+        assert_eq!(seen, wanted.iter().collect::<Vec<_>>());
+        assert_eq!(
+            db.job_request(&running.id).unwrap().unwrap(),
+            serde_json::from_str::<Value>(&running.request_json).unwrap()
+        );
+    }
+    let path = state.paths.database.clone();
+    drop(state);
+    let db = crate::database::Database::open(&path).unwrap();
+    let ids: Vec<_> = db
+        .queued_job_window(2)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+    assert_eq!(ids, wanted);
+}
+
+#[test]
+fn queue_contract_retries_a_failed_job_with_local_options_and_current_source() {
+    let (directory, state) = estimate_state();
+    fs::create_dir_all(&state.paths.default_output).unwrap();
+    let output = state.paths.default_output.join("a.png");
+    let photo = directory.path().join("a.png");
+    let request = json!({"type": "job_request", "data": {
+        "job_id": "failure", "image_path": photo, "output_path": output,
+        "device": "mps", "output_scale": 4, "output_format": "png",
+        "safe_memory": false, "tile_size": AUTO_LARGE_TILE_SIZE, "neural_engine": true,
+    }});
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_job("failure", "a", &request.to_string()).unwrap();
+        db.finish_job("failure", "failed", "", "out of memory")
+            .unwrap();
+        db.insert_job("other", "b", "{}").unwrap();
+        db.finish_job("other", "failed", "", "out of memory")
+            .unwrap();
+    }
+    let before = serde_json::to_value(&*lock(&state.settings).unwrap()).unwrap();
+    let first_identity = crate::verified_dir::regular_file_identity(&photo).unwrap();
+    fs::rename(&photo, directory.path().join("old.png")).unwrap();
+    fs::write(&photo, b"current source").unwrap();
+    for (options, safe, scale) in [
+        (
+            RetryJobOptions {
+                safe_memory: Some(true),
+                scale: None,
+            },
+            true,
+            4,
+        ),
+        (
+            RetryJobOptions {
+                safe_memory: None,
+                scale: Some(2),
+            },
+            false,
+            2,
+        ),
+        (RetryJobOptions::default(), false, 4),
+    ] {
+        retry_job_checked(&state, "failure", Some(options)).unwrap();
+        let db = lock(&state.database).unwrap();
+        let queued = db.queued_job_window(2).unwrap();
+        assert_eq!(queued.len(), 1);
+        let retried = &queued[0];
+        assert_eq!(db.job_media_id(&retried.id).unwrap().as_deref(), Some("a"));
+        assert_ne!(retried.id, "failure");
+        let sent: Value = serde_json::from_str(&retried.request_json).unwrap();
+        assert_eq!(sent["data"]["job_id"], retried.id);
+        assert_eq!(sent["data"]["safe_memory"], safe);
+        assert_eq!(sent["data"]["output_scale"], scale);
+        assert_eq!(sent["data"]["device"], "mps");
+        assert_eq!(sent["data"]["neural_engine"], true);
+        assert_ne!(
+            sent["data"]["expected_source_file_identity"],
+            serde_json::to_value(first_identity).unwrap()
+        );
+        assert!(queued_source_changed(&retried.request_json).is_none());
+        assert_eq!(db.job_request("failure").unwrap().unwrap(), request);
+        db.finish_job(&retried.id, "failed", "", "test ended")
+            .unwrap();
+    }
+    assert_eq!(
+        serde_json::to_value(&*lock(&state.settings).unwrap()).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -17638,4 +18033,5 @@ fn apxh_13_model_probe_clamps_the_reference_tile() {
     assert_eq!(request["data"]["items"][0]["tile"], 64);
 }
 
+mod c26_trash;
 mod c27_save_destinations;

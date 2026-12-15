@@ -9,6 +9,7 @@ import {
   sameChange,
   strongestPlace,
   suggestedEntries,
+  suggestionHolds,
   suggestionView,
   type CheckDownload,
   type SuggestionContext,
@@ -934,5 +935,127 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
         modelId: 'kandinsky_imagesr_2_q8',
       },
     ]);
+  });
+
+  it('suggestionHolds matches single-fix and multi-fix applied fields only for the selected photo', () => {
+    const selection = { fix: 'noise' as const, model_id: 'nafnet_sidd_width64' };
+
+    expect(suggestionHolds(selection, undefined, 'a')).toBe(false);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        undefined,
+      ),
+    ).toBe(false);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'b', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        'a',
+      ),
+    ).toBe(false);
+
+    // Direct single-fix match.
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        'a',
+      ),
+    ).toBe(true);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'other_model' } },
+        'a',
+      ),
+    ).toBe(false);
+
+    // Multi-fix array match, ignoring malformed entries.
+    expect(
+      suggestionHolds(
+        selection,
+        {
+          media_id: 'a',
+          plan_id: 'p1',
+          fields: {
+            fixes: [
+              null,
+              'bad',
+              { fix: 'blur', model_id: 'nafnet_gopro' },
+              { fix: 'noise', model_id: 'nafnet_sidd_width64' },
+            ],
+          },
+        },
+        'a',
+      ),
+    ).toBe(true);
+    expect(
+      suggestionHolds(
+        { fix: 'jpeg', model_id: 'scunet' },
+        {
+          media_id: 'a',
+          plan_id: 'p1',
+          fields: { fixes: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }] },
+        },
+        'a',
+      ),
+    ).toBe(false);
+  });
+
+  it('a suggestion never names a coming-soon model', () => {
+    const models = [
+      { model_id: 'nafnet_sidd_width64', availability: 'available' as const },
+      { model_id: 'soon_noise_v2', availability: 'coming_soon' as const },
+      { model_id: 'soon_upscaler_v2', availability: 'coming_soon' as const },
+      { model_id: 'localsr_text_v3', availability: 'coming_soon' as const },
+    ];
+    const withModels = context({
+      models,
+      modelName: (id) => (id === 'soon_noise_v2' ? 'LocalSR Noise v2' : id),
+    });
+
+    const single = suggestionView(
+      plan({ change: { fix: 'noise', model_id: 'soon_noise_v2', strength: 1 } }),
+      withModels,
+    );
+    expect(single?.suggested).toBeUndefined();
+
+    const multiUpscaler = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          upscaler_model_id: 'soon_upscaler_v2',
+          output_scale: 4,
+        },
+      }),
+      withModels,
+    );
+    expect(multiUpscaler?.suggested).toBeUndefined();
+
+    const multiStep = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          steps: [{ step: 'text', model_id: 'localsr_text_v3' }],
+        },
+      }),
+      withModels,
+    );
+    expect(multiStep?.suggested).toBeUndefined();
+
+    // Available models still suggest normally.
+    const normal = suggestionView(plan(), withModels);
+    expect(normal?.suggested).toMatchObject({
+      change: 'Tick Noise · nafnet_sidd_width64 · Full',
+      use: true,
+    });
   });
 });

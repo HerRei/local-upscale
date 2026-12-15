@@ -146,8 +146,6 @@ test.describe('Edit composer and mask', () => {
     await page.keyboard.press(tab);
     await expect(paintBtn).toBeFocused();
     await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
-    await page.keyboard.press(tab);
     await expect(lightning).toBeFocused();
 
     // When a mask is already present, Tab reaches Painted area then Clear before Lightning.
@@ -163,8 +161,6 @@ test.describe('Edit composer and mask', () => {
     await expect(page.getByRole('button', { name: 'Painted area' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(page.getByRole('button', { name: 'Clear the mask' })).toBeFocused();
-    await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(lightning).toBeFocused();
   });
@@ -195,7 +191,7 @@ test.describe('Edit composer and mask', () => {
     await expect(refBtn).toBeDisabled();
     await expect(refBtn).toHaveAttribute('title', 'Qwen Image Edit 2511 takes 2 references.');
 
-    // Tab order: Examples -> prompt -> remove buttons -> Paint mask… -> Reference (disabled) -> Lightning tip -> Lightning.
+    // Tab order: Examples -> prompt -> remove buttons -> Paint mask… -> Reference (disabled) -> Lightning (tips skipped).
     const tab = tabKey(browserName);
     await page.getByRole('button', { name: 'Examples' }).focus();
     await page.keyboard.press(tab);
@@ -208,8 +204,6 @@ test.describe('Edit composer and mask', () => {
     await expect(page.getByRole('button', { name: 'Remove image 3, Jacket.jpg' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(page.getByRole('button', { name: 'Paint mask…' })).toBeFocused();
-    await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(page.getByRole('switch', { name: 'Lightning' })).toBeFocused();
 
