@@ -5,9 +5,11 @@ import {
   matchedSteps,
   movePatch,
   openingZoom,
+  patchAnswer,
   patchCentrePan,
   patchChips,
   patchPanBounds,
+  patchStepDone,
   resultZoom,
   viewInsideFrame,
   patchPlanEntries,
@@ -860,5 +862,53 @@ describe('sideComplete, sideMark and alternative request key (W3.8)', () => {
     const zoom = openingZoom(photo, fitted, canvas, 384, 120);
     const screenSide = (384 * zoom * fitted.width) / photo.width;
     expect(screenSide).toBeLessThanOrEqual(460 - 120 - 32 + 0.001);
+  });
+});
+
+describe('patchAnswer and patchStepDone', () => {
+  const region = { x: 16, y: 32, width: 384, height: 384 };
+
+  it('returns a failed PatchState when the host refused a request for a media item', () => {
+    const existing: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 1.5,
+      error: '',
+      steps: [step({ state: 'done', url: 'old.png' })],
+    };
+    expect(patchAnswer(existing, 'GPU busy', 'p1', region)).toEqual({
+      state: 'failed',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: 'GPU busy',
+      steps: [],
+    });
+    expect(patchAnswer(existing, 'GPU busy', undefined, region)).toBe(existing);
+    expect(patchAnswer(existing, '', 'p1', region)).toBe(existing);
+    expect(patchAnswer(undefined, '', 'p1', region)).toBeNull();
+  });
+
+  it('checks whether the stage at stageLimit is done for the same media and position', () => {
+    const ready: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        step({ kind: 'lowlight', state: 'done' }),
+        step({ kind: 'upscale', state: 'running' }),
+      ],
+    };
+    expect(patchStepDone(ready, 'p1', region, 1)).toBe(true);
+    expect(patchStepDone(ready, 'p1', region, 2)).toBe(false);
+    expect(patchStepDone(ready, 'p1', region, 3)).toBe(false);
+    expect(patchStepDone(ready, 'other', region, 1)).toBe(false);
+    expect(patchStepDone(ready, 'p1', { ...region, x: 0 }, 1)).toBe(false);
+    expect(patchStepDone(ready, 'p1', { ...region, y: 0 }, 1)).toBe(false);
+    expect(patchStepDone({ ...ready, region: null }, 'p1', region, 1)).toBe(false);
+    expect(patchStepDone(undefined, 'p1', region, 1)).toBe(false);
   });
 });

@@ -5,7 +5,14 @@ import {
   PreviewSquare,
   draftSettingsFor,
   followAutopilotSuggestionPick,
+  footPreviewTitleFor,
+  isFootPreviewDisabled,
   isPatchActive,
+  isSectionDisabled,
+  isSectionOffer,
+  isSectionSequence,
+  isSquareDisabled,
+  isSquareOffered,
   patchActiveAnswerFor,
   patchBBundleFor,
   patchBModelFor,
@@ -23,6 +30,9 @@ import {
   patchSlotStageFor,
   patchStageLimitFor,
   patchSyncPlanFor,
+  previewMediaReasonFor,
+  sectionDisabledReasonFor,
+  squareDisabledReasonFor,
   suggestionModelNameFor,
   type PatchSlot,
   type PatchWanted,
@@ -797,5 +807,363 @@ describe('PreviewSquare S42 plan and estimate derivations', () => {
     expect(patchRowLabel('upscale')).toBe('Upscaler');
     expect(patchRowLabel('noise')).toBe('Noise');
     expect(patchRowLabel('unknown_row')).toBe('');
+  });
+});
+
+describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
+  it('derives previewMediaReason, squareOffered, sectionOffer and sectionSequence', () => {
+    const readyPhoto = makePhoto({ probe_status: 'ready' });
+    const pendingVideo = makePhoto({
+      id: 'vid-1',
+      name: 'clip.mp4',
+      kind: 'video',
+      probe_status: 'pending',
+    });
+    const failedPhoto = makePhoto({
+      id: 'bad-1',
+      name: 'broken.png',
+      probe_status: 'failed',
+      error: 'Unsupported format',
+    });
+    const seqVideo = makePhoto({
+      id: 'seq-1',
+      kind: 'video',
+      image_sequence: { fps: 24, pattern: 'frame_%04d.png' } as never,
+    });
+
+    expect(previewMediaReasonFor(undefined)).toBe('');
+    expect(previewMediaReasonFor(readyPhoto)).toBe('');
+    expect(previewMediaReasonFor(pendingVideo)).toBe(
+      'Preparing preview… Wait for “clip.mp4” before starting.',
+    );
+    expect(previewMediaReasonFor(failedPhoto)).toBe(
+      '“broken.png” cannot be processed: Unsupported format',
+    );
+    expect(previewMediaReasonFor(pendingVideo, (media) => `custom:${media.name}`)).toBe(
+      'custom:clip.mp4',
+    );
+
+    expect(
+      isSquareOffered({
+        task: 'upscale',
+        singleFrame: false,
+        patchAvailable: true,
+        patchMedia: readyPhoto,
+        patchSequence: false,
+      }),
+    ).toBe(true);
+    expect(
+      isSquareOffered({
+        task: 'edit',
+        singleFrame: false,
+        patchAvailable: true,
+        patchMedia: readyPhoto,
+        patchSequence: false,
+      }),
+    ).toBe(false);
+    expect(
+      isSquareOffered({
+        task: 'upscale',
+        singleFrame: true,
+        patchAvailable: true,
+        patchMedia: readyPhoto,
+        patchSequence: false,
+      }),
+    ).toBe(false);
+    expect(
+      isSquareOffered({
+        task: 'video',
+        singleFrame: false,
+        patchAvailable: true,
+        patchMedia: undefined,
+        patchSequence: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      isSectionOffer({
+        sectionOffered: true,
+        task: 'upscale',
+        selectedMedia: makePhoto({ kind: 'video' }),
+      }),
+    ).toBe(true);
+    expect(
+      isSectionOffer({
+        sectionOffered: false,
+        task: 'video',
+        selectedMedia: pendingVideo,
+      }),
+    ).toBe(true);
+    expect(
+      isSectionOffer({
+        sectionOffered: true,
+        task: 'edit',
+        selectedMedia: makePhoto({ kind: 'video' }),
+      }),
+    ).toBe(false);
+    expect(
+      isSectionOffer({
+        sectionOffered: true,
+        task: 'upscale',
+        selectedMedia: readyPhoto,
+      }),
+    ).toBe(false);
+
+    expect(isSectionSequence(seqVideo)).toBe(true);
+    expect(isSectionSequence(pendingVideo)).toBe(false);
+    expect(isSectionSequence(readyPhoto)).toBe(false);
+  });
+
+  it('derives squareDisabled and squareDisabledReason in precedence order', () => {
+    const plan = [{ name: '4×' }];
+    const suggestion: SuggestionPick = {
+      planId: 'p1',
+      mediaId: 'photo-1',
+      change: { fix: 'noise', model_id: 'm', strength: 0.5 },
+    };
+
+    const enabled = {
+      patchJobBusy: false,
+      previewMediaReason: '',
+      patchSequence: false,
+      patchPlan: plan,
+      suggestionPick: null,
+    };
+    expect(isSquareDisabled(enabled)).toBe(false);
+    expect(squareDisabledReasonFor(enabled)).toBe('');
+
+    expect(isSquareDisabled({ ...enabled, patchPlan: [], suggestionPick: suggestion })).toBe(false);
+    expect(squareDisabledReasonFor({ ...enabled, patchPlan: [], suggestionPick: suggestion })).toBe(
+      '',
+    );
+
+    expect(isSquareDisabled({ ...enabled, patchPlan: [] })).toBe(true);
+    expect(squareDisabledReasonFor({ ...enabled, patchPlan: [] })).toBe(
+      'Tick a tool or choose a larger size first.',
+    );
+
+    expect(isSquareDisabled({ ...enabled, patchSequence: true, patchPlan: [] })).toBe(true);
+    expect(squareDisabledReasonFor({ ...enabled, patchSequence: true, patchPlan: [] })).toBe(
+      'Not available for an image sequence.',
+    );
+
+    expect(
+      squareDisabledReasonFor({
+        ...enabled,
+        previewMediaReason: 'Preparing preview…',
+        patchSequence: true,
+      }),
+    ).toBe('Preparing preview…');
+
+    expect(
+      squareDisabledReasonFor({
+        ...enabled,
+        patchJobBusy: true,
+        previewMediaReason: 'Preparing preview…',
+      }),
+    ).toBe('Available when the job finishes.');
+  });
+
+  it('derives sectionDisabled and sectionDisabledReason in precedence order', () => {
+    const enabled = {
+      otherJobBusy: false,
+      previewMediaReason: '',
+      sectionSequence: false,
+      previewVideoWaiting: false,
+      previewVideoReady: true,
+      hasNothingToRun: false,
+    };
+    expect(isSectionDisabled(enabled)).toBe(false);
+    expect(sectionDisabledReasonFor(enabled)).toBe('');
+
+    expect(isSectionDisabled({ ...enabled, hasNothingToRun: true })).toBe(true);
+    expect(sectionDisabledReasonFor({ ...enabled, hasNothingToRun: true })).toBe(
+      'Tick a fix or choose a larger size first.',
+    );
+
+    expect(
+      sectionDisabledReasonFor({ ...enabled, previewVideoReady: false, hasNothingToRun: true }),
+    ).toBe('Available once video playback loads.');
+
+    expect(
+      sectionDisabledReasonFor({ ...enabled, sectionSequence: true, previewVideoReady: false }),
+    ).toBe('Not available for an image sequence.');
+
+    expect(
+      sectionDisabledReasonFor({
+        ...enabled,
+        previewMediaReason: 'Preparing preview…',
+        sectionSequence: true,
+      }),
+    ).toBe('Preparing preview…');
+
+    expect(
+      sectionDisabledReasonFor({
+        ...enabled,
+        previewVideoWaiting: true,
+        previewMediaReason: 'Preparing preview…',
+      }),
+    ).toBe('Available when the job finishes.');
+
+    expect(sectionDisabledReasonFor({ ...enabled, otherJobBusy: true })).toBe(
+      'Available when the job finishes.',
+    );
+  });
+
+  it('derives footPreviewDisabled and footPreviewTitle across all preview modes', () => {
+    const baseDisabled = {
+      anyPreviewOn: false,
+      bothPreviewsOffered: false,
+      patchJobBusy: false,
+      otherJobBusy: false,
+      previewMediaReason: '',
+      squareOffered: false,
+      squareDisabled: false,
+      sectionDisabled: false,
+    };
+    expect(
+      isFootPreviewDisabled({ ...baseDisabled, anyPreviewOn: true, sectionDisabled: true }),
+    ).toBe(false);
+    expect(
+      isFootPreviewDisabled({
+        ...baseDisabled,
+        bothPreviewsOffered: true,
+        patchJobBusy: true,
+        otherJobBusy: false,
+      }),
+    ).toBe(false);
+    expect(
+      isFootPreviewDisabled({
+        ...baseDisabled,
+        bothPreviewsOffered: true,
+        patchJobBusy: true,
+        otherJobBusy: true,
+      }),
+    ).toBe(true);
+    expect(
+      isFootPreviewDisabled({
+        ...baseDisabled,
+        bothPreviewsOffered: true,
+        previewMediaReason: 'Preparing…',
+      }),
+    ).toBe(true);
+    expect(
+      isFootPreviewDisabled({
+        ...baseDisabled,
+        squareOffered: true,
+        squareDisabled: true,
+        sectionDisabled: false,
+      }),
+    ).toBe(true);
+    expect(
+      isFootPreviewDisabled({
+        ...baseDisabled,
+        squareOffered: false,
+        squareDisabled: false,
+        sectionDisabled: true,
+      }),
+    ).toBe(true);
+
+    const baseTitle = {
+      anyPreviewOn: false,
+      patchOn: false,
+      bothPreviewsOffered: false,
+      patchJobBusy: false,
+      otherJobBusy: false,
+      previewMediaReason: '',
+      squareOffered: false,
+      squareDisabled: false,
+      patchSequence: false,
+      selectedMediaKind: 'image' as const,
+      sectionOffer: false,
+      sectionDisabled: false,
+      sectionDisabledReason: '',
+    };
+
+    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: true })).toBe(
+      'Close the one-square preview (P or Esc)',
+    );
+    expect(footPreviewTitleFor({ ...baseTitle, anyPreviewOn: true, patchOn: false })).toBe(
+      'Close the preview (P or Esc)',
+    );
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        bothPreviewsOffered: true,
+        patchJobBusy: true,
+        otherJobBusy: true,
+      }),
+    ).toBe('Available when the job finishes.');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        bothPreviewsOffered: true,
+        previewMediaReason: 'Preparing…',
+      }),
+    ).toBe('Preparing…');
+    expect(footPreviewTitleFor({ ...baseTitle, bothPreviewsOffered: true })).toBe(
+      'Preview a square or a few seconds (P, ⇧P)',
+    );
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        squareDisabled: true,
+        patchJobBusy: true,
+      }),
+    ).toBe('Available when the job finishes.');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        squareDisabled: true,
+        previewMediaReason: 'Preparing…',
+      }),
+    ).toBe('Preparing…');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        squareDisabled: true,
+        patchSequence: true,
+      }),
+    ).toBe('Not available for an image sequence.');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        squareDisabled: true,
+      }),
+    ).toBe('Choose a larger size or tick a tool first.');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        selectedMediaKind: 'video',
+      }),
+    ).toBe('Drag or place one square on this video frame to preview the final output (P)');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        squareOffered: true,
+        selectedMediaKind: 'image',
+      }),
+    ).toBe('Drag or place one square on this photo to preview the final output (P)');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        sectionOffer: true,
+        sectionDisabled: true,
+        sectionDisabledReason: 'Available once video playback loads.',
+      }),
+    ).toBe('Available once video playback loads.');
+    expect(
+      footPreviewTitleFor({
+        ...baseTitle,
+        sectionOffer: true,
+        sectionDisabled: false,
+      }),
+    ).toBe('Runs the plan on a few seconds of this video (P)');
+    expect(footPreviewTitleFor(baseTitle)).toBe('');
   });
 });

@@ -235,12 +235,19 @@
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
-  import { patchPlanEntries } from './lib/previewPatch';
+  import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
   import {
     PreviewSquare,
     draftSettingsFor,
     followAutopilotSuggestionPick,
+    footPreviewTitleFor,
+    isFootPreviewDisabled,
     isPatchActive,
+    isSectionDisabled,
+    isSectionOffer,
+    isSectionSequence,
+    isSquareDisabled,
+    isSquareOffered,
     patchActiveAnswerFor,
     patchBBundleFor,
     patchBModelFor,
@@ -258,6 +265,9 @@
     patchSlotStageFor,
     patchStageLimitFor,
     patchSyncPlanFor,
+    previewMediaReasonFor,
+    sectionDisabledReasonFor,
+    squareDisabledReasonFor,
     suggestionModelNameFor,
     type PatchSlot,
     type PatchWanted,
@@ -287,7 +297,6 @@
     MediaResults,
     ModelDownloadStatus,
     PatchRegion,
-    PatchState,
     PatchReplace,
     ModelMoveProgress,
     PairChoice,
@@ -5297,7 +5306,6 @@
     patchMedia,
     patchRegion,
     patchStageLimit,
-    isStepDone: patchStepDone,
   });
   $: patchInput = patchInputFor({
     patchActive,
@@ -5442,92 +5450,79 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
-  $: previewMediaReason =
-    selectedMedia && selectedMedia.probe_status !== 'ready' ? preparingNote(selectedMedia) : '';
-  $: squareOffered = Boolean(
-    settings.task !== 'edit' &&
-    !shownView.singleFrame &&
-    patchAvailable &&
-    (patchMedia || patchSequence),
-  );
-  $: sectionOffer = Boolean(
-    (sectionOffered ||
-      (settings.task === 'video' &&
-        selectedMedia?.kind === 'video' &&
-        selectedMedia.probe_status !== 'ready')) &&
-    settings.task !== 'edit' &&
-    selectedMedia?.kind === 'video',
-  );
+  $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
+  $: squareOffered = isSquareOffered({
+    task: settings.task,
+    singleFrame: Boolean(shownView.singleFrame),
+    patchAvailable,
+    patchMedia,
+    patchSequence,
+  });
+  $: sectionOffer = isSectionOffer({
+    sectionOffered,
+    task: settings.task,
+    selectedMedia,
+  });
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled =
-    patchJobBusy ||
-    Boolean(previewMediaReason) ||
-    patchSequence ||
-    (patchPlan.length === 0 && !suggestionPick);
-  $: squareDisabledReason = patchJobBusy
-    ? 'Available when the job finishes.'
-    : previewMediaReason
-      ? previewMediaReason
-      : patchSequence
-        ? 'Not available for an image sequence.'
-        : patchPlan.length === 0 && !suggestionPick
-          ? 'Tick a tool or choose a larger size first.'
-          : '';
+  $: squareDisabled = isSquareDisabled({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
+  $: squareDisabledReason = squareDisabledReasonFor({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
   // A section is chosen in the player, and a folder of frames does not play (yet).
-  $: sectionSequence = Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
-  $: sectionDisabled =
-    otherJobBusy ||
-    Boolean(previewMediaReason) ||
-    sectionSequence ||
-    previewVideoWaiting ||
-    !previewVideoReady ||
-    hasNothingToRun;
-  $: sectionDisabledReason =
-    otherJobBusy || previewVideoWaiting
-      ? 'Available when the job finishes.'
-      : previewMediaReason
-        ? previewMediaReason
-        : sectionSequence
-          ? 'Not available for an image sequence.'
-          : !previewVideoReady
-            ? 'Available once video playback loads.'
-            : hasNothingToRun
-              ? 'Tick a fix or choose a larger size first.'
-              : '';
-  $: footPreviewDisabled = anyPreviewOn
-    ? false
-    : bothPreviewsOffered
-      ? (patchJobBusy && otherJobBusy) || Boolean(previewMediaReason)
-      : squareOffered
-        ? squareDisabled
-        : sectionDisabled;
-  $: footPreviewTitle = anyPreviewOn
-    ? patchOn
-      ? 'Close the one-square preview (P or Esc)'
-      : 'Close the preview (P or Esc)'
-    : bothPreviewsOffered
-      ? patchJobBusy && otherJobBusy
-        ? 'Available when the job finishes.'
-        : previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
-      : squareOffered
-        ? squareDisabled
-          ? patchJobBusy
-            ? 'Available when the job finishes.'
-            : previewMediaReason
-              ? previewMediaReason
-              : patchSequence
-                ? 'Not available for an image sequence.'
-                : 'Choose a larger size or tick a tool first.'
-          : selectedMedia?.kind === 'video'
-            ? 'Drag or place one square on this video frame to preview the final output (P)'
-            : 'Drag or place one square on this photo to preview the final output (P)'
-        : sectionOffer
-          ? sectionDisabled
-            ? sectionDisabledReason
-            : 'Runs the plan on a few seconds of this video (P)'
-          : '';
+  $: sectionSequence = isSectionSequence(selectedMedia);
+  $: sectionDisabled = isSectionDisabled({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: sectionDisabledReason = sectionDisabledReasonFor({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: footPreviewDisabled = isFootPreviewDisabled({
+    anyPreviewOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    sectionDisabled,
+  });
+  $: footPreviewTitle = footPreviewTitleFor({
+    anyPreviewOn,
+    patchOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    patchSequence,
+    selectedMediaKind: selectedMedia?.kind,
+    sectionOffer,
+    sectionDisabled,
+    sectionDisabledReason,
+  });
   $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
 
   async function ensurePreviewVisible(): Promise<void> {
@@ -5701,25 +5696,6 @@
   let patchLinkOffer: 'photo' | 'example' | '';
   $: patchLinkOffer = patchAvailable ? (patchMedia ? 'photo' : 'example') : '';
 
-  /** The host's answer for a slot, or a failed state when the host refused the request. */
-  function patchAnswer(
-    answer: PatchState | undefined,
-    error: string,
-    mediaId: string | undefined,
-    region: PatchRegion | null,
-  ): PatchState | null {
-    if (error && mediaId) {
-      return {
-        state: 'failed',
-        media_id: mediaId,
-        region,
-        estimate_seconds: 0,
-        error,
-        steps: [],
-      };
-    }
-    return answer ?? null;
-  }
   $: patchAnswerA = patchAnswer(
     snapshot.runtime.patches?.a,
     patchErrors.a,
@@ -5732,18 +5708,6 @@
     patchMedia?.id,
     patchRegion,
   );
-
-  /** The slot shows the stage a slider moves for this photo and position, finished. */
-  function patchStepDone(
-    state: PatchState | undefined,
-    mediaId: string,
-    region: PatchRegion,
-    stageLimit: number,
-  ): boolean {
-    if (!state || state.media_id !== mediaId || !state.region) return false;
-    if (state.region.x !== region.x || state.region.y !== region.y) return false;
-    return state.steps[stageLimit - 1]?.state === 'done';
-  }
 
   function syncPatch(
     slot: PatchSlot,
