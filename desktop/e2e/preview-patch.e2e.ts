@@ -857,7 +857,7 @@ test.describe('preview patch, lifecycle', () => {
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Upscale' }).click();
+    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
     await showPane(page, 'preview');
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);

@@ -114,7 +114,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   await expect(stages).toContainText('LocalSR Photo S');
   await page.keyboard.press('Escape');
 
-  await page.getByRole('button', { name: 'Upscale' }).click();
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
   const { input: upscaleCall } = (await hostCalls(page, 'start_jobs'))[1].args as {
     input: {

@@ -21403,7 +21403,7 @@ describe('Remove objects', () => {
     expect(
       within(foot()).getByText(/second\.png: the painted area is too large for Generative\./),
     ).toBeTruthy();
-    const onlyOne = screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+    const onlyOne = screen.getByRole('button', { name: 'Upscale this one' }) as HTMLButtonElement;
     const all = screen.getByRole('button', { name: 'Upscale all 2' }) as HTMLButtonElement;
     expect(onlyOne.disabled).toBe(false);
     expect(all.disabled).toBe(true);

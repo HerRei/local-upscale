@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { dusty, noisyClip, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
@@ -423,7 +423,7 @@ test.describe('list keyboard navigation (B-2)', () => {
 
     // 3. ModelLibrary list: single row Tab stop, ArrowDown/End/Home move selection and focus.
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Choose others…' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     const libRows = library.locator('section.list button.row');
