@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FindMarks from './FindMarks.svelte';
+import { demoSnapshot } from './lib/demo';
 
 afterEach(cleanup);
 
@@ -151,5 +152,29 @@ describe('FindMarks', () => {
     expect(document.getElementById('help-find-marks')?.textContent).toMatch(
       /^Nothing is filled until you start\. Careful marks clear dust specks, hairs, and scratches/,
     );
+  });
+
+  it('shows Finder under the sensitivity stops when repair models exist in the catalog', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const updateSettings = vi.fn();
+    render(
+      FindMarks,
+      props({
+        models: snapshot.catalog.models,
+        settings: { step_stages: [{ step: 'repair' }] },
+        updateSettings,
+      }),
+    );
+    const popover = await open(user);
+    const menu = within(popover).getByRole('menu', { name: 'Finder' });
+    const items = within(menu).getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(items[0].querySelector('.picker-name')?.textContent?.trim()).toBe('Standard');
+    const standIn = items.find((item) =>
+      item.querySelector('.picker-name')?.textContent?.includes('LocalSR Dust v3 · soon'),
+    );
+    expect(standIn).toBeDefined();
+    expect(standIn!.disabled).toBe(true);
+    expect(standIn!.getAttribute('title')).toBe('Coming in an update.');
   });
 });

@@ -7725,6 +7725,11 @@
           onRetryTextFind={() => {
             if (selectedImage) void ensureTextLines(selectedImage.id, textSensitivity, true);
           }}
+          catalogModels={snapshot.catalog.models}
+          stepSettings={settings}
+          updateStepSettings={updateSettings}
+          {settingsLocked}
+          {activeDevice}
           {removeMethod}
           removeBlocked={removeFillBlocked}
           onRemoveMethod={chooseRemoveMethod}

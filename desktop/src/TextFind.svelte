@@ -3,7 +3,10 @@
    * Text detection status and sensitivity stops in the paint bar of Text.
    */
   import Popover from './Popover.svelte';
+  import StepModelSelect from './StepModelSelect.svelte';
+  import { STEP_MODEL_TIPS } from './lib/stepRows';
   import { linesText, TEXT_SENSITIVITY_STOPS } from './lib/textLines';
+  import type { CatalogModel, DeviceInfo, UiSettings } from './lib/types';
 
   export let status: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
   export let count = 0;
@@ -12,6 +15,11 @@
   export let setSensitivity: (value: number) => void = () => {};
   export let retry: () => void = () => {};
   export let open = false;
+  export let models: readonly CatalogModel[] = [];
+  export let settings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let disabled = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
 
   $: refused = /when the queue is done/i.test(message);
 
@@ -83,6 +91,18 @@
         >
       {/each}
     </div>
+    {#if settings && updateSettings}
+      <StepModelSelect
+        step="text"
+        {models}
+        {settings}
+        {updateSettings}
+        label="Redraw"
+        tip={STEP_MODEL_TIPS.text}
+        {disabled}
+        device={activeDevice}
+      />
+    {/if}
   </Popover>
 {:else if status === 'failed'}
   {#if refused}

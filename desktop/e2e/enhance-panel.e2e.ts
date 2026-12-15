@@ -1740,3 +1740,40 @@ test('panel chrome text is not selectable while messages and text fields stay se
   const promptSelect = await prompt.evaluate((el) => getComputedStyle(el).userSelect);
   expect(promptSelect).not.toBe('none');
 });
+
+test('a stand-in is listed and cannot be chosen', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  await bar.getByRole('button', { name: /2 lines/ }).click();
+
+  const popover = page.getByRole('group', { name: 'Find text' });
+  const menu = popover.getByRole('menu', { name: 'Redraw' });
+  await expect(menu).toBeVisible();
+  const options = menu.getByRole('menuitemradio');
+  await expect(options).toHaveCount(2);
+  await expect(options.nth(0)).toHaveText(/Standard/);
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveText(/LocalSR Text v3 · soon/);
+  await expect(options.nth(1)).toBeDisabled();
+  await expect(options.nth(1)).toHaveAttribute('title', 'Coming in an update.');
+
+  const savesBefore = (await hostCalls(page, 'save_settings')).length;
+  // Pointer cannot choose the stand-in.
+  await options.nth(1).click({ force: true });
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveAttribute('aria-checked', 'false');
+
+  // Keyboard navigation skips the disabled stand-in and never selects it.
+  await options.nth(0).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(options.nth(0)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(options.nth(0)).toBeFocused();
+  expect((await hostCalls(page, 'save_settings')).length).toBe(savesBefore);
+});

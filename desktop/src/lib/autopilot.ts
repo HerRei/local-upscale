@@ -3,6 +3,7 @@
  * strings of docs/design/autopilot-window-copy.md): the host sends a state, reason codes and
  * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
+import { available } from './comingSoon';
 import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
@@ -16,8 +17,29 @@ import type {
   AutopilotRegion,
   FixKind,
   FixStageSelection,
+  ModelAvailability,
   PatchStep,
 } from './types';
+
+type CatalogAvailabilityEntry = { model_id: string; availability?: ModelAvailability };
+
+/** True when a suggested change names any coming-soon stand-in in the provided catalog. */
+export function changeNamesComingSoon(
+  change: AutopilotChange | undefined,
+  models: readonly CatalogAvailabilityEntry[] | undefined,
+): boolean {
+  if (!change || !models?.length) return false;
+  const availableIds = new Set(available(models).map((entry) => entry.model_id));
+  const knownIds = new Set(models.map((entry) => entry.model_id));
+  const isStandIn = (id: string | undefined): boolean =>
+    Boolean(id && knownIds.has(id) && !availableIds.has(id));
+  return (
+    isStandIn(change.model_id) ||
+    isStandIn(change.upscaler_model_id) ||
+    (change.fixes ?? []).some((entry) => isStandIn(entry.model_id)) ||
+    (change.steps ?? []).some((entry) => isStandIn(entry.model_id))
+  );
+}
 
 /** The sentence the host refuses `Use` with when the photo or the settings changed (`CHANGED`). */
 export const CHANGED_SENTENCE = 'The photo or the settings changed.';
@@ -189,6 +211,8 @@ export interface SuggestionContext {
   download?: CheckDownload;
   /** Whether Preview in the Suggested block is offered for the open photo. */
   previewOffered?: boolean;
+  /** Known catalog models so suggestions never name or offer a coming-soon stand-in. */
+  models?: readonly CatalogAvailabilityEntry[];
 }
 
 export type FoundAction = 'check' | 'retry' | 'download' | 'cancel' | 'retry_download';
@@ -729,6 +753,9 @@ export function suggestionView(
 
   switch (plan.state) {
     case 'suggest': {
+      if (changeNamesComingSoon(plan.change, context.models)) {
+        return view(found);
+      }
       const changeText = changeLine(plan, context).trim();
       if (!changeText) {
         return view(found, {

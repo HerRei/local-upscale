@@ -1,8 +1,111 @@
-import { available } from './comingSoon';
+import { available, comingSoon } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
-import { optionalStepModel, type PlanStage, servesStep } from './plan';
-import { STEPS } from './steps';
+import { displayName, optionalStepModel, type PlanStage, servesStep } from './plan';
+import { STEPS, type StepDefinition } from './steps';
 import type { CatalogModel, StepStageSelection, UiSettings } from './types';
+
+/** Stored `model_id` when the user picks Standard over a preset-eligible step model. */
+export const STANDARD_STEP_MODEL = 'standard';
+
+/** Help tips for optional step-model selectors (docs/design/080-ui.md, W-02). */
+export const STEP_MODEL_TIPS = {
+  temporal_denoise:
+    'Standard compares frames with optical flow and needs no download. A model reads several frames at once and keeps more fine detail.',
+  deflicker:
+    'Standard evens out brightness from frame to frame. A model also steadies the shimmer that frame-by-frame upscaling leaves in fine detail.',
+  repair:
+    'Standard finds small specks and hairs by their shape. A model also finds stains and long scratches.',
+  text: 'Standard makes each found line again from the photo with a sharp resize. A model redraws small lettering.',
+  deinterlace:
+    'Standard weaves the two fields with motion in mind. A model rebuilds the missing lines and removes more combing on fast motion.',
+} as const;
+
+/**
+ * Catalog models serving a step's `model_task`: available models by display name,
+ * then coming-soon stand-ins by display name.
+ */
+export function stepModels(
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): CatalogModel[] {
+  const def = steps.find((candidate) => candidate.id === step);
+  if (!def?.model_task) return [];
+  const task = def.model_task;
+  const matching = models.filter((model) => model.purposes.includes(task));
+  const byName = (left: CatalogModel, right: CatalogModel) =>
+    displayName(left).localeCompare(displayName(right));
+  return [...available(matching).sort(byName), ...comingSoon(matching).sort(byName)];
+}
+
+/** The catalog default for a step when a model is marked `preset_eligible` for its task. */
+export function stepDefaultModel(
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): CatalogModel | undefined {
+  return available(stepModels(step, models, steps)).find((model) => model.preset_eligible === true);
+}
+
+/**
+ * Active model id for an optional-model step, or `''` for Standard.
+ * A stored id that is missing or a coming-soon stand-in reads as Standard (`''`)
+ * without altering the stored setting until the user chooses.
+ */
+export function stepModelValue(
+  settings: Pick<UiSettings, 'step_stages'>,
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): string {
+  const usable = available(stepModels(step, models, steps));
+  const stored = (settings.step_stages ?? []).find(
+    (selection) => selection.step === step,
+  )?.model_id;
+  if (stored === STANDARD_STEP_MODEL) return '';
+  if (stored) {
+    return usable.some((model) => model.model_id === stored) ? stored : '';
+  }
+  return stepDefaultModel(step, models, steps)?.model_id ?? '';
+}
+
+/**
+ * Updated `step_stages` after choosing `modelId` (`''` or `'standard'` for Standard)
+ * for an optional-model step. Refuses unknown or coming-soon ids.
+ */
+export function stepModelSelection(
+  settings: Pick<UiSettings, 'step_stages'>,
+  step: string,
+  modelId: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): StepStageSelection[] {
+  const existing = (settings.step_stages ?? []).find((selection) => selection.step === step);
+  const hasPresetDefault = stepDefaultModel(step, models, steps) !== undefined;
+  if (!modelId || modelId === STANDARD_STEP_MODEL) {
+    if (hasPresetDefault) {
+      const entry: StepStageSelection = existing
+        ? { ...existing, model_id: STANDARD_STEP_MODEL }
+        : { step, model_id: STANDARD_STEP_MODEL };
+      return withStepStage(settings.step_stages, step, entry);
+    }
+    if (!existing) return [...(settings.step_stages ?? [])];
+    const { model_id: dropped, ...rest } = existing;
+    void dropped;
+    if (step === 'deflicker' && !rest.params && !rest.mask_path) {
+      return withStepStage(settings.step_stages, step, null);
+    }
+    return withStepStage(settings.step_stages, step, rest);
+  }
+  const usable = available(stepModels(step, models, steps));
+  if (!usable.some((model) => model.model_id === modelId)) {
+    return [...(settings.step_stages ?? [])];
+  }
+  const entry: StepStageSelection = existing
+    ? { ...existing, model_id: modelId }
+    : { step, model_id: modelId };
+  return withStepStage(settings.step_stages, step, entry);
+}
 
 /** The registry id of the step the Backgr. row stores. */
 export const BACKGROUND_STEP = 'remove_background';
