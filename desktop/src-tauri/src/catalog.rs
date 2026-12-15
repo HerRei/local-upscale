@@ -148,6 +148,24 @@ fn refresh_single_file_models(
     }
 }
 
+fn bundle_missing_bytes(
+    bundle_dir: &Path,
+    files: &[crate::types::ModelFile],
+    root_present: bool,
+) -> u64 {
+    let mut seen = std::collections::HashSet::with_capacity(files.len());
+    let mut missing = 0u64;
+    for file in files {
+        if !seen.insert(file.filename.as_str()) {
+            continue;
+        }
+        if !root_present || !installed_file(&bundle_dir.join(&file.filename), file.size_bytes) {
+            missing = missing.saturating_add(file.size_bytes);
+        }
+    }
+    missing
+}
+
 pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path) {
     let root_present = model_root.is_dir();
     refresh_single_file_models(&mut catalog.models, model_root, root_present);
@@ -155,16 +173,15 @@ pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         if model.is_coming_soon() || model.files.is_empty() {
+            model.missing_size_bytes = None;
             model.installed = false;
             model.installed_path = None;
             continue;
         }
         let bundle = model_root.join(&model.family);
-        model.installed = root_present
-            && model
-                .files
-                .iter()
-                .all(|file| installed_file(&bundle.join(&file.filename), file.size_bytes));
+        let missing = bundle_missing_bytes(&bundle, &model.files, root_present);
+        model.missing_size_bytes = Some(missing);
+        model.installed = root_present && missing == 0;
         model.installed_path = model
             .installed
             .then(|| bundle.to_string_lossy().into_owned());
@@ -178,6 +195,7 @@ pub fn reconcile_live_install_state_in(catalog: &mut CatalogManifest, model_root
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         if model.is_coming_soon() || model.files.is_empty() {
+            model.missing_size_bytes = None;
             model.installed = false;
             model.installed_path = None;
             continue;
@@ -185,12 +203,12 @@ pub fn reconcile_live_install_state_in(catalog: &mut CatalogManifest, model_root
         let bundle = model_root.join(&model.family);
         let expected = bundle.to_string_lossy();
         if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
-            model.installed = root_present
-                && model
-                    .files
-                    .iter()
-                    .all(|file| installed_file(&bundle.join(&file.filename), file.size_bytes));
+            let missing = bundle_missing_bytes(&bundle, &model.files, root_present);
+            model.missing_size_bytes = Some(missing);
+            model.installed = root_present && missing == 0;
             model.installed_path = model.installed.then(|| expected.into_owned());
+        } else {
+            model.missing_size_bytes = Some(0);
         }
     }
 }
@@ -697,5 +715,81 @@ mod tests {
             assert!(!video.installed, "{}", video.model_id);
             assert_eq!(video.installed_path, None, "{}", video.model_id);
         }
+    }
+
+    #[test]
+    fn bundle_missing_bytes_reflects_fresh_and_partial_shared_family_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+
+        let mut catalog = bundled_catalog().unwrap();
+        refresh_install_state(&mut catalog, &paths);
+
+        let find = |cat: &CatalogManifest, id: &str| {
+            cat.video_models
+                .iter()
+                .find(|model| model.model_id == id)
+                .unwrap()
+                .clone()
+        };
+        let q4_3b = find(&catalog, "seedvr2_3b_q4");
+        let q4_7b = find(&catalog, "seedvr2_7b_q4");
+        let sharp_7b = find(&catalog, "seedvr2_7b_sharp_q4");
+
+        // Fresh install totals include the shared 501,324,814 B VAE.
+        assert_eq!(q4_3b.total_size_bytes, 1_995_344_224 + 501_324_814);
+        assert_eq!(q4_3b.missing_size_bytes, Some(1_995_344_224 + 501_324_814));
+        assert_eq!(q4_7b.total_size_bytes, 4_758_306_592 + 501_324_814);
+        assert_eq!(q4_7b.missing_size_bytes, Some(4_758_306_592 + 501_324_814));
+        assert_eq!(
+            sharp_7b.missing_size_bytes,
+            Some(4_758_306_592 + 501_324_814)
+        );
+
+        // Place a verified-size shared VAE in seedvr2_3b only (sparse file via set_len).
+        let dir_3b = paths.model_root.join("seedvr2_3b");
+        std::fs::create_dir_all(&dir_3b).unwrap();
+        std::fs::File::create(dir_3b.join("ema_vae_fp16.safetensors"))
+            .unwrap()
+            .set_len(501_324_814)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        // 3B Q4 now needs only its DiT; 7B keeps its separate family folder so still needs both.
+        assert_eq!(
+            find(&catalog, "seedvr2_3b_q4").missing_size_bytes,
+            Some(1_995_344_224)
+        );
+        assert!(!find(&catalog, "seedvr2_3b_q4").installed);
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_q4").missing_size_bytes,
+            Some(4_758_306_592 + 501_324_814)
+        );
+
+        // Place the shared VAE inside seedvr2_7b: both 7B variants now need only their DiT.
+        let dir_7b = paths.model_root.join("seedvr2_7b");
+        std::fs::create_dir_all(&dir_7b).unwrap();
+        std::fs::File::create(dir_7b.join("ema_vae_fp16.safetensors"))
+            .unwrap()
+            .set_len(501_324_814)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_q4").missing_size_bytes,
+            Some(4_758_306_592)
+        );
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_sharp_q4").missing_size_bytes,
+            Some(4_758_306_592)
+        );
+
+        // Complete 3B Q4: missing drops to 0 and installed becomes true.
+        std::fs::File::create(dir_3b.join("seedvr2_ema_3b-Q4_K_M.gguf"))
+            .unwrap()
+            .set_len(1_995_344_224)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        assert_eq!(find(&catalog, "seedvr2_3b_q4").missing_size_bytes, Some(0));
+        assert!(find(&catalog, "seedvr2_3b_q4").installed);
     }
 }

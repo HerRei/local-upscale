@@ -304,3 +304,10 @@ media_id
 
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
 describe_mlx_runtime
+
+# Weight-free Low light planner and bundle missing-byte helper shared with tests and parity checks.
+LowLightPlan
+admitted
+execution_device
+plan_lowlight
+bundle_missing_bytes

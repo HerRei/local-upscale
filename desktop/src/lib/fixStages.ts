@@ -1,6 +1,6 @@
 import { available } from './comingSoon';
 import { rankFixesForHardware } from './hardwarePreset';
-import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
+import { fitFor, fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
 import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
 import type {
   AppSnapshot,
@@ -90,19 +90,26 @@ export function fixStageKind(
 
 /**
  * The remembered fix model, checked on every read: a pin left behind by a catalog
- * change, or edited by hand, must still fix that problem and allow a preset.
+ * change, edited by hand, or too heavy for `device` is skipped for this job while
+ * staying saved in `pins`.
  */
 export function rememberedFixModel(
   snapshot: AppSnapshot,
   fix: Exclude<FixKind, 'faces'>,
   quality: 'quick' | 'best',
   pins: Record<string, string> = {},
+  device?: DeviceInfo,
 ): CatalogModel | undefined {
   const id = pins[fixSlot(fix, quality)];
   const model = id
     ? available(snapshot.catalog.models).find((entry) => entry.model_id === id)
     : undefined;
-  return model && fitsFix(model, fix) && rightsAllowPreset(model) ? model : undefined;
+  return model &&
+    fitsFix(model, fix) &&
+    rightsAllowPreset(model) &&
+    fitFor(model, device) !== 'too_heavy'
+    ? model
+    : undefined;
 }
 
 /** True when a catalog model is dedicated solely to astrophotography (`content: ['astro']`). */
@@ -119,18 +126,24 @@ export function chooseFixModel(
   device?: DeviceInfo,
   content?: ContentKind,
 ): CatalogModel | undefined {
-  const remembered = rememberedFixModel(snapshot, fix, quality, pins);
+  const remembered = rememberedFixModel(snapshot, fix, quality, pins, device);
   if (remembered) return remembered;
   const usable = available(snapshot.catalog.models);
+  const fitsDevice = (model: CatalogModel) => !device || fitFor(model, device) !== 'too_heavy';
   if (content === 'astro' && (fix === 'blur' || fix === 'noise')) {
     const astroCandidates = usable.filter(
       (model) =>
-        fitsFix(model, fix) && model.content?.includes('astro') && rightsAllowPreset(model),
+        fitsFix(model, fix) &&
+        model.content?.includes('astro') &&
+        rightsAllowPreset(model) &&
+        fitsDevice(model),
     );
     const pool =
       astroCandidates.length > 0
         ? astroCandidates
-        : usable.filter((model) => fitsFix(model, fix) && model.content?.includes('astro'));
+        : usable.filter(
+            (model) => fitsFix(model, fix) && model.content?.includes('astro') && fitsDevice(model),
+          );
     if (pool.length > 0) {
       return (
         device ? rankFixesForHardware(pool, quality, device) : rankForQuality(pool, quality)
@@ -138,8 +151,10 @@ export function chooseFixModel(
     }
   }
   const candidates = usable.filter(
-    (model) => fitsFix(model, fix) && presetMayPick(model) && !isAstroOnlyModel(model),
+    (model) =>
+      fitsFix(model, fix) && presetMayPick(model) && !isAstroOnlyModel(model) && fitsDevice(model),
   );
+  if (candidates.length === 0) return undefined;
   return (
     device ? rankFixesForHardware(candidates, quality, device) : rankForQuality(candidates, quality)
   )[0];
