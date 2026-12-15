@@ -232,7 +232,7 @@ def _temporal(case, options, bundle, device, frames):
                 plan,
                 attention_chunk=options.get("block", plan.attention_chunk),
                 window=window,
-                overlap=min(plan.overlap, window - 1),
+                overlap=min(plan.overlap, (window - 1) // 2),
             )
         engine = kvsr.KandinskyVSREngine(
             str(bundle),
@@ -296,6 +296,7 @@ def _generative(case, options, bundle, device, image, temp):
     from localsr.core import kandinsky_sr, vosr_sr
     from localsr.core.inference import InferenceEngine
     from localsr.core.model_adapter import ModelAdapter
+    from localsr.image_models.kandinsky_sr import DEFAULT_CREATIVITY
 
     engine = InferenceEngine(ModelAdapter())
     model = model_catalog.PHOTO_CATALOG_BY_ID.get(case.model)
@@ -328,7 +329,7 @@ def _generative(case, options, bundle, device, image, temp):
             w, h, _ = case.shape
             result = np.empty((3, h * 2, w * 2), dtype=np.uint8)
             clock.mark("tiles")
-            kandinsky_sr.run_into(pipeline, tensor, 2, 50, result)
+            kandinsky_sr.run_into(pipeline, tensor, 2, DEFAULT_CREATIVITY, result)
             return result
 
     elif case.engine == "vosr":

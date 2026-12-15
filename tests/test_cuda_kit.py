@@ -320,3 +320,26 @@ def test_kit_calls_to_load_model_match_the_engine_signature():
             except TypeError as error:
                 pytest.fail(f"{path.name}:{node.lineno} load_model call does not bind: {error}")
     assert calls >= 2
+
+
+def test_kit_kvsr_overrides_keep_a_valid_window_overlap():
+    """A batch override must keep 2 * overlap <= window - 1 (windows.py rule)."""
+    import ast
+
+    source = (ROOT / "scripts" / "cuda_kit" / "engines.py").read_text()
+    assert "overlap=min(plan.overlap, (window - 1) // 2)" in source
+    for window in range(1, 40):
+        for overlap in range(0, 20):
+            kept = min(overlap, (window - 1) // 2)
+            assert 0 <= kept and 2 * kept <= window - 1
+    assert ast.parse(source)
+
+
+def test_kit_kandinsky_imagesr_uses_a_valid_creativity():
+    """The ImageSR case must pass a creativity the engine accepts (0-8), not a step count."""
+    from localsr.image_models.kandinsky_sr import DEFAULT_CREATIVITY
+    from localsr.image_models.kandinsky_sr.engine import timestep_for
+
+    source = (ROOT / "scripts" / "cuda_kit" / "engines.py").read_text()
+    assert "run_into(pipeline, tensor, 2, DEFAULT_CREATIVITY, result)" in source
+    timestep_for(2, DEFAULT_CREATIVITY)
