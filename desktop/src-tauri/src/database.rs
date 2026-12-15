@@ -2906,14 +2906,12 @@ fn media_scan_choice(media: &MediaItem) -> Option<String> {
         .iter()
         .find(|stage| stage.step == "deinterlace")?;
     let param = |key| scan.params.as_ref()?.get(key)?.as_str();
-    let mode = match param("mode") {
-        Some(mode @ ("field" | "film" | "detect")) => mode,
-        _ => "frame",
-    };
-    let parity = match param("parity") {
-        Some(parity @ ("tff" | "bff")) => parity,
-        _ => "auto",
-    };
+    let mode = param("mode")
+        .filter(|mode| matches!(*mode, "field" | "film" | "detect"))
+        .unwrap_or("frame");
+    let parity = param("parity")
+        .filter(|parity| matches!(*parity, "tff" | "bff"))
+        .unwrap_or("auto");
     if matches!(mode, "film" | "detect") && parity != "auto" {
         return None;
     }
