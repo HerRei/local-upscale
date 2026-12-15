@@ -3,8 +3,9 @@ import { suggestedEntries } from './autopilot';
 import { formatBytes } from './format';
 import { findDownloadModel, modelDisplayName } from './modelNames';
 import { displayName, FIX_LABELS, type PlanStage } from './plan';
-import { patchRequestKey, type PatchPlanEntry } from './previewPatch';
+import { patchRequestKey, patchStepDone, type PatchPlanEntry } from './previewPatch';
 import { buildStartInput } from './startInput';
+import { preparingNote } from './startReasons';
 import type {
   AppSnapshot,
   AutopilotChange,
@@ -209,19 +210,20 @@ export function patchDragReadyFor(input: {
   patchMedia: MediaItem | undefined;
   patchRegion: PatchRegion | null;
   patchStageLimit: number | null;
-  isStepDone: (
+  isStepDone?: (
     state: PatchState | undefined,
     mediaId: string,
     region: PatchRegion,
     stageLimit: number,
   ) => boolean;
 }): Record<PatchSlot, boolean> {
+  const stepDone = input.isStepDone ?? patchStepDone;
   const ready = (slot: PatchSlot): boolean =>
     Boolean(
       input.patchStageLimit !== null &&
       input.patchMedia &&
       input.patchRegion &&
-      input.isStepDone(
+      stepDone(
         input.patches?.[slot],
         input.patchMedia.id,
         input.patchRegion,
@@ -466,6 +468,181 @@ const PATCH_ROW_LABELS: Record<string, string> = {
 
 export function patchRowLabel(key: string): string {
   return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+}
+
+export function previewMediaReasonFor(
+  selectedMedia: MediaItem | undefined,
+  note: (media: MediaItem) => string = (media) => preparingNote({ media }),
+): string {
+  return selectedMedia && selectedMedia.probe_status !== 'ready' ? note(selectedMedia) : '';
+}
+
+export function isSquareOffered(input: {
+  task: UiSettings['task'];
+  singleFrame: boolean;
+  patchAvailable: boolean;
+  patchMedia: MediaItem | undefined;
+  patchSequence: boolean;
+}): boolean {
+  return Boolean(
+    input.task !== 'edit' &&
+    !input.singleFrame &&
+    input.patchAvailable &&
+    (input.patchMedia || input.patchSequence),
+  );
+}
+
+export function isSectionOffer(input: {
+  sectionOffered: boolean;
+  task: UiSettings['task'];
+  selectedMedia: MediaItem | undefined;
+}): boolean {
+  return Boolean(
+    (input.sectionOffered ||
+      (input.task === 'video' &&
+        input.selectedMedia?.kind === 'video' &&
+        input.selectedMedia.probe_status !== 'ready')) &&
+    input.task !== 'edit' &&
+    input.selectedMedia?.kind === 'video',
+  );
+}
+
+export function isSquareDisabled(input: {
+  patchJobBusy: boolean;
+  previewMediaReason: string;
+  patchSequence: boolean;
+  patchPlan: readonly PatchPlanEntry[];
+  suggestionPick: SuggestionPick | null;
+}): boolean {
+  return (
+    input.patchJobBusy ||
+    Boolean(input.previewMediaReason) ||
+    input.patchSequence ||
+    (input.patchPlan.length === 0 && !input.suggestionPick)
+  );
+}
+
+export function squareDisabledReasonFor(input: {
+  patchJobBusy: boolean;
+  previewMediaReason: string;
+  patchSequence: boolean;
+  patchPlan: readonly PatchPlanEntry[];
+  suggestionPick: SuggestionPick | null;
+}): string {
+  return input.patchJobBusy
+    ? 'Available when the job finishes.'
+    : input.previewMediaReason
+      ? input.previewMediaReason
+      : input.patchSequence
+        ? 'Not available for an image sequence.'
+        : input.patchPlan.length === 0 && !input.suggestionPick
+          ? 'Tick a tool or choose a larger size first.'
+          : '';
+}
+
+// A section is chosen in the player, and a folder of frames does not play (yet).
+export function isSectionSequence(selectedMedia: MediaItem | undefined): boolean {
+  return Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
+}
+
+export function isSectionDisabled(input: {
+  otherJobBusy: boolean;
+  previewMediaReason: string;
+  sectionSequence: boolean;
+  previewVideoWaiting: boolean;
+  previewVideoReady: boolean;
+  hasNothingToRun: boolean;
+}): boolean {
+  return (
+    input.otherJobBusy ||
+    Boolean(input.previewMediaReason) ||
+    input.sectionSequence ||
+    input.previewVideoWaiting ||
+    !input.previewVideoReady ||
+    input.hasNothingToRun
+  );
+}
+
+export function sectionDisabledReasonFor(input: {
+  otherJobBusy: boolean;
+  previewMediaReason: string;
+  sectionSequence: boolean;
+  previewVideoWaiting: boolean;
+  previewVideoReady: boolean;
+  hasNothingToRun: boolean;
+}): string {
+  return input.otherJobBusy || input.previewVideoWaiting
+    ? 'Available when the job finishes.'
+    : input.previewMediaReason
+      ? input.previewMediaReason
+      : input.sectionSequence
+        ? 'Not available for an image sequence.'
+        : !input.previewVideoReady
+          ? 'Available once video playback loads.'
+          : input.hasNothingToRun
+            ? 'Tick a fix or choose a larger size first.'
+            : '';
+}
+
+export function isFootPreviewDisabled(input: {
+  anyPreviewOn: boolean;
+  bothPreviewsOffered: boolean;
+  patchJobBusy: boolean;
+  otherJobBusy: boolean;
+  previewMediaReason: string;
+  squareOffered: boolean;
+  squareDisabled: boolean;
+  sectionDisabled: boolean;
+}): boolean {
+  return input.anyPreviewOn
+    ? false
+    : input.bothPreviewsOffered
+      ? (input.patchJobBusy && input.otherJobBusy) || Boolean(input.previewMediaReason)
+      : input.squareOffered
+        ? input.squareDisabled
+        : input.sectionDisabled;
+}
+
+export function footPreviewTitleFor(input: {
+  anyPreviewOn: boolean;
+  patchOn: boolean;
+  bothPreviewsOffered: boolean;
+  patchJobBusy: boolean;
+  otherJobBusy: boolean;
+  previewMediaReason: string;
+  squareOffered: boolean;
+  squareDisabled: boolean;
+  patchSequence: boolean;
+  selectedMediaKind: MediaItem['kind'] | undefined;
+  sectionOffer: boolean;
+  sectionDisabled: boolean;
+  sectionDisabledReason: string;
+}): string {
+  return input.anyPreviewOn
+    ? input.patchOn
+      ? 'Close the one-square preview (P or Esc)'
+      : 'Close the preview (P or Esc)'
+    : input.bothPreviewsOffered
+      ? input.patchJobBusy && input.otherJobBusy
+        ? 'Available when the job finishes.'
+        : input.previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
+      : input.squareOffered
+        ? input.squareDisabled
+          ? input.patchJobBusy
+            ? 'Available when the job finishes.'
+            : input.previewMediaReason
+              ? input.previewMediaReason
+              : input.patchSequence
+                ? 'Not available for an image sequence.'
+                : 'Choose a larger size or tick a tool first.'
+          : input.selectedMediaKind === 'video'
+            ? 'Drag or place one square on this video frame to preview the final output (P)'
+            : 'Drag or place one square on this photo to preview the final output (P)'
+        : input.sectionOffer
+          ? input.sectionDisabled
+            ? input.sectionDisabledReason
+            : 'Runs the plan on a few seconds of this video (P)'
+          : '';
 }
 
 interface PreviewSquareBindings {
