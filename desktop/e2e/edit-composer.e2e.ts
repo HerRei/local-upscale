@@ -146,8 +146,6 @@ test.describe('Edit composer and mask', () => {
     await page.keyboard.press(tab);
     await expect(paintBtn).toBeFocused();
     await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
-    await page.keyboard.press(tab);
     await expect(lightning).toBeFocused();
 
     // When a mask is already present, Tab reaches Painted area then Clear before Lightning.
@@ -163,8 +161,6 @@ test.describe('Edit composer and mask', () => {
     await expect(page.getByRole('button', { name: 'Painted area' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(page.getByRole('button', { name: 'Clear the mask' })).toBeFocused();
-    await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
     await page.keyboard.press(tab);
     await expect(lightning).toBeFocused();
   });
@@ -195,7 +191,7 @@ test.describe('Edit composer and mask', () => {
     await expect(refBtn).toBeDisabled();
     await expect(refBtn).toHaveAttribute('title', 'Qwen Image Edit 2511 takes 2 references.');
 
-    // Tab order: Examples -> prompt -> remove buttons -> Paint mask… -> Reference (disabled) -> Lightning tip -> Lightning.
+    // Tab order: Examples -> prompt -> remove buttons -> Paint mask… -> Reference (disabled) -> Lightning (tips skipped).
     const tab = tabKey(browserName);
     await page.getByRole('button', { name: 'Examples' }).focus();
     await page.keyboard.press(tab);
@@ -209,8 +205,6 @@ test.describe('Edit composer and mask', () => {
     await page.keyboard.press(tab);
     await expect(page.getByRole('button', { name: 'Paint mask…' })).toBeFocused();
     await page.keyboard.press(tab);
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
-    await page.keyboard.press(tab);
     await expect(page.getByRole('switch', { name: 'Lightning' })).toBeFocused();
 
     // Removing the second reference re-enables Reference.
@@ -219,7 +213,11 @@ test.describe('Edit composer and mask', () => {
     await expect(refBtn).toBeEnabled();
 
     // Switching to Mage-Flow (limit 0) marks the attached tile over, disables Start, and offers Remove them.
-    await page.getByRole('button', { name: 'Change the edit model' }).click();
+    await page.getByRole('button', { name: /^Edit model,/ }).click();
+    await page
+      .getByRole('group', { name: 'Edit model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     const sheet = page.getByRole('dialog', { name: 'Model library' });
     await sheet.getByRole('button', { name: /^Mage-Flow/ }).click();
     await sheet.getByRole('button', { name: 'Use for this job' }).click();

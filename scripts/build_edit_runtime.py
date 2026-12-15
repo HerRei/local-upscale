@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,21 @@ WINDOWS_CUDA_RUNTIME = (
     "cudart-sd-bin-win-cu12-x64.zip",
     "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
 )
+
+
+def prebuilt_asset(
+    platform_name: str, backend: str, arch: str | None = None
+) -> tuple[str, str] | None:
+    """Return a verified prebuilt archive only when its CPU architecture matches.
+
+    Upstream stable-diffusion.cpp Windows archives are x64-only; never unpack one for ARM64.
+    """
+    raw_arch = (platform.machine() if arch is None else arch).strip().lower()
+    if raw_arch not in {"x86_64", "amd64"}:
+        return None
+    return PREBUILT.get((platform_name, backend))
+
+
 # LocalSR's change to the pinned source: the --cond-file and --one-step options that Remove
 # reflections (WindowSeat) runs with. Applied to the runtimes built here (Metal, Linux CPU and
 # Vulkan); the prebuilt Windows archives are upstream's own and do not have them.
@@ -167,7 +183,7 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
     if metadata.is_file() and json.loads(metadata.read_text()).get("backend") != actual_backend:
         raise ValueError("Use a fresh editing runtime destination when changing native backends")
     destination.mkdir(parents=True, exist_ok=True)
-    asset = PREBUILT.get((sys.platform, backend))
+    asset = prebuilt_asset(sys.platform, backend, arch=arch)
     if asset:
         files = unpack_verified_release(asset, destination)
         if ("sd-cli.exe" if sys.platform == "win32" else "sd-cli") not in files:

@@ -178,6 +178,7 @@ UPDATE_TARGETS = {
     "windows-x86_64-cuda": "windows-x86_64-cuda-native",
     "windows-x86_64-cpu": "windows-x86_64-cpu-native",
     "windows-x86_64-directml": "windows-x86_64-directml-native",
+    "windows-arm64-qnn": "windows-aarch64-qnn-native",
     "linux-x86_64-cpu": "linux-x86_64-cpu-native",
     "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
@@ -1237,7 +1238,7 @@ def test_feed_contract_cli(tmp_path: Path) -> None:
     ]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert "7 update targets and their signatures" in result.stdout
+    assert "8 update targets and their signatures" in result.stdout
     for changed in (command[:-1] + ["1.2.4-beta"], command[:4] + command[-2:]):
         result = subprocess.run(changed, capture_output=True, text=True, check=False)
         assert result.returncode != 0

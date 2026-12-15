@@ -92,16 +92,17 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
         "cuda" => 0,
         "rocm" => 1,
         "directml" => 2,
-        "mps" => 3,
-        "cpu" => 4,
-        _ => 5,
+        "qnn" => 3,
+        "mps" => 4,
+        "cpu" => 5,
+        _ => 6,
     };
     (rank, backend)
 }
 
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda"),
+        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
         "linux" => matches!(backend, "cpu" | "cuda" | "rocm"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",
@@ -113,6 +114,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
         "CUDA" => Ok("cuda".into()),
         "ROCM" => Ok("rocm".into()),
         "DIRECTML" => Ok("directml".into()),
+        "QNN" => Ok("qnn".into()),
         "CPU" => Ok("cpu".into()),
         "MPS" => Ok("mps".into()),
         _ => Err(invalid("Unsupported engine payload backend")),
@@ -120,7 +122,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
 }
 
 fn infer_backend_from_id(id: &str) -> Option<String> {
-    for backend in ["cuda", "rocm", "directml", "mps", "cpu"] {
+    for backend in ["cuda", "rocm", "directml", "qnn", "mps", "cpu"] {
         if id.contains(&format!("-{backend}-")) {
             return Some(backend.into());
         }
@@ -204,29 +206,38 @@ pub(crate) async fn fetch_feed_json(
             "Signed updates have not been configured for this build",
         ));
     }
-    let endpoint = format!(
-        "{}/{}.json",
-        config.feed.trim_end_matches('/'),
-        feed_channel
-    );
-    let url: Url = endpoint
-        .parse()
-        .map_err(|e| invalid(format!("Invalid update feed URL: {e}")))?;
-    if !is_allowed_feed_or_download_url(&url, config) {
-        return Err(invalid("Update feeds require HTTPS"));
+    let urls = config.feed_urls(feed_channel)?;
+    for url in &urls {
+        if !is_allowed_feed_or_download_url(url, config) {
+            return Err(invalid("Update feeds require HTTPS"));
+        }
     }
     let client = http_client(config)?;
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await?
-        .error_for_status()?;
-    if !is_allowed_feed_or_download_url(response.url(), config) {
-        return Err(invalid("Update feed redirect left HTTPS"));
+    for url in &urls {
+        let Ok(response) = client
+            .get(url.clone())
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !is_allowed_feed_or_download_url(response.url(), config) {
+            return Err(invalid("Update feed redirect left HTTPS"));
+        }
+        let Ok(response) = response.error_for_status() else {
+            continue;
+        };
+        let Ok(bytes) = response.bytes().await else {
+            continue;
+        };
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            return Ok(parsed);
+        }
     }
-    let bytes = response.bytes().await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Err(updates::unreachable_feed_error(updates::feed_host_labels(
+        &urls,
+    )))
 }
 
 /// Extract and signature-verify all engine packages of the feed for `os`/`arch` and
@@ -1651,6 +1662,9 @@ pub async fn choose_engine_manifest(
 ) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let dialog = app
         .dialog()
         .file()

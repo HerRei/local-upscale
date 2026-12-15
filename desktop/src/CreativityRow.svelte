@@ -34,6 +34,7 @@
         type="button"
         role="radio"
         aria-checked={value === stop.value}
+        tabindex={value === stop.value ? 0 : -1}
         class:active={value === stop.value}
         {disabled}
         title={`${stop.title} (${stop.value} of ${CREATIVITY_MAX})`}

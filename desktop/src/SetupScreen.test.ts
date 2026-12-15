@@ -77,20 +77,15 @@ it.each([
   platform(os);
   const user = userEvent.setup();
   render(SetupScreen);
-  await user.tab();
+  await user.click(
+    screen.getByRole('button', { name: 'About Check for updates when LocalSR starts' }),
+  );
   expect(screen.getByRole('tooltip').textContent).toContain(
     os === 'MacIntel' ? 'LocalSR menu' : 'Help menu',
   );
   await next(user);
   expect(screen.getByLabelText(`Show LocalSR in the ${name}`)).toBeTruthy();
-  await user.tab();
-  await user.tab();
-  await user.tab();
-  await user.tab();
-  await user.tab();
-  await user.tab();
-  await user.tab();
-  await user.tab();
+  await user.click(screen.getByRole('button', { name: `About Show LocalSR in the ${name}` }));
   expect(screen.getByRole('tooltip').textContent).toBe(excerpt);
   expect(
     (screen.getByLabelText('Play a sound when a file finishes') as HTMLInputElement).checked,
@@ -117,9 +112,12 @@ it('opens each privacy explanation with its exact text', async () => {
   ];
   for (const [label, text] of entries) {
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: `About ${label}` }));
+    const control = screen.getByRole('switch', { name: label });
+    expect(document.activeElement).toBe(control);
+    expect(control.getAttribute('aria-describedby')).toBeTruthy();
+    await user.keyboard('?');
     expect(screen.getByRole('tooltip').textContent).toBe(text);
-    await user.tab();
+    await user.keyboard('{Escape}');
   }
 });
 
@@ -127,11 +125,11 @@ it('explains high contrast and sound', async () => {
   const user = userEvent.setup();
   render(SetupScreen);
   await next(user);
-  for (let i = 0; i < 6; i++) await user.tab();
+  await user.click(screen.getByRole('button', { name: 'About High contrast' }));
   expect(screen.getByRole('tooltip').textContent).toBe(
     'Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast.',
   );
-  for (let i = 0; i < 4; i++) await user.tab();
+  await user.click(screen.getByRole('button', { name: 'About Play a sound when a file finishes' }));
   expect(screen.getByRole('tooltip').textContent).toBe(
     'Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too.',
   );
@@ -201,11 +199,8 @@ it('traps focus in each page and ignores Escape', async () => {
   render(SetupScreen);
   const dialog = screen.getByRole('dialog');
   const privacyOrder = [
-    screen.getByRole('button', { name: 'About Check for updates when LocalSR starts' }),
     screen.getByRole('switch', { name: 'Check for updates when LocalSR starts' }),
-    screen.getByRole('button', { name: 'About Send an anonymous count with each update check' }),
     screen.getByRole('switch', { name: 'Send an anonymous count with each update check' }),
-    screen.getByRole('button', { name: 'About Offer to report crashes' }),
     screen.getByRole('switch', { name: 'Offer to report crashes' }),
     screen.getByRole('button', { name: 'What LocalSR sends, and why' }),
     screen.getByRole('button', { name: 'Continue' }),
@@ -219,13 +214,10 @@ it('traps focus in each page and ignores Escape', async () => {
   await next(user);
   const trayName = /Mac/.test(navigator.platform) ? 'menu bar' : 'system tray';
   const lookOrder = [
-    ...screen.getAllByRole('radio'),
+    screen.getByRole('radio', { checked: true }),
     screen.getByRole('switch', { name: 'Colour-blind friendly colours' }),
-    screen.getByRole('button', { name: 'About High contrast' }),
     screen.getByRole('switch', { name: 'High contrast' }),
-    screen.getByRole('button', { name: `About Show LocalSR in the ${trayName}` }),
     screen.getByRole('switch', { name: `Show LocalSR in the ${trayName}` }),
-    screen.getByRole('button', { name: 'About Play a sound when a file finishes' }),
     screen.getByRole('switch', { name: 'Play a sound when a file finishes' }),
     screen.getByRole('button', { name: 'Back' }),
     screen.getByRole('button', { name: 'Done' }),

@@ -36,9 +36,10 @@ use crate::{
     state::{emit_state_changed, lock, AppState},
     types::{
         AutopilotApplied, AutopilotChange, AutopilotExplainItem, AutopilotFinding,
-        AutopilotFixChange, AutopilotGenerative, AutopilotPlan, AutopilotReason, AutopilotRegion,
-        CapabilityInfo, CatalogManifest, CatalogModel, EngineInfo, FixStageSelection, MediaItem,
-        StartBatchInput, StepStageSelection, SuggestLook, UiSettings, WorkerEnvelope,
+        AutopilotFixChange, AutopilotGenerative, AutopilotOffer, AutopilotPlan, AutopilotPlanCost,
+        AutopilotReason, AutopilotRegion, CapabilityInfo, CatalogManifest, CatalogModel,
+        EngineInfo, FixStageSelection, MediaItem, StartBatchInput, StepStageSelection, SuggestLook,
+        UiSettings, WorkerEnvelope,
     },
     worker::send,
 };
@@ -72,9 +73,22 @@ const DEFECTS: [&str; 2] = ["noise", "jpeg"];
 const SCENE_SIGNALS: [&str; 10] = [
     "content", "upscale", "faces", "blur", "lowlight", "halos", "text", "scan", "flicker", "shake",
 ];
-const ALL_FINDING_ORDER: [&str; 12] = [
-    "noise", "jpeg", "blur", "lowlight", "halos", "text", "faces", "upscale", "content", "scan",
-    "flicker", "shake",
+const ALL_FINDING_ORDER: [&str; 15] = [
+    "noise",
+    "jpeg",
+    "blur",
+    "lowlight",
+    "halos",
+    "text",
+    "faces",
+    "upscale",
+    "content",
+    "scan",
+    "flicker",
+    "shake",
+    "monochrome",
+    "marks_found",
+    "glass",
 ];
 const FIX_STRENGTH_PARAM: &str = crate::commands::FIX_STRENGTH_PARAM;
 /// A fix's strength below Full needs both: the parameter and the mix.
@@ -956,7 +970,7 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
     }
     if !matches!(
         settings.content.as_str(),
-        "" | "photo" | "illustration" | "film" | "old_video"
+        "" | "photo" | "illustration" | "film" | "old_video" | "scan"
     ) {
         return Some(reason("not_photo", &[("content", json!(settings.content))]));
     }
@@ -1580,6 +1594,7 @@ fn decide_full_recipe(
     let mut target_content = cur_content.to_owned();
     let mut film_grain = false;
     let mut monochrome = false;
+    let mut tone = "";
     let mut old_scan = false;
     let mut seen_content = "";
     let mut subkind = "";
@@ -1594,6 +1609,11 @@ fn decide_full_recipe(
             .get("monochrome")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        tone = cf
+            .evidence
+            .get("tone")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         subkind = cf
             .evidence
             .get("subkind")
@@ -1708,10 +1728,25 @@ fn decide_full_recipe(
     let mut skipped_for_time: Option<String> = None;
     let multi_fix = has_feature(inputs.features, "image_multi_fix");
 
-    for name in ["blur", "jpeg", "noise"] {
+    let blur_decision =
+        find("blur")
+            .filter(|_| sure_active("blur"))
+            .map_or(rules::BlurDecision::None, |found| {
+                let kind = found
+                    .evidence
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                rules.blur_decision(&found.level, kind, level_of("noise"))
+            });
+
+    for name in ["jpeg", "noise", "blur"] {
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };
+        if name == "blur" && matches!(blur_decision, rules::BlurDecision::Sharpen(_)) {
+            continue;
+        }
         if !multi_fix && !fixes.is_empty() {
             explanations.push(explain::fix_item(
                 settings,
@@ -1721,7 +1756,10 @@ fn decide_full_recipe(
             ));
             continue;
         }
-        let blur_strength = rules.blur_strength(&found.level, level_of("noise"));
+        let blur_strength = match blur_decision {
+            rules::BlurDecision::Deblur(strength) => Some(strength),
+            rules::BlurDecision::None | rules::BlurDecision::Sharpen(_) => None,
+        };
         if (name == "blur" && (blur_strength.is_none() || !strength_runs))
             || (strict && !strength_runs)
         {
@@ -1830,11 +1868,18 @@ fn decide_full_recipe(
                     because.push(why);
                     return None;
                 }
-                let preserve_grain = name == "noise" && film_grain;
-                let strength = if preserve_grain && strength_runs {
-                    candidate.plan.strength.min(0.4)
+                let base_strength = if name == "noise" && strength_runs {
+                    rules.noise_strength().unwrap_or(candidate.plan.strength)
+                } else if name == "jpeg" && strength_runs {
+                    rules.jpeg_strength().unwrap_or(candidate.plan.strength)
                 } else {
                     candidate.plan.strength
+                };
+                let preserve_grain = name == "noise" && film_grain;
+                let strength = if preserve_grain && strength_runs {
+                    base_strength.min(0.4)
+                } else {
+                    base_strength
                 };
                 if preserve_grain {
                     notes.push(reason("film_grain_kept", &[]));
@@ -1929,11 +1974,7 @@ fn decide_full_recipe(
                 && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
         }) {
-            let strength = if level_of("lowlight") == "strong" {
-                0.7
-            } else {
-                0.5
-            };
+            let strength = rules.lowlight_strength(level_of("lowlight"));
             let mut params = serde_json::Map::new();
             params.insert("lowlight_strength".into(), json!(strength));
             if !settings.step_stages.iter().any(|s| s.step == "lowlight") {
@@ -1973,22 +2014,60 @@ fn decide_full_recipe(
         });
     }
 
+    if let rules::BlurDecision::Sharpen(strength) = blur_decision {
+        if has_feature(inputs.features, "image_sharpen") {
+            let mut params = serde_json::Map::new();
+            params.insert("strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "sharpen".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
+        }
+    }
+
+    let active_upscaler_id = chosen_upscaler
+        .map(|model| model.model_id.as_str())
+        .unwrap_or(settings.selected_model_id.as_str());
+    let upscaler_detail = inputs
+        .catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == active_upscaler_id)
+        .map(|model| model.detail)
+        .or_else(|| {
+            crate::catalog::bundles(inputs.catalog)
+                .find(|model| model.model_id == active_upscaler_id)
+                .map(|model| model.detail)
+        })
+        .map_or("texture", |detail| match detail {
+            crate::types::ModelDetail::Faithful => "faithful",
+            crate::types::ModelDetail::Texture => "texture",
+            crate::types::ModelDetail::Generative => "generative",
+        });
+    let text_strength = rules.text_strength(upscaler_detail);
+
     if !strict
         && !is_video
         && target_scale > 1
         && sure_active("text")
         && has_feature(inputs.features, "image_text")
     {
-        if !settings.step_stages.iter().any(|s| s.step == "text") {
-            download_bytes =
-                download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+        if let Some(strength) = text_strength {
+            if !settings.step_stages.iter().any(|s| s.step == "text") {
+                download_bytes =
+                    download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+            }
+            let mut params = serde_json::Map::new();
+            params.insert("text_strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "text".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
         }
-        steps.push(StepStageSelection {
-            step: "text".into(),
-            model_id: None,
-            params: None,
-            mask_path: None,
-        });
     }
 
     if is_video && sure_active("scan") && has_feature(inputs.features, "video_deinterlace") {
@@ -2070,15 +2149,20 @@ fn decide_full_recipe(
         video_deflicker = Some(true);
     }
 
+    let sharpen_from_blur = matches!(blur_decision, rules::BlurDecision::Sharpen(_));
     let registered_steps = [
         ("faces", "faces", "image_faces", true),
         ("lowlight", "lowlight", "image_lowlight", !is_video),
         ("dehalo", "halos", "image_dehalo", true),
+        ("sharpen", "blur", "image_sharpen", sharpen_from_blur),
         ("text", "text", "image_text", !is_video && target_scale > 1),
         ("deinterlace", "scan", "video_deinterlace", is_video),
         ("stabilise", "shake", "video_stabilise", is_video),
     ];
     for (step, defect, feature, in_scope) in registered_steps {
+        if step == "sharpen" && !sharpen_from_blur {
+            continue;
+        }
         let Some(found) = find(defect) else { continue };
         let selected = steps.iter().find(|stage| stage.step == step);
         let sharp_faces = step == "faces"
@@ -2128,6 +2212,8 @@ fn decide_full_recipe(
                 )
             } else if !has_feature(inputs.features, feature) {
                 reason("engine_lacks", &[("feature", json!(feature))])
+            } else if step == "text" && text_strength.is_none() {
+                reason("faithful_upscaler", &[])
             } else {
                 reason("no_model", &[])
             };
@@ -2196,7 +2282,8 @@ fn decide_full_recipe(
         ));
     }
 
-    if monochrome && !strict {
+    let colour_offer = !strict && rules.offers_colour(monochrome, tone);
+    if colour_offer {
         notes.push(reason("colour_offer", &[]));
     }
     if old_scan {
@@ -2341,7 +2428,7 @@ fn decide_full_recipe(
         && steps.is_empty()
         && video_deflicker.is_none()
         && !old_scan
-        && !monochrome
+        && !colour_offer
         && remove_fixes.is_empty()
         && remove_steps.is_empty()
         && target_content == "photo";
@@ -2821,6 +2908,16 @@ fn plan_for_with_model(
     }
     plan.added_cost = decision.added_cost;
     plan.download_bytes = plan.download_bytes.max(decision.download_bytes);
+    if plan.check == "checked"
+        && !inputs.busy
+        && inputs
+            .selected
+            .first()
+            .is_some_and(|media| media.kind == "image")
+    {
+        let strict = settings.suggest_look == SuggestLook::Strict;
+        plan.offers = compute_offers(inputs, &plan.findings, strict);
+    }
     let mut explanations = decision.explain;
     explain::places(&mut explanations, plan.regions.len());
     let order = |entry: &AutopilotExplainItem| match entry.element.as_str() {
@@ -3143,14 +3240,34 @@ fn write_choice(
     applied
 }
 
+#[cfg(test)]
 pub(crate) fn estimate_plan_input(
     state: &AppState,
     plan_id: &str,
 ) -> AppResult<(String, crate::types::StartBatchInput)> {
+    estimate_plan_input_with_offers(state, plan_id, &[])
+}
+
+pub(crate) fn estimate_plan_input_with_offers(
+    state: &AppState,
+    plan_id: &str,
+    offers: &[String],
+) -> AppResult<(String, crate::types::StartBatchInput)> {
     let CurrentPlan { plan, revision, .. } = current_plan(state)?;
     let changed = || AppError::Validation("The photo or the settings changed.".into());
     let plan = plan.ok_or_else(changed)?;
-    let choice = plan_choice(&plan, plan_id, true).ok_or_else(changed)?;
+    let normalized = validate_requested_offers(&plan, offers)?;
+    let choice =
+        plan_choice_for_offers(&plan, plan_id, true, !normalized.is_empty()).ok_or_else(changed)?;
+    let catalog = lock(&state.catalog)?.clone();
+    let model_root = state.model_root();
+    let merged_change = change_with_offers(choice.change, &catalog, &model_root, &normalized);
+    let effective = PlanChoice {
+        change: &merged_change,
+        sets_preset: choice.sets_preset,
+        kind: choice.kind,
+        generative: choice.generative,
+    };
     let mut settings = lock(&state.settings)?.clone();
     if application_revision(&settings) != revision {
         return Err(changed());
@@ -3158,10 +3275,226 @@ pub(crate) fn estimate_plan_input(
     let photo = lock(&state.database)?
         .get_media(&plan.media_id)?
         .ok_or_else(changed)?;
-    write_choice(&mut settings, choice, &plan.media_id, plan_id);
+    write_choice(&mut settings, effective, &plan.media_id, plan_id);
     let input =
         crate::commands::preview_batch_input(state, &settings, Some(&photo), &settings.task)?;
     Ok((plan.media_id, input))
+}
+
+fn default_colour_model(catalog: &CatalogManifest) -> Option<&CatalogModel> {
+    catalog.models.iter().find(|model| {
+        !model.is_coming_soon()
+            && model.native_scale == 1
+            && model.fixes.iter().any(|fix| fix == "colour")
+    })
+}
+
+fn default_dereflect_model(model_root: &Path) -> Option<crate::editing::EditModel> {
+    let models = crate::editing::step_models_in(model_root).ok()?;
+    let candidates: Vec<_> = models
+        .into_iter()
+        .filter(|model| !model.is_coming_soon() && model.task.as_deref() == Some("dereflect"))
+        .collect();
+    candidates
+        .iter()
+        .find(|model| model.installed)
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+fn compute_offers(
+    inputs: &Inputs<'_>,
+    findings: &[AutopilotFinding],
+    strict: bool,
+) -> Vec<AutopilotOffer> {
+    if !inputs
+        .selected
+        .first()
+        .is_some_and(|media| media.kind == "image")
+    {
+        return Vec::new();
+    }
+    let find = |name: &str| findings.iter().find(|f| f.defect == name);
+    let mut offers = Vec::new();
+
+    // 1. Colour (`monochrome`)
+    let is_mono = find("monochrome").is_some_and(|f| {
+        f.sure
+            && (f.level != "none"
+                || f.evidence
+                    .get("monochrome")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false))
+    }) || find("content").is_some_and(|f| {
+        f.evidence
+            .get("monochrome")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    let colour_ticked = inputs
+        .settings
+        .fix_stages
+        .iter()
+        .any(|stage| stage.fix == "colour");
+    if !strict && is_mono && !colour_ticked && default_colour_model(inputs.catalog).is_some() {
+        offers.push(AutopilotOffer {
+            step: "colour".into(),
+            code: "monochrome".into(),
+            args: serde_json::Map::new(),
+        });
+    }
+
+    // 2. Dust & scratches (`marks_found`)
+    let repair_ticked = inputs
+        .settings
+        .step_stages
+        .iter()
+        .any(|stage| stage.step == "repair");
+    if !repair_ticked && has_feature(inputs.features, "image_repair") {
+        if let Some(found) = find("marks_found") {
+            let count = found
+                .evidence
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if found.sure
+                && matches!(found.level.as_str(), "slight" | "clear" | "strong")
+                && count > 0
+            {
+                let mut args = serde_json::Map::new();
+                args.insert("count".into(), json!(count));
+                offers.push(AutopilotOffer {
+                    step: "repair".into(),
+                    code: "marks_found".into(),
+                    args,
+                });
+            }
+        }
+    }
+
+    // 3. Reflections (`glass`)
+    let dereflect_ticked = inputs
+        .settings
+        .step_stages
+        .iter()
+        .any(|stage| stage.step == "dereflect");
+    let has_dereflect_bundle = crate::editing::bundled_entries().is_ok_and(|entries| {
+        entries.iter().any(|entry| {
+            !entry.is_coming_soon()
+                && entry.kind.as_deref() == Some(crate::editing::STEP_MODEL_KIND)
+                && entry.task.as_deref() == Some("dereflect")
+        })
+    });
+    if !dereflect_ticked && has_feature(inputs.features, "image_dereflect") && has_dereflect_bundle
+    {
+        if let Some(found) = find("glass") {
+            let available = found
+                .evidence
+                .get("available")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if available && found.sure && matches!(found.level.as_str(), "clear" | "strong") {
+                offers.push(AutopilotOffer {
+                    step: "dereflect".into(),
+                    code: "glass".into(),
+                    args: serde_json::Map::new(),
+                });
+            }
+        }
+    }
+
+    offers
+}
+
+fn validate_requested_offers(plan: &AutopilotPlan, offers: &[String]) -> AppResult<Vec<String>> {
+    let mut normalized = Vec::new();
+    for step in offers {
+        if !plan.offers.iter().any(|offer| offer.step == *step) {
+            return Err(AppError::Validation(format!(
+                "Suggestion offer '{step}' is not available for this plan."
+            )));
+        }
+        if !normalized.contains(step) {
+            normalized.push(step.clone());
+        }
+    }
+    Ok(normalized)
+}
+
+fn plan_choice_for_offers<'a>(
+    plan: &'a AutopilotPlan,
+    plan_id: &str,
+    main_matches: bool,
+    has_offers: bool,
+) -> Option<PlanChoice<'a>> {
+    if let Some(choice) = plan_choice(plan, plan_id, main_matches || has_offers) {
+        return Some(choice);
+    }
+    // Clean / matches plans with no `change` can still be used once an offer is added (W-11).
+    if has_offers && plan.plan_id == plan_id {
+        static EMPTY_CHANGE: LazyLock<AutopilotChange> = LazyLock::new(AutopilotChange::default);
+        return Some(PlanChoice {
+            change: &EMPTY_CHANGE,
+            sets_preset: None,
+            kind: None,
+            generative: None,
+        });
+    }
+    None
+}
+
+fn change_with_offers(
+    base: &AutopilotChange,
+    catalog: &CatalogManifest,
+    model_root: &Path,
+    offers: &[String],
+) -> AutopilotChange {
+    let mut change = base.clone();
+    if offers.is_empty() {
+        return change;
+    }
+    // Normalize single-fix legacy field into `fixes` before appending offer fixes.
+    if change.fixes.is_empty() && !change.fix.is_empty() {
+        change.fixes.push(AutopilotFixChange {
+            fix: change.fix.clone(),
+            model_id: change.model_id.clone(),
+            strength: change.strength,
+            held_by: change.held_by.clone(),
+        });
+    }
+    for offer in offers {
+        match offer.as_str() {
+            "colour" if !change.fixes.iter().any(|f| f.fix == "colour") => {
+                if let Some(model) = default_colour_model(catalog) {
+                    change.fixes.push(AutopilotFixChange {
+                        fix: "colour".into(),
+                        model_id: model.model_id.clone(),
+                        strength: 1.0,
+                        held_by: None,
+                    });
+                }
+            }
+            "repair" if !change.steps.iter().any(|s| s.step == "repair") => {
+                change.steps.push(StepStageSelection {
+                    step: "repair".into(),
+                    model_id: None,
+                    params: None,
+                    mask_path: None,
+                });
+            }
+            "dereflect" if !change.steps.iter().any(|s| s.step == "dereflect") => {
+                let model_id = default_dereflect_model(model_root).map(|m| m.model_id);
+                change.steps.push(StepStageSelection {
+                    step: "dereflect".into(),
+                    model_id,
+                    params: None,
+                    mask_path: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    change
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3580,15 +3913,121 @@ pub async fn use_suggestion(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     plan_id: String,
+    offers: Option<Vec<String>>,
 ) -> AppResult<()> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = use_checked(&state, &plan_id);
+        let offer_list = offers.unwrap_or_default();
+        let outcome = use_checked_with_offers(&state, &plan_id, &offer_list);
         emit_state_changed(&app);
         outcome
     })
     .await
     .map_err(|error| AppError::Config(format!("Could not use the suggestion: {error}")))?
+}
+
+/// Computes time and download cost for a suggestion plan including selected offers (C8).
+#[tauri::command]
+pub async fn suggestion_cost(
+    state: State<'_, Arc<AppState>>,
+    plan_id: String,
+    offers: Option<Vec<String>>,
+) -> AppResult<AutopilotPlanCost> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        suggestion_cost_checked(&state, &plan_id, offers.as_deref().unwrap_or(&[]))
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not estimate the suggestion cost: {error}")))?
+}
+
+pub(crate) fn suggestion_cost_checked(
+    state: &AppState,
+    plan_id: &str,
+    offers: &[String],
+) -> AppResult<AutopilotPlanCost> {
+    let CurrentPlan { plan, revision, .. } = current_plan(state)?;
+    let changed = || AppError::Validation(CHANGED.into());
+    let plan = plan.ok_or_else(changed)?;
+    let normalized = validate_requested_offers(&plan, offers)?;
+    let choice =
+        plan_choice_for_offers(&plan, plan_id, true, !normalized.is_empty()).ok_or_else(changed)?;
+    let catalog = lock(&state.catalog)?.clone();
+    let settings = lock(&state.settings)?.clone();
+    if application_revision(&settings) != revision {
+        return Err(changed());
+    }
+    let photo = lock(&state.database)?
+        .get_media(&plan.media_id)?
+        .ok_or_else(changed)?;
+    let megapixels = (f64::from(photo.width) * f64::from(photo.height)) / 1_000_000.0;
+    let model_root = state.model_root();
+
+    let mut added_cost = if plan.plan_id == plan_id {
+        plan.added_cost
+    } else {
+        0.0
+    };
+    let mut download_bytes = if plan.plan_id == plan_id {
+        plan.download_bytes
+    } else {
+        plan.alternatives
+            .iter()
+            .find(|a| a.plan_id == plan_id)
+            .map_or(0, |a| a.download_bytes)
+    };
+    for offer in &normalized {
+        match offer.as_str() {
+            "colour" => {
+                if let Some(model) = default_colour_model(&catalog) {
+                    added_cost += model.relative_time * megapixels;
+                    if !model.installed {
+                        download_bytes = download_bytes.saturating_add(model.size_bytes);
+                    }
+                }
+            }
+            "repair" => {
+                if let Some(migan) = catalog
+                    .models
+                    .iter()
+                    .find(|m| m.model_id == crate::commands::INPAINT_MODEL_ID)
+                {
+                    added_cost += migan.relative_time * megapixels;
+                    if !migan.installed {
+                        download_bytes = download_bytes.saturating_add(migan.size_bytes);
+                    }
+                }
+            }
+            "dereflect" => {
+                if let Some(bundle) = default_dereflect_model(&model_root) {
+                    if !bundle.installed {
+                        download_bytes = download_bytes.saturating_add(bundle.total_size_bytes);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let merged_change = change_with_offers(choice.change, &catalog, &model_root, &normalized);
+    let mut proposed = settings.clone();
+    write_choice(
+        &mut proposed,
+        PlanChoice {
+            change: &merged_change,
+            sets_preset: choice.sets_preset,
+            kind: choice.kind,
+            generative: choice.generative,
+        },
+        &plan.media_id,
+        plan_id,
+    );
+    let estimate = estimate_for(state, &photo, &proposed);
+    Ok(AutopilotPlanCost {
+        added_cost,
+        download_bytes,
+        estimate,
+    })
 }
 
 #[tauri::command]
@@ -3605,45 +4044,78 @@ pub async fn undo_suggestion(state: State<'_, Arc<AppState>>, app: AppHandle) ->
 
 /// Writes the plan the window showed, or refuses with 4.3's sentence when it is not the plan
 /// the host computes now.
+#[cfg(test)]
 pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
+    use_checked_with_offers(state, plan_id, &[])
+}
+
+pub(crate) fn use_checked_with_offers(
+    state: &AppState,
+    plan_id: &str,
+    offers: &[String],
+) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    let _scheduler = lock(&state.scheduler)?;
-    let _io = lock(&state.settings_io)?;
-    let CurrentPlan {
-        plan,
-        identity,
-        revision,
-    } = current_plan_for_use(state, true)?;
-    let changed = || AppError::Validation(CHANGED.into());
-    let plan = plan.ok_or_else(changed)?;
-    let choice = plan_choice(&plan, plan_id, false).ok_or_else(changed)?;
-    let original = if choice.generative.is_some() {
-        Some(identity.ok_or_else(changed)?)
-    } else {
-        None
-    };
-    let (previous, mut applied) = {
-        let mut settings = lock(&state.settings)?;
-        // Another window save may have landed since the plan was computed.
-        if application_revision(&settings) != revision {
-            return Err(changed());
+    let (media_id, run_find_marks) = {
+        let _scheduler = lock(&state.scheduler)?;
+        let _io = lock(&state.settings_io)?;
+        let CurrentPlan {
+            plan,
+            identity,
+            revision,
+        } = current_plan_for_use(state, true)?;
+        let changed = || AppError::Validation(CHANGED.into());
+        let plan = plan.ok_or_else(changed)?;
+        let normalized = validate_requested_offers(&plan, offers)?;
+        let choice = plan_choice_for_offers(&plan, plan_id, false, !normalized.is_empty())
+            .ok_or_else(changed)?;
+        let original = if choice.generative.is_some() {
+            Some(identity.ok_or_else(changed)?)
+        } else {
+            None
+        };
+        let catalog = lock(&state.catalog)?.clone();
+        let model_root = state.model_root();
+        let merged_change = change_with_offers(choice.change, &catalog, &model_root, &normalized);
+        let effective = PlanChoice {
+            change: &merged_change,
+            sets_preset: choice.sets_preset,
+            kind: choice.kind,
+            generative: choice.generative,
+        };
+        let (previous, mut applied) = {
+            let mut settings = lock(&state.settings)?;
+            // Another window save may have landed since the plan was computed.
+            if application_revision(&settings) != revision {
+                return Err(changed());
+            }
+            let previous = settings.clone();
+            let applied = write_choice(&mut settings, effective, &plan.media_id, plan_id);
+            (previous, applied)
+        };
+        if let Err(error) = state.write_settings() {
+            *lock(&state.settings)? = previous;
+            return Err(error);
         }
-        let previous = settings.clone();
-        let applied = write_choice(&mut settings, choice, &plan.media_id, plan_id);
-        (previous, applied)
+        let media_id = plan.media_id.clone();
+        if let Some(identity) = original {
+            let mut original = plan;
+            original.alternatives.clear();
+            original.look_available = false;
+            original.more_detail_too_slow = None;
+            applied.look_card = Some((identity, Box::new(original)));
+        }
+        lock(&state.autopilot)?.applied = Some(applied);
+        let needs_marks = normalized.iter().any(|o| o == "repair")
+            && lock(&state.database)?
+                .get_media(&media_id)?
+                .is_some_and(|item| item.repair_found == 0)
+            && lock(&state.worker.sender)?.is_some()
+            && has_feature(&engine_features(state)?, crate::found_marks::FEATURE);
+        (media_id, needs_marks)
     };
-    if let Err(error) = state.write_settings() {
-        *lock(&state.settings)? = previous;
-        return Err(error);
+    if run_find_marks {
+        let _ = crate::found_marks::find_marks_checked(state, &media_id, None);
     }
-    if let Some(identity) = original {
-        let mut original = plan;
-        original.alternatives.clear();
-        original.look_available = false;
-        original.more_detail_too_slow = None;
-        applied.look_card = Some((identity, Box::new(original)));
-    }
-    lock(&state.autopilot)?.applied = Some(applied);
     Ok(())
 }
 

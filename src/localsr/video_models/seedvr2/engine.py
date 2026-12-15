@@ -207,6 +207,17 @@ class SeedVR2Engine:
             gc.collect()
             torch.mps.empty_cache()
 
+    def close(self) -> None:
+        """Release runner references and clear device caches."""
+        if isinstance(getattr(self, "ctx", None), dict):
+            self.ctx.clear()
+        self.runner = None
+        gc.collect()
+        if self.device == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        elif self.device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     @contextmanager
     def _observe_tiles(self, callback, report):
         """Report actual VAE work, clipped to the unpadded exported frame."""

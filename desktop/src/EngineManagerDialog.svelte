@@ -224,7 +224,7 @@
                 {@const verifyId = row.installedEntry.id}
                 <button
                   type="button"
-                  class="button compact ghost"
+                  class="link-button"
                   aria-label={`Verify ${row.label}`}
                   disabled={busy || processing}
                   on:click={() => onVerify(verifyId)}
@@ -235,7 +235,7 @@
                 {@const removeId = row.installedEntry.id}
                 <button
                   type="button"
-                  class="button compact ghost danger"
+                  class="link-button danger"
                   disabled={busy || processing}
                   on:click={() => onRemove(removeId)}
                   >{rowError && failingAction === 'remove' ? 'Try again' : 'Remove'}</button

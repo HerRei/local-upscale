@@ -443,8 +443,9 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
     case 'blur':
       return {
         label: 'Blur',
-        title: 'Reduces blur from motion or missed focus.',
-        tip: 'Sharpens motion blur or slightly missed focus at the original size before enlarging, where heavy camera shake softens only partly.',
+        title:
+          'Reduces straight motion blur. For soft photos or mild defocus, use Natural sharpen.',
+        tip: 'Reduces straight camera motion blur at the original size before enlarging. For soft photos, mild defocus, or mild hand shake, Natural sharpen works better; avoid Blur on sharp photos.',
       };
     case 'jpeg':
       return media === 'video'
@@ -462,7 +463,7 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
       return {
         label: 'Noise',
         title: 'Removes grain and sensor noise.',
-        tip: 'Removes sensor noise and grain at the original size before enlarging, where Light and Medium mix back part of the original texture.',
+        tip: 'Removes sensor noise and grain at the original size before enlarging. Medium keeps fine texture on light and moderate noise; use Full for heavy noise.',
       };
     case 'colour':
       return {
@@ -471,7 +472,7 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         tip:
           media === 'video'
             ? "Adds colour to black-and-white videos, where the colours are the model's guess and carry from frame to frame so they stay steady."
-            : "Adds colour to black-and-white photos, where the colours are the model's guess and colour photos get recoloured too.",
+            : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.',
       };
     case 'stabilise':
       return {
@@ -501,7 +502,7 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
           ? 'Repairs marks that you paint over: dust, scratches, spots, stains.'
           : 'Repairs small marks that you paint over: dust, scratches, spots.',
         tip: modelled
-          ? 'Fills dust, scratches, spots, and stains that you paint over, or marks found with Find marks. Keep the brush close.'
+          ? 'Fills dust, scratches, spots, and stains that you paint over, or specks found with Find marks. Find marks misses long thin scratches, so paint those by hand.'
           : 'Fills small dust specks, scratches, and spots that you paint over from the pixels right beside them. Wide marks smear.',
       };
     case 'dereflect':
@@ -516,7 +517,7 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         label: 'Low light',
         title:
           'Brightens photos taken in too little light. A photo that is already bright changes little.',
-        tip: 'Lifts dark shadows in photos taken in too little light before other fixes run, where 50% keeps a night photo looking like night. Bright photos barely change.',
+        tip: 'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
       };
     case 'temporal_denoise':
       return {

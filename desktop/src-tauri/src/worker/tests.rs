@@ -1381,6 +1381,7 @@ fn pending(messages: &[Value]) -> Vec<crate::database::PendingJob> {
     messages
         .iter()
         .map(|message| crate::database::PendingJob {
+            chained_from: None,
             id: string(&message["data"], "job_id"),
             request_json: message.to_string(),
         })
@@ -4031,6 +4032,39 @@ fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
     assert!(text.contains("Traceback (most recent call last):"));
     assert!(text.contains("_check_overload_body(func)"));
     assert!(!text.contains("noise-001"));
+}
+
+#[test]
+fn drain_engine_stderr_filters_rocm_null_no_such_file_noise() {
+    use std::io::Cursor;
+
+    let input = concat!(
+        "(null): No such file or directory\n",
+        "(null): No such file or directory\n",
+        "Real warning line\n",
+        "  (null): No such file or directory  \n",
+        "RuntimeError: real failure\n",
+    );
+    let tail = std::sync::Mutex::new(StderrTail::default());
+    let mut error_lines = Vec::new();
+    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail, |line| {
+        error_lines.push(line.to_owned())
+    });
+
+    assert_eq!(error_lines, ["RuntimeError: real failure"]);
+    let text = tail.lock().unwrap().text();
+    assert!(
+        !text.contains("(null): No such file or directory"),
+        "{text}"
+    );
+    assert!(text.contains("Real warning line"), "{text}");
+    assert!(text.contains("RuntimeError: real failure"), "{text}");
+
+    let from_text = StderrTail::from_text(input).text();
+    assert!(
+        !from_text.contains("(null): No such file or directory"),
+        "{from_text}"
+    );
 }
 
 #[test]
@@ -6927,6 +6961,69 @@ mod edit_batches {
     }
 
     #[test]
+    fn queue_contract_dispatches_only_the_upscale_whose_edit_produced_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        crate::commands::tests::edit_batches::set_chained_upscale_model(&state);
+        let mut input = edit_input(&["a", "b"]);
+        input.then_upscale = true;
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (edit_output, upscale) = {
+            let db = lock(&state.database).unwrap();
+            let jobs = db.queued_job_window(4).unwrap();
+            let [bad_edit, skipped, good_edit, upscale] = jobs.as_slice() else {
+                panic!("expected two edit and upscale pairs")
+            };
+            let wrong_order =
+                [&skipped.id, &bad_edit.id, &good_edit.id, &upscale.id].map(Clone::clone);
+            assert!(db.reorder_waiting_jobs(&wrong_order, &[]).is_err());
+            db.finish_job(&bad_edit.id, "failed", "", "The edit engine failed.")
+                .unwrap();
+            let skipped = db
+                .jobs_by_id(std::slice::from_ref(&skipped.id))
+                .unwrap()
+                .remove(&skipped.id)
+                .unwrap();
+            assert_eq!(skipped.status, "failed");
+            assert_eq!(skipped.error, "Not started: the edit failed.");
+            let request = db.job_request(&good_edit.id).unwrap().unwrap();
+            let output = request["data"]["output_path"].as_str().unwrap().to_owned();
+            std::fs::write(&output, b"saved edit").unwrap();
+            db.finish_job(&good_edit.id, "completed", &output, "")
+                .unwrap();
+            (output, upscale.id.clone())
+        };
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        assert!(begin_dispatch(&state, false).unwrap());
+        let message: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("upscale was not sent: {}", failure(&state, &upscale))),
+        )
+        .unwrap();
+        assert_eq!(message["data"]["job_id"], upscale);
+        assert_eq!(message["data"]["image_path"], edit_output);
+        assert_eq!(
+            message["data"]["expected_source_file_identity"],
+            serde_json::to_value(
+                crate::verified_dir::regular_file_identity(Path::new(&edit_output)).unwrap()
+            )
+            .unwrap()
+        );
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        assert!(receiver.try_recv().is_err());
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    #[test]
     fn host_security_cancelling_or_removing_a_waiting_edit_cleans_its_copy() {
         for action in ["cancel queue", "cancel media", "remove"] {
             let directory = tempfile::tempdir().unwrap();
@@ -6952,7 +7049,7 @@ mod edit_batches {
                 "cancel media" => {
                     crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap()
                 }
-                _ => crate::commands::remove_media_checked(&state, "a").unwrap(),
+                _ => crate::commands::remove_queued_checked(&state, &pending.id).unwrap(),
             }
             assert!(!copy.exists(), "{action}");
         }
@@ -7369,6 +7466,8 @@ fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() 
     crate::commands::start_edit_checked(
         &state,
         crate::editing::StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: "m1".into(),
             media_ids: Vec::new(),
             launch_ids: Vec::new(),
@@ -8245,7 +8344,7 @@ fn hipc_app_restart_mid_queue_interrupts_running_and_resumes_queued() {
 }
 
 #[test]
-fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queued() {
+fn hipc_remove_media_refuses_running_and_waiting_photos() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
     ready_for_batches(&state);
@@ -8275,7 +8374,9 @@ fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queue
     assert!(crate::commands::remove_media_checked(&state, "a").is_err());
     assert!(crate::commands::remove_media_checked(&state, "b").is_err());
 
-    // Removing non-batch queued photo "d" succeeds and deletes its queued job via cascade.
+    // Taking the separate waiting job out of the queue lets its media be removed.
+    assert!(crate::commands::remove_media_checked(&state, "d").is_err());
+    crate::commands::remove_queued_checked(&state, "d").unwrap();
     crate::commands::remove_media_checked(&state, "d").unwrap();
     let db = lock(&state.database).unwrap();
     assert!(db.get_media("d").unwrap().is_none());
@@ -8625,6 +8726,7 @@ fn a_withdrawn_or_failed_save_ends_without_a_result() {
         "job_failed",
         json!({"job_id": "a", "error_message": "A file named \"a.png\" already exists in the output folder. Nothing was replaced, and this result was not saved."}),
     ));
+    assert_eq!(state.worker.save_failures.load(Ordering::SeqCst), 1);
     let runtime = lock(&state.runtime).unwrap().clone();
     assert!(runtime.saving.is_empty());
     assert!(runtime.result_preview_data_url.is_empty());
@@ -9082,4 +9184,194 @@ fn bundled_engine_executable_in_prefers_resource_dir_then_current_exe_parent() {
         bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
         Some(res_worker)
     );
+}
+
+#[test]
+fn lifecycle_sigkill_and_gpu_deaths_have_plain_reasons() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    #[cfg(unix)]
+    let (killed, fault, failed) = (9, 11, 1 << 8);
+    #[cfg(windows)]
+    let (killed, fault, failed) = (-9_i32 as u32, 0xC000_0005, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    for (raw, stderr, expected) in [
+        (
+            killed,
+            "",
+            "ran out of memory, try Safe memory or a smaller tile",
+        ),
+        (fault, "", "GPU failed"),
+        (failed, "HIP error: invalid device", "GPU failed"),
+    ] {
+        record_engine_exit_report(
+            &state,
+            &Ok(std::process::ExitStatus::from_raw(raw)),
+            false,
+            stderr,
+        );
+        let reports = crate::crash_reports::list(&state.paths);
+        assert_eq!(reports[0].report.message, expected);
+        crate::crash_reports::delete_all(&state.paths).unwrap();
+    }
+}
+
+#[test]
+fn lifecycle_stopping_a_save_leaves_its_job_out_of_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let mut request = json!({"type": "benchmark_request", "data": {}});
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .prepare("writing", &mut request)
+        .unwrap();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "writing".into();
+        runtime.saving.push(SavingResult {
+            job_id: "writing".into(),
+            ..Default::default()
+        });
+    }
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let cancellation = lock(&state.worker.cancellation).unwrap();
+    assert!(!cancellation.is_cancelling("writing"));
+    assert!(!cancellation.expired(Instant::now() + Duration::from_secs(60)));
+}
+
+#[test]
+fn lifecycle_timing_diagnostics_have_a_path_free_record_by_job_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = batch_state(dir.path());
+    Arc::get_mut(&mut state).unwrap().photo_timings = None;
+    let off = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    assert!(!off.contains("timing_stamps"));
+    let mut timing = crate::run_report::PhotoTimings::default();
+    let base = Instant::now();
+    let at = |ms| base + Duration::from_millis(ms);
+    let job = uuid::Uuid::new_v4().to_string();
+    let media = uuid::Uuid::new_v4().to_string();
+    timing.select(&media, at(10));
+    timing.admit_photo(&job, &media, at(20));
+    timing.admit_photo("/home/alice/holiday.jpg", &media, at(20));
+    timing.begin_handshake(at(0));
+    timing.finish_handshake(
+        at(4),
+        &json!({
+            "timing_clock_received_ns": 1_001_000_000_u64,
+            "timing_clock_sent_ns": 1_003_000_000_u64,
+        }),
+    );
+    timing.call(std::slice::from_ref(&job), at(30));
+    for (kind, phase, time) in [
+        ("tile_update", "started", 40_u64),
+        ("tile_update", "completed", 50),
+        ("tile_update", "completed", 60),
+        ("result_picture_ready", "", 80),
+        ("job_completed", "", 70),
+    ] {
+        timing.worker_event(&envelope(
+            kind,
+            json!({
+                "job_id": job, "phase": phase, "timing_ns": 1_000_000_000_u64 + time * 1_000_000,
+                "output_path": "/home/alice/holiday.jpg", "name": "holiday.jpg",
+            }),
+        ));
+    }
+    Arc::get_mut(&mut state).unwrap().photo_timings = Some(std::sync::Mutex::new(timing));
+    let shareable = crate::commands::diagnostic_summary_checked(&state, false).unwrap();
+    assert!(!shareable.contains("timing_stamps"));
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["timing_stamps"].is_object(), "{summary}");
+    let record = report["timing_stamps"].as_object().unwrap();
+    assert_eq!(record.len(), 1);
+    let stamps = &record[&job];
+    assert_eq!(stamps.as_object().unwrap().len(), 7);
+    let select = stamps["select"].as_u64().unwrap();
+    for (field, elapsed_ms) in [
+        ("select", 0),
+        ("press", 10),
+        ("job_call", 20),
+        ("first_tile", 30),
+        ("last_tile", 50),
+        ("preview_ready", 70),
+        ("rename", 60),
+    ] {
+        assert_eq!(
+            stamps[field].as_u64().unwrap() - select,
+            elapsed_ms * 1_000_000
+        );
+    }
+    let serialized = serde_json::to_string(record).unwrap();
+    assert!(!serialized.contains('/'));
+    assert!(!serialized.contains("holiday.jpg"));
+    assert!(!serialized.contains(&media));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lifecycle_support_bundle_has_a_bounded_kernel_fault_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["amdgpu_kernel_faults"].is_array(), "{summary}");
+}
+
+#[test]
+fn lifecycle_skipped_jobs_keep_a_sentence_after_the_engine_acknowledges_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let db = lock(&state.database).unwrap();
+    db.mark_batch_cancelling("a", crate::cancellation::SkipReason::User)
+        .unwrap();
+    db.finish_job("a", "cancelled", "", "Cancelled by the user.")
+        .unwrap();
+    db.stop_queued_jobs_except(crate::disk_room::NOT_STARTED, &["c".into()])
+        .unwrap();
+    drop(db);
+    let snapshot = state.snapshot().unwrap();
+    let reason = |id| {
+        snapshot
+            .media
+            .iter()
+            .find(|media| media.id == id)
+            .unwrap()
+            .skip_reason
+            .as_deref()
+    };
+    assert_eq!(
+        reason("a"),
+        Some("This job was cancelled before it started.")
+    );
+    assert_eq!(reason("b"), Some(crate::disk_room::NOT_STARTED));
+    assert_eq!(reason("c"), None);
+}
+
+#[test]
+fn lifecycle_gpu_crash_notice_is_kept_for_one_subsequent_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(dir.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    remember_gpu_crash(&paths).unwrap();
+    drop(state);
+
+    let next = AppState::from_paths(paths.clone()).unwrap();
+    take_previous_gpu_crash(&next);
+    assert_eq!(
+        next.take_startup_notices(),
+        ["GPU failed in the previous session. Try CPU or a smaller tile."]
+    );
+    take_previous_gpu_crash(&next);
+    assert!(next.take_startup_notices().is_empty());
+    assert!(!paths.next_root.join(GPU_CRASH_MARKER).exists());
 }

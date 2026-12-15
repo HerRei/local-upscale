@@ -1019,6 +1019,29 @@ def worker_target_arch(target: str | None) -> str | None:
     return None
 
 
+def effective_target_arch(target: str | None = None) -> str:
+    """Return the normalized target architecture (`arm64` or `x86_64`)."""
+    if explicit := worker_target_arch(target):
+        return explicit
+    machine = platform.machine().strip().lower()
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    if machine in ("x86_64", "amd64"):
+        return "x86_64"
+    return machine
+
+
+def supports_edit_runtime(platform_name: str | None = None, arch: str | None = None) -> bool:
+    """Whether a native sd-cli editing runtime is bundled for this platform and architecture.
+
+    Windows on ARM64 has no prebuilt sd-cli binary; omit the editing runtime so editing
+    features stay absent the way any missing engine feature is gated (docs/design/080-ui.md W-32).
+    """
+    resolved_platform = sys.platform if platform_name is None else platform_name
+    resolved_arch = effective_target_arch() if arch is None else arch
+    return not (resolved_platform == "win32" and resolved_arch == "arm64")
+
+
 def build_worker(target: str | None = None, private_preview_media: bool = False) -> None:
     if shutil.which("pyinstaller") is None:
         try:
@@ -1051,21 +1074,33 @@ def build_worker(target: str | None = None, private_preview_media: bool = False)
     environment = os.environ.copy()
     if private_preview_media:
         environment["LOCALSR_PRIVATE_PREVIEW_MEDIA"] = "1"
-    if target_arch := worker_target_arch(target):
+    target_arch = worker_target_arch(target)
+    resolved_arch = effective_target_arch(target)
+    if target_arch:
         environment["LOCALSR_TARGET_ARCH"] = target_arch
-    import torch
-    from build_edit_runtime import build as build_edit_runtime
+    elif sys.platform == "win32" and resolved_arch == "arm64":
+        environment["LOCALSR_TARGET_ARCH"] = "arm64"
+    if supports_edit_runtime(sys.platform, resolved_arch):
+        import torch
+        from build_edit_runtime import build as build_edit_runtime
 
-    editing_backend = (
-        "MPS"
-        if sys.platform == "darwin"
-        else "ROCM"
-        if torch.version.hip
-        else "CUDA"
-        if torch.version.cuda
-        else "CPU"
-    )
-    build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
+        editing_backend = (
+            "MPS"
+            if sys.platform == "darwin"
+            else "ROCM"
+            if torch.version.hip
+            else "CUDA"
+            if torch.version.cuda
+            else "CPU"
+        )
+        build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
+    else:
+        environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
+        print(
+            "Omitting the native editing runtime on Windows ARM64 (no ARM64 sd-cli binary; "
+            "editing features stay gated by missing runtime).",
+            flush=True,
+        )
     run(
         [
             sys.executable,

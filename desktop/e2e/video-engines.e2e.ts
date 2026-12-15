@@ -391,3 +391,24 @@ test.describe('SDR to HDR', () => {
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /SDR to HDR/);
   });
 });
+
+test('the view switch appears with the first result', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, { ...videoScenario, worker: 'ready', videoSource: true });
+  await showPane(page, 'preview');
+  // Before the video has any output or finished section preview, Original | Split | Result is hidden.
+  await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+
+  // With a completed video result, Original | Split | Result appears in the Preview header.
+  await openApp(page, {
+    photos: 0,
+    video: true,
+    videoCompare: true,
+    videoResultSeconds: 4,
+    task: 'video',
+  });
+  await showPane(page, 'preview');
+  const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+  await expect(views).toBeVisible();
+  await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
+});

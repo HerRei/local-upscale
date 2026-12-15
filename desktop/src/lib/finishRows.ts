@@ -79,7 +79,7 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
       return {
         label: 'Text',
         title: 'Keeps lettering readable when the photo is enlarged.',
-        tip: 'Finds lines of lettering and rebuilds them from the original photo instead of letting the upscaler redraw them, which needs an enlargement. Downloads 4.7 MB once.',
+        tip: 'Finds lines of lettering and blends in a plain enlargement of the original photo so GAN or generative upscalers do not invent letter shapes. Leave it off with faithful upscalers like HAT, where it only softens text. Downloads 4.7 MB once.',
         tag: '',
       };
     case 'dehalo':
@@ -93,7 +93,7 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
       return {
         label: 'Natural sharpen',
         title: 'Crisper edges without rims.',
-        tip: 'Makes edges crisper at the final size without bright rims and leaves flat noise alone, where Light or Medium is plenty after an upscaler.',
+        tip: 'Makes edges crisper at the final size without bright rims and leaves flat noise alone. Use Full on soft photos, mild defocus, or mild hand shake, and Light or Medium after an upscaler.',
         tag: '',
       };
     case 'grain':
@@ -103,7 +103,7 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
         tip:
           media === 'video'
             ? 'Adds film grain at the final size to hide overly smooth areas, which makes video files much larger at high amounts.'
-            : 'Adds film grain at the final size, which hides the smooth look left by strong denoising.',
+            : 'Adds film grain at the final size; around 10% restores texture after strong denoising, while 25% and above looks visibly grainy.',
         tag: '',
       };
   }
@@ -414,12 +414,12 @@ const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
   faces: () =>
     'Faces restores small or soft faces, and a restored face can look different from the person, so check it.',
   text: () =>
-    'Text keeps lettering readable by finding lines of text and rebuilding them from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and first use downloads 4.7 MB.',
+    'Text blends in a plain enlargement of detected lettering so GAN or generative upscalers do not invent letter shapes. Leave it off with faithful upscalers like HAT, where it only softens text. It does nothing at Same size, and first use downloads 4.7 MB.',
   dehalo: () =>
     'Dehalo removes the bright and dark rims beside edges that over-sharpened photos and some upscalers leave.',
   sharpen: () =>
-    'Natural sharpen makes edges crisper without rims and leaves noise alone. An upscaler already sharpens, so use less after one.',
-  grain: () => 'Film grain adds grain, which hides the smooth look of a strong noise fix.',
+    'Natural sharpen makes edges crisper without rims and leaves noise alone. Use Full for soft photos or mild defocus, and less after an upscaler.',
+  grain: () => 'Film grain adds grain; around 10% restores texture after a strong noise fix.',
 };
 
 /** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */

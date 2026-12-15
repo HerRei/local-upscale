@@ -185,6 +185,7 @@ fn a_patch_is_refused_while_a_job_runs_or_waits_and_nothing_is_sent() {
         .unwrap()
         .admit_jobs(|_| {
             Ok(vec![NewJob {
+                chained_from: None,
                 id: "queued".into(),
                 media_id: "media".into(),
                 request_json: "{}".into(),
@@ -1191,6 +1192,7 @@ fn sample_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -1203,6 +1205,13 @@ fn sample_media() -> crate::types::MediaItem {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: false,

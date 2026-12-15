@@ -19,6 +19,9 @@ pub struct AppPaths {
     /// The clips of video sections (`start_jobs` with a `video_range`). They are caches, so the
     /// cache cleanup removes them (`cache_cleanup::entries`).
     pub sections_root: PathBuf,
+    /// Low-resolution MP4 playback copies of image sequences (`sequence_proxy.rs`, C16).
+    /// They are caches, so `Clear cache` removes them.
+    pub sequence_proxies_root: PathBuf,
     pub legacy_settings: PathBuf,
     pub default_output: PathBuf,
     /// The folder whose `LocalSR` folder holds LocalSR's caches (the previews, the
@@ -93,6 +96,7 @@ impl AppPaths {
             work_root: next_root.join("work"),
             preview_root: cache_base.join("LocalSR").join("previews"),
             sections_root: cache_base.join("LocalSR").join("sections"),
+            sequence_proxies_root: cache_base.join("LocalSR").join("sequence-proxies"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             next_root,
@@ -132,6 +136,7 @@ impl AppPaths {
             self.work_root.clone(),
             self.preview_root.clone(),
             self.sections_root.clone(),
+            self.sequence_proxies_root.clone(),
             cache_root.join("gpu-checks"),
             cache_root.join("coreml"),
         ];
@@ -1712,6 +1717,7 @@ impl AppPaths {
             work_root: next_root.join("work"),
             preview_root: shared_root.join("previews"),
             sections_root: root.join("LocalSR").join("sections"),
+            sequence_proxies_root: root.join("LocalSR").join("sequence-proxies"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             default_output: root.join("output"),

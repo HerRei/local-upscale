@@ -485,7 +485,7 @@ it('opens the full details of a slot whose lines are cut, from More and with the
         { ...item('two', 'a'), details: ['Models: Second'] },
       ],
     });
-    const more = await screen.findByRole('button', { name: 'All details of slot 1' });
+    const more = await screen.findByRole('button', { name: 'More details of slot 1' });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.details-full')).toBeNull();
     await fireEvent.click(more);
@@ -742,7 +742,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     close.mockClear();
     const full = () => document.querySelector('.details-full');
     // Opened by a click that leaves the focus where it was, as in WebKit.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(full()).toBeNull();
@@ -755,7 +755,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     expect(full()).toBeNull();
     expect(close).not.toHaveBeenCalled();
     // A click elsewhere closes a list that More keeps open.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.pointerDown(screen.getByRole('region', { name: 'Compare canvas' }));
     expect(full()).toBeNull();
@@ -1005,11 +1005,13 @@ it('does not step video frames with arrows when a button or radio in the pane ha
     const { view, video } = await loadedVideos([clip('one'), clip('two')], [4, 4]);
     const sliderRadio = screen.getByRole('radio', { name: 'Slider' });
     const playBtn = screen.getByRole('button', { name: 'Play comparison' });
-    for (const control of [sliderRadio, playBtn]) {
-      control.focus();
-      expect(await fireEvent.keyDown(control, { key: 'ArrowRight' })).toBe(true);
-      expect(video.currentTime).toBe(0);
-    }
+    sliderRadio.focus();
+    // Roving radiogroup consumes ArrowRight to switch layout, without stepping video frames.
+    expect(await fireEvent.keyDown(sliderRadio, { key: 'ArrowRight' })).toBe(false);
+    expect(video.currentTime).toBe(0);
+    playBtn.focus();
+    expect(await fireEvent.keyDown(playBtn, { key: 'ArrowRight' })).toBe(true);
+    expect(video.currentTime).toBe(0);
     view.unmount();
   } finally {
     restore();
@@ -1205,4 +1207,134 @@ it('allows hiding the original in video Boxes, keeping M inactive', async () => 
   } finally {
     restore();
   }
+});
+
+it('Details folds the strip to one line and D toggles it', async () => {
+  const originalHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  try {
+    const entries = [
+      originalItem('orig', 'a'),
+      {
+        ...item('span', 'a'),
+        label: 'SPAN ×4',
+        details: ['Model: SPAN ×4', 'Scale: 4×', 'Time: 9 s'],
+      },
+      {
+        ...item('hat', 'a'),
+        label: 'HAT-S ×4',
+        details: ['Model: HAT-S ×4', 'Scale: 4×', 'Time: 1:04'],
+      },
+    ];
+    const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+    const toggle = screen.getByRole('button', { name: 'Details' });
+    expect(toggle.getAttribute('title')).toBe('Show or hide the details under the pictures (D)');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(view.container.querySelector('.compare-details')?.classList.contains('folded')).toBe(
+      false,
+    );
+
+    // Click folds to one line listing visible slots with their times.
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    const strip = view.container.querySelector('.compare-details') as HTMLElement;
+    expect(strip.classList.contains('folded')).toBe(true);
+    expect(strip.textContent).toContain('2 SPAN ×4 · 9 s');
+    expect(strip.textContent).toContain('3 HAT-S ×4 · 1:04');
+    expect(screen.queryByRole('group', { name: 'Slot 2 details' })).toBeNull();
+
+    // Key D toggles it back open, but ignores text fields.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    await fireEvent.keyDown(input, { key: 'd' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    input.remove();
+
+    await fireEvent.keyDown(document.body, { key: 'd' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(strip.classList.contains('folded')).toBe(false);
+    expect(screen.getByRole('group', { name: 'Slot 2 details' })).toBeTruthy();
+
+    // Help tip includes the W-19 sentence.
+    expect(view.container.querySelector('.compare-header .help-tip-text')?.textContent).toContain(
+      'D folds the details, and the eye on a slot hides it.',
+    );
+    view.unmount();
+
+    // Below 720 px window height, Details starts folded.
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 });
+    const shortView = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+    expect(screen.getByRole('button', { name: 'Details' }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(
+      shortView.container.querySelector('.compare-details')?.classList.contains('folded'),
+    ).toBe(true);
+    shortView.unmount();
+  } finally {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+  }
+});
+
+it('any slot can be hidden, the last one cannot', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4', details: ['Model: SPAN ×4', 'Time: 9 s'] },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', details: ['Model: HAT-S ×4', 'Time: 1:04'] },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+
+  const hideSpan = screen.getByRole('button', { name: 'Hide SPAN ×4 from the boxes' });
+  expect(hideSpan.getAttribute('title')).toBe('Hide this result, so the others get its room');
+  expect(hideSpan.getAttribute('aria-pressed')).toBe('false');
+
+  await fireEvent.click(hideSpan);
+  const showSpan = screen.getByRole('button', { name: 'Show SPAN ×4 in the boxes' });
+  expect(showSpan.getAttribute('title')).toBe('Show this result');
+  expect(showSpan.getAttribute('aria-pressed')).toBe('true');
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  expect(
+    [...view.container.querySelectorAll('.box-bar .slot-number')].map((el) => el.textContent),
+  ).toEqual(['1', '3']);
+  expect(view.container.querySelectorAll('.compare-slot')[1].classList.contains('resting')).toBe(
+    true,
+  );
+
+  // Hiding the original leaves HAT-S as the last visible slot: its eye becomes disabled.
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+  expect(view.container.querySelectorAll('.box')).toHaveLength(1);
+  const hideHat = screen.getByRole('button', {
+    name: 'Hide HAT-S ×4 from the boxes',
+  }) as HTMLButtonElement;
+  expect(hideHat.disabled).toBe(true);
+  expect(hideHat.getAttribute('title')).toBe('One picture stays.');
+
+  // Showing SPAN again re-enables HAT-S's eye.
+  await fireEvent.click(showSpan);
+  expect(hideHat.disabled).toBe(false);
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  view.unmount();
+});
+
+it('Slider shows hidden slots again', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4' },
+    { ...item('hat', 'a'), label: 'HAT-S ×4' },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide SPAN ×4 from the boxes' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide HAT-S ×4 from the boxes' }));
+  expect(view.container.querySelectorAll('.box')).toHaveLength(1);
+
+  await view.rerender({ ...props, layout: 'slider', items: entries });
+  await view.rerender({ ...props, layout: 'boxes', items: entries });
+  expect(view.container.querySelectorAll('.box')).toHaveLength(3);
+  expect(
+    screen
+      .getByRole('button', { name: 'Hide SPAN ×4 from the boxes' })
+      .getAttribute('aria-pressed'),
+  ).toBe('false');
+  view.unmount();
 });

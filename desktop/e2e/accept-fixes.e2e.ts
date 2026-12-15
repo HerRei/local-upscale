@@ -91,7 +91,7 @@ test('2 trials replace the estimate and restore focus after Stop', async ({ page
     speedProbe: { models: [model, second], measured },
   });
   await page.locator('.foot-plan').click();
-  await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+  await page.getByRole('button', { name: 'Try others on this photo (upscalers)' }).click();
   const lib = page.getByRole('dialog', { name: 'Model library' });
   for (const name of [/LocalSR Photo S/, /LocalSR Photo M/])
     await lib.getByRole('checkbox', { name }).check();
@@ -254,7 +254,11 @@ test('3 keyboard focus reveals Improve above the pinned library actions', async 
     .first()
     .click();
   const link = lib.getByRole('button', { name: 'Improve estimate' });
-  const previous = lib.locator('.detail').getByRole('button', { name: 'After', exact: true });
+  const previous = lib
+    .locator('.detail')
+    .getByRole('radiogroup', { name: 'Example picture' })
+    .getByRole('radio')
+    .last();
   if (await previous.count()) await previous.focus();
   else await lib.locator('.list button.row').last().focus();
   for (let i = 0; i < 40; i++) {

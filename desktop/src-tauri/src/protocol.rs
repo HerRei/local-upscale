@@ -41,6 +41,8 @@ pub enum OutputFormat {
     Heic,
     /// A Linear DNG in the camera colours of a RAW photo; always 16-bit.
     Dng,
+    /// A 32-bit FITS file keeping the source header.
+    Fits,
 }
 
 impl FromStr for OutputFormat {
@@ -54,6 +56,7 @@ impl FromStr for OutputFormat {
             "webp" => Ok(Self::Webp),
             "heic" => Ok(Self::Heic),
             "dng" => Ok(Self::Dng),
+            "fits" => Ok(Self::Fits),
             _ => Err(AppError::Validation(format!(
                 "unsupported output format: {value}"
             ))),
@@ -273,6 +276,13 @@ pub struct ImageJobRequest {
         skip_serializing_if = "is_default_output_bit_depth"
     )]
     pub output_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_bit_depth: Option<String>,
+    #[serde(
+        default = "default_fits_stretch",
+        skip_serializing_if = "is_default_fits_stretch"
+    )]
+    pub fits_stretch: String,
     pub device: String,
     #[serde(default = "default_tile_size")]
     pub tile_size: u32,
@@ -592,6 +602,14 @@ fn default_output_bit_depth() -> u8 {
 
 fn is_default_output_bit_depth(depth: &u8) -> bool {
     *depth == 8
+}
+
+fn default_fits_stretch() -> String {
+    "auto".into()
+}
+
+fn is_default_fits_stretch(stretch: &str) -> bool {
+    stretch.is_empty() || stretch == "auto"
 }
 
 fn default_preview_max_fps() -> f64 {

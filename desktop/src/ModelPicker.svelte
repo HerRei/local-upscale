@@ -5,85 +5,154 @@
    * nothing, Space or Enter chooses, Tab goes on to whatever follows the list.
    */
   import HelpTip from './HelpTip.svelte';
+  import { tabFromKey } from './lib/keyboard';
   import type { PickerOption } from './lib/modelPicker';
 
-  /** The models to list, from `pickerOptions`. */
+  /** The models to list, from `pickerOptions` or `StepModelSelect`. */
   export let options: readonly PickerOption[];
-  /** The menu's accessible name: `Model for Noise`, `Upscaler model`. */
+  /** The menu's accessible name: `Model for Noise`, `Upscaler model`, `Method`. */
   export let menuName: string;
+  /** Visible heading above the menu. */
+  export let label = 'Model';
+  export let showHead = true;
   export let tip =
     'Quick and Best mark what those presets use. Choosing a model here applies to this job, and All models opens the library with examples, speeds, and licences.';
+  export let disabled = false;
+  export let compact = false;
   export let choose: (modelId: string) => void;
+  /** Optional footer link label (`All {n} models…`) and handler to open the library. */
+  export let allModelsLabel = '';
+  export let onAllModels: (() => void) | undefined = undefined;
 
   let menu: HTMLDivElement | undefined;
 
-  /** One stop for Tab: the chosen model, else the first one that can be chosen. */
-  $: stopId =
-    options.find((option) => option.chosen && !option.own)?.modelId ??
-    options.find((option) => !option.disabled)?.modelId;
+  function optionDisabled(option: PickerOption): boolean {
+    return disabled || option.disabled || option.own || Boolean(option.soon);
+  }
+
+  function optionSub(option: PickerOption): string {
+    return [option.role, ...(option.disabledReason ? [option.disabledReason] : option.notes)]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  function optionTitle(option: PickerOption): string | undefined {
+    if (option.title) return option.title;
+    if (option.soon) return 'Coming in an update.';
+    if (disabled) return 'Available when the job finishes.';
+    return undefined;
+  }
+
+  /** One stop for Tab: the chosen enabled model, else the first one that can be chosen. */
+  $: stopId = disabled
+    ? undefined
+    : (options.find((option) => option.chosen && !optionDisabled(option))?.modelId ??
+      options.find((option) => !optionDisabled(option))?.modelId);
+
+  function select(option: PickerOption): void {
+    if (optionDisabled(option)) return;
+    choose(option.modelId);
+  }
 
   function keydown(event: KeyboardEvent): void {
-    const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
-    if (!keys.includes(event.key) || !menu) return;
+    if (disabled || !menu) return;
     const items = Array.from(
       menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
     );
     if (!items.length) return;
-    event.preventDefault();
-    const current = items.indexOf(event.target as HTMLButtonElement);
+    const current = Math.max(0, items.indexOf(event.target as HTMLButtonElement));
     const next =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? items.length - 1
-          : (Math.max(current, 0) +
-              (event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1) +
-              items.length) %
-            items.length;
-    items[next].focus();
+      tabFromKey(event.key, current, items.length, 'vertical') ??
+      tabFromKey(event.key, current, items.length, 'horizontal');
+    if (next !== null) {
+      event.preventDefault();
+      items[next].focus();
+      return;
+    }
+    if (
+      event.key.length === 1 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key !== ' '
+    ) {
+      const ch = event.key.toLowerCase();
+      for (let offset = 1; offset <= items.length; offset++) {
+        const candidate = items[(current + offset) % items.length];
+        const name =
+          candidate.querySelector('.picker-name')?.textContent?.trim().toLowerCase() ?? '';
+        if (name.startsWith(ch)) {
+          event.preventDefault();
+          candidate.focus();
+          return;
+        }
+      }
+    }
   }
 </script>
 
-<div class="picker-head">
-  <span class="picker-label">Model</span><HelpTip label="Model" text={tip} />
-</div>
+{#if showHead}
+  <div class="picker-head">
+    <span class="picker-label">{label}</span><HelpTip {label} text={tip} />
+  </div>
+{/if}
 <div
   class="picker"
+  class:compact
   role="menu"
   tabindex="-1"
   aria-label={menuName}
+  aria-disabled={disabled ? 'true' : undefined}
   bind:this={menu}
   on:keydown={keydown}
 >
   {#each options as option (option.modelId)}
+    {@const isChosen = option.chosen && !option.soon}
+    {@const isDisabled = optionDisabled(option)}
+    {@const sub = optionSub(option)}
     <button
       type="button"
       role="menuitemradio"
       class="picker-option"
-      class:chosen={option.chosen}
-      aria-checked={option.chosen}
-      disabled={option.disabled || option.own}
+      class:chosen={isChosen}
+      class:soon={Boolean(option.soon)}
+      aria-checked={isChosen}
+      disabled={isDisabled}
+      title={optionTitle(option)}
       tabindex={option.modelId === stopId ? 0 : -1}
       data-autofocus={option.modelId === stopId ? '' : undefined}
-      on:click={() => choose(option.modelId)}
+      on:click={() => select(option)}
     >
-      <span class="picker-dot" aria-hidden="true">{option.chosen ? '✓' : ''}</span>
+      <span class="picker-dot" aria-hidden="true">{isChosen ? '✓' : ''}</span>
       <span class="picker-body">
         <span class="picker-line">
-          <span class="picker-name">{option.name}</span>
+          <span class="picker-name"
+            >{option.name}{#if option.suffix}{' '}<span class="picker-suffix"
+                >{option.suffix.trimStart()}</span
+              >{:else if option.soon && !option.name.endsWith(' · soon')}{' '}<span
+                class="picker-suffix">{'· soon'}</span
+              >{/if}</span
+          >
           {#each option.presets as preset (preset)}<span class="pill {preset}"
               >{preset === 'quick' ? 'Quick' : 'Best'}</span
             >{/each}
         </span>
-        <span class="picker-sub"
-          >{[option.role, ...(option.disabledReason ? [option.disabledReason] : option.notes)]
-            .filter(Boolean)
-            .join(' · ')}</span
-        >
+        {#if sub}<span class="picker-sub">{sub}</span>{/if}
       </span>
     </button>
   {/each}
 </div>
+{#if allModelsLabel && onAllModels}
+  <div class="picker-foot">
+    <button
+      type="button"
+      class="link-button"
+      {disabled}
+      title={disabled ? 'Finish or cancel the run to change settings.' : undefined}
+      on:click={onAllModels}>{allModelsLabel}</button
+    >
+  </div>
+{/if}
 
 <style>
   .picker-head {
@@ -114,6 +183,9 @@
     font-size: var(--text-md);
     text-align: left;
   }
+  .picker.compact .picker-option {
+    padding-block: var(--space-2);
+  }
   .picker-option.chosen {
     background: var(--row-selected);
   }
@@ -126,6 +198,13 @@
   }
   .picker-option.chosen:disabled {
     opacity: 1;
+  }
+  .picker-option.soon .picker-name {
+    color: var(--secondary);
+  }
+  .picker-suffix {
+    color: var(--secondary);
+    font-weight: 400;
   }
   .picker-dot {
     flex: none;
@@ -156,5 +235,12 @@
     color: var(--secondary);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+  .picker-foot {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--divider);
   }
 </style>

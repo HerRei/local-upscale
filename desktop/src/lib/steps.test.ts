@@ -25,7 +25,7 @@ import type { FixKind, RecipeStage, StageKind } from './types';
 describe('step registry', () => {
   it('derives fix ordering, labels, stage kinds and feature gates from steps.json', () => {
     expect(PHASES.length).toBeGreaterThan(0);
-    expect(DEFAULT_FIX_ORDER).toEqual(['blur', 'jpeg', 'noise', 'colour']);
+    expect(DEFAULT_FIX_ORDER).toEqual(['jpeg', 'noise', 'blur', 'colour']);
     expect(FIX_LABELS).toEqual({
       noise: 'Noise',
       jpeg: 'JPEG artifacts',

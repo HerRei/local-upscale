@@ -257,10 +257,12 @@ def has_onnxruntime() -> bool:
 def stage_model(model_id: str, model_path: str) -> Callable[[], WindowFill] | None:
     """What opens the model a repair stage names, after checking it is the catalog's
     inpainting model, intact; None for a stage without a model (every mark gets Telea)."""
-    if not model_path:
+    if model_id == "standard" or (not model_id and not model_path):
         return None
     if model_id != INPAINT_MODEL.model_id:
         raise ValueError(f"The repair stage cannot use the model {model_id or model_path!r}.")
+    if not model_path:
+        raise ValueError(f"The repair stage requires a model path for {model_id!r}.")
     if not has_onnxruntime():
         raise RuntimeError(
             "This engine cannot run the Dust & scratches model: ONNX Runtime is missing."

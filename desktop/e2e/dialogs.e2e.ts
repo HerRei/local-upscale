@@ -103,12 +103,16 @@ test.describe('dialog keyboard behaviour', () => {
     await page.keyboard.press('Escape');
     await expect(library).toHaveCount(0);
     await showPane(page, 'enhance');
-    // The upscaler row now opens the library directly.
+    // The upscaler row opens the model picker popover, and All N models… opens the library.
     const change = page
       .getByRole('region', { name: 'Upscale' })
-      .getByRole('button', { name: 'Choose others…' });
+      .getByRole('button', { name: /^Upscale model,/ });
     await change.focus();
     await page.keyboard.press('Enter');
+    await page
+      .getByRole('group', { name: 'Upscale model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     await expect(library).toBeVisible();
     expect(await insideDialog(page)).toBe(true);
     await page.keyboard.press('Escape');

@@ -128,7 +128,13 @@ export function cpuHint(
       downloads: true,
     };
   const npu = capabilities.npu_hint;
-  if (npu)
+  if (npu) {
+    if (platform === 'linux' && npu.distro === 'fedora') {
+      return {
+        text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.`,
+        downloads: false,
+      };
+    }
     return {
       text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) can run models once ${
         platform === 'windows'
@@ -137,5 +143,6 @@ export function cpuHint(
       } is installed.`,
       downloads: false,
     };
+  }
   return null;
 }

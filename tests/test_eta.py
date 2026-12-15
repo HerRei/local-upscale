@@ -820,3 +820,31 @@ def test_the_machine_probe_runs_once_and_stays_in_bounds(monkeypatch):
     assert 0.5 <= first <= 10.0
     assert jp.machine_save_factor() == first
     assert calls == [1]
+
+
+def test_machine_save_factor_probes_whole_save_path(monkeypatch):
+    """080-list.md:83: the first save probe exercises the whole save path (pixel conversion,
+    PNG encode, disk write + flush/fsync, SHA-256 hash, and atomic replace), not just an
+    in-memory BytesIO encode."""
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr(jp, "_machine_factor", None)
+    replaced: list[tuple[str, str]] = []
+    fsynced: list[int] = []
+    real_replace = os.replace
+    real_fsync = os.fsync
+
+    def spy_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    def spy_fsync(fd):
+        fsynced.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    factor = jp.machine_save_factor()
+    assert 0.5 <= factor <= 10.0
+    assert len(replaced) >= 1, "first save probe must exercise atomic file replace on disk"
+    assert len(fsynced) >= 1, "first save probe must flush/fsync the written file"

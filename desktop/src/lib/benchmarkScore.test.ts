@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  boardVersionFor,
   buildLeaderboardSubmission,
+  comparableBoardEntries,
   computePlacement,
   rankEntries,
   extractHardwareCombo,
@@ -552,4 +554,35 @@ it('agrees with the shared version and calibration fixture', async () => {
     benchmarkScoreModule.scoreForTask('restoration', 1, fixture.engine_workload_version),
   ).toBeNull();
   expect(benchmarkScoreModule.scoreForTask('restoration', 1, 'localsr-benchmark-v3')).toBe(1200);
+});
+
+describe('boardVersionFor and comparableBoardEntries', () => {
+  it('picks the summary benchmark version when present and filters matching board entries', () => {
+    const entries = [
+      { id: 'old', benchmarkVersion: 'localsr-benchmark-v3' },
+      { id: 'missing', benchmarkVersion: undefined },
+      { id: 'new', benchmarkVersion: 'localsr-benchmark-v3.1' },
+    ];
+    const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+
+    expect(boardVersionFor(summary, entries)).toBe('localsr-benchmark-v3');
+    expect(comparableBoardEntries(entries, 'localsr-benchmark-v3').map((e) => e.id)).toEqual([
+      'old',
+      'missing',
+    ]);
+    expect(comparableBoardEntries(entries, 'localsr-benchmark-v3.1').map((e) => e.id)).toEqual([
+      'new',
+    ]);
+  });
+
+  it('defaults to v3.1 when no summary exists and the board has v3.1 entries, else v3', () => {
+    const v3Only = [{ id: 'old', benchmarkVersion: 'localsr-benchmark-v3' }];
+    const mixed = [
+      { id: 'old', benchmarkVersion: 'localsr-benchmark-v3' },
+      { id: 'new', benchmarkVersion: 'localsr-benchmark-v3.1' },
+    ];
+
+    expect(boardVersionFor(null, v3Only)).toBe('localsr-benchmark-v3');
+    expect(boardVersionFor(null, mixed)).toBe('localsr-benchmark-v3.1');
+  });
 });

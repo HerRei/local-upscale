@@ -47,6 +47,15 @@
       "tested_adapters": ["Intel UHD 620"]
     },
     {
+      "id": "windows-arm64-qnn",
+      "platform": "windows",
+      "architecture": "arm64",
+      "backend": "QNN",
+      "coverage": "labs",
+      "package": "candidate",
+      "signing": "unsigned-direct-installer"
+    },
+    {
       "id": "linux-x86_64-cpu",
       "platform": "linux",
       "architecture": "x86_64",

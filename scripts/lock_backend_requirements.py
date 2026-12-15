@@ -39,15 +39,25 @@ def main() -> None:
             # Both wheels install the `onnxruntime` module; plain onnxruntime would replace
             # DirectML's build (see tests/test_backend_packaging.py).
             extra_flags.extend(["--no-emit-package", "onnxruntime"])
-        if target["backend"] != "DirectML":
+        elif target["backend"] == "QNN":
+            # Snapdragon NPU standalone plugin requires standard onnxruntime and cannot coexist
+            # with onnxruntime-directml (no win_arm64 wheel, collides on top-level onnxruntime).
+            sources.append("backend-qnn.in")
+            extra_flags.extend(["--no-emit-package", "onnxruntime-directml"])
+        else:
             # Intel GPUs and NPUs through OpenVINO. The GPU editions carry it too: a computer
             # with an NVIDIA or AMD card can still have a Core Ultra NPU. DirectML pins it in
             # its own input file.
             sources.append("backend-openvino.in")
-        backend = "cpu" if target["backend"] == "DirectML" else target["index"]
-        platform = (
-            "x86_64-pc-windows-msvc" if target["platform"] == "windows" else "x86_64-manylinux_2_28"
-        )
+        backend = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
+        if target["platform"] == "windows":
+            platform = (
+                "aarch64-pc-windows-msvc"
+                if target["architecture"] == "arm64"
+                else "x86_64-pc-windows-msvc"
+            )
+        else:
+            platform = "x86_64-manylinux_2_28"
         print(f"Resolving {target['id']}", flush=True)
         subprocess.run(
             [

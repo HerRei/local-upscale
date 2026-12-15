@@ -1,7 +1,15 @@
-import { available } from './comingSoon';
+import { available, comingSoon, isComingSoon } from './comingSoon';
+import { EDIT_FIT_LABELS, editFamilyLabel, editFitFor, editVariantName } from './editing';
 import { formatBytes } from './format';
 import { displayName, fitFor } from './plan';
-import type { CatalogModel, DeviceInfo } from './types';
+import type {
+  CapabilityInfo,
+  CatalogModel,
+  CatalogVideoModel,
+  DeviceInfo,
+  EditModel,
+} from './types';
+import { videoModelShortName, type VideoUnavailable } from './videoEngines';
 
 /** The most models a row's list shows. */
 export const PICKER_LIMIT = 4;
@@ -21,6 +29,12 @@ export interface PickerOption {
   disabledReason: string;
   /** Your own file or a bundle, which the list does not offer to choose again. */
   own: boolean;
+  /** Optional inline suffix rendered after the name (` · 26 MB`, ` · soon`, ` · needs more memory`). */
+  suffix?: string;
+  /** Coming-soon stand-in: rendered disabled with ` · soon` and cannot be chosen. */
+  soon?: boolean;
+  /** Optional tooltip shown on hover (e.g. `Coming in an update.` for a stand-in). */
+  title?: string;
 }
 
 /** An own file or a bundle that is the chosen model: listed first, as the library names it. */
@@ -45,6 +59,8 @@ export interface PickerInput {
   limit?: number;
   /** A reason this model cannot be chosen here (empty when it can). */
   blocked?: (model: CatalogModel) => string;
+  /** Append coming-soon stand-ins at the end as disabled ` · soon` options. */
+  includeSoon?: boolean;
 }
 
 function notesFor(model: CatalogModel, device: DeviceInfo | undefined, scale: number): string[] {
@@ -133,5 +149,153 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
       own: false,
     });
   }
+  if (input.includeSoon) {
+    const standIns = [...comingSoon(input.models)].sort((left, right) =>
+      displayName(left).localeCompare(displayName(right)),
+    );
+    for (const model of standIns) {
+      options.push({
+        modelId: model.model_id,
+        name: displayName(model),
+        suffix: ' · soon',
+        presets: [],
+        role: model.role ?? '',
+        notes: [],
+        chosen: false,
+        disabled: true,
+        disabledReason: '',
+        own: false,
+        soon: true,
+        title: 'Coming in an update.',
+      });
+    }
+  }
   return options;
+}
+
+/**
+ * Shared picker options for bundle lists (temporal video models and photo bundles), with runnable
+ * entries first, unavailable entries disabled with their reason, and coming-soon stand-ins last.
+ */
+export function bundlePickerOptions(
+  bundles: readonly CatalogVideoModel[],
+  chosenId: string,
+  unavailableFor: (bundle: CatalogVideoModel) => VideoUnavailable | undefined,
+): PickerOption[] {
+  const runnable: PickerOption[] = [];
+  const blocked: PickerOption[] = [];
+  const standIns: PickerOption[] = [];
+
+  for (const bundle of bundles) {
+    if (isComingSoon(bundle)) {
+      standIns.push({
+        modelId: bundle.model_id,
+        name: videoModelShortName(bundle),
+        suffix: ' · soon',
+        presets: [],
+        role: bundle.summary ?? '',
+        notes: [],
+        chosen: false,
+        disabled: true,
+        disabledReason: '',
+        own: false,
+        soon: true,
+        title: 'Coming in an update.',
+      });
+      continue;
+    }
+    const unavail = unavailableFor(bundle);
+    const notes = [
+      bundle.support_tier === 'labs' ? 'Labs' : '',
+      bundle.installed ? '' : `${formatBytes(bundle.total_size_bytes)} download`,
+    ].filter(Boolean);
+    const option: PickerOption = {
+      modelId: bundle.model_id,
+      name: videoModelShortName(bundle),
+      presets: [],
+      role: bundle.summary ?? '',
+      notes,
+      chosen: bundle.model_id === chosenId,
+      disabled: Boolean(unavail),
+      disabledReason: unavail?.tag ?? '',
+      own: false,
+      title: unavail?.reason,
+    };
+    if (unavail) blocked.push(option);
+    else runnable.push(option);
+  }
+  standIns.sort((left, right) => left.name.localeCompare(right.name));
+  return [...runnable, ...blocked, ...standIns];
+}
+
+/**
+ * Shared picker options for Edit models: optional custom model first, then models that fit,
+ * then models that cannot run here disabled with their reason, then coming-soon stand-ins.
+ */
+export function editModelPickerOptions(
+  models: readonly EditModel[],
+  chosenId: string,
+  capabilities: CapabilityInfo,
+  device: DeviceInfo | undefined,
+  own?: PickerOwn,
+): PickerOption[] {
+  const options: PickerOption[] = [];
+  if (own) {
+    options.push({
+      modelId: own.id,
+      name: own.name,
+      presets: [],
+      role: own.line,
+      notes: [],
+      chosen: chosenId === own.id,
+      disabled: false,
+      disabledReason: '',
+      own: true,
+    });
+  }
+  const runnable: PickerOption[] = [];
+  const blocked: PickerOption[] = [];
+  const standIns: PickerOption[] = [];
+
+  for (const model of models) {
+    if (isComingSoon(model)) {
+      standIns.push({
+        modelId: model.model_id,
+        name: model.name || editFamilyLabel(model.family),
+        suffix: ' · soon',
+        presets: [],
+        role: model.role ?? '',
+        notes: [],
+        chosen: false,
+        disabled: true,
+        disabledReason: '',
+        own: false,
+        soon: true,
+        title: 'Coming in an update.',
+      });
+      continue;
+    }
+    const fit = editFitFor(model, capabilities, device);
+    const tooHeavy = fit === 'too_heavy';
+    const notes = [
+      fit === 'heavy' ? EDIT_FIT_LABELS.heavy : '',
+      model.installed ? '' : `${formatBytes(model.total_size_bytes)} download`,
+    ].filter(Boolean);
+    const option: PickerOption = {
+      modelId: model.model_id,
+      name: editFamilyLabel(model.family),
+      presets: [],
+      role: editVariantName(model),
+      notes,
+      chosen: model.model_id === chosenId,
+      disabled: tooHeavy,
+      disabledReason: tooHeavy ? EDIT_FIT_LABELS.too_heavy : '',
+      own: false,
+      title: tooHeavy ? EDIT_FIT_LABELS.too_heavy : undefined,
+    };
+    if (tooHeavy) blocked.push(option);
+    else runnable.push(option);
+  }
+  standIns.sort((left, right) => left.name.localeCompare(right.name));
+  return [...options, ...runnable, ...blocked, ...standIns];
 }

@@ -151,7 +151,7 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await views.getByRole('radio', { name: 'Original' }).click();
     await expect(page.locator('.original-chip')).toHaveText('Original');
     await page.keyboard.down('m');
-    await expect(page.locator('.original-chip')).toHaveText('Enhanced');
+    await expect(page.locator('.original-chip')).toHaveText('Result');
     await page.keyboard.up('m');
     await expect(page.locator('.original-chip')).toHaveText('Original');
     await views.getByRole('radio', { name: 'Split' }).click();

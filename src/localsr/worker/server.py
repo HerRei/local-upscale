@@ -64,6 +64,7 @@ from localsr.protocol.messages import (
     DustFindFailed,
     EngineInfo,
     EngineStatus,
+    FindStampsFailed,
     JobCancelled,
     JobCompleted,
     JobFailed,
@@ -80,6 +81,7 @@ from localsr.protocol.messages import (
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
+    SequenceProxyFailed,
     SpeedProbeDone,
     SpeedProbeItem,
     TextDetectFailed,
@@ -91,6 +93,7 @@ from localsr.protocol.messages import (
     VideoTileProgress,
     WarningMessage,
     WorkerReady,
+    timing_now_ns,
 )
 from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer, request_key
 from localsr.worker.request_validation import (
@@ -100,6 +103,7 @@ from localsr.worker.request_validation import (
     validate_diagnose_request,
     validate_dust_find_request,
     validate_edit_job,
+    validate_find_stamps_request,
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
@@ -107,6 +111,7 @@ from localsr.worker.request_validation import (
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
+    validate_sequence_proxy_request,
     validate_speed_probe_request,
     validate_text_detect_request,
     validate_video_job,
@@ -344,6 +349,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
         features.append(GAN_FEATURE)
         features.append("text_detect")
+        features.append("remove_find")
     else:
         # Text recovery finds its lines, and RAW denoise runs TreeNet, with ONNX models on the CPU.
         features = [
@@ -388,6 +394,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
             AV1_FILM_GRAIN_FEATURE,
             SEQUENCE_OUTPUT_FEATURE,
             SEQUENCE_INPUT_FEATURE,
+            "sequence_proxy",
         ]
     )
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
@@ -653,10 +660,14 @@ class WorkerServer:
 
         self.compare_regions = RegionService(send_message)
         from localsr.worker.dust_find import DustSearches
+        from localsr.worker.sequence_proxy import SequenceProxyService
+        from localsr.worker.stamps_find import StampSearches
         from localsr.worker.text_find import TextSearches
 
         self.dust_searches = DustSearches(send_message, self.shutdown_event)
         self.text_searches = TextSearches(send_message, self.shutdown_event)
+        self.stamp_searches = StampSearches(send_message, self.shutdown_event)
+        self.sequence_proxies = SequenceProxyService(send_message, self.shutdown_event)
         from localsr.worker.diagnosis import DiagnosisService
 
         # Suggestions' photo check: its own thread, so a check never waits behind a job.
@@ -1117,6 +1128,12 @@ class WorkerServer:
         if request_type == "text_detect_request":
             self._answer_text_detect(data)
             return
+        if request_type == "find_stamps_request":
+            self._answer_find_stamps(data)
+            return
+        if request_type == "sequence_proxy_request":
+            self._answer_sequence_proxy(data)
+            return
         if (
             request_type == "cancel_request"
             and isinstance(data, dict)
@@ -1125,6 +1142,14 @@ class WorkerServer:
                 or (
                     hasattr(self, "text_searches")
                     and self.text_searches.cancel(str(data.get("job_id") or ""))
+                )
+                or (
+                    hasattr(self, "stamp_searches")
+                    and self.stamp_searches.cancel(str(data.get("job_id") or ""))
+                )
+                or (
+                    hasattr(self, "sequence_proxies")
+                    and self.sequence_proxies.cancel(str(data.get("job_id") or ""))
                 )
             )
         ):
@@ -1322,6 +1347,52 @@ class WorkerServer:
             return
         self.text_searches.start(data)
 
+    def _answer_find_stamps(self, data: Any) -> None:
+        """Find date stamps and text lines on one photo (engine feature remove_find) off the main
+        loop."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = (
+            request_id
+            if isinstance(request_id, int) and not isinstance(request_id, bool) and request_id > 0
+            else 0
+        )
+        try:
+            validate_find_stamps_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(FindStampsFailed(request_id=request_id, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.stamp_searches.start(data)
+
+    def _answer_sequence_proxy(self, data: Any) -> None:
+        """Build a low-res MP4 playback proxy for an image sequence off the main loop."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = (
+            request_id
+            if isinstance(request_id, int) and not isinstance(request_id, bool) and request_id > 0
+            else 0
+        )
+        media_path = data.get("media_path") if isinstance(data, dict) else ""
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_sequence_proxy_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(
+                    SequenceProxyFailed(
+                        request_id=request_id,
+                        media_path=media_path,
+                        error_message=str(error),
+                        cancelled=False,
+                    )
+                )
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.sequence_proxies.start(data)
+
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
         patch_id = data.get("patch_id")
@@ -1465,6 +1536,7 @@ class WorkerServer:
                     self._release_lowlight_analyses()
 
                 if req_type == "handshake_request":
+                    timing_clock_received_ns = timing_now_ns()
                     requested_version = int(data.get("protocol_version", 0))
                     if not MIN_PROTOCOL_VERSION <= requested_version <= PROTOCOL_VERSION:
                         send_message(
@@ -1488,6 +1560,8 @@ class WorkerServer:
                             features=features,
                             model_formats=[".safetensors", ".pth", ".pt", ".ckpt"],
                             video_engines=video_engines,
+                            timing_clock_received_ns=timing_clock_received_ns,
+                            timing_clock_sent_ns=timing_now_ns(),
                         )
                     )
                     self._start_warmup()
@@ -2669,10 +2743,26 @@ class WorkerServer:
     ):
         import time as _time
 
+        from localsr.core.sleep_recovery import (
+            SleepRecoveryError,
+            get_sleep_detector,
+            is_sleep_gpu_error,
+            reset_gpu_after_sleep,
+            sleep_continued_message,
+            sleep_failure_message,
+        )
+        from localsr.core.sleep_recovery import (
+            logger as sleep_logger,
+        )
         from localsr.core.video_io import decode_timed_frames, encode_video
 
+        device_str = str(data.get("device", "cpu"))
+        model_kind = str(data.get("model_kind", ""))
+        sleep_detector = get_sleep_detector()
+        sleep_failed: dict[str, BaseException | None] = {"cause": None}
+
         engine_options = {}
-        if data.get("model_kind") == "kandinsky_vsr":
+        if model_kind == "kandinsky_vsr":
             from localsr.video_models.kandinsky_vsr.engine import output_size, resolution_scale_for
 
             target_width, target_height = output_size(probe.width, probe.height, resolution)
@@ -2684,37 +2774,61 @@ class WorkerServer:
             max(2, int(probe.height * resolution / min(probe.width, probe.height)) // 2 * 2),
             min(window, memory.latest.clip_frames),
         )
-        engine = WorkerServer._prepare_bundle(
-            self,
-            job_id,
-            "Loading the video model",
-            BUNDLE_LOAD_SECONDS,
-            "bundle-load",
-            lambda: engine_factory(
-                bundle_dir,
-                str(data.get("device", "cpu")),
-                str(data.get("precision", "fp32")),
-                **engine_options,
-            ),
-        )
+        scratch_dir = _video_scratch_directory(data)
+
+        def build_engine():
+            built = WorkerServer._prepare_bundle(
+                self,
+                job_id,
+                "Loading the video model",
+                BUNDLE_LOAD_SECONDS,
+                "bundle-load",
+                lambda: engine_factory(
+                    bundle_dir,
+                    device_str,
+                    str(data.get("precision", "fp32")),
+                    **engine_options,
+                ),
+            )
+            if scratch_dir is not None and hasattr(built, "temporary_directory"):
+                built.temporary_directory = scratch_dir
+            if hasattr(built, "log_callback") and built.log_callback is None:
+                built.log_callback = lambda message: send_message(
+                    LogMessage(level="warning", message=message)
+                )
+            return built
+
+        engine = build_engine()
         window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
         overlap = min(overlap, window - 1)
         overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
         # An engine that blends the frames a chunk shares with the previous one (Kandinsky
         # VSR) returns them too; each chunk's last frames wait for that blend.
         blends = bool(getattr(engine, "blends_context", False)) and overlap > 0
-        scratch_dir = _video_scratch_directory(data)
-        if scratch_dir is not None and hasattr(engine, "temporary_directory"):
-            engine.temporary_directory = scratch_dir
-        if hasattr(engine, "log_callback") and engine.log_callback is None:
-            engine.log_callback = lambda message: send_message(
-                LogMessage(level="warning", message=message)
-            )
         memory.configure(
             memory.latest.output_width,
             memory.latest.output_height,
             min(window, getattr(engine, "temporal_window", window)),
         )
+
+        def rebuild_engine() -> None:
+            nonlocal engine
+            saved_tail = list(getattr(engine, "_tail", ())) if engine is not None else []
+            backend_kind = getattr(engine, "_backend", None)
+            if engine is not None:
+                for method_name in ("close", "release"):
+                    closer = getattr(engine, method_name, None)
+                    if callable(closer):
+                        try:
+                            closer()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        break
+            engine = None
+            reset_gpu_after_sleep(device_str, backend=backend_kind, model_kind=model_kind)
+            engine = build_engine()
+            if saved_tail and hasattr(engine, "_tail"):
+                engine._tail = saved_tail
 
         decode_iter = decode_timed_frames(
             video_path,
@@ -2764,16 +2878,50 @@ class WorkerServer:
                 pixels=chunk[0].rgb,
                 force=True,
             )
-            result = engine.process_frames(
-                [frame.rgb for frame in context + chunk],
-                resolution=resolution,
-                batch_size=window,
-                temporal_overlap=len(context) if blends else overlap,
-                seed=42,
-                cancel_event=self.cancel_event,
-                progress_callback=report,
-                tile_callback=temporal_tile if bool(data.get("preview_enabled", True)) else None,
-            )
+
+            def run_frames():
+                return engine.process_frames(
+                    [frame.rgb for frame in context + chunk],
+                    resolution=resolution,
+                    batch_size=window,
+                    temporal_overlap=len(context) if blends else overlap,
+                    seed=42,
+                    cancel_event=self.cancel_event,
+                    progress_callback=report,
+                    tile_callback=temporal_tile
+                    if bool(data.get("preview_enabled", True))
+                    else None,
+                )
+
+            sleep_span = sleep_detector.start()
+            try:
+                result = run_frames()
+            except Exception as error:  # noqa: BLE001
+                if (
+                    self.cancel_event.is_set()
+                    or not is_sleep_gpu_error(
+                        error,
+                        device_str,
+                        resolved_device=getattr(engine, "device", None),
+                    )
+                    or not sleep_span.slept()
+                ):
+                    raise
+                try:
+                    rebuild_engine()
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    result = run_frames()
+                except InterruptedError:
+                    raise
+                except Exception as retry_error:  # noqa: BLE001
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("video job cancelled") from retry_error
+                    sleep_failed["cause"] = retry_error
+                    raise InterruptedError("video job sleep interrupted") from retry_error
+                continued = sleep_continued_message(platform_name=sleep_detector.platform_name)
+                sleep_logger.info("%s", continued)
+                send_message(LogMessage(level="info", message=continued))
             if self.cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             if len(result) != len(context) + len(chunk):
@@ -2932,13 +3080,16 @@ class WorkerServer:
                 ),
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
                 temporary_directory=_video_scratch_directory(data),
-                keep_partial=lambda: self._keep_partial_for_job(job_id),
+                keep_partial=lambda: (
+                    sleep_failed["cause"] is not None or self._keep_partial_for_job(job_id)
+                ),
             )
             published = True
         except InterruptedError:
-            # Report cancellation only after the decoder, encoder and model
-            # cleanup below. The host must not start the next job too early.
-            self.cancel_event.set()
+            if sleep_failed["cause"] is None:
+                # Report cancellation only after the decoder, encoder and model
+                # cleanup below. The host must not start the next job too early.
+                self.cancel_event.set()
         except RuntimeError as error:
             if "out of memory" in str(error).lower():
                 memory.capture_oom()
@@ -2965,6 +3116,16 @@ class WorkerServer:
                     torch.cuda.empty_cache()
             except Exception:  # noqa: BLE001
                 pass
+
+        if sleep_failed["cause"] is not None:
+            partial_saved = bool(written_path) and Path(str(written_path)).is_file()
+            raise SleepRecoveryError(
+                sleep_failure_message(
+                    partial_saved=partial_saved,
+                    platform_name=sleep_detector.platform_name,
+                ),
+                partial_output_path=str(written_path) if partial_saved else None,
+            ) from sleep_failed["cause"]
 
         # A cancel that arrives after the file was published does not undo it.
         if self.cancel_event.is_set() and not published:
@@ -3146,6 +3307,30 @@ class WorkerServer:
             BUNDLE_LOAD_SECONDS,
             "bundle-load",
             lambda: load_denoiser(model.engine_kind, bundle_dir, filenames=filenames),
+        )
+
+    def _resolve_video_noise_fallback(self):
+        """Return SCUNet (scunet_color_real_psnr) if installed locally, for NAFNet clip fallback."""
+        from localsr.core.video_pipeline import VideoFixStage
+
+        scunet = CATALOG_BY_ID.get("scunet_color_real_psnr")
+        if scunet is None or not self.model_store.is_installed(scunet):
+            return None
+        scunet_path = str(self.model_store.path_for(scunet))
+        try:
+            scunet_info = self.model_adapter.inspect(scunet_path)
+        except InterruptedError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable fallback checkpoint -> skip noise stage
+            return None
+        return VideoFixStage(
+            model_path=scunet_path,
+            model_info=scunet_info,
+            model_id=scunet.model_id,
+            halo=scunet.recommended_halo,
+            fix="noise",
+            time_factor=scunet.time_factor,
+            step_id="noise",
         )
 
     def _run_video_job(self, job_id, data):
@@ -3335,7 +3520,7 @@ class WorkerServer:
             if (
                 stage.step_id not in SHARPENING_STEPS
                 and stage.step_id not in VIDEO_STEP_HANDLERS
-                and stage.step_id not in (SDR_TO_HDR_STEP, "faces")
+                and stage.step_id not in (SDR_TO_HDR_STEP, "faces", "deflicker")
             ):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} cannot run after the main model in this "
@@ -3343,6 +3528,9 @@ class WorkerServer:
                 )
         sdr_to_hdr = next((stage for stage in after_main if stage.step_id == SDR_TO_HDR_STEP), None)
         faces_stage = next((stage for stage in after_main if stage.step_id == "faces"), None)
+        deflicker_stage = next(
+            (stage for stage in after_main if stage.step_id == "deflicker"), None
+        )
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
         if callable(release_except):
@@ -3476,8 +3664,12 @@ class WorkerServer:
             face_model_path=face_model_path,
             face_model_info=face_info,
             face_fidelity=float(data.get("face_fidelity", 0.7)),
-            deflicker=bool(data.get("deflicker", False)),
-            deflicker_window=int(data.get("deflicker_window", 3)),
+            deflicker=bool(data.get("deflicker", False)) or deflicker_stage is not None,
+            deflicker_window=int(
+                deflicker_stage.params.get("deflicker_window", data.get("deflicker_window", 3))
+                if deflicker_stage is not None
+                else data.get("deflicker_window", 3)
+            ),
             output_scale=data.get("output_scale"),
             hdr_mode=str(data.get("hdr_mode", "reject")),
             external_ffmpeg=load_media_bridge(data.get("external_ffmpeg")),
@@ -3493,7 +3685,9 @@ class WorkerServer:
                     params=dict(stage.params),
                 )
                 for stage in after_main
-                if stage is not sdr_to_hdr and stage is not faces_stage
+                if stage is not sdr_to_hdr
+                and stage is not faces_stage
+                and stage is not deflicker_stage
             ),
             faces=faces_config,
             primary_time_factor=primary_time_factor,
@@ -3506,6 +3700,9 @@ class WorkerServer:
             audio_denoise_bundle_dir=data.get("audio_denoise_bundle_dir"),
             audio_denoiser=audio_denoiser,
             sdr_to_hdr=dict(sdr_to_hdr.params) if sdr_to_hdr is not None else None,
+            primary_model_id=pipeline.primary.model_id if pipeline.primary is not None else "",
+            primary_fix=pipeline.primary.fix if pipeline.primary is not None else None,
+            noise_fallback=self._resolve_video_noise_fallback,
         )
 
         preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(
@@ -3724,6 +3921,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.remove_objects",
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
+    "localsr.core.sleep_recovery",
     "localsr.core.speed_probe",
     "localsr.core.steps",
     "localsr.core.video_chain",
@@ -3742,6 +3940,8 @@ DEFERRED_IMPORTS = (
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
+    "localsr.worker.sequence_proxy",
+    "localsr.worker.stamps_find",
     "localsr.worker.text_find",
     "numpy",
     "torch",

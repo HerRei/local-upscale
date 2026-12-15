@@ -15,10 +15,16 @@ async function boxes(page: Page) {
     [];
   const parts: [string, Locator][] = [
     ['zoom HUD', page.locator('.zoom-hud')],
-    ['compare label 1', page.locator('.original-chip').first()],
-    ['compare label 2', page.locator('.original-chip').last()],
-    ['original label', page.locator('.divider-labels span').first()],
-    ['result label', page.locator('.divider-labels span').last()],
+    ['compare label 1', page.locator('.compare-pane .divider-labels > span').first()],
+    ['compare label 2', page.locator('.compare-pane .divider-labels > span').last()],
+    [
+      'original label',
+      page.locator('.preview-pane:not(.compare-pane) .divider-labels > span').first(),
+    ],
+    [
+      'result label',
+      page.locator('.preview-pane:not(.compare-pane) .divider-labels > span').last(),
+    ],
     ['note chip', page.locator('.comparison-note')],
     ['update notice', page.locator('.update-notice')],
   ];
@@ -181,3 +187,20 @@ for (const [width, height] of SIZES)
       expect(apart, `the preview pill and the ${label} overlap`).toBe(true);
     }
   });
+
+test('an open tip in the Clean up list does not cover the row below its ?', async ({ page }) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const later = page.getByRole('button', { name: 'Not now' });
+  if (await later.isVisible()) await later.click();
+  const rows = page.locator('.fix-list .fix-row');
+  await expect(rows.nth(1)).toBeVisible();
+  const trigger = rows.nth(0).locator('.help-tip');
+  await trigger.hover();
+  const tip = rows.nth(0).locator('.help-tip-text');
+  await expect(tip).toBeVisible();
+  const tipBox = (await tip.boundingBox())!;
+  const belowBox = (await rows.nth(1).boundingBox())!;
+  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(belowBox.y + 1);
+});

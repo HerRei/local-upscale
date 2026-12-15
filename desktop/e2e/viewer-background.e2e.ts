@@ -135,7 +135,7 @@ test('viewer background black split preview light @visual', async ({ page }) => 
     settings: { ...withOutputs.settings, appearance: 'light', viewer_background: 'black' },
   });
   await page.getByRole('tab', { name: /^Outputs/ }).click();
-  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await showPane(page, 'preview');
   await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);

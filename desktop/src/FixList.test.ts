@@ -99,7 +99,7 @@ describe('FixList', () => {
       expect(value().textContent?.trim()).toBe('RealPLKSR Denoise · Light');
       expect(value().getAttribute('title')).toBe('RealPLKSR Denoise · Light');
       expect(value().querySelector('.fix-value-name')?.textContent).toBe('RealPLKSR Denoise');
-      expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
+      expect(value().querySelector('.fix-value-strength')?.textContent).toBe('· Light');
     });
 
     it('marks a row whose model was chosen for this job, with hidden text and the preset name', () => {
@@ -121,14 +121,12 @@ describe('FixList', () => {
       expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');
     });
 
-    it('the Fix tip says a row names its model and what the strength does', async () => {
+    it('the Fix tip says a row lets you change its model or strength', async () => {
       const user = userEvent.setup();
       render(FixList, props('image', {}, ['fix_strength']));
       await user.click(screen.getByRole('button', { name: 'About Fix' }));
       const tip = screen.getByRole('tooltip').textContent ?? '';
-      expect(tip).toContain(
-        'A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed picture with the picture before the fix, so more of its grain and texture stays.',
-      );
+      expect(tip).toContain('Click a ticked row to change its model, strength, or painted area');
       expect(tip).not.toContain('remembers');
     });
   });
@@ -163,7 +161,9 @@ describe('FixList', () => {
         'RealPLKSR Denoise',
         'NAFNet SIDD Width64',
         'SCUNet Color',
+        'LocalSR Astro Denoise · soon',
       ]);
+      expect((items[3] as HTMLButtonElement).disabled).toBe(true);
       expect(items[0].getAttribute('aria-checked')).toBe('true');
       expect(items[0].querySelector('.pill.quick')).not.toBeNull();
       expect(items[1].querySelector('.pill.best')).not.toBeNull();
@@ -314,17 +314,17 @@ describe('FixList', () => {
       expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
     });
 
-    it('the Fix tip names it for a video and a photo tip does not', async () => {
+    it('the row tip explains Temporal denoise when the feature is present', async () => {
       const user = userEvent.setup();
       const view = render(FixList, props('video', { task: 'video' }, [FEATURE]));
-      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      await user.click(screen.getByRole('button', { name: 'About Temporal denoise' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        'Temporal denoise compares each frame with the frames around it and runs before the other fixes, following cuts and motion. It can be ticked together with Noise.',
+        'Compares each frame with neighbouring frames to remove shifting video noise',
       );
       view.unmount();
       render(FixList, props('video', { task: 'video' }, []));
-      await user.click(screen.getByRole('button', { name: 'About Fix' }));
-      expect(screen.getByRole('tooltip').textContent).not.toContain('Temporal denoise');
+      expect(screen.queryByRole('button', { name: 'About Temporal denoise' })).toBeNull();
     });
   });
 
@@ -732,5 +732,130 @@ describe('FixList', () => {
     expect(css).toMatch(/\nselect \{[^}]*overflow:\s*hidden;/);
     expect(css).toMatch(/\.tray-select \{[^}]*padding:\s*0 24px 0 7px;/);
     expect(css).toMatch(/\.fix-value-text \{[^}]*position:\s*relative;/);
+  });
+
+  it('De-flicker gets a value only when a flicker model exists', async () => {
+    const user = userEvent.setup();
+    const withoutModel = props('video', { task: 'video', deflicker: true }, []);
+    render(FixList, {
+      ...withoutModel,
+      models: withoutModel.models.filter((model) => !model.purposes.includes('flicker')),
+    });
+    const plainRow = screen.getByRole('checkbox', { name: 'De-flicker' }).closest('.fix-row')!;
+    expect(plainRow.querySelector('.fix-value')).toBeNull();
+
+    cleanup();
+
+    const base = demoSnapshot().catalog.models[0];
+    const flickerAvailable = {
+      ...structuredClone(base),
+      model_id: 'flicker_avail',
+      name: 'LocalSR Flicker',
+      display_name: 'LocalSR Flicker',
+      purposes: ['flicker'],
+      native_scale: 1,
+      installed: false,
+      size_bytes: 26_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const flickerSoon = {
+      ...structuredClone(base),
+      model_id: 'flicker_soon',
+      name: 'LocalSR Flicker 2',
+      display_name: 'LocalSR Flicker 2',
+      purposes: ['flicker'],
+      native_scale: 1,
+      installed: false,
+      size_bytes: 0,
+      preset_eligible: false,
+      availability: 'coming_soon' as const,
+    };
+    const withModel = props('video', { task: 'video', deflicker: true }, []);
+    const view = render(FixList, {
+      ...withModel,
+      models: [...withModel.models, flickerAvailable, flickerSoon],
+    });
+    const row = screen.getByRole('checkbox', { name: 'De-flicker' }).closest('.fix-row')!;
+    const trigger = row.querySelector<HTMLButtonElement>('.fix-value')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent?.trim()).toBe('Standard');
+
+    await user.click(trigger);
+    const popover = screen.getByRole('group', { name: 'De-flicker options' });
+    const items = within(popover).getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(items.map((item) => item.querySelector('.picker-name')?.textContent?.trim())).toEqual([
+      'Standard',
+      'LocalSR Flicker · 26 MB',
+      'LocalSR Flicker 2 · soon',
+    ]);
+    expect(items[2].disabled).toBe(true);
+    await user.click(items[1]);
+    expect(withModel.updateSettings).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'deflicker', model_id: 'flicker_avail' }],
+    });
+
+    await view.rerender({
+      settings: {
+        ...withModel.settings,
+        step_stages: [{ step: 'deflicker', model_id: 'flicker_avail' }],
+      },
+    });
+    expect(trigger.textContent?.trim()).toBe('LocalSR Flicker');
+  });
+
+  it('Temporal denoise shows Method after Amount only when a video_denoise model exists and preserves model_id on drag', async () => {
+    const user = userEvent.setup();
+    const base = demoSnapshot().catalog.models[0];
+    const vdAvail = {
+      ...structuredClone(base),
+      model_id: 'vd_avail',
+      name: 'LocalSR Video Denoise',
+      display_name: 'LocalSR Video Denoise',
+      purposes: ['video_denoise'],
+      native_scale: 1,
+      installed: false,
+      size_bytes: 26_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const vdSoon = {
+      ...structuredClone(base),
+      model_id: 'vd_soon',
+      name: 'LocalSR Video Denoise 2',
+      display_name: 'LocalSR Video Denoise 2',
+      purposes: ['video_denoise'],
+      native_scale: 1,
+      installed: false,
+      size_bytes: 0,
+      preset_eligible: false,
+      availability: 'coming_soon' as const,
+    };
+    const start = props(
+      'video',
+      {
+        task: 'video',
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 60 }, model_id: 'vd_avail' }],
+      },
+      ['video_temporal_denoise'],
+    );
+    render(FixList, { ...start, models: [...start.models, vdAvail, vdSoon] });
+    await user.click(screen.getByRole('button', { name: /^Temporal denoise options/ }));
+    const popover = screen.getByRole('group', { name: 'Temporal denoise options' });
+    const menu = within(popover).getByRole('menu', { name: 'Method' });
+    const items = within(menu).getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(items.map((item) => item.querySelector('.picker-name')?.textContent?.trim())).toEqual([
+      'Standard',
+      'LocalSR Video Denoise · 26 MB',
+      'LocalSR Video Denoise 2 · soon',
+    ]);
+    expect(items[1].getAttribute('aria-checked')).toBe('true');
+    expect(items[2].disabled).toBe(true);
+
+    const slider = within(popover).getByRole('slider', { name: 'Strength' });
+    await fireEvent.change(slider, { target: { value: '45' } });
+    expect(start.updateSettings).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'temporal_denoise', params: { strength: 45 }, model_id: 'vd_avail' }],
+    });
   });
 });

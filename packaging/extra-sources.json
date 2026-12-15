@@ -9,7 +9,8 @@
       "platforms": [
         "macos-arm64",
         "linux-x86_64",
-        "windows-x86_64"
+        "windows-x86_64",
+        "windows-arm64"
       ],
       "note": "The sdist contains external/LibRaw at the bundled version."
     },

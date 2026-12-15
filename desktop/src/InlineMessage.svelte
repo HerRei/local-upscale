@@ -84,7 +84,7 @@
         >
       {/if}
       {#if canCopy}
-        <button class="button compact ghost" type="button" on:click={() => void copyDetails()}
+        <button class="link-button" type="button" on:click={() => void copyDetails()}
           >{copied ? 'Copied' : 'Copy details'}</button
         >
       {/if}

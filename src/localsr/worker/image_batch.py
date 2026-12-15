@@ -499,6 +499,9 @@ class _Photo:
         published_sha = getattr(self.manager, "last_published_sha256", None) or ""
         if published_sha:
             self.batch.save_sha256[str(self.data["job_id"])] = published_sha
+        published_ns = getattr(self.manager, "last_published_ns", None)
+        if published_ns is not None:
+            self.batch.save_timing[str(self.data["job_id"])] = published_ns
         started = self.progress.inference_started_at
         return self.batch.clock() - (started if started is not None else self.batch.clock())
 
@@ -566,6 +569,7 @@ class ImageBatchRunner:
         # What each saved photo's save left out, until its job_completed carries it.
         self.save_notes: dict[str, list[str]] = {}
         self.save_sha256: dict[str, str] = {}
+        self.save_timing: dict[str, int] = {}
         self.lane_notes: list[str] = []
         self._announced: set[str] = set(announced)
         self._focus = ""
@@ -847,6 +851,7 @@ class ImageBatchRunner:
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
                     output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
+                    timing_ns=self.save_timing.pop(str(item["job_id"]), None),
                 )
             )
 

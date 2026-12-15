@@ -90,9 +90,10 @@ datas = spandrel_datas + [
     ),
 ]
 edit_runtime = ROOT / ".cache" / "edit-runtime"
-if not edit_runtime.is_dir():
-    raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
-datas += [(str(edit_runtime), "edit")]
+if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
+    if not edit_runtime.is_dir():
+        raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
+    datas += [(str(edit_runtime), "edit")]
 # Diffusers checks installed distribution versions when SeedVR2 is imported.
 # Bundling importable modules alone leaves the packaged temporal engine broken.
 datas += copy_metadata("diffusers", recursive=True)
@@ -165,6 +166,20 @@ if find_spec("onnxruntime_ep_openvino") is not None:
         raise RuntimeError(f"The OpenVINO manifests must be bundled: {sorted(package_manifests)}")
     datas += openvino_notices + copy_metadata("onnxruntime-ep-openvino")
     onnx_hidden += ["onnxruntime_ep_openvino"]
+if find_spec("onnxruntime_qnn") is not None:
+    # Snapdragon NPU on Windows ARM64: standalone QNN plugin, HTP runtime DLLs, and Hexagon
+    # DSP skel/cat libraries. collect_all preserves onnxruntime_qnn's libs/ directory layout
+    # and platform_loader path setup (including non-PE .so/.cat skel files).
+    qnn_datas, qnn_binaries, qnn_hidden = collect_all("onnxruntime_qnn")
+    qnn_names = {Path(entry[0]).name.lower() for entry in (*qnn_datas, *qnn_binaries)}
+    for required_qnn in ("onnxruntime_providers_qnn.dll", "QnnHtp.dll"):
+        if required_qnn.lower() not in qnn_names:
+            raise RuntimeError(
+                f"The QNN runtime library ({required_qnn}) was not found for bundling"
+            )
+    datas += qnn_datas + copy_metadata("onnxruntime-qnn")
+    spandrel_binaries += qnn_binaries
+    onnx_hidden += ["onnxruntime_qnn", *qnn_hidden]
 coreml_hidden = []
 if sys.platform == "darwin" and find_spec("coremltools") is not None:
     # Core ML conversion and execution on Apple silicon. coremltools swallows a
