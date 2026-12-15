@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import FinishList from './FinishList.svelte';
 import { demoSnapshot } from './lib/demo';
 import { FACE_TEST_MODEL_ID, facesModel } from './lib/faceTestModel';
+import { formatBytes } from './lib/format';
+import { pendingDownloads, resolvePlan } from './lib/plan';
 import type { StepStageSelection, UiSettings } from './lib/types';
 
 afterEach(() => {
@@ -606,14 +608,14 @@ describe('FinishList', () => {
       const view = render(FinishList, faceProps('image', stored));
       const value = () =>
         screen.getByRole('button', { name: /^Faces options/ }).textContent?.trim();
-      // The model's 69 MB, which Start downloads; the detector (3.8 MB) comes with the first job.
-      expect(value()).toBe('70% · 69 MB');
+      // The model and its detector together match Start's download total (72 MB).
+      expect(value()).toBe('70% · 72 MB');
       expect(
         screen
           .getByRole('group', { name: 'Finish' })
           .querySelector('[data-step="faces"]')
           ?.getAttribute('title'),
-      ).toBe('Restores small or soft faces · 69 MB download, then 3.8 MB at the first job');
+      ).toBe('Restores small or soft faces · 72 MB download');
       cleanup();
       // Installed: the amount alone.
       view.unmount();
@@ -675,6 +677,40 @@ describe('FinishList', () => {
       expect(start.updateSettings).toHaveBeenLastCalledWith({
         step_stages: [{ step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.85 } }],
       });
+    });
+
+    it('the Faces size and the Start button add up', () => {
+      const snapshot = demoSnapshot();
+      snapshot.catalog = structuredClone(snapshot.catalog);
+      for (const model of snapshot.catalog.models) {
+        model.installed = model.model_id !== FACE_TEST_MODEL_ID;
+      }
+      for (const dl of snapshot.catalog.step_downloads ?? []) {
+        dl.installed = false;
+      }
+      const stages: StepStageSelection[] = [
+        { step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.7 } },
+      ];
+      const plan = resolvePlan(
+        snapshot,
+        { ...snapshot.settings, task: 'upscale', step_stages: stages },
+        { usingTemporalVideo: false, features: ['image_faces'] },
+      );
+      const startTotal = formatBytes(pendingDownloads(plan).bytes);
+      expect(startTotal).toBe('72 MB');
+
+      render(FinishList, {
+        ...faceProps('image', stages),
+        stepDownloads: snapshot.catalog.step_downloads,
+      });
+      const value = screen.getByRole('button', { name: /^Faces options/ }).textContent?.trim();
+      expect(value).toBe(`70% · ${startTotal}`);
+      expect(
+        screen
+          .getByRole('group', { name: 'Finish' })
+          .querySelector('[data-step="faces"]')
+          ?.getAttribute('title'),
+      ).toBe(`Restores small or soft faces · ${startTotal} download`);
     });
   });
 

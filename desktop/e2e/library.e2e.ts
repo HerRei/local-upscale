@@ -917,3 +917,45 @@ test.describe('Coming soon models', () => {
     await expect(page).toHaveScreenshot('library-coming-soon.png');
   });
 });
+
+test.describe('Library wording W-03', () => {
+  test('shows PolyForm Shield commercial-use note, Faces finder size, and enables too-heavy download', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      installed: [...(ready.installed ?? []), 'localsr_faces_x1'],
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    await library.getByRole('button', { name: /^LocalSR Faces/ }).click();
+
+    const detail = library.getByLabel('Model details');
+    await expect(detail.getByText('69 MB + 3.8 MB face finder')).toBeVisible();
+    await expect(
+      detail.getByText('Allowed, except in a product that competes with LocalSR'),
+    ).toBeVisible();
+    await detail.getByRole('button', { name: 'About Commercial use' }).click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
+      'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+    );
+    await page.keyboard.press('Escape');
+    expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+    // Too-heavy model size: Download stays enabled with explanatory title, Use stays disabled.
+    await openApp(page, { ...ready, memoryGb: 1 });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const heavyLibrary = page.getByRole('dialog', { name: 'Model library' });
+    await heavyLibrary.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
+    const heavyDetail = heavyLibrary.getByLabel('Model details');
+    const dlBtn = heavyDetail.getByRole('button', { name: 'Download 166 MB' });
+    await expect(dlBtn).toBeEnabled();
+    await expect(dlBtn).toHaveAttribute(
+      'title',
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    await expect(heavyDetail.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
+  });
+});

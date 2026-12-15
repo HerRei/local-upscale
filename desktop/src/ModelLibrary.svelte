@@ -33,7 +33,7 @@
     rightsAllowPreset,
     servesStep,
   } from './lib/plan';
-  import { STEPS } from './lib/steps';
+  import { STEPS, type StepDefinition } from './lib/steps';
   import { chooseFixModel, fixQuality, rememberedFixModel } from './lib/fixStages';
   import { formatBytes } from './lib/format';
   import {
@@ -1039,8 +1039,7 @@
         rows[0]);
   // What the selected model's row uses it for, when a step does: the warning under Remove.
   // A model several steps use (MI-GAN: Dust & scratches and Remove objects) names a ticked one.
-  $: selectedSteps =
-    selected && isStepModel(selected) ? STEPS.filter((step) => servesStep(selected, step)) : [];
+  $: selectedSteps = selected ? STEPS.filter((step) => servesStep(selected, step)) : [];
   $: selectedStep =
     selectedSteps.find((step) =>
       (settings.step_stages ?? []).some((entry) => entry.step === step.id),
@@ -1412,9 +1411,11 @@
   $: tryOnFix = fixing ?? (context.slot === 'primary' && !restoring ? 'upscale' : '');
   $: tryOnTitle = !tryOnPhotoOpen
     ? 'Open a photo first.'
-    : !selected?.installed
-      ? 'Download the model first.'
-      : undefined;
+    : selected && fitOf(selected) === 'too_heavy'
+      ? (fitLines.get(selected.model_id)?.text ?? 'Too heavy for this computer.')
+      : !selected?.installed
+        ? 'Download the model first.'
+        : undefined;
 
   function selectRow(model: { model_id: string }): void {
     selectedId = model.model_id;
@@ -1528,10 +1529,37 @@
       : `about ${model.vram_estimate_mb} MB`;
   }
 
+  const POLYFORM_SHIELD_TIP =
+    'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.';
+
+  const TOO_HEAVY_DOWNLOAD_TITLE =
+    'Too heavy for this computer. You can still download it, for example to move it to another one.';
+
+  function isPolyFormShield(licenseName?: string): boolean {
+    return Boolean(
+      licenseName &&
+      (licenseName.startsWith('PolyForm Shield') || licenseName.startsWith('PolyForm-Shield')),
+    );
+  }
+
+  function stepFinderText(step: StepDefinition | undefined): string {
+    if (!step?.downloads?.length) return '';
+    const bytes = step.downloads.reduce((total, file) => total + file.size_bytes, 0);
+    if (bytes <= 0) return '';
+    const size = formatBytes(bytes, bytes >= 1_000_000 && bytes < 10_000_000 ? 1 : undefined);
+    const kind =
+      step.id === 'faces' ? 'face finder' : step.id === 'text' ? 'text finder' : 'finder';
+    return `${size} ${kind}`;
+  }
+
   function commercialUseLabel(model: {
+    license_name?: string;
     commercial_use_allowed?: boolean | null;
     attribution_required?: boolean;
   }): string {
+    if (isPolyFormShield(model.license_name)) {
+      return 'Allowed, except in a product that competes with LocalSR';
+    }
     return model.commercial_use_allowed === true
       ? model.attribution_required
         ? 'Allowed · attribution kept'
@@ -1539,6 +1567,10 @@
       : model.commercial_use_allowed === false
         ? 'Not allowed'
         : 'Rights unresolved';
+  }
+
+  function commercialUseTip(model: { license_name?: string }): string | undefined {
+    return isPolyFormShield(model.license_name) ? POLYFORM_SHIELD_TIP : undefined;
   }
 
   function ownFileName(path: string): string {
@@ -2751,14 +2783,19 @@
             </dd>
           </div>
         {/snippet}
-        {#snippet integrityAndRights(commercialText: string)}
+        {#snippet integrityAndRights(commercialText: string, commercialTip?: string)}
           <div>
             <dt>Integrity</dt>
             <dd>SHA-256 checked before use</dd>
           </div>
-          <div>
-            <dt>Commercial use</dt>
-            <dd>{commercialText}</dd>
+          <div style={commercialTip ? 'position: relative' : undefined}>
+            <dt class:label-with-tip={Boolean(commercialTip)}>
+              Commercial use{#if commercialTip}<HelpTip
+                  label="Commercial use"
+                  text={commercialTip}
+                />{/if}
+            </dt>
+            <dd class:rights-value={Boolean(commercialTip)}>{commercialText}</dd>
           </div>
         {/snippet}
         {#snippet removeAction(model: RemovableModel, warning: string, confirmNote = '')}
@@ -3068,8 +3105,15 @@
                 <dd>{selectedVideo.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedVideo))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedVideo),
+              commercialUseTip(selectedVideo),
+            )}
           </dl>
+          {@const videoUnavail = selectedIsBundle
+            ? photoUnavailable[selectedVideo.model_id]
+            : videoUnavailable[selectedVideo.model_id]}
+          {@const videoTooHeavy = Boolean(videoUnavail?.tag.startsWith('Needs '))}
           <div class="actions pin-main">
             {#if selectedVideo.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
@@ -3083,6 +3127,7 @@
                   class="button primary"
                   type="button"
                   disabled={busy || Boolean(dl)}
+                  title={videoTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                   on:click={() => void download(selectedVideo)}
                   >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
                 >
@@ -3093,6 +3138,7 @@
                     class="button"
                     type="button"
                     disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
+                    title={photoUnavailable[selectedVideo.model_id]?.reason}
                     on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
                   >
                   {#if tryOnPhoto && tryOnFix === 'upscale'}
@@ -3107,7 +3153,7 @@
                       disabled={busy ||
                         Boolean(bundleTryTitle) ||
                         Boolean(photoUnavailable[selectedVideo.model_id])}
-                      title={bundleTryTitle}
+                      title={bundleTryTitle ?? photoUnavailable[selectedVideo.model_id]?.reason}
                       on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}>{tryOnLabel}</button
                     >
                   {/if}
@@ -3117,6 +3163,7 @@
                   class="button"
                   type="button"
                   disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
+                  title={videoUnavailable[selectedVideo.model_id]?.reason}
                   on:click={() => useVideoForJob(selectedVideo)}>Use for this job</button
                 >
               {/if}
@@ -3188,7 +3235,10 @@
                 <dd>{selectedInterpolation.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedInterpolation))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedInterpolation),
+              commercialUseTip(selectedInterpolation),
+            )}
           </dl>
           <div class="actions pin-main">
             {#if !selectedInterpolation.installed}
@@ -3252,7 +3302,10 @@
                 <dd>{selectedAudio.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedAudio))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedAudio),
+              commercialUseTip(selectedAudio),
+            )}
           </dl>
           <div class="actions pin-main">
             {#if !selectedAudio.installed}
@@ -3523,6 +3576,7 @@
                       ...selectedEdit,
                       commercial_use_allowed: selectedEdit.commercial_use_allowed ?? true,
                     }),
+                selectedEdit.terms_acceptance_required ? undefined : commercialUseTip(selectedEdit),
               )}
             {/if}
           </dl>
@@ -3577,12 +3631,16 @@
                       raw={dlError}
                       context={modelLine(selectedEdit)}
                     />{/if}
+                  {@const editTooHeavy = isReflection
+                    ? fit === 'too_heavy'
+                    : editCannotUse(selectedEdit)}
                   <button
                     class="button primary"
                     type="button"
                     disabled={busy ||
                       Boolean(dl) ||
                       (selectedEdit.terms_acceptance_required && !termsAccepted)}
+                    title={editTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                     on:click={() => void download(selectedEdit, termsAccepted)}
                     >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
                   >
@@ -3592,6 +3650,7 @@
                     class="button"
                     type="button"
                     disabled={busy || editCannotUse(selectedEdit)}
+                    title={editCannotUse(selectedEdit) ? 'Too heavy for this computer.' : undefined}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}
@@ -3642,6 +3701,7 @@
               Legacy — superseded by {leg.replacedBy}. {leg.reason}.
             </p>
           {/if}
+          {@const finderText = stepFinderText(selectedStep)}
           <dl class="facts">
             {#if !selectedStep && fitOf(selected) !== 'too_heavy'}
               <div>
@@ -3669,7 +3729,7 @@
             {/if}
             <div>
               <dt>Download</dt>
-              <dd>{formatBytes(selected.size_bytes)}</dd>
+              <dd>{formatBytes(selected.size_bytes)}{finderText ? ` + ${finderText}` : ''}</dd>
             </div>
             {#if !selectedStep && accelerator(selected)}
               <div>
@@ -3727,8 +3787,9 @@
               <dt>File</dt>
               <dd><FileName name={selected.filename} /></dd>
             </div>
-            {@render integrityAndRights(commercialUseLabel(selected))}
+            {@render integrityAndRights(commercialUseLabel(selected), commercialUseTip(selected))}
           </dl>
+          {@const selectedTooHeavy = fitOf(selected) === 'too_heavy'}
           <div class="actions pin-main">
             {#if selected.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
@@ -3750,6 +3811,7 @@
                   disabled={busy ||
                     Boolean(dl) ||
                     (selected.terms_acceptance_required && !termsAccepted)}
+                  title={selectedTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                   on:click={() => void download(selected, termsAccepted)}
                   >{downloadButtonLabel(dl, selected.size_bytes)}</button
                 >
@@ -3773,7 +3835,10 @@
                     <button
                       class="button"
                       type="button"
-                      disabled={busy}
+                      disabled={busy || selectedTooHeavy}
+                      title={selectedTooHeavy
+                        ? (line?.text ?? 'Too heavy for this computer.')
+                        : undefined}
                       on:click={() => rememberFix(selected, problem)}
                       >Use for {FIX_LABELS[problem]}{context.quality === 'quick'
                         ? ' · Quick'
@@ -3785,7 +3850,7 @@
                       <button
                         class="button"
                         type="button"
-                        disabled={busy || Boolean(tryOnTitle)}
+                        disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                         title={tryOnTitle}
                         on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
                       >
@@ -3805,14 +3870,17 @@
                   <button
                     class="button"
                     type="button"
-                    disabled={busy}
+                    disabled={busy || selectedTooHeavy}
+                    title={selectedTooHeavy
+                      ? (line?.text ?? 'Too heavy for this computer.')
+                      : undefined}
                     on:click={() => useForJob(selected)}>Use for this job</button
                   >
                   {#if tryOnPhoto && tryOnFix}
                     <button
                       class="button"
                       type="button"
-                      disabled={busy || Boolean(tryOnTitle)}
+                      disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                       title={tryOnTitle}
                       on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
                     >
@@ -3821,7 +3889,10 @@
                     <button
                       class="button"
                       type="button"
-                      disabled={busy}
+                      disabled={busy || selectedTooHeavy}
+                      title={selectedTooHeavy
+                        ? (line?.text ?? 'Too heavy for this computer.')
+                        : undefined}
                       on:click={() => pin(selected, context.quality === 'quick' ? 'quick' : 'best')}
                       >Make my {context.quality === 'quick' ? 'Quick' : 'Best'} · {context.content ===
                       'illustration'

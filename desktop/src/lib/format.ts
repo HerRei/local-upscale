@@ -1,8 +1,9 @@
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, decimals?: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const index = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes) / 3)));
-  return `${(bytes / 1000 ** index).toFixed(index >= 3 ? 1 : 0)} ${units[index]}`;
+  const places = decimals ?? (index >= 3 ? 1 : 0);
+  return `${(bytes / 1000 ** index).toFixed(places)} ${units[index]}`;
 }
 
 export function formatDuration(seconds: number): string {

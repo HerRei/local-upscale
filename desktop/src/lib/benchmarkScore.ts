@@ -687,7 +687,7 @@ function medianOf(values: number[]): number | null {
   return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
-function normalizeHardwareKey(entry: {
+export function normalizeHardwareKey(entry: {
   cpu: string;
   gpu: string | null;
   npu: string | null;

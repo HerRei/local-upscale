@@ -6638,8 +6638,12 @@ select {
   flex: none;
   white-space: pre;
 }
+.kv div:has(.label-with-tip) {
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+}
 /* The author is never cut: a long name wraps onto a second line instead. */
-.kv dd.source-value {
+.kv dd.source-value,
+.kv dd.rights-value {
   white-space: normal;
 }
 .kv dd.source-value .link-button {

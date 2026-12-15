@@ -2673,3 +2673,158 @@ describe('ModelLibrary download error', () => {
     resetErrorContext();
   });
 });
+
+describe('W-03 Library wording', () => {
+  it('a Shield model says what commercial use leaves out', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'localsr_faces_x1' ? { ...model, installed: true } : model,
+          ),
+        };
+      },
+      { select: 'localsr_faces_x1' },
+    );
+
+    const detail = screen.getByLabelText('Model details');
+    expect(
+      within(detail).getByText('Allowed, except in a product that competes with LocalSR'),
+    ).toBeTruthy();
+    await user.click(within(detail).getByRole('button', { name: 'About Commercial use' }));
+    expect(
+      within(detail).getByText(
+        'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+      ),
+    ).toBeTruthy();
+
+    // Also matches a license name starting with "PolyForm Shield" (space).
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'hat_s_x4'
+              ? { ...model, license_name: 'PolyForm Shield 1.0.0' }
+              : model,
+          ),
+        };
+      },
+      { select: 'hat_s_x4' },
+    );
+    expect(
+      within(screen.getByLabelText('Model details')).getByText(
+        'Allowed, except in a product that competes with LocalSR',
+      ),
+    ).toBeTruthy();
+
+    // A CC BY model keeps "Allowed · attribution kept" and has no Commercial use help tip.
+    cleanup();
+    renderLibrary(undefined, { select: 'realplksr_nomoswebphoto_x4' });
+    const ccDetail = screen.getByLabelText('Model details');
+    expect(within(ccDetail).getByText('Allowed · attribution kept')).toBeTruthy();
+    expect(within(ccDetail).queryByRole('button', { name: 'About Commercial use' })).toBeNull();
+  });
+
+  it("Faces shows the finder's size beside its own", () => {
+    renderLibrary(
+      (snapshot) => {
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'localsr_faces_x1' ? { ...model, installed: true } : model,
+          ),
+        };
+      },
+      { select: 'localsr_faces_x1' },
+    );
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('69 MB + 3.8 MB face finder')).toBeTruthy();
+
+    // A step model serving Text shows the text finder's size beside its own.
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        const base = snapshot.catalog.models.find((m) => m.model_id === 'migan')!;
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: [
+            ...snapshot.catalog.models,
+            {
+              ...base,
+              model_id: 'test_text_redraw',
+              name: 'Test Text Redraw',
+              display_name: 'Test Text Redraw',
+              purposes: ['text'],
+              size_bytes: 12_000_000,
+              installed: true,
+            },
+          ],
+        };
+      },
+      { select: 'test_text_redraw' },
+    );
+    expect(
+      within(screen.getByLabelText('Model details')).getByText('12 MB + 4.7 MB text finder'),
+    ).toBeTruthy();
+  });
+
+  it('a too-heavy size can be downloaded but not chosen', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn(async () => {});
+    renderLibrary(
+      (snapshot) => {
+        snapshot.capabilities.devices = [
+          {
+            id: 'mps',
+            type: 'gpu',
+            name: 'Apple M1',
+            total_memory: 1024 ** 3,
+            free_memory: 512 * 1024 ** 2,
+            supports_fp16: true,
+            is_integrated: true,
+            recommended_tile_sizes: [256],
+          },
+        ];
+        snapshot.settings.device_id = 'mps';
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'hat_l_x4_imagenet' ? { ...model, installed: false } : model,
+          ),
+        };
+      },
+      {
+        slot: 'primary',
+        task: 'upscale',
+        content: 'photo',
+        quality: 'quick',
+        select: 'hat_l_x4_imagenet',
+      },
+      { download },
+    );
+
+    const detail = screen.getByLabelText('Model details');
+    const dlBtn = within(detail).getByRole('button', {
+      name: 'Download 166 MB',
+    }) as HTMLButtonElement;
+    expect(dlBtn.disabled).toBe(false);
+    expect(dlBtn.title).toBe(
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+
+    const useBtn = within(detail).getByRole('button', {
+      name: 'Use for this job',
+    }) as HTMLButtonElement;
+    expect(useBtn.disabled).toBe(true);
+
+    await user.click(dlBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'hat_l_x4_imagenet' }),
+      false,
+    );
+  });
+});

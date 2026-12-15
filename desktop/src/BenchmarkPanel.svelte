@@ -484,7 +484,7 @@
     : null;
   // The text that is sent and the text under "Show the exact data" are this one string.
   $: submissionJson = submission ? JSON.stringify(submission, null, 2) : '';
-  $: shareLines = submission ? submissionLines(submission) : [];
+  $: shareLines = submission ? submissionLines(submission, communityEntries) : [];
   $: if (
     showUploadPrompt &&
     !shareLoading &&
