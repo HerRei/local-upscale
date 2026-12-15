@@ -882,8 +882,8 @@
                 >Keep the computer awake while working</label
               >
               <p class="setting-desc" id="settings-keep-awake-desc">
-                Prevents idle sleep until the queue finishes. The display can still sleep, and
-                closing the lid still sleeps.
+                Prevents idle sleep until the queue finishes. The display can still sleep.
+                <br />Closing the lid still puts the computer to sleep.
               </p>
             </div>
             <input

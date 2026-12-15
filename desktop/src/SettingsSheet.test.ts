@@ -440,6 +440,17 @@ describe('SettingsSheet', () => {
     ).toBe(true);
   });
 
+  it('explains next to Keep the computer awake that closing the lid still puts the computer to sleep', () => {
+    renderSheet({ section: 'performance' });
+    const keepAwake = screen.getByRole('switch', {
+      name: 'Keep the computer awake while working',
+    });
+    const descId = keepAwake.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const desc = document.getElementById(descId!);
+    expect(desc?.textContent).toContain('Closing the lid still puts the computer to sleep.');
+  });
+
   it('defaults High contrast and Viewer background when fields are missing, turns High contrast off to system, and shows the background tip', async () => {
     const user = userEvent.setup();
     const settings = { ...demoSnapshot().settings };
