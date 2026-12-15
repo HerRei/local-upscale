@@ -224,7 +224,7 @@ def video(case, options, bundle, device, frames, temp):
     safe = not options.get("queue_tiles")
     if not safe:
         os.environ[GPU_QUEUE_CUDA_SWITCH] = "1"
-    engine.load_model(path, str(device), "auto", safe_memory=safe)
+    engine.load_model(path, str(device), "auto", info, safe_memory=safe)
     cancel = Event()
     factor = info.scale
 

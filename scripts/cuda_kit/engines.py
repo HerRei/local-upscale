@@ -412,7 +412,7 @@ def _image_engine(case, options, bundle, device, frames):
     safe = not options.get("queue_tiles")
     if not safe:
         os.environ[GPU_QUEUE_CUDA_SWITCH] = "1"
-    _, compute = engine.load_model(checkpoint, str(device), precision, safe_memory=safe)
+    _, compute = engine.load_model(checkpoint, str(device), precision, info, safe_memory=safe)
     if precision == "fp16" and compute != torch.float16:
         raise Unavailable(f"{info.architecture} does not support FP16")
     apply_memory_cap(device, options)

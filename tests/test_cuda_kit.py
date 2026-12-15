@@ -293,3 +293,30 @@ def test_optional_sage_attention_and_smoke_gate_return_unavailable_cleanly(kit):
     ok_pass, _, err_pass = run_triton_smoke_test("cpu", compile_fn=lambda fn: fn)
     assert ok_pass is True
     assert err_pass is None
+
+
+def test_kit_calls_to_load_model_match_the_engine_signature():
+    """Every InferenceEngine.load_model call in the kit binds to the real signature."""
+    import ast
+    import inspect
+
+    from localsr.core.inference import InferenceEngine
+
+    signature = inspect.signature(InferenceEngine.load_model)
+    calls = 0
+    for path in sorted((ROOT / "scripts" / "cuda_kit").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "load_model"
+            ):
+                continue
+            calls += 1
+            positional = [object()] * (1 + len(node.args))  # self + the call's positionals
+            keywords = {keyword.arg: object() for keyword in node.keywords if keyword.arg}
+            try:
+                signature.bind(*positional, **keywords)
+            except TypeError as error:
+                pytest.fail(f"{path.name}:{node.lineno} load_model call does not bind: {error}")
+    assert calls >= 2
