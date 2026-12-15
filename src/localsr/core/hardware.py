@@ -482,26 +482,45 @@ def _cuda_arch_supported(capability: tuple[int, int], architectures: list[str]) 
     return False
 
 
+def _apple_chip_name() -> str | None:
+    """Return the Apple Silicon chip brand string (e.g. ``Apple M1 Pro``) on macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        return out or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
 
     if mps_usable():
         recommended, free = _mps_memory(total_ram, available_ram)
-        devices.append(
-            {
-                "id": "mps",
-                "type": "mps",
-                "name": "Apple GPU (Metal)",
-                "total_memory": recommended,
-                "free_memory": free,
-                "supports_fp16": True,
-                "recommended_tile_sizes": _recommended_tiles(free),
-                "is_integrated": True,
-                # Supported models also run through Core ML on the Neural Engine.
-                "neural_engine": coreml_available(),
-            }
-        )
+        mps_device: dict[str, Any] = {
+            "id": "mps",
+            "type": "mps",
+            "name": "Apple GPU (Metal)",
+            "total_memory": recommended,
+            "free_memory": free,
+            "supports_fp16": True,
+            "recommended_tile_sizes": _recommended_tiles(free),
+            "is_integrated": True,
+            # Supported models also run through Core ML on the Neural Engine.
+            "neural_engine": coreml_available(),
+        }
+        chip = _apple_chip_name()
+        if chip:
+            mps_device["chip"] = chip
+        devices.append(mps_device)
 
     if torch.cuda.is_available():
         is_rocm = bool(getattr(torch.version, "hip", None))

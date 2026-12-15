@@ -1,8 +1,22 @@
 import { available } from './comingSoon';
-import { editVariantName } from './editing';
-import { dereflectSizeName, dereflectTech } from './dereflect';
+import { dereflectDefault, dereflectSizeName, dereflectTech } from './dereflect';
+import { editVariantName, recommendAnyEditModel } from './editing';
+import {
+  choosePhotoBundleForPreset,
+  chooseVideoBundleForPreset,
+  rankFixesForHardware,
+  rankUpscalersForHardware,
+} from './hardwarePreset';
 import { displayName, type Fit } from './plan';
-import type { AppSnapshot, CatalogModel, EditModel } from './types';
+import type {
+  AppSnapshot,
+  CatalogModel,
+  CatalogVideoModel,
+  DeviceInfo,
+  EditModel,
+  ModelFile,
+  VideoPlanPreview,
+} from './types';
 
 /** One member of a family: a size of one design, as `Sizes of this model` lists it. */
 export interface SizeLine {
@@ -13,6 +27,12 @@ export interface SizeLine {
   tag: string;
   /** The download in bytes, for the order and for the line. */
   download: number;
+  /** Whether this size is already installed locally. */
+  installed?: boolean;
+  /** Missing bytes to download (counting shared family files once, excluding local files). */
+  missingBytes?: number;
+  /** Visible inline reason when this size cannot run here (replaces the time slot). */
+  blockedReason?: string;
   /** Minimum graphics memory in GB from the catalog; 0 when none applies. */
   min_vram_gb: number;
   /** Minimum Mac unified memory in GB from the catalog; 0 when none applies. */
@@ -29,6 +49,44 @@ export interface SizeLine {
 
 const GIB = 1024 ** 3;
 
+/** Count unique destination files once, excluding files already verified on disk (SPEC §5/§12). */
+export function computeMissingBundleBytes(
+  files: readonly Pick<ModelFile, 'filename' | 'size_bytes'>[],
+  installedFiles?: ReadonlySet<string>,
+): number {
+  const seen = new Set<string>();
+  let total = 0;
+  for (const file of files) {
+    if (!file.filename || seen.has(file.filename)) continue;
+    seen.add(file.filename);
+    if (installedFiles?.has(file.filename)) continue;
+    total += file.size_bytes;
+  }
+  return total;
+}
+
+function installedFamilyFilenames(
+  siblings: readonly { installed?: boolean; files?: readonly Pick<ModelFile, 'filename'>[] }[],
+  extra?: ReadonlySet<string>,
+): Set<string> {
+  const present = new Set<string>(extra ?? []);
+  for (const sibling of siblings) {
+    if (!sibling.installed || !sibling.files) continue;
+    for (const file of sibling.files) {
+      if (file.filename) present.add(file.filename);
+    }
+  }
+  return present;
+}
+
+function unavailableReasonText(entry: unknown): string | undefined {
+  if (!entry || typeof entry !== 'object') return undefined;
+  const tag = (entry as { tag?: unknown }).tag;
+  if (typeof tag === 'string' && tag.trim()) return tag;
+  const reason = (entry as { reason?: unknown }).reason;
+  return typeof reason === 'string' && reason.trim() ? reason : undefined;
+}
+
 /** What the family of a bundle model needs from the window: the device, not the catalog. */
 export interface FamilyContext {
   /** Whether the editing device is the Mac's GPU: its memory is unified. */
@@ -43,6 +101,8 @@ export interface FamilyContext {
   videoUnavailable: Record<string, unknown>;
   /** The reasons the engine cannot run a photo bundle (Kandinsky), by model id. */
   photoUnavailable?: Record<string, unknown>;
+  /** Optional verified local filenames (used to compute exact missing bytes for shared files). */
+  installedFiles?: ReadonlySet<string>;
 }
 
 /**
@@ -192,6 +252,8 @@ export function familyOf(
         variant: model.variant ?? '',
         tag: displayName(model),
         download: model.size_bytes,
+        installed: model.installed,
+        missingBytes: model.installed ? 0 : model.size_bytes,
         min_vram_gb: 0,
         min_unified_memory_gb: 0,
         need: '',
@@ -201,63 +263,98 @@ export function familyOf(
   }
   const pickedVideo = video.find((model) => model.model_id === modelId);
   if (pickedVideo?.family) {
-    lines = video
-      .filter((model) => model.family === pickedVideo.family)
-      .map((model) => ({
+    const siblings = video.filter((model) => model.family === pickedVideo.family);
+    const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
+    lines = siblings.map((model) => {
+      const missingBytes = model.installed
+        ? 0
+        : model.files?.length
+          ? computeMissingBundleBytes(model.files, presentFiles)
+          : model.total_size_bytes;
+      const unavail = context.videoUnavailable[model.model_id];
+      return {
         model_id: model.model_id,
         variant: model.variant ?? '',
         tag: model.name.replace(/\s+—\s+Labs$/, ''),
         download: model.total_size_bytes,
+        installed: model.installed,
+        missingBytes,
+        blockedReason: unavailableReasonText(unavail),
         min_vram_gb: model.min_vram_gb,
         min_unified_memory_gb: model.min_unified_memory_gb,
         need: formatSizeNeed(model),
-        fit: context.videoUnavailable[model.model_id] ? 'unavailable' : 'runs',
+        fit: unavail ? 'unavailable' : 'runs',
         kind: 'video',
-      }));
+      };
+    });
   }
   const pickedPhoto = photoBundles.find((model) => model.model_id === modelId);
   if (pickedPhoto?.family) {
-    lines = photoBundles
-      .filter((model) => model.family === pickedPhoto.family)
-      .map((model) => {
-        const shortTag =
-          /\b(Q\d+\S*|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
-          model.name.replace(/\s+—\s+Labs$/, '');
-        return {
-          model_id: model.model_id,
-          variant: model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail'),
-          tag: shortTag,
-          download: model.total_size_bytes,
-          min_vram_gb: model.min_vram_gb,
-          min_unified_memory_gb: model.min_unified_memory_gb,
-          peak_vram_bytes: model.peak_vram_bytes,
-          need: formatSizeNeed(model),
-          fit: context.photoUnavailable?.[model.model_id] ? 'too_heavy' : 'runs',
-          kind: 'photo_bundle' as const,
-        };
-      });
-  }
-  if (bundle && !bundle.kind) {
-    lines = availableEditModels
-      .filter((model) => model.family === bundle.family && !model.kind)
-      .map((model) => ({
+    const siblings = photoBundles.filter((model) => model.family === pickedPhoto.family);
+    const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
+    lines = siblings.map((model) => {
+      const shortTag =
+        /\b(Q\d+\S*|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
+        model.name.replace(/\s+—\s+Labs$/, '');
+      const missingBytes = model.installed
+        ? 0
+        : model.files?.length
+          ? computeMissingBundleBytes(model.files, presentFiles)
+          : model.total_size_bytes;
+      const unavail = context.photoUnavailable?.[model.model_id];
+      return {
         model_id: model.model_id,
-        variant: editVariantName(model),
-        tag: model.quantization,
+        variant: model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail'),
+        tag: shortTag,
         download: model.total_size_bytes,
+        installed: model.installed,
+        missingBytes,
+        blockedReason: unavailableReasonText(unavail),
         min_vram_gb: model.min_vram_gb,
         min_unified_memory_gb: model.min_unified_memory_gb,
+        peak_vram_bytes: model.peak_vram_bytes,
         need: formatSizeNeed(model),
-        fit: context.editFit(model),
-        kind: 'edit',
-      }));
+        fit: unavail ? 'too_heavy' : 'runs',
+        kind: 'photo_bundle' as const,
+      };
+    });
+  }
+  if (bundle && !bundle.kind) {
+    const siblings = availableEditModels.filter(
+      (model) => model.family === bundle.family && !model.kind,
+    );
+    const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
+    lines = siblings.map((model) => ({
+      model_id: model.model_id,
+      variant: editVariantName(model),
+      tag: model.quantization,
+      download: model.total_size_bytes,
+      installed: model.installed,
+      missingBytes: model.installed
+        ? 0
+        : model.files?.length
+          ? computeMissingBundleBytes(model.files, presentFiles)
+          : model.total_size_bytes,
+      min_vram_gb: model.min_vram_gb,
+      min_unified_memory_gb: model.min_unified_memory_gb,
+      need: formatSizeNeed(model),
+      fit: context.editFit(model),
+      kind: 'edit',
+    }));
   }
   if (reflections.some((model) => model.model_id === modelId)) {
+    const presentFiles = installedFamilyFilenames(reflections, context.installedFiles);
     lines = reflections.map((model) => ({
       model_id: model.model_id,
       variant: dereflectSizeName(model, reflections),
       tag: dereflectTech(model),
       download: model.total_size_bytes,
+      installed: model.installed,
+      missingBytes: model.installed
+        ? 0
+        : model.files?.length
+          ? computeMissingBundleBytes(model.files, presentFiles)
+          : model.total_size_bytes,
       min_vram_gb: model.min_vram_gb,
       min_unified_memory_gb: model.min_unified_memory_gb,
       need: formatSizeNeed(model),
@@ -266,4 +363,132 @@ export function familyOf(
     }));
   }
   return lines.length >= 2 ? lines.sort((left, right) => left.download - right.download) : [];
+}
+
+export interface FamilyRecommendationOptions {
+  quality: 'quick' | 'best';
+  device?: DeviceInfo;
+  editDevice?: DeviceInfo;
+  quickEditFor?: (model: EditModel) => boolean;
+  videoPreviews?: Readonly<Record<string, VideoPlanPreview>>;
+}
+
+function isRunnableLine(line: Pick<SizeLine, 'fit'>): boolean {
+  return line.fit !== 'too_heavy' && line.fit !== 'unavailable';
+}
+
+function tieBreakLines(lines: readonly SizeLine[]): SizeLine | undefined {
+  return [...lines].sort(
+    (left, right) =>
+      (left.installed === right.installed ? 0 : left.installed ? -1 : 1) ||
+      (left.missingBytes ?? left.download) - (right.missingBytes ?? right.download) ||
+      left.model_id.localeCompare(right.model_id),
+  )[0];
+}
+
+/**
+ * Pick the single recommended size in a multi-size family for this machine and preset (SPEC §5).
+ * Returns `undefined` when every size in the family is blocked.
+ */
+export function recommendedSizeForFamily(
+  lines: readonly SizeLine[],
+  snapshot: AppSnapshot,
+  options: FamilyRecommendationOptions,
+): string | undefined {
+  const runnable = lines.filter(isRunnableLine);
+  if (runnable.length === 0) return undefined;
+  const runnableIds = new Set(runnable.map((line) => line.model_id));
+  const kind = runnable[0].kind;
+
+  if (kind === 'photo_bundle') {
+    const candidates = available(snapshot.catalog.photo_models ?? []).filter((model) =>
+      runnableIds.has(model.model_id),
+    );
+    const picked = choosePhotoBundleForPreset(
+      candidates,
+      options.quality,
+      options.device,
+      snapshot.capabilities.system_ram_total,
+    );
+    if (picked) return picked.model_id;
+  } else if (kind === 'video') {
+    const candidates = available(snapshot.catalog.video_models ?? []).filter((model) =>
+      runnableIds.has(model.model_id),
+    );
+    // SPEC §5: Within 7B use standard Q4, leave Sharp explicit.
+    if (candidates.length > 0 && candidates.every((model) => /7b/i.test(model.model_id))) {
+      const standard = candidates.find((model) => !/sharp/i.test(model.model_id));
+      return (standard ?? candidates[0]).model_id;
+    }
+    const picked = chooseVideoBundleForPreset(
+      candidates as CatalogVideoModel[],
+      options.quality,
+      options.device,
+      snapshot.capabilities.system_ram_total,
+      options.videoPreviews,
+    );
+    if (picked) return picked.model_id;
+  } else if (kind === 'edit') {
+    // Prefer sizes that run comfortably (`fit === 'runs'`) over `heavy` / `over_gpu` sizes so a
+    // family never recommends a "Heavy here" file while a cleanly-fitting size exists.
+    const runsIds = new Set(
+      runnable.filter((line) => line.fit === 'runs').map((line) => line.model_id),
+    );
+    const preferredIds = runsIds.size > 0 ? runsIds : runnableIds;
+    const candidates = available(snapshot.edit.models).filter(
+      (model) => !model.kind && preferredIds.has(model.model_id),
+    );
+    const preferred = recommendAnyEditModel(
+      candidates,
+      snapshot.capabilities,
+      options.editDevice ?? options.device,
+      options.quickEditFor,
+    );
+    if (preferred && preferredIds.has(preferred.model_id)) return preferred.model_id;
+    // Gated / Labs families (e.g. FLUX.3) are excluded from first-run recommendAnyEditModel:
+    // reuse the exact same preference within the family while leaving alternatives explicit (SPEC §5).
+    const withinFamily = recommendAnyEditModel(
+      candidates.map((model) => ({
+        ...model,
+        terms_acceptance_required: false,
+        support_tier: undefined,
+      })),
+      snapshot.capabilities,
+      options.editDevice ?? options.device,
+      options.quickEditFor,
+    );
+    if (withinFamily && preferredIds.has(withinFamily.model_id)) return withinFamily.model_id;
+    const nonAlt = runnable.filter((line) => {
+      if (!preferredIds.has(line.model_id)) return false;
+      const model = candidates.find((entry) => entry.model_id === line.model_id);
+      return !model?.alternative_to;
+    });
+    const pool =
+      nonAlt.length > 0 ? nonAlt : runnable.filter((line) => preferredIds.has(line.model_id));
+    return pool.at(-1)?.model_id;
+  } else if (kind === 'reflection') {
+    const candidates = available(snapshot.edit.step_models ?? []).filter((model) =>
+      runnableIds.has(model.model_id),
+    );
+    const picked = dereflectDefault(
+      candidates,
+      snapshot.capabilities,
+      options.editDevice ?? options.device,
+    );
+    if (picked && runnableIds.has(picked.model_id)) return picked.model_id;
+  } else if (kind === 'image') {
+    const candidates = available(snapshot.catalog.models).filter((model) =>
+      runnableIds.has(model.model_id),
+    );
+    if (candidates.length > 0) {
+      const npuArchs = snapshot.capabilities.npu_architectures ?? undefined;
+      const ranked =
+        candidates[0].native_scale === 1
+          ? rankFixesForHardware(candidates, options.quality, options.device, npuArchs)
+          : rankUpscalersForHardware(candidates, options.quality, options.device, npuArchs);
+      if (ranked[0]) return ranked[0].model_id;
+    }
+  }
+
+  return tieBreakLines(runnable)?.model_id;
 }

@@ -425,6 +425,8 @@ pub struct DeviceInfo {
     #[serde(rename = "type")]
     pub device_type: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<String>,
     pub total_memory: u64,
     pub free_memory: u64,
     pub supports_fp16: bool,

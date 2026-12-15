@@ -181,7 +181,7 @@ const FALLBACK_RELATIVE_TIME: Record<string, number> = {
 export function hardwareDurationMultiplier(deviceId: string, hardware?: HardwareContext): number {
   const dev = hardware?.device;
   const type = (dev?.type ?? deviceId).toLowerCase();
-  const name = (dev?.name ?? '').toLowerCase();
+  const name = (dev?.chip?.trim() || dev?.name || '').toLowerCase();
   if (type === 'cpu' || deviceId === 'cpu') {
     return 6.5;
   }
@@ -422,7 +422,9 @@ export function hardwareBundleEstimate(
     };
   }
   if (kind === 'photo_bundle') {
-    const baseM1 = id.includes('bf16') ? 115 : 80;
+    // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
+    // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
+    const baseM1 = id.includes('vosr') ? 25 * 3.65 : id.includes('bf16') ? 115 : 80;
     const seconds = Math.max(5, baseM1 * mult);
     const text = formatRoughDuration(seconds);
     if (!text) return undefined;
@@ -553,4 +555,39 @@ export function runBasisText(run: ModelRun | undefined, unit: string, without?: 
     return `With it ${formatRoughDuration(run.seconds)}, without ${formatRoughDuration(without.seconds)}, for a ${run.detail.max_dimension} px edit on ${unit}.`;
   }
   return `Measured in your own jobs on ${unit} and saved for future sessions.`;
+}
+
+/**
+ * SPEC §12: Quote the right kind of time with its unit visible, or fall back honestly when no
+ * defensible estimate exists (never reusing a GPU estimate on CPU fallback or an unmeasured
+ * DirectML multiplier).
+ */
+export function formatPlanEstimateLine(
+  kind: 'photo' | 'frame' | 'video',
+  seconds: number | undefined,
+  options?: { runsInParts?: boolean },
+): string {
+  const suffix = options?.runsInParts ? ' · Runs in parts · slower' : '';
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
+    const fallback = kind === 'photo' ? 'Time depends on the photo' : 'Time depends on the video';
+    return `${fallback}${suffix}`;
+  }
+  const formatted = formatRoughDuration(seconds, kind === 'frame');
+  if (!formatted) {
+    const fallback = kind === 'photo' ? 'Time depends on the photo' : 'Time depends on the video';
+    return `${fallback}${suffix}`;
+  }
+  const clean = formatted.replace(/^≈ /, '');
+  const base = formatted.startsWith('under ')
+    ? kind === 'photo'
+      ? `${clean} for this photo`
+      : kind === 'frame'
+        ? `${clean} per frame`
+        : `${clean} for this video`
+    : kind === 'photo'
+      ? `About ${clean} for this photo`
+      : kind === 'frame'
+        ? `About ${clean} per frame`
+        : `About ${clean} for this video`;
+  return `${base}${suffix}`;
 }

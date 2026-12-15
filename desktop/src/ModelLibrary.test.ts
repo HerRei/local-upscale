@@ -95,7 +95,8 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
 
     const detail = screen.getByLabelText('Model details');
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     await user.click(
       within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
     );
@@ -339,7 +340,8 @@ describe('Lightning', () => {
     await open(user);
     await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     const smallBox = within(quantisations).getByRole('button', { name: /^Small, Q2_K mix/ });
     expect(smallBox.textContent).toContain('graphics card 8 GB+ · Mac 16 GB+');
     await user.click(smallBox);
@@ -509,7 +511,8 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     expect(detail.querySelector('.fit')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     const q2Btn = within(quantisations).getByRole('button', { name: /Q2_K,/ });
     expect(q2Btn.textContent).toContain('Larger than this GPU');
     expect(q2Btn.classList.contains('heavy')).toBe(false);
@@ -748,7 +751,8 @@ describe('WindowSeat', () => {
     await open(user, FIX);
     await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
     const detail = screen.getByLabelText('Model details');
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     expect(within(quantisations).getByRole('button', { name: /^Small, Q2/ }).textContent).toContain(
       'graphics card 8 GB+ · Mac 16 GB+',
     );
@@ -779,9 +783,11 @@ describe('WindowSeat', () => {
     });
     await open(user, FIX);
     await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
-    const quantisations = within(screen.getByLabelText('Model details')).getByRole('list', {
-      name: 'Quantisations',
+    const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', {
+      name: 'Sizes of this model',
     });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     const largeBtn = within(quantisations).getByRole('button', { name: /^Large, Q4/ });
     expect(largeBtn.textContent).toContain('graphics card 16 GB+');
     expect(largeBtn.textContent).toContain('Too heavy');
@@ -793,7 +799,8 @@ describe('WindowSeat', () => {
     await open(user, FIX);
     await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
     const detail = screen.getByLabelText('Model details');
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     await user.click(within(quantisations).getByRole('button', { name: /^Large, Q4/ }));
     expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
     expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
@@ -964,7 +971,8 @@ describe('Generative', () => {
     const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
-    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail).getByRole('button', { name: 'More sizes' }));
     const bf16 = within(quantisations).getByRole('button', { name: /^Full detail, BF16/ });
     expect(bf16.textContent).toContain('graphics card 16 GB+ · Mac 24 GB+');
     await user.click(bf16);
@@ -2057,6 +2065,7 @@ describe('Sizes', () => {
   it('lists HAT-S and HAT-L with Small current, and a click on Large selects HAT-L', async () => {
     const user = userEvent.setup();
     renderLibrary(timedMac, { select: 'hat_s_x4' }, speedsOf(measuredNomos));
+    await user.click(within(detail()).getByRole('button', { name: 'More sizes' }));
     await waitFor(() =>
       expect(detail().querySelectorAll('.size-end')[1]?.textContent).toBe('≈ 2 min'),
     );
@@ -2069,7 +2078,7 @@ describe('Sizes', () => {
     expect(lines[1].getAttribute('aria-current')).toBeNull();
     // The read-aloud form carries the tag, the download and the time.
     expect(lines[1].getAttribute('aria-label')).toMatch(
-      /^Large, HAT-L ×4 ImageNet, 166 MB, about 2 minutes$/,
+      /^Large, HAT-L ×4 ImageNet, (?:Download )?166 MB, (?:Recommended for this computer, )?about 2 minutes$/,
     );
     await user.click(lines[1]);
     expect(within(detail()).getByRole('heading', { name: 'HAT-L ×4 ImageNet' })).toBeTruthy();
@@ -2078,7 +2087,8 @@ describe('Sizes', () => {
     expect(after[1].getAttribute('aria-label')).toMatch(/, shown$/);
   });
 
-  it('puts the fit in place of the time for a size that is heavy or too heavy here', () => {
+  it('puts the fit in place of the time for a size that is heavy or too heavy here', async () => {
+    const user = userEvent.setup();
     renderLibrary(
       (snapshot) => {
         timedMac(snapshot);
@@ -2087,11 +2097,12 @@ describe('Sizes', () => {
       { select: 'hat_s_x4' },
       speedsOf(measuredNomos),
     );
+    await user.click(within(detail()).getByRole('button', { name: 'More sizes' }));
     const lines = within(detail()).getAllByRole('button', { name: /^(Small|Large),/ });
     // HAT-L needs 6 GB of the 8: heavy.
     expect(lines[1].textContent).toContain('Heavy here');
-    expect(lines[1].getAttribute('aria-label')).toBe(
-      'Large, HAT-L ×4 ImageNet, 166 MB, heavy here',
+    expect(lines[1].getAttribute('aria-label')).toMatch(
+      /^Large, HAT-L ×4 ImageNet, (?:Download )?166 MB, (?:Recommended for this computer, )?heavy here$/,
     );
   });
 
@@ -2113,7 +2124,8 @@ describe('Sizes', () => {
       },
       { slot: 'edit', task: 'edit', select: 'qwen_edit_2511_q2_k' },
     );
-    const sizes = within(detail()).getByRole('list', { name: 'Quantisations' });
+    const sizes = within(detail()).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail()).getByRole('button', { name: 'More sizes' }));
     const lines = within(sizes).getAllByRole('button');
     expect(lines.length).toBeGreaterThanOrEqual(2);
     // Sorted by download size: Small (Q2_K mix) is a little smaller than Compact (Q2_K).
@@ -2151,7 +2163,8 @@ describe('Sizes', () => {
     expect(seed3bRow.textContent).toContain('Pick quantisation');
     await user.click(seed3bRow);
 
-    const quantList = within(detail()).getByRole('list', { name: 'Quantisations' });
+    const quantList = within(detail()).getByRole('list', { name: 'Sizes of this model' });
+    await user.click(within(detail()).getByRole('button', { name: 'More sizes' }));
     const lines = within(quantList).getAllByRole('button');
     expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
       'Light',
@@ -2160,7 +2173,7 @@ describe('Sizes', () => {
     ]);
     expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual(['true', null, null]);
 
-    // Quantisations is rendered above the facts block so it is immediately visible without scrolling.
+    // Sizes of this model is rendered above the facts block so it is immediately visible without scrolling.
     const sizesBox = detail().querySelector('.sizes.quant-callout')!;
     const factsBox = detail().querySelector('.facts')!;
     expect(
@@ -2174,7 +2187,7 @@ describe('Sizes', () => {
     await user.click(fp8Chip);
     expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
     expect(
-      within(within(detail()).getByRole('list', { name: 'Quantisations' }))
+      within(within(detail()).getByRole('list', { name: 'Sizes of this model' }))
         .getAllByRole('button')
         .map((line) => line.getAttribute('aria-current')),
     ).toEqual([null, 'true', null]);
@@ -2188,8 +2201,9 @@ describe('Sizes', () => {
       within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B/ }),
     );
     expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B Q4 — Labs' })).toBeTruthy();
+    await user.click(within(detail()).getByRole('button', { name: 'More sizes' }));
     const lines = within(
-      within(detail()).getByRole('list', { name: 'Quantisations' }),
+      within(detail()).getByRole('list', { name: 'Sizes of this model' }),
     ).getAllByRole('button');
     expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
       'Balanced',
@@ -2671,5 +2685,65 @@ describe('ModelLibrary download error', () => {
     expect(lines.some((line) => /^Model: HAT-S .*\(hat_s_x4\)$/.test(line))).toBe(true);
     expect(lines.at(-1)).toBe('Error: checksum mismatch');
     resetErrorContext();
+  });
+});
+
+describe('SPEC §5 recommended size defaults on opening a multi-size family', () => {
+  it('opens SeedVR2-3B on a 16 GB GPU (Best) directly to FP8 and WindowSeat on 12 GB GPU to Medium Q3', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        snapshot.settings.device_id = 'cuda:0';
+        snapshot.settings.selected_video_model_id = 'frame_by_frame';
+        snapshot.capabilities.devices = [
+          {
+            id: 'cuda:0',
+            type: 'cuda',
+            name: 'RTX 4080 16 GB',
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 14 * 1024 ** 3,
+            supports_fp16: true,
+            is_integrated: false,
+            recommended_tile_sizes: [256, 512],
+          },
+          {
+            id: 'cpu',
+            type: 'cpu',
+            name: 'CPU',
+            total_memory: 32 * 1024 ** 3,
+            free_memory: 24 * 1024 ** 3,
+            supports_fp16: false,
+            is_integrated: false,
+            recommended_tile_sizes: [128, 256],
+          },
+        ];
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.8.0',
+          features: ['image_edit', 'image_dereflect', 'image_kandinsky_sr'],
+          model_formats: [],
+          video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'],
+        };
+        for (const v of snapshot.catalog.video_models) v.installed = false;
+        for (const s of snapshot.edit.step_models ?? []) s.installed = false;
+      },
+      { quality: 'best', task: 'video', slot: 'primary' },
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(detail.textContent).toContain('Recommended for this computer');
+    expect(detail.textContent).not.toContain('Your choice');
+
+    await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q3' })).toBeTruthy();
+    expect(detail.textContent).toContain('Recommended for this computer');
+    expect(detail.textContent).not.toContain('Your choice');
+    expect(within(detail).getByRole('button', { name: 'Download 10.2 GB' })).toBeTruthy();
   });
 });

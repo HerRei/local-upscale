@@ -108,6 +108,7 @@ struct SpeedClasses {
     default_save_rate: f64,
     safe_memory_seconds: f64,
     kandinsky_tile_seconds: f64,
+    vosr_tile_seconds: f64,
     ordinary_probe_seconds: f64,
     kandinsky_probe_seconds: f64,
 }
@@ -586,7 +587,11 @@ impl<'a> Estimator<'a> {
             return ("CPU class".into(), class.cpu);
         }
         if matches!(kind, "mps" | "neural-engine") {
-            let name = dev.map_or("", |d| &d.name).to_ascii_lowercase();
+            let name = dev
+                .and_then(|d| d.chip.as_deref().filter(|chip| !chip.trim().is_empty()))
+                .or_else(|| dev.map(|d| d.name.as_str()))
+                .unwrap_or("")
+                .to_ascii_lowercase();
             let words: Vec<&str> = name.split_ascii_whitespace().collect();
             let generation = words
                 .iter()
@@ -627,6 +632,7 @@ impl<'a> Estimator<'a> {
         let id = &work.model_id;
         let class = classes();
         let base = match work.unit {
+            "tile1024" if id == crate::catalog::VOSR_MODEL_ID => class.vosr_tile_seconds,
             "tile1024" => class.kandinsky_tile_seconds,
             "run" => class.fixed_seconds.get(id).copied().unwrap_or(1.0),
             "frame" if work.stage == "interpolate" => 0.38,

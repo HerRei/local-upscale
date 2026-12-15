@@ -375,7 +375,14 @@ fn apple_m1_pro_chip_matches_pro_tier_and_vosr_has_calibrated_tile_rate() {
 
     // Apple M1 Pro must hit the 1.0 Pro tier, not fall back to the 1.45 base tier (VERIFIED #8).
     let settings = crate::types::UiSettings::default();
-    let mps_work = reference_work(&catalog, &settings, "kandinsky_imagesr_2_q8", "mps", None, Some(false));
+    let mps_work = reference_work(
+        &catalog,
+        &settings,
+        "kandinsky_imagesr_2_q8",
+        "mps",
+        None,
+        Some(false),
+    );
     let (_, m1_ratio) = estimator.hardware(&mps_work);
     assert!(
         (m1_ratio - 1.0).abs() < 1e-6,
@@ -384,8 +391,22 @@ fn apple_m1_pro_chip_matches_pro_tier_and_vosr_has_calibrated_tile_rate() {
 
     // VOSR 2.0 on RX 9060 XT (16 GB, ratio 0.38) for 1 MP -> 16 MP (25 tiles) was measured at ~34.7 s,
     // not Kandinsky's ~272 s (VERIFIED #8, SPEC §12).
-    let vosr_work = reference_work(&catalog, &settings, crate::catalog::VOSR_MODEL_ID, "cuda:0", None, Some(false));
-    let kandinsky_work = reference_work(&catalog, &settings, "kandinsky_imagesr_2_q8", "cuda:0", None, Some(false));
+    let vosr_work = reference_work(
+        &catalog,
+        &settings,
+        crate::catalog::VOSR_MODEL_ID,
+        "cuda:0",
+        None,
+        Some(false),
+    );
+    let kandinsky_work = reference_work(
+        &catalog,
+        &settings,
+        "kandinsky_imagesr_2_q8",
+        "cuda:0",
+        None,
+        Some(false),
+    );
     let vosr_est = estimator.model(&vosr_work, &Value::Null).0;
     let kandinsky_est = estimator.model(&kandinsky_work, &Value::Null).0;
     assert!(

@@ -304,3 +304,9 @@ media_id
 
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
 describe_mlx_runtime
+
+# HardwareTier enum member kept aligned with desktop hardwarePreset.ts (SPEC §7/§9), and
+# PlanPreviewInfo fields serialized via dataclasses.asdict() in protocol/messages.py.
+IGPU_SMALL
+recommended_quick_id
+recommended_best_id

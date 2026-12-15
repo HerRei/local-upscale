@@ -388,7 +388,7 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('localsr_best_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', NPU)?.model_id,
-    ).toBe('realplksr_nomoswebphoto_x4');
+    ).toBe('localsr_best_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_8GB)?.model_id,
     ).toBe('realplksr_nomoswebphoto_x4');
@@ -454,7 +454,11 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(choosePhotoBundleForPreset(photoBundles, 'best', DGPU_24GB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
     );
-    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_36GB)?.model_id).toBe(
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_36GB, 36 * GIB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    const mac48: DeviceInfo = { ...MAC_36GB, total_memory: 36 * GIB };
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', mac48, 48 * GIB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
     );
 
@@ -691,7 +695,9 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('kandinsky_imagesr_2_bf16');
 
     // 4. Video Best NEVER picks 7B on 8-12 GB CUDA or 16-36 GB Mac (Coordinator Note + SPEC defaults table).
-    const fullEngine = { video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'] };
+    const fullEngine = {
+      video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'],
+    };
     const cuda8: DeviceInfo = { ...DGPU_4GB, total_memory: 8 * GIB, free_memory: 7.2 * GIB };
     const cuda12: DeviceInfo = { ...DGPU_4GB, total_memory: 12 * GIB, free_memory: 10.8 * GIB };
     const cuda8Bundles = snapshot.catalog.video_models.filter(

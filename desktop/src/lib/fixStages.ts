@@ -1,6 +1,13 @@
 import { available } from './comingSoon';
 import { rankFixesForHardware } from './hardwarePreset';
-import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
+import {
+  displayName,
+  fitFor,
+  fixesOf,
+  presetMayPick,
+  rankForQuality,
+  rightsAllowPreset,
+} from './plan';
 import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
 import type {
   AppSnapshot,
@@ -120,8 +127,9 @@ export function chooseFixModel(
   content?: ContentKind,
 ): CatalogModel | undefined {
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
-  if (remembered) return remembered;
+  if (remembered && (!device || fitFor(remembered, device) !== 'too_heavy')) return remembered;
   const usable = available(snapshot.catalog.models);
+  const npuArchs = snapshot.capabilities?.npu_architectures ?? undefined;
   if (content === 'astro' && (fix === 'blur' || fix === 'noise')) {
     const astroCandidates = usable.filter(
       (model) =>
@@ -133,7 +141,9 @@ export function chooseFixModel(
         : usable.filter((model) => fitsFix(model, fix) && model.content?.includes('astro'));
     if (pool.length > 0) {
       return (
-        device ? rankFixesForHardware(pool, quality, device) : rankForQuality(pool, quality)
+        device
+          ? rankFixesForHardware(pool, quality, device, npuArchs)
+          : rankForQuality(pool, quality)
       )[0];
     }
   }
@@ -141,6 +151,25 @@ export function chooseFixModel(
     (model) => fitsFix(model, fix) && presetMayPick(model) && !isAstroOnlyModel(model),
   );
   return (
-    device ? rankFixesForHardware(candidates, quality, device) : rankForQuality(candidates, quality)
+    device
+      ? rankFixesForHardware(candidates, quality, device, npuArchs)
+      : rankForQuality(candidates, quality)
   )[0];
+}
+
+/** SPEC §11: Notice when a remembered fix pin won't fit this machine and is skipped for this job. */
+export function skippedFixPinNotice(
+  snapshot: AppSnapshot,
+  fix: Exclude<FixKind, 'faces'>,
+  quality: 'quick' | 'best',
+  pins: Record<string, string> = {},
+  device?: DeviceInfo,
+  content?: ContentKind,
+): string | undefined {
+  if (!device) return undefined;
+  const remembered = rememberedFixModel(snapshot, fix, quality, pins);
+  if (!remembered || fitFor(remembered, device) !== 'too_heavy') return undefined;
+  const replacement = chooseFixModel(snapshot, fix, quality, pins, device, content);
+  if (!replacement || replacement.model_id === remembered.model_id) return undefined;
+  return `${displayName(remembered)} won’t fit here. Using ${displayName(replacement)} for this job.`;
 }

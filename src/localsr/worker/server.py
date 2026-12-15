@@ -31,6 +31,8 @@ from localsr.core.model_catalog import (
     INTERPOLATION_CATALOG_BY_ID,
     PHOTO_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
+    VIDEO_MODEL_CATALOG,
+    ModelAvailability,
     ModelStore,
     coming_soon_error_message,
     coming_soon_model,
@@ -78,6 +80,7 @@ from localsr.protocol.messages import (
     ModelSpeeds,
     PatchCancelled,
     PatchFailed,
+    PlanPreviewInfo,
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
@@ -1267,6 +1270,79 @@ class WorkerServer:
         if request_id:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
 
+    def _answer_plan_preview(self, data: Any) -> None:
+        """Weight-free candidate admission and preset preview using current memory readings."""
+        if not isinstance(data, dict):
+            return
+        raw_id = data.get("request_id")
+        request_id = int(raw_id) if isinstance(raw_id, int) and raw_id > 0 else 0
+        device_id = str(data.get("device_id") or "cpu")
+        low_memory = bool(data.get("video_low_memory", True))
+        target_res_raw = data.get("target_resolution")
+        target_resolution = (
+            int(target_res_raw) if isinstance(target_res_raw, int) and target_res_raw > 0 else 1080
+        )
+        from localsr.core.hardware import _system_memory
+        from localsr.core.video_memory import (
+            choose_video_bundle_from_preview,
+            preview_video_bundle,
+            read_memory,
+        )
+
+        total_ram, free_ram = _system_memory()
+        if isinstance(data.get("total_ram_bytes"), int) and data["total_ram_bytes"] > 0:
+            total_ram = data["total_ram_bytes"]
+        if isinstance(data.get("free_ram_bytes"), int) and data["free_ram_bytes"] > 0:
+            free_ram = data["free_ram_bytes"]
+        total_gpu = int(data.get("total_gpu_bytes") or 0)
+        free_gpu = int(data.get("free_gpu_bytes") or 0)
+        if total_gpu <= 0 and device_id.startswith("cuda"):
+            reading = read_memory(device_id)
+            total_gpu = int(reading.get("device_total_memory") or 0)
+            free_gpu = int(reading.get("device_free_memory") or 0)
+        engines = _video_engines()
+        installed = data.get("installed_files")
+        installed_files = installed if isinstance(installed, list) else []
+        previews = [
+            preview_video_bundle(
+                model,
+                device_id=device_id,
+                video_engines=engines,
+                total_gpu_bytes=total_gpu,
+                free_gpu_bytes=free_gpu,
+                total_ram_bytes=total_ram,
+                free_ram_bytes=free_ram,
+                low_memory=low_memory,
+                target_resolution=target_resolution,
+                installed_files=installed_files,
+            )
+            for model in VIDEO_MODEL_CATALOG
+            if model.availability == ModelAvailability.AVAILABLE
+        ]
+        quick_pick = choose_video_bundle_from_preview(
+            previews,
+            "quick",
+            device_id=device_id,
+            total_gpu_bytes=total_gpu,
+            total_ram_bytes=total_ram,
+        )
+        best_pick = choose_video_bundle_from_preview(
+            previews,
+            "best",
+            device_id=device_id,
+            total_gpu_bytes=total_gpu,
+            total_ram_bytes=total_ram,
+        )
+        send_message(
+            PlanPreviewInfo(
+                request_id=request_id,
+                device_id=device_id,
+                candidates=[entry.to_dict() for entry in previews],
+                recommended_quick_id=quick_pick.model_id if quick_pick else None,
+                recommended_best_id=best_pick.model_id if best_pick else None,
+            )
+        )
+
     def _answer_scan_check(self, data: Any) -> None:
         """The scan check of one video (core/video_normalization.check_scan). A video the
         runtime cannot decode is converted for its first frames only, without sound, and
@@ -1584,6 +1660,9 @@ class WorkerServer:
 
                 elif req_type == "scan_check_request":
                     self._answer_scan_check(data)
+
+                elif req_type == "plan_preview_request":
+                    self._answer_plan_preview(data)
 
                 elif req_type == "patch_release":
                     # The preview patch was switched off: its Colour model goes back.

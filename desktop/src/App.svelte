@@ -5092,6 +5092,7 @@
       availableVideoBundlesForDevice(),
       presetKind,
       presetDevice,
+      snapshot.capabilities.system_ram_total,
     );
     const scales = model.scales?.length ? model.scales : undefined;
     const nextScale = scales
@@ -5119,6 +5120,7 @@
       availablePhotoBundlesForDevice(),
       presetKind,
       presetDevice,
+      snapshot.capabilities.system_ram_total,
     );
     updateSettings({
       selected_model_id: model.model_id,
@@ -5142,6 +5144,7 @@
           availableVideoBundlesForDevice(),
           targetQuality,
           presetDevice,
+          snapshot.capabilities.system_ram_total,
         );
         if (!bundle) return;
         updateSettings({
@@ -5157,6 +5160,7 @@
         availablePhotoBundlesForDevice(),
         targetQuality,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
       if (!bundle) return;
       updateSettings({
@@ -5250,6 +5254,7 @@
         availableVideoBundlesForDevice(),
         kind,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
       if (bundle) {
         updateSettings({
@@ -5266,6 +5271,7 @@
         availablePhotoBundlesForDevice(),
         kind,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
       const appliedSuggestion = snapshot.runtime.autopilot?.applied;
       const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
