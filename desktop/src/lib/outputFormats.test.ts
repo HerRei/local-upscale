@@ -30,6 +30,7 @@ import {
   imageFormatChoices,
   isRawName,
   imageQualityName,
+  photoDepthRow,
 } from './outputFormats';
 import type { CapabilityInfo, UiSettings } from './types';
 
@@ -736,5 +737,89 @@ describe('AV1 film-grain synthesis option', () => {
     expect(
       av1FilmGrainOffered(settings({ video_av1_film_grain: true }), grainCtx({ features: [] })),
     ).toBe(true);
+  });
+});
+
+describe('photo bit depth row (W-07)', () => {
+  const photoSettings = (patch: Partial<UiSettings> = {}): UiSettings => ({
+    ...demoSnapshot().settings,
+    task: 'upscale',
+    output_format: 'tif',
+    photo_bit_depth: 'auto',
+    step_stages: [],
+    ...patch,
+  });
+
+  it('Automatic keeps 16 bits for a 16-bit TIFF and writes 8 for a JPEG', () => {
+    expect(photoDepthRow(photoSettings({ output_format: 'tif' }), { bits: 16 })).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 16,
+    });
+    expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 32 })).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 16,
+    });
+    expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 8 })).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 8,
+    });
+    expect(photoDepthRow(photoSettings({ output_format: 'tif' }), undefined)).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 8,
+    });
+    expect(photoDepthRow(photoSettings({ output_format: 'jpg' }), { bits: 16 })).toEqual({
+      shown: false,
+      value: 'auto',
+      resolved: 8,
+    });
+    expect(
+      photoDepthRow(photoSettings({ output_format: 'tif', photo_bit_depth: '8' }), { bits: 16 }),
+    ).toEqual({
+      shown: true,
+      value: '8',
+      resolved: 8,
+    });
+    expect(
+      photoDepthRow(photoSettings({ output_format: 'png', photo_bit_depth: '16' }), { bits: 8 }),
+    ).toEqual({
+      shown: true,
+      value: '16',
+      resolved: 16,
+    });
+  });
+
+  it('the row is offered for PNG and TIFF only', () => {
+    for (const output_format of ['png', 'tif'] as const) {
+      expect(photoDepthRow(photoSettings({ output_format }), { bits: 16 }).shown).toBe(true);
+    }
+    for (const output_format of ['jpg', 'webp', 'heic', 'dng', 'fits'] as const) {
+      expect(photoDepthRow(photoSettings({ output_format }), { bits: 16 }).shown).toBe(false);
+    }
+    // Remove background keeps the row on PNG/TIFF and turns JPEG into PNG.
+    expect(
+      photoDepthRow(
+        photoSettings({ output_format: 'png', step_stages: [{ step: 'remove_background' }] }),
+        { bits: 16 },
+      ).shown,
+    ).toBe(true);
+    expect(
+      photoDepthRow(
+        photoSettings({ output_format: 'tif', step_stages: [{ step: 'remove_background' }] }),
+        { bits: 16 },
+      ).shown,
+    ).toBe(true);
+    expect(
+      photoDepthRow(
+        photoSettings({ output_format: 'jpg', step_stages: [{ step: 'remove_background' }] }),
+        { bits: 16 },
+      ).shown,
+    ).toBe(true);
+    expect(
+      photoDepthRow(photoSettings({ task: 'video', output_format: 'png' }), { bits: 16 }).shown,
+    ).toBe(false);
   });
 });

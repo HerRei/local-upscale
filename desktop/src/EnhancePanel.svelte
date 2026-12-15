@@ -63,6 +63,7 @@
     highDepthLock,
     highDepthLockReason,
     isRawName,
+    photoDepthRow,
     sdrToHdrOffered,
   } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
@@ -322,6 +323,9 @@
   $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
   // DNG is for camera RAW photos: the open photo's name says what the line reads.
   $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
+  $: photoBits = selectedMedia?.kind === 'image' ? selectedMedia.bits : undefined;
+  $: photoDepth = photoDepthRow(settings, selectedMedia);
+  $: photoHighDepth = photoDepth.shown && photoDepth.resolved === 16;
   $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.path));
   // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
@@ -335,8 +339,10 @@
   })
     ? colourOutputValue(settings)
     : 'sdr';
-  $: highDepth = highDepthLock(settings, bitContext);
-  $: highDepthReason = highDepthLockReason(settings);
+  $: highDepth = highDepthLock(settings, bitContext) || photoHighDepth;
+  $: highDepthReason = photoHighDepth
+    ? 'Not available with 16-bit output.'
+    : highDepthLockReason(settings);
   $: tenBit = (() => {
     const state = bitDepthState(settings, bitContext);
     return state.shown && state.value === 10;
@@ -346,6 +352,7 @@
     audioDisabled,
     slowMotion,
     photoName,
+    photoBits,
     besideFolder: selectedMedia?.beside_folder,
     runBusy,
     activeAskFolder: snapshot.runtime.active_ask_output_directory,
@@ -357,6 +364,7 @@
     audioDisabled,
     slowMotion,
     photoName,
+    photoBits,
     besideFolder: selectedMedia?.beside_folder,
     runBusy,
     activeAskFolder: snapshot.runtime.active_ask_output_directory,

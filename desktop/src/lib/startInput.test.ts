@@ -72,3 +72,18 @@ describe('the bit depth of a video start', () => {
     expect(flash.video_bit_depth).toBe(8);
   });
 });
+
+describe('the photo bit depth of a photo start', () => {
+  const start = (patch: Partial<UiSettings>) =>
+    buildStartInput(
+      { ...demoSnapshot().settings, task: 'upscale', output_format: 'tif', ...patch },
+      { mediaIds: ['photo'], task: 'upscale', batchMode: false },
+    );
+
+  it('sends photo_bit_depth when explicitly 8 or 16 and omits it for auto', () => {
+    expect('photo_bit_depth' in start({ photo_bit_depth: 'auto' })).toBe(false);
+    expect('photo_bit_depth' in start({ photo_bit_depth: undefined })).toBe(false);
+    expect(start({ photo_bit_depth: '8' }).photo_bit_depth).toBe('8');
+    expect(start({ photo_bit_depth: '16' }).photo_bit_depth).toBe('16');
+  });
+});

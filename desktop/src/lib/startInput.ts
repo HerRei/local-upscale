@@ -172,5 +172,8 @@ export function buildStartInput(
       outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),
       settings.output_bit_depth ?? 8,
     ),
+    ...(settings.photo_bit_depth && settings.photo_bit_depth !== 'auto'
+      ? { photo_bit_depth: settings.photo_bit_depth }
+      : {}),
   };
 }
