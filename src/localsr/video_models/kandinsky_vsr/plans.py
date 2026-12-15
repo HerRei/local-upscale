@@ -40,6 +40,12 @@ class KVSRPlan:
     decode_tile: int = 0
     # Windows one call takes, so a staged plan reads each stage's weights once for them all.
     chunk_windows: int = 1
+    # Optional shorter side for rectangular pieces aligned to a trained tile.
+    decode_short_side: int = 0
+    # Separate the upscaler and DiT, stream DiT blocks and decoder layers, and band Conv3d.
+    stream_blocks: bool = False
+    stream_upscaler: bool = False
+    host_decode_cache: bool = False
 
     def __post_init__(self) -> None:
         if self.window < 1 or (self.window - 1) % 4 or not 0 <= 2 * self.overlap < self.window:
@@ -55,19 +61,40 @@ class KVSRPlan:
         if self.staged and self.offload:
             raise ValueError("Choose either staged weights or CPU offload for Kandinsky VSR.")
 
+        if not 0 <= self.decode_short_side <= self.decode_tile:
+            raise ValueError("The short side of a decoder piece must fit within its long side.")
+        if self.stream_blocks and not self.staged:
+            raise ValueError("Streamed Kandinsky VSR weights require a staged plan.")
+        if (self.stream_upscaler or self.host_decode_cache) and not self.stream_blocks:
+            raise ValueError("Choose a streamed plan for Kandinsky VSR layer or cache offload.")
+
+    @property
+    def decode_piece(self) -> int | tuple[int, int]:
+        return (
+            (self.decode_short_side, self.decode_tile)
+            if self.decode_short_side
+            else self.decode_tile
+        )
+
+    @property
+    def tiled_encode(self) -> bool:
+        return self.staged and (not self.stream_blocks or self.decode_tile > 0)
+
     @property
     def chunk_frames(self) -> int:
         """The frames one call takes: ``chunk_windows`` windows sharing their overlaps."""
         return self.window + (self.chunk_windows - 1) * (self.window - self.overlap)
 
     def describe(self) -> str:
-        if self.staged:
+        if self.stream_blocks:
+            where = "the DiT and decoder stream weights from host memory"
+        elif self.staged:
             where = "each stage reads its weights when it starts"
         elif self.offload:
             where = "models move to the GPU per stage"
         else:
             where = "models stay on the GPU"
-        pieces = f", decoder pieces of {self.decode_tile} latent px" if self.decode_tile else ""
+        pieces = _piece_description(self)
         return (
             f"{self.name}: windows of {self.window} frames overlapping by {self.overlap}, "
             f"{self.chunk_windows} per call, KVAE segments of {self.vae_segment} frames, "
@@ -94,6 +121,19 @@ STAGED_SMALL = KVSRPlan(
     "staged-small", window=9, overlap=4, vae_segment=4, attention_chunk=512,
     staged=True, decode_tile=16, chunk_windows=3,
 )  # fmt: skip
+STREAM_8 = KVSRPlan(
+    "stream-8", window=33, overlap=8, vae_segment=4, attention_chunk=512,
+    staged=True, stream_blocks=True, host_decode_cache=True,
+)  # fmt: skip
+STREAM_4 = KVSRPlan(
+    "stream-4", window=33, overlap=8, vae_segment=4, attention_chunk=128,
+    staged=True, stream_blocks=True, stream_upscaler=True, decode_tile=28, decode_short_side=20,
+)  # fmt: skip
+STREAM_3 = KVSRPlan(
+    "stream-3", window=33, overlap=8, vae_segment=4, attention_chunk=128,
+    staged=True, stream_blocks=True, stream_upscaler=True, decode_tile=20,
+)  # fmt: skip
+
 MAC_MAX_WINDOW = 17
 MAC_STAGED = KVSRPlan(
     "staged", window=MAC_MAX_WINDOW, overlap=4, vae_segment=4, attention_chunk=512,
@@ -105,11 +145,11 @@ MAC_SHORT = KVSRPlan(
 )  # fmt: skip
 
 LADDERS: dict[str, tuple[KVSRPlan, ...]] = {
-    "cuda": (RESIDENT, LEAN, SHORT, SHORT_TILED, STAGED, STAGED_SMALL),
+    "cuda": (RESIDENT, LEAN, SHORT, SHORT_TILED, STAGED, STREAM_8, STREAM_4, STREAM_3),
     "mps": (MAC_STAGED, MAC_SHORT),
 }
 NAMED_PLANS: dict[str, tuple[KVSRPlan, ...]] = {
-    "cuda": (*LADDERS["cuda"], OFFLOAD),
+    "cuda": (*LADDERS["cuda"], STAGED_SMALL, OFFLOAD),
     "mps": LADDERS["mps"],
 }
 
@@ -146,12 +186,55 @@ MAC_METAL_CAP_BYTES = 5_850_000_000
 DISCRETE_OVERHEAD = 1.17
 
 
+# Full 512x768 tile, 33 frames, 4-frame causal segments. See task 131's MEMORY.md.
+_MIB = 2**20
+_STREAM_DIT_WEIGHTS = 144 * _MIB  # shell and two Q8 slots, rounded up
+_STREAM_DECODER_WEIGHTS = 217 * _MIB  # one 2048x2048 Conv3d kernel (3x3x3) and bias
+_STREAM_UPSCALER_WEIGHTS = 217 * _MIB  # same largest convolution
+_STREAM_CONV_SCRATCH = 384 * _MIB  # workspace allowance above bounded convolution bands
+_STREAM_TILE_AREA = 32 * 48
+
+
+def _stream_stage_needs(plan: KVSRPlan, scale: float) -> dict[str, int]:
+    """Live shape accounting, plus scratch for convolution and the SDPA math backend."""
+    scale = upscaler_scale(scale)
+    frames = (plan.window + 3) // 4
+    tokens = frames * _STREAM_TILE_AREA
+    score_bytes = 28 * min(plan.attention_chunk, tokens) * tokens * 13
+    piece_area = plan.decode_tile * (plan.decode_short_side or plan.decode_tile)
+    area = min(_STREAM_TILE_AREA, piece_area or _STREAM_TILE_AREA)
+    segment_ratio = min(plan.window, plan.vae_segment + 1) / 5
+    decode_mib = (4290 if plan.host_decode_cache else 6320) * area / _STREAM_TILE_AREA
+    # Preserve the full allowance on a short final window. Scale custom longer segments.
+    segment_ratio = max(1, segment_ratio)
+    return {
+        "encode": VAE_ENCODER_BYTES
+        + int((320 if scale == 2 else 90) * _MIB * segment_ratio)
+        + _STREAM_CONV_SCRATCH,
+        "upscale": (
+            (
+                _STREAM_UPSCALER_WEIGHTS
+                if plan.stream_upscaler and scale == 4
+                else UPSCALER_BYTES[scale]
+            )
+            + 160 * _MIB * frames // 9
+            + _STREAM_CONV_SCRATCH
+        ),
+        "refine": _STREAM_DIT_WEIGHTS + (980 * _MIB * frames // 9) + score_bytes,
+        "decode": _STREAM_DECODER_WEIGHTS
+        + int(decode_mib * _MIB * segment_ratio)
+        + _STREAM_CONV_SCRATCH,
+    }
+
+
 def upscaler_scale(scale: float) -> int:
     return 2 if scale in (2, 2.25) else 4
 
 
 def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int]:
     """Bytes each stage holds at its peak: its weights and its tensors."""
+    if plan.stream_blocks:
+        return _stream_stage_needs(plan, scale)
     latent_frames = (plan.window + 3) // 4
     segment_frames = min(plan.window, plan.vae_segment + 1)
     piece = plan.decode_tile
@@ -178,9 +261,15 @@ def stage_needs(plan: KVSRPlan, scale: float, device_kind: str) -> dict[str, int
     return {stage: weights[stage] + tensors[stage] for stage in weights}
 
 
-def plan_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
+def plan_need_bytes(
+    plan: KVSRPlan, device_kind: str, scale: float, *, encode_extra: int = 0
+) -> int:
     """The memory a plan needs at its peak on ``device_kind`` for a ``scale`` job."""
     stages = stage_needs(plan, scale, device_kind)
+    if plan.stream_blocks:
+        if not plan.tiled_encode:
+            stages["encode"] += encode_extra
+        return int(max(stages.values()) * DISCRETE_OVERHEAD)
     tensors = max(
         stages["encode"] - VAE_ENCODER_BYTES,
         stages["refine"] - TRANSFORMER_BYTES - UPSCALER_BYTES[upscaler_scale(scale)],
@@ -194,8 +283,8 @@ def plan_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
     else:
         need = TRANSFORMER_BYTES + VAE_BYTES + UPSCALER_BYTES[upscaler_scale(scale)] + tensors
     if device_kind == "cuda":
-        return int(need * DISCRETE_OVERHEAD)
-    return need + MAC_HOST_BYTES
+        return int(need * DISCRETE_OVERHEAD) + (0 if plan.tiled_encode else encode_extra)
+    return need + MAC_HOST_BYTES + (0 if plan.tiled_encode else encode_extra)
 
 
 def choose_plan(
@@ -203,12 +292,14 @@ def choose_plan(
     device_kind: str,
     scale: float,
     ladder: tuple[KVSRPlan, ...] | None = None,
+    *,
+    encode_extra: int = 0,
 ) -> tuple[KVSRPlan | None, int]:
     """The first plan of the ladder that fits ``free_bytes`` and its need, or ``(None, need
     of the smallest plan)``."""
     need = 0
     for plan in ladder or LADDERS[device_kind]:
-        need = plan_need_bytes(plan, device_kind, scale)
+        need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
         if free_bytes >= need and (device_kind != "mps" or need <= MAC_BUDGET_BYTES):
             return plan, need
     return None, need
@@ -241,9 +332,20 @@ def next_smaller_plan(
     return None
 
 
+def _piece_description(plan: KVSRPlan) -> str:
+    if not plan.decode_tile:
+        return ""
+    sides = (
+        f"{plan.decode_short_side}×{plan.decode_tile}"
+        if plan.decode_short_side
+        else plan.decode_tile
+    )
+    return f", decoder pieces of {sides} latent px"
+
+
 def oom_exhausted(plan: KVSRPlan, device_kind: str) -> str:
     memory = "graphics memory" if device_kind == "cuda" else "memory"
-    pieces = f", decoder pieces of {plan.decode_tile} latent px" if plan.decode_tile else ""
+    pieces = _piece_description(plan)
     return (
         f"Kandinsky VSR 2.0 ran out of {memory} even on its smallest memory plan "
         f"({plan.name}, windows of {plan.window} frames{pieces}). Close other programs that "
@@ -251,11 +353,21 @@ def oom_exhausted(plan: KVSRPlan, device_kind: str) -> str:
     )
 
 
-def refusal(free_bytes: int, need_bytes: int, device_kind: str, where: str, scale: float) -> str:
+def refusal(
+    free_bytes: int,
+    need_bytes: int,
+    device_kind: str,
+    where: str,
+    scale: float,
+    *,
+    plan: KVSRPlan | None = None,
+) -> str:
     memory = "graphics memory" if device_kind == "cuda" else "memory"
+    requested = plan or LADDERS[device_kind][-1]
+    label = f"the {plan.name} plan" if plan else "its smallest plan"
     return (
         f"Kandinsky VSR 2.0 needs about {need_bytes / _GIB:.1f} GB of free {memory} for "
-        f"{scale:g}x with its smallest plan (windows of {LADDERS[device_kind][-1].window} "
+        f"{scale:g}x with {label} (windows of {requested.window} "
         f"frames); {free_bytes / _GIB:.1f} GB is free ({where}). Close other programs that "
         "use it, or choose another video model."
     )

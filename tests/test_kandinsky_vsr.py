@@ -1293,3 +1293,136 @@ def test_licence_notices_name_every_file_with_its_digest():
     assert REVISION in licences
     notice = (ROOT / "src/localsr/video_models/kandinsky_vsr/NOTICE.md").read_text("utf-8")
     assert "MIT" in notice and "Apache-2.0" in notice
+
+
+@pytest.mark.parametrize("scale", [2, 2.25, 4])
+@pytest.mark.parametrize(
+    ("free_gib", "name"),
+    [
+        (8, "stream-8"),
+        (7.2, "stream-8"),
+        (6, "stream-8"),
+        (4, "stream-4"),
+        (3.5, "stream-4"),
+        (3, "stream-3"),
+    ],
+)
+def test_low_vram_auto_picks_a_plan_that_fits_the_card_budget(monkeypatch, scale, free_gib, name):
+    budget = int(free_gib * GIB)
+    _fake_gpu(monkeypatch, "cuda")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (budget, "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    engine = KandinskyVSREngine("", "cuda", files=files, model_scale=scale)
+    assert engine.plan.name == name
+    assert engine.plan.staged and engine.plan.stream_blocks
+    assert engine.plan.window == plans.RESIDENT.window
+    assert engine.plan.overlap == plans.RESIDENT.overlap
+    assert bool(engine.plan.decode_tile) == (name in {"stream-4", "stream-3"})
+    assert plans.plan_need_bytes(engine.plan, "cuda", scale) <= budget
+    engine.close()
+
+
+def test_low_vram_refusal_reports_the_smallest_plan_need(monkeypatch):
+    budget = int(2.5 * GIB)
+    _fake_gpu(monkeypatch, "cuda")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (budget, "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    plan, need = plans.choose_plan(budget, "cuda", 4)
+    assert plan is None
+    assert budget < need <= int(3.5 * GIB)
+    with pytest.raises(TemporalEngineUnavailable) as exc:
+        KandinskyVSREngine("", "cuda", files=files, model_scale=4)
+    assert f"{need / GIB:.1f} GB of free graphics memory for 4x" in str(exc.value)
+    assert "2.5 GB is free (measured)" in str(exc.value)
+
+
+def test_streamed_q8_transformer_matches_resident_and_keeps_its_host_weights():
+    from localsr.image_models.kandinsky_sr.engine import Q8Linear
+
+    transformer, _, _ = _tiny_parts(31)
+    blocks = transformer.visual_transformer_blocks
+    state = torch.Generator().manual_seed(97)
+    for block in blocks:
+        q8 = Q8Linear(64, 64, torch.float32)
+        q8.direct = True
+        q8.qweight = torch.randint(-127, 128, (64, 64), dtype=torch.int8, generator=state)
+        q8.scales = torch.rand((64, 2), generator=state).half() / 128
+        block.self_attention.to_query = q8
+    kp.use_sdpa_attention(transformer, 64)
+    before = {name: tensor.clone() for name, tensor in transformer.state_dict().items()}
+    clip = torch.randn(1, 3, 8, 8, 9, generator=state)
+    timestep = torch.tensor([500.0])
+    with torch.no_grad():
+        resident = transformer(clip, timestep, return_dict=False)[0]
+        for _ in range(2):
+            with kp.stream_dit(transformer, torch.device("cpu")):
+                streamed = transformer(clip, timestep, return_dict=False)[0]
+                torch.testing.assert_close(streamed, resident, atol=0, rtol=0)
+        assert transformer.visual_transformer_blocks is blocks
+        for name, value in transformer.state_dict().items():
+            assert torch.equal(value, before[name]), name
+
+
+def test_banded_decoder_keeps_full_tile_arithmetic():
+    models, _ = _tiny_models(27)
+    latents = torch.randn(1, 4, 3, 4, 6, generator=torch.Generator().manual_seed(9))
+    with torch.no_grad(), kp.lean_decoder(models.vae.decoder):
+        reference = kp.decode_latents(models.vae, latents, 4)
+        with kp.band_convolutions(models.vae.decoder, rows=7):
+            actual = kp.decode_latents(models.vae, latents, 4)
+        again = kp.decode_latents(models.vae, latents, 4)
+    torch.testing.assert_close(actual, reference, atol=1e-5, rtol=1e-5)
+    assert torch.equal(again, reference)
+
+
+def test_current_discrete_catalog_requires_16_gb_until_the_gpu_measurements():
+    model = VIDEO_CATALOG_BY_ID["kandinsky_vsr_2_q8"]
+    manifest = json.loads(
+        (ROOT / "desktop/src-tauri/resources/model-catalog.json").read_text(encoding="utf-8")
+    )
+    entry = next(m for m in manifest["video_models"] if m["model_id"] == model.model_id)
+    assert model.min_vram_gb == entry["min_vram_gb"] == 16
+    assert model.min_unified_memory_gb == entry["min_unified_memory_gb"] == 16
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+def test_streamed_pipeline_matches_resident_and_reuses_partial_vae_halves(monkeypatch, scale):
+    plan = replace(TINY_STAGED, stream_blocks=True, stream_upscaler=True, host_decode_cache=True)
+    engine, reads = _staged_engine(monkeypatch, plan, {"bytes": 10**12})
+    real_read = kp.load_vae
+
+    def read_partial(*args, parts, **kwargs):
+        vae = real_read(*args, parts=parts, **kwargs)
+        for part in set(kp.VAE_PARTS) - set(parts):
+            vae.get_submodule(part).to("meta")
+        return vae
+
+    monkeypatch.setattr(kp, "load_vae", read_partial)
+    monkeypatch.setattr(kp, "_available_host_ram_bytes", lambda: 32 * GIB)
+    engine.models.host_cache = True
+    frames = _frames(14, 48, 32)
+    resolution = 32 * scale
+    reference = _tiny_engine().process_frames(frames, resolution=resolution)
+
+    for _ in range(2):
+        outputs = engine.process_frames(frames, resolution=resolution)
+        for output, expected in zip(outputs, reference, strict=True):
+            np.testing.assert_array_equal(output, expected)
+    assert reads == ["encoder", f"upscaler x{scale}", "transformer", "decoder"]
+    assert engine.models.stage_host_cache_hits == 4
+
+
+@pytest.mark.parametrize(("height", "width"), [(12, 16), (16, 12)])
+def test_rectangular_decoder_pieces_follow_the_tile_orientation(monkeypatch, height, width):
+    latents = torch.rand(1, 3, 2, height, width)
+    seen = []
+
+    def decode(_vae, sample, _segment):
+        seen.append(sample.shape[-2:])
+        return sample.repeat_interleave(16, dim=-2).repeat_interleave(16, dim=-1)
+
+    monkeypatch.setattr(kp, "decode_latents", decode)
+    result = kp.decode_tiled(None, latents, 4, (8, 12))
+    assert seen == [(8, 12) if height < width else (12, 8)] * 4
+    expected = latents.repeat_interleave(16, dim=-2).repeat_interleave(16, dim=-1)
+    torch.testing.assert_close(result, expected)

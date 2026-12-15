@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,8 @@ import torch.nn.functional as F
 
 from localsr.image_models.kandinsky_sr.engine import Q8_BLOCK, Q8_BLOCK_BYTES, Q8Linear, _assign
 from localsr.video_models.flashvsr.engine import _axis_feather_weights, compute_axis_starts
+
+from .lowmem import band_convolutions, host_causal_padding, stream_dit, stream_layer_weights
 
 GGUF_ARCHITECTURE = "kandinsky-vsr"
 # The checkpoint is distilled for exactly two PiFlow steps; Diffusers' pipeline defaults to 4.
@@ -222,6 +224,13 @@ def _load_safetensors(
         raise ValueError(f"The {what} file left {len(unfilled)} tensors empty, e.g. {unfilled[0]}.")
 
 
+def _empty_vae() -> nn.Module:
+    from diffusers.models.autoencoders.autoencoder_kandinsky6_sr import Kandinsky6SRVAE
+
+    with torch.device("meta"):
+        return Kandinsky6SRVAE()
+
+
 def load_vae(
     path: str | Path,
     device: torch.device,
@@ -233,12 +242,9 @@ def load_vae(
     """The KVAE (the release's vae/config.json are Diffusers' defaults) with the halves
     ``parts`` read from the file; a half left out stays empty on the meta device (staged
     plans read the encoder and the decoder each for its own stage)."""
-    from diffusers.models.autoencoders.autoencoder_kandinsky6_sr import Kandinsky6SRVAE
-
     if not parts or set(parts) - set(VAE_PARTS):
         raise ValueError(f"The KVAE has the halves {VAE_PARTS}, not {parts}.")
-    with torch.device("meta"):
-        vae = Kandinsky6SRVAE()
+    vae = _empty_vae()
     prefixes = tuple(f"{part}." for part in parts)
     names = {name: name for name in vae.state_dict() if name.startswith(prefixes)}
     _load_safetensors(vae, path, names, device, dtype, cancel_event, "KVAE")
@@ -253,16 +259,7 @@ def upscaler_tensor_names(scale: int, model: nn.Module) -> dict[str, str]:
     return {f"{prefix}{name}": name for name in model.state_dict()}
 
 
-def load_latent_upscaler(
-    path: str | Path,
-    scale: int,
-    device: torch.device,
-    dtype: torch.dtype,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> nn.Module:
-    """One upscaler of the bank, with only the tensors its forward uses: for x2 its own
-    tail (1.4 GiB of the 6.8 GiB file), for x4 its backbone without the unused head."""
+def _empty_upscaler(scale: int) -> nn.Module:
     from diffusers.models.latent_upscaler.latent_upscaler_kandinsky6_sr import (
         Kandinsky6SRLatentUpscaler,
     )
@@ -282,6 +279,20 @@ def load_latent_upscaler(
         )
     for name in UPSCALER_UNUSED[scale]:
         delattr(model, name)
+    return model
+
+
+def load_latent_upscaler(
+    path: str | Path,
+    scale: int,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> nn.Module:
+    """One upscaler of the bank, with only the tensors its forward uses: for x2 its own
+    tail (1.4 GiB of the 6.8 GiB file), for x4 its backbone without the unused head."""
+    model = _empty_upscaler(scale)
     _load_safetensors(
         model,
         path,
@@ -608,10 +619,14 @@ class KVSRModels:
     vae_path: Path | None = None
     staged: bool = False
     attention_chunk: int = 1024
-    # The longest side, in latent pixels, the decoder takes at once (0: the whole tile).
-    decode_tile: int = 0
+    # Latent-pixel limits for square or (short, long) pieces (0: the whole tile).
+    decode_tile: int | tuple[int, int] = 0
     # Cache staged weights in host RAM (pinned on CUDA/ROCm) when RAM budget allows.
     host_cache: bool = False
+    stream_blocks: bool = False
+    stream_upscaler: bool = False
+    host_decode_cache: bool = False
+    tiled_encode: bool = False
     stage_disk_bytes_read: int = 0
     stage_host_cache_hits: int = 0
     _cached_stages: dict[str, nn.Module] = field(default_factory=dict, repr=False)
@@ -652,14 +667,27 @@ class KVSRModels:
                 module.to("cpu")
             release_cached(self.device)
 
-    def _take_staged(self, key: str, loader: Callable[[], nn.Module]) -> nn.Module:
-        """Return a staged module on ``self.device`` from host cache or by reading from disk."""
+    def _take_staged(
+        self, key: str, loader: Callable[[torch.device], nn.Module], *, host: bool = False
+    ) -> nn.Module:
+        """Read a stage's weights or reuse its cached host weights."""
+        where = torch.device("cpu") if host else self.device
         cached = self._cached_stages.get(key) if self.host_cache else None
         if cached is not None:
-            cached.to(self.device, non_blocking=(self.device.type == "cuda"))
+            if not host:
+                part = cached.get_submodule(key) if key in VAE_PARTS else cached
+                try:
+                    part.to(where, non_blocking=(self.device.type == "cuda"))
+                except BaseException:
+                    del self._cached_stages[key]
+                    part.to("meta")
+                    raise
             self.stage_host_cache_hits += 1
             return cached
-        module = loader()
+        module = loader(where)
+        if host and self.device.type == "cuda":
+            part = module.get_submodule(key) if key in VAE_PARTS else module
+            _pin_module_cpu(part, pin=True)
         self.stage_disk_bytes_read += _module_nbytes(module)
         return module
 
@@ -684,7 +712,8 @@ class KVSRModels:
                     ):
                         keep = True
                 if keep:
-                    _pin_module_cpu(module, pin=pin)
+                    part = module.get_submodule(key) if key in VAE_PARTS else module
+                    _pin_module_cpu(part, pin=pin)
                     self._cached_stages[key] = module
                 else:
                     self._cached_stages.pop(key, None)
@@ -697,8 +726,8 @@ class KVSRModels:
         if self.staged:
             vae = self._take_staged(
                 "encoder",
-                lambda: load_vae(
-                    self.vae_path, self.device, self.dtype,
+                lambda where: load_vae(
+                    self.vae_path, where, self.dtype,
                     parts=("encoder",), cancel_event=self.cancel_event,
                 ),
             )  # fmt: skip
@@ -709,8 +738,12 @@ class KVSRModels:
             yield self.vae
 
     @contextmanager
-    def refine_stage(self, scale: int) -> Iterator[tuple[nn.Module, nn.Module]]:
-        """The transformer and the ``scale`` latent upscaler on the device."""
+    def refine_stage(self, scale: int) -> Iterator[tuple[nn.Module, nn.Module | None]]:
+        """The DiT and, unless the latents were enlarged separately, the latent upscaler."""
+        if self.stream_blocks:
+            with self.streamed_dit_stage() as transformer:
+                yield transformer, None
+            return
         if self.staged:
             upscaler_key = f"upscaler:{scale}"
             for key in [
@@ -719,15 +752,15 @@ class KVSRModels:
                 self._cached_stages.pop(key, None)
             upscaler = self._take_staged(
                 upscaler_key,
-                lambda: load_latent_upscaler(
-                    self.upscaler_path, scale, self.device, self.dtype,
+                lambda where: load_latent_upscaler(
+                    self.upscaler_path, scale, where, self.dtype,
                     cancel_event=self.cancel_event,
                 ),
             )  # fmt: skip
             transformer = self._take_staged(
                 "transformer",
-                lambda: load_gguf_transformer(
-                    self.transformer_path, self.device, self.dtype,
+                lambda where: load_gguf_transformer(
+                    self.transformer_path, where, self.dtype,
                     cancel_event=self.cancel_event,
                 ),
             )  # fmt: skip
@@ -740,17 +773,58 @@ class KVSRModels:
             yield self.transformer, upscaler
 
     @contextmanager
+    def streamed_upscaler_stage(self, scale: int) -> Iterator[nn.Module]:
+        key = f"upscaler:{scale}"
+        for other in tuple(self._cached_stages):
+            if other.startswith("upscaler:") and other != key:
+                del self._cached_stages[other]
+        stream_weights = self.stream_upscaler and scale == 4
+        upscaler = self._take_staged(
+            key,
+            lambda where: load_latent_upscaler(
+                self.upscaler_path, scale, where, self.dtype, cancel_event=self.cancel_event
+            ),
+            host=stream_weights,
+        )
+        weights = stream_layer_weights(upscaler, self.device) if stream_weights else nullcontext()
+        with (
+            self._staged((key, upscaler)),
+            conv3d_by_taps(upscaler, self.device, restore=self.host_cache),
+            weights,
+        ):
+            yield upscaler
+
+    @contextmanager
+    def streamed_dit_stage(self) -> Iterator[nn.Module]:
+        transformer = self._take_staged(
+            "transformer",
+            lambda where: load_gguf_transformer(
+                self.transformer_path, where, self.dtype, cancel_event=self.cancel_event
+            ),
+            host=True,
+        )
+        use_sdpa_attention(transformer, self.attention_chunk)
+        with self._staged(("transformer", transformer)), stream_dit(transformer, self.device):
+            yield transformer
+
+    @contextmanager
     def decoder_stage(self) -> Iterator[nn.Module]:
         """The KVAE with its decoder on the device."""
         if self.staged:
             vae = self._take_staged(
                 "decoder",
-                lambda: load_vae(
-                    self.vae_path, self.device, self.dtype,
+                lambda where: load_vae(
+                    self.vae_path, where, self.dtype,
                     parts=("decoder",), cancel_event=self.cancel_event,
                 ),
+                host=self.stream_blocks,
             )  # fmt: skip
-            with self._staged(("decoder", vae)):
+            weights = (
+                stream_layer_weights(vae.decoder, self.device)
+                if self.stream_blocks
+                else nullcontext()
+            )
+            with self._staged(("decoder", vae)), weights:
                 yield vae
             return
         with self.on_device(self.vae.decoder):
@@ -1056,9 +1130,21 @@ def encode_window(
     ]
 
 
+def _latent_tile(
+    latents: torch.Tensor | list[torch.Tensor], grid: TileGrid, index: int, top: int, left: int
+) -> torch.Tensor:
+    if isinstance(latents, list):
+        return latents[index]
+    return latents[
+        ...,
+        top // SPATIAL_FACTOR : (top + grid.tile_height) // SPATIAL_FACTOR,
+        left // SPATIAL_FACTOR : (left + grid.tile_width) // SPATIAL_FACTOR,
+    ]
+
+
 def refine_window(
     transformer: nn.Module,
-    upscaler: nn.Module,
+    upscaler: nn.Module | None,
     scheduler: Any,
     latents: torch.Tensor | list[torch.Tensor],
     window: PreparedWindow,
@@ -1079,15 +1165,10 @@ def refine_window(
         area = window.tile_area(index)
         if tile_report is not None:
             tile_report("enhancing", "started", index, len(tiles), *area)
-        if isinstance(latents, list):
-            crop = latents[index]
-        else:
-            crop = latents[
-                ...,
-                top // SPATIAL_FACTOR : (top + grid.tile_height) // SPATIAL_FACTOR,
-                left // SPATIAL_FACTOR : (left + grid.tile_width) // SPATIAL_FACTOR,
-            ]
-        lq = upscaler(crop.to(device)).to(dtype).permute(0, 2, 3, 4, 1)
+        crop = _latent_tile(latents, grid, index, top, left).to(device)
+        lq = upscaler(crop) if upscaler is not None else crop
+        lq = lq.to(dtype).permute(0, 2, 3, 4, 1)
+        del crop
         sample = math.sqrt(1 - LQ_NOISE_SCALE**2) * lq + LQ_NOISE_SCALE * noise(
             index, tuple(lq.shape), device, dtype
         )
@@ -1127,18 +1208,20 @@ def _normalised_feathers(starts: list[int], length: int, tile: int) -> list[np.n
 
 
 def decode_tiled(
-    vae: nn.Module, latents: torch.Tensor, segment: int, max_side: int
+    vae: nn.Module, latents: torch.Tensor, segment: int, piece: int | tuple[int, int]
 ) -> torch.Tensor:
     """``decode_latents`` of (1, C, t, h, w) latents in spatial pieces of at most
-    ``max_side`` latent pixels a side, overlapping by ``DECODE_OVERLAP`` and blended
-    linearly on the host; ``max_side`` 0, or a tile that small, decodes in one piece.
+    ``piece`` latent pixels, overlapping by ``DECODE_OVERLAP`` and blended linearly
+    on the host. Rectangular pieces follow the orientation of the trained tile.
     Returns (1, 3, T, 16h, 16w) float32 on the host."""
     height, width = latents.shape[-2:]
-    if max_side <= 0 or (height <= max_side and width <= max_side):
+    short, long = (piece, piece) if isinstance(piece, int) else piece
+    limit_h, limit_w = (short, long) if height <= width else (long, short)
+    if not short or (height <= limit_h and width <= limit_w):
         return decode_latents(vae, latents, segment)
-    if max_side <= DECODE_OVERLAP:
+    if short <= DECODE_OVERLAP:
         raise ValueError(f"Decoder pieces need more than {DECODE_OVERLAP} latent pixels a side.")
-    tile_h, tile_w = min(height, max_side), min(width, max_side)
+    tile_h, tile_w = min(height, limit_h), min(width, limit_w)
     tops = compute_axis_starts(height, tile_h, DECODE_OVERLAP)
     lefts = compute_axis_starts(width, tile_w, DECODE_OVERLAP)
     f = SPATIAL_FACTOR
@@ -1166,7 +1249,7 @@ def decode_window(
     window: PreparedWindow,
     device: torch.device,
     segment: int,
-    decode_tile: int,
+    decode_tile: int | tuple[int, int],
     *,
     tick: Callable[[str, int, int], None],
 ) -> np.ndarray:
@@ -1272,23 +1355,46 @@ def run_windows(
     restore_taps = not models.staged or models.host_cache
     with (
         models.encoder_stage() as vae,
-        conv3d_by_taps(vae.encoder, device, restore=restore_taps),
+        (
+            band_convolutions(vae.encoder)
+            if models.stream_blocks and device.type == "cuda"
+            else conv3d_by_taps(vae.encoder, device, restore=restore_taps)
+        ),
         paced(vae.encoder, device),
     ):
         for index, window in enumerate(prepared):
             latents.append(
-                encode_window(vae, window, device, models.vae_segment, tiled=models.staged)
+                encode_window(vae, window, device, models.vae_segment, tiled=models.tiled_encode)
             )
             window.video = None  # the frames are not needed any more
             tick("encoding", index + 1, len(prepared))
         del vae
     refined: list[list[torch.Tensor] | None] = []
     tick("enhancing", 0, 0)
+    if models.stream_blocks:
+        # Both stages process every tile before releasing weights. Only the enlarged latents
+        # cross between them, so the 4x bank and the DiT never share graphics memory.
+        with (
+            models.streamed_upscaler_stage(scale) as upscaler,
+            paced(upscaler, device),
+        ):
+            for index, window in enumerate(prepared):
+                enlarged = []
+                for tile, (top, left) in enumerate(window.grid.tiles):
+                    tick("enhancing", 0, len(window.grid.tiles) * NUM_INFERENCE_STEPS)
+                    crop = _latent_tile(latents[index], window.grid, tile, top, left)
+                    enlarged.append(upscaler(crop.to(device)).to(dtype).cpu())
+                latents[index] = enlarged
+            del upscaler
     with (
         models.refine_stage(scale) as (transformer, upscaler),
-        conv3d_by_taps(upscaler, device, restore=restore_taps),
+        (
+            conv3d_by_taps(upscaler, device, restore=restore_taps)
+            if upscaler is not None
+            else nullcontext()
+        ),
         paced(transformer, device),
-        paced(upscaler, device),
+        paced(upscaler, device) if upscaler is not None else nullcontext(),
     ):
         for index, window in enumerate(prepared):
             refined.append(
@@ -1307,7 +1413,12 @@ def run_windows(
     with (
         models.decoder_stage() as vae,
         lean_decoder(vae.decoder),
-        conv3d_by_taps(vae.decoder, device, restore=restore_taps),
+        (
+            band_convolutions(vae.decoder)
+            if models.stream_blocks
+            else conv3d_by_taps(vae.decoder, device, restore=restore_taps)
+        ),
+        host_causal_padding(vae.decoder, device) if models.host_decode_cache else nullcontext(),
         paced(vae.decoder, device, release=True),
     ):
         for index, window in enumerate(prepared):

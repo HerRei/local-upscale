@@ -206,7 +206,9 @@ class KandinskyVSREngine:
             if plan is None:
                 raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
         elif (need := plan_need_bytes(plan, self.kind, model_scale)) > free:
-            raise TemporalEngineUnavailable(refusal(free, need, self.kind, where, model_scale))
+            raise TemporalEngineUnavailable(
+                refusal(free, need, self.kind, where, model_scale, plan=plan)
+            )
         if self.kind == "mps":
             if plan.window > MAC_MAX_WINDOW:
                 raise TemporalEngineUnavailable(MAC_WINDOW_ERROR)
@@ -269,9 +271,15 @@ class KandinskyVSREngine:
         models.offload = plan.offload
         models.vae_segment = plan.vae_segment
         models.attention_chunk = plan.attention_chunk
-        models.decode_tile = plan.decode_tile
+        models.decode_tile = plan.decode_piece
+        models.stream_blocks = plan.stream_blocks
+        models.stream_upscaler = plan.stream_upscaler
+        models.host_decode_cache = plan.host_decode_cache
+        models.tiled_encode = plan.tiled_encode
         if models.transformer is not None:
             use_sdpa_attention(models.transformer, plan.attention_chunk)
+        if plan.stream_blocks and plan != getattr(self, "plan", None):
+            logger.info("Kandinsky VSR 2.0 uses %s.", plan.describe())
         self.models = models
         self.plan = plan
         self.temporal_window = plan.window
@@ -321,17 +329,15 @@ class KandinskyVSREngine:
         available = free if self._free_bytes is not None else free + device_bytes(self.models)
         if self.kind == "mps":
             available = max(0, min(available, MAC_BUDGET_BYTES) - host_extra)
-        current_need = plan_need_bytes(self.plan, self.kind, scale)
-        if not self.plan.staged:
-            current_need += encode_extra
+        current_need = plan_need_bytes(self.plan, self.kind, scale, encode_extra=encode_extra)
         if current_need <= available:
             self._cap_mps(available, host_extra)
             return
         ladder = LADDERS[self.kind]
         below = ladder[ladder.index(self.plan) :] if self.plan in ladder else ladder
-        if encode_extra:
+        if encode_extra and not self.plan.staged:
             below = tuple(plan for plan in below if plan.staged)
-        plan, need = choose_plan(available, self.kind, scale, below)
+        plan, need = choose_plan(available, self.kind, scale, below, encode_extra=encode_extra)
         if plan is None:
             raise TemporalEngineUnavailable(refusal(available, need, self.kind, where, scale))
         models = self.models
@@ -353,15 +359,21 @@ class KandinskyVSREngine:
         return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
 
     def step_down_note(self) -> str:
-        """User-facing summary of any OOM memory-plan step-downs during this job."""
-        if not self.step_downs:
+        """Report memory-plan changes and the use of streamed spatial pieces."""
+        if self.step_downs:
+            chain = [str(self.step_downs[0]["from_plan"])]
+            chain.extend(str(entry["to_plan"]) for entry in self.step_downs)
+            message = (
+                f"Kandinsky VSR 2.0 stepped down its memory plan ({' -> '.join(chain)}) "
+                "to fit available graphics memory."
+            )
+        elif self.plan.stream_blocks:
+            message = f"Kandinsky VSR 2.0 used the {self.plan.name} memory plan."
+        else:
             return ""
-        chain = [str(self.step_downs[0]["from_plan"])]
-        chain.extend(str(entry["to_plan"]) for entry in self.step_downs)
-        return (
-            f"Kandinsky VSR 2.0 stepped down its memory plan ({' -> '.join(chain)}) "
-            "to fit available graphics memory."
-        )
+        if self.plan.stream_blocks and self.plan.decode_tile:
+            message += " Blending smaller decoder pieces can change detail near their boundaries."
+        return message
 
     def _step_down(self, scale: float, *, frame_start: int, error: BaseException) -> bool:
         """Free cached device memory and move to the next smaller plan after an OOM."""
@@ -385,8 +397,8 @@ class KandinskyVSREngine:
             {
                 "from_plan": previous.name,
                 "to_plan": next_plan.name,
-                "from_decode_tile": previous.decode_tile,
-                "to_decode_tile": next_plan.decode_tile,
+                "from_decode_tile": previous.decode_piece,
+                "to_decode_tile": next_plan.decode_piece,
                 "frame_start": frame_start,
                 "reason": "out_of_memory",
             }
@@ -558,6 +570,8 @@ class KandinskyVSREngine:
             except (RuntimeError, MemoryError) as error:
                 if not is_out_of_memory(error):
                     raise
+                # Failed operators otherwise leave tensors in the traceback during the retry.
+                error = error.with_traceback(None)
                 if not self._step_down(scale, frame_start=pos, error=error):
                     raise TemporalEngineUnavailable(oom_exhausted(self.plan, self.kind)) from error
         if context_frames:

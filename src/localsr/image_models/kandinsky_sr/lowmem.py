@@ -99,7 +99,14 @@ class StreamedBlocks(nn.Module):
     """Stands in for ``visual_transformer_blocks``: iterating it yields two device slots in
     turn, each holding the next block's weights by the time the caller runs it."""
 
-    def __init__(self, blocks: nn.ModuleList, device: torch.device, *, pin: bool | None = None):
+    def __init__(
+        self,
+        blocks: nn.ModuleList,
+        device: torch.device,
+        *,
+        pin: bool | None = None,
+        consume: bool = True,
+    ):
         super().__init__()
         if len(blocks) == 0:
             raise ValueError("No blocks to stream.")
@@ -122,19 +129,25 @@ class StreamedBlocks(nn.Module):
                     value = value.pin_memory()
                 state[name] = value
             host.append(state)
-            if block is not blocks[0]:
+            if consume and block is not blocks[0]:
                 # Let go of the block's own copy now (the first one is the slots' template), so
                 # loading never holds two copies of the weights in host memory.
                 block.to("meta")
         # Host copies are plain attributes: moving the module does not move them.
         object.__setattr__(self, "_host", host)
         template = copy.deepcopy(blocks[0])
-        blocks[0].to("meta")
+        if consume:
+            blocks[0].to("meta")
         self.slots = nn.ModuleList([copy.deepcopy(template).to(self.device) for _ in range(2)])
         del template
         self._slot_tensors = [_tensors(slot) for slot in self.slots]
         self._cuda = self.device.type == "cuda"
         self._copy_stream = torch.cuda.Stream(self.device) if self._cuda else None
+        if self._copy_stream is not None and not consume:
+            # A cancelled iteration can drop the slots with a prefetch still queued.
+            for state in self._slot_tensors:
+                for tensor in state.values():
+                    tensor.record_stream(self._copy_stream)
         self.copied_bytes = 0
 
     def __len__(self) -> int:
