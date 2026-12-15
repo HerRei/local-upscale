@@ -92,6 +92,7 @@
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
+    photoModelPlanNote,
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
@@ -298,6 +299,7 @@
     removeGenerativeNote = '',
     chosenPhotoModel,
     photoModelReason,
+    photoPlans = {},
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -863,9 +865,19 @@
     upscalerListed && settings.task === 'video'
       ? videoModelsForJob(snapshot.catalog, 'video', videoTask, true)
       : [];
+  $: photoAvailabilityOptions = (bundle: { model_id: string }) => ({
+    plan: photoPlans[bundle.model_id],
+    liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+  });
   $: availablePhotoBundles = photoBundleList.filter(
     (bundle) =>
-      !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+      !photoModelUnavailable(
+        bundle,
+        snapshot.engine,
+        snapshot.capabilities,
+        settings.device_id,
+        photoAvailabilityOptions(bundle),
+      ),
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   $: presetKind = (
@@ -883,6 +895,7 @@
           snapshot.engine,
           snapshot.capabilities,
           settings.device_id,
+          photoAvailabilityOptions(photoBundleList[0]),
         )?.reason ?? 'Not available on this device.')
       : '';
   $: availableVideoBundles = videoBundleList.filter((model) => !videoAvailable[model.model_id]);
@@ -941,7 +954,13 @@
       if (
         !bundle ||
         isComingSoon(bundle) ||
-        photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id)
+        photoModelUnavailable(
+          bundle,
+          snapshot.engine,
+          snapshot.capabilities,
+          settings.device_id,
+          photoAvailabilityOptions(bundle),
+        )
       ) {
         return;
       }
@@ -1033,7 +1052,13 @@
       )
     : chosenPhotoModel
       ? bundlePickerOptions(photoBundleListWithSoon, chosenPhotoModel.model_id, (bundle) =>
-          photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+          photoModelUnavailable(
+            bundle,
+            snapshot.engine,
+            snapshot.capabilities,
+            settings.device_id,
+            photoAvailabilityOptions(bundle),
+          ),
         )
       : pickerOptions({
           models: upscalerModelsWithSoon.filter(
@@ -1128,7 +1153,7 @@
           : upscaleStageDownload
             ? ''
             : `${formatBytes(chosenPhotoModel.total_size_bytes)} download`,
-        photoModelReason,
+        photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id]),
       ]
         .filter(Boolean)
         .join(' · ');

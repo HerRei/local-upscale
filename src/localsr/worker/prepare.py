@@ -35,6 +35,7 @@ LIGHT_REQUESTS = frozenset(
         "capabilities_request",
         "media_probe_request",
         "model_speeds_request",
+        "photo_plan_request",
         "preview_request",
         "scan_check_request",
         "cancel_request",

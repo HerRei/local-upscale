@@ -62,6 +62,7 @@ mod patch_preview;
 mod paths;
 #[cfg(test)]
 mod perf_bench;
+mod photo_plan;
 mod pipe_lines;
 mod plugin_token;
 mod portable_copy;
@@ -522,6 +523,7 @@ fn build_application(
                 commands::open_model_license,
                 commands::open_example_source,
                 model_speeds::model_speeds,
+                photo_plan::photo_plan_preview,
                 scan_check::scan_check,
                 commands::take_launch_intents,
                 commands::add_request_media,

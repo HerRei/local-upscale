@@ -3308,6 +3308,7 @@ pub(crate) fn apply_job_envelope(
             crate::sequence_proxy::apply_message(state, envelope)?;
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
+        "photo_plan" => state.photo_plan.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
         "dust_found" | "dust_find_failed" => state
             .found_marks
@@ -5008,6 +5009,7 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     }
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    state.photo_plan.clear_all();
     crate::speed_probe::engine_exited(state);
     if let Ok(mut stages) = state.worker.timed_stages.lock() {
         stages.clear();

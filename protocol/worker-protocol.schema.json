@@ -20,6 +20,7 @@
     { "$ref": "#/$defs/cancelRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
+    { "$ref": "#/$defs/photoPlanRequest" },
     { "$ref": "#/$defs/speedProbeRequest" },
     { "$ref": "#/$defs/scanCheckRequest" },
     { "$ref": "#/$defs/dustFindRequest" },
@@ -215,6 +216,28 @@
                 "device": { "type": "string", "minLength": 1 },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
                 "neural_engine": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "photoPlanRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "photo_plan_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "device", "precision"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "device": { "type": "string", "minLength": 1 },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                "output_width": { "type": "integer", "minimum": 1, "maximum": 65536 },
+                "output_height": { "type": "integer", "minimum": 1, "maximum": 65536 }
               },
               "additionalProperties": false
             }
@@ -826,6 +849,7 @@
                 "preview_ready",
                 "preview_failed",
                 "model_speeds",
+                "photo_plan",
                 "speed_probe_item",
                 "speed_probe_done",
                 "scan_check",

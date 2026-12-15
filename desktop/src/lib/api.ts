@@ -39,6 +39,7 @@ import type {
   Estimate,
   ImproveEstimateScope,
   ModelTimeAnswer,
+  PhotoPlanPreview,
   LeaderboardModelSpeed,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
@@ -888,6 +889,34 @@ export async function modelSpeeds(device: string): Promise<ModelSpeedsAnswer> {
     return { speeds: answer?.speeds ?? [], runs: answer?.runs ?? [] };
   } catch {
     return NO_SPEEDS;
+  }
+}
+
+/**
+ * Weight-free photo bundle memory admission preview answered by the worker's own planners
+ * (`photo_plan_request`). Returns null in a browser or when the engine does not support it.
+ */
+export async function photoPlanPreview(
+  device: string,
+  outputWidth?: number,
+  outputHeight?: number,
+): Promise<PhotoPlanPreview | null> {
+  if (!isTauri() || !device) return null;
+  try {
+    const answer = await invoke<Partial<PhotoPlanPreview> | null>('photo_plan_preview', {
+      device,
+      ...(outputWidth && outputWidth > 0 ? { outputWidth } : {}),
+      ...(outputHeight && outputHeight > 0 ? { outputHeight } : {}),
+    });
+    if (!answer?.available) return null;
+    return {
+      available: true,
+      device: answer.device ?? device,
+      busy: Boolean(answer.busy),
+      models: answer.models ?? [],
+    };
+  } catch {
+    return null;
   }
 }
 

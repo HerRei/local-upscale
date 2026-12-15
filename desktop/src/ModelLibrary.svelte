@@ -211,6 +211,8 @@
   export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
   /** The measured speeds for a device; the library asks on opening and when the hardware changes. */
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
+  /** Weight-free worker photo bundle memory plans for the selected device. */
+  export let photoPlans: Record<string, import('./lib/types').PhotoPlanEntry> = {};
   /** The photo of the job the library was opened from: its own size is the job a time is for. */
   export let jobPhoto: JobPhoto | undefined = undefined;
   export let modelDirectoryMissing = false;
@@ -310,7 +312,10 @@
   $: photoUnavailable = Object.fromEntries(
     photoBundles.map((model) => [
       model.model_id,
-      photoModelUnavailable(model, snapshot.engine, snapshot.capabilities, settings.device_id),
+      photoModelUnavailable(model, snapshot.engine, snapshot.capabilities, settings.device_id, {
+        plan: photoPlans[model.model_id],
+        liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+      }),
     ]),
   );
   $: chosenPhotoId =

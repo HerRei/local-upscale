@@ -510,23 +510,25 @@ def test_tiny_bundle_runs_end_to_end_on_the_cpu():
 
 
 def test_q8_runs_on_a_sixteen_gigabyte_mac_and_bf16_needs_more():
-    admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB)
+    admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
     assert admitted.device == torch.device("mps")
     assert admitted.compute_dtype == torch.bfloat16
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="at least 16 GB"):
-        kandinsky_sr.admit(Q8, "mps", "auto", total_ram=8 * GIB)
+        kandinsky_sr.admit(Q8, "mps", "auto", total_ram=8 * GIB, mps_free=6 * GIB)
     with pytest.raises(
         kandinsky_sr.KandinskyRefused, match=f"at least {BF16.min_unified_memory_gb}"
     ):
-        kandinsky_sr.admit(BF16, "mps", "auto", total_ram=16 * GIB)
+        kandinsky_sr.admit(BF16, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
 
 
 def test_a_gpu_needs_room_for_the_smallest_memory_plan():
     """Since the memory plans (lowmem.py) a GPU needs room for the smallest one, not the
     resident peak: a 10 GiB card runs BF16 by streaming its blocks."""
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
-        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, cuda_bf16=True)
-    streamed = kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
+        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
+    streamed = kandinsky_sr.admit(
+        BF16, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB, cuda_bf16=True
+    )
     assert streamed.device == torch.device("cuda:0")
     admitted = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
     assert admitted.compute_dtype == torch.bfloat16 and admitted.device == torch.device("cuda:0")
@@ -539,12 +541,21 @@ def test_a_gpu_needs_room_for_the_smallest_memory_plan():
     assert again.device == torch.device("cuda:0")
     with pytest.raises(kandinsky_sr.KandinskyRefused):
         kandinsky_sr.admit(
-            BF16, "cuda:1", "auto", loaded_on=torch.device("cuda:0"), cuda_free=GIB, cuda_bf16=True
+            BF16,
+            "cuda:1",
+            "auto",
+            loaded_on=torch.device("cuda:0"),
+            cuda_free=GIB,
+            ram_free=16 * GIB,
+            cuda_bf16=True,
         )
 
 
 def test_precision_and_device_choices():
-    assert kandinsky_sr.admit(Q8, "mps", "fp16", total_ram=16 * GIB).compute_dtype == torch.float16
+    assert (
+        kandinsky_sr.admit(Q8, "mps", "fp16", total_ram=16 * GIB, mps_free=10 * GIB).compute_dtype
+        == torch.float16
+    )
     # Both variants were measured too slow on the CPU: refused there.
     for model in (Q8, BF16):
         with pytest.raises(kandinsky_sr.KandinskyRefused, match="too slow on the CPU"):
@@ -1165,7 +1176,12 @@ def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatc
     monkeypatch.setattr(
         torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
     )
+    import psutil
+
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=12 * GIB)
+    )
     monkeypatch.setattr(
         torch.mps, "set_per_process_memory_fraction", lambda f: fractions.append(("mps", f))
     )
@@ -1273,10 +1289,11 @@ def _run_noise_kandinsky_pair(
     pipeline.vae_dtype = torch.bfloat16
     load_calls = 0
 
-    def fake_load_bundle(*_args, **_kwargs):
+    def fake_load_bundle(*_args, **kwargs):
         nonlocal load_calls
         load_calls += 1
         events.append(f"load_bundle:{load_calls}")
+        pipeline.low_memory = kwargs.get("plan")
         return pipeline
 
     monkeypatch.setattr(k_engine, "load_bundle", fake_load_bundle)
