@@ -551,13 +551,13 @@
           <button
             type="button"
             class="remove"
-            aria-disabled={state.worked ? 'true' : undefined}
-            title={state.worked ? CANNOT_REMOVE : undefined}
+            aria-disabled={state.worked || inflight.has(media.id) ? 'true' : undefined}
+            title={state.worked || inflight.has(media.id) ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
-            {...state.worked ? { 'aria-description': CANNOT_REMOVE } : {}}
+            {...state.worked || inflight.has(media.id) ? { 'aria-description': CANNOT_REMOVE } : {}}
             onclick={(event) => {
               event.stopPropagation();
-              void removeRow(media.id, state.worked);
+              void removeRow(media.id, state.worked || inflight.has(media.id));
             }}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
@@ -595,7 +595,7 @@
       <button
         class="button"
         title="Add every image in a folder as a batch"
-        disabled={benchmarkRunning || Boolean(activeJobId)}
+        disabled={benchmarkRunning || locked}
         onclick={addFolder}>Add folder…</button
       >
       <button

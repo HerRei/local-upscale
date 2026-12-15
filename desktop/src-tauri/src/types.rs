@@ -308,6 +308,9 @@ pub struct EnhanceSettings {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JobRecord {
+    /// The edit whose saved result is this upscale's input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chained_from: Option<String>,
     /// The primary model of the recorded request, and its catalog name.
     #[serde(default)]
     pub model_id: String,
@@ -749,6 +752,10 @@ pub struct UiSettings {
     pub edit_steps: u32,
     #[serde(default = "default_edit_seed")]
     pub edit_seed: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub then_upscale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then_scale: Option<u32>,
     #[serde(default = "default_edit_placement")]
     pub edit_text_encoder: String,
     #[serde(default = "default_edit_placement")]
@@ -1060,6 +1067,8 @@ impl Default for UiSettings {
             edit_max_dimension: default_edit_dimension(),
             edit_steps: default_edit_steps(),
             edit_seed: default_edit_seed(),
+            then_upscale: false,
+            then_scale: None,
             edit_text_encoder: default_edit_placement(),
             edit_vae: default_edit_placement(),
             edit_vram_limit_mb: 0,
@@ -2256,6 +2265,8 @@ pub struct VideoRange {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct StartBatchInput {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append: bool,
     /// Host-only: "Try others…" names each output after its model. The UI
     /// cannot set it, so Start, Finder and the CLI keep their names.
     #[serde(skip)]

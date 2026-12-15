@@ -1381,6 +1381,7 @@ fn pending(messages: &[Value]) -> Vec<crate::database::PendingJob> {
     messages
         .iter()
         .map(|message| crate::database::PendingJob {
+            chained_from: None,
             id: string(&message["data"], "job_id"),
             request_json: message.to_string(),
         })
@@ -6927,6 +6928,69 @@ mod edit_batches {
     }
 
     #[test]
+    fn queue_contract_dispatches_only_the_upscale_whose_edit_produced_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        crate::commands::tests::edit_batches::set_chained_upscale_model(&state);
+        let mut input = edit_input(&["a", "b"]);
+        input.then_upscale = true;
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (edit_output, upscale) = {
+            let db = lock(&state.database).unwrap();
+            let jobs = db.queued_job_window(4).unwrap();
+            let [bad_edit, skipped, good_edit, upscale] = jobs.as_slice() else {
+                panic!("expected two edit and upscale pairs")
+            };
+            let wrong_order =
+                [&skipped.id, &bad_edit.id, &good_edit.id, &upscale.id].map(Clone::clone);
+            assert!(db.reorder_waiting_jobs(&wrong_order, &[]).is_err());
+            db.finish_job(&bad_edit.id, "failed", "", "The edit engine failed.")
+                .unwrap();
+            let skipped = db
+                .jobs_by_id(std::slice::from_ref(&skipped.id))
+                .unwrap()
+                .remove(&skipped.id)
+                .unwrap();
+            assert_eq!(skipped.status, "failed");
+            assert_eq!(skipped.error, "Not started: the edit failed.");
+            let request = db.job_request(&good_edit.id).unwrap().unwrap();
+            let output = request["data"]["output_path"].as_str().unwrap().to_owned();
+            std::fs::write(&output, b"saved edit").unwrap();
+            db.finish_job(&good_edit.id, "completed", &output, "")
+                .unwrap();
+            (output, upscale.id.clone())
+        };
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        assert!(begin_dispatch(&state, false).unwrap());
+        let message: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("upscale was not sent: {}", failure(&state, &upscale))),
+        )
+        .unwrap();
+        assert_eq!(message["data"]["job_id"], upscale);
+        assert_eq!(message["data"]["image_path"], edit_output);
+        assert_eq!(
+            message["data"]["expected_source_file_identity"],
+            serde_json::to_value(
+                crate::verified_dir::regular_file_identity(Path::new(&edit_output)).unwrap()
+            )
+            .unwrap()
+        );
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        assert!(receiver.try_recv().is_err());
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    #[test]
     fn host_security_cancelling_or_removing_a_waiting_edit_cleans_its_copy() {
         for action in ["cancel queue", "cancel media", "remove"] {
             let directory = tempfile::tempdir().unwrap();
@@ -6952,7 +7016,7 @@ mod edit_batches {
                 "cancel media" => {
                     crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap()
                 }
-                _ => crate::commands::remove_media_checked(&state, "a").unwrap(),
+                _ => crate::commands::remove_queued_checked(&state, &pending.id).unwrap(),
             }
             assert!(!copy.exists(), "{action}");
         }
@@ -7369,6 +7433,8 @@ fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() 
     crate::commands::start_edit_checked(
         &state,
         crate::editing::StartEditInput {
+            then_upscale: false,
+            then_scale: None,
             media_id: "m1".into(),
             media_ids: Vec::new(),
             launch_ids: Vec::new(),
@@ -8245,7 +8311,7 @@ fn hipc_app_restart_mid_queue_interrupts_running_and_resumes_queued() {
 }
 
 #[test]
-fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queued() {
+fn hipc_remove_media_refuses_running_and_waiting_photos() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
     ready_for_batches(&state);
@@ -8275,7 +8341,9 @@ fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queue
     assert!(crate::commands::remove_media_checked(&state, "a").is_err());
     assert!(crate::commands::remove_media_checked(&state, "b").is_err());
 
-    // Removing non-batch queued photo "d" succeeds and deletes its queued job via cascade.
+    // Taking the separate waiting job out of the queue lets its media be removed.
+    assert!(crate::commands::remove_media_checked(&state, "d").is_err());
+    crate::commands::remove_queued_checked(&state, "d").unwrap();
     crate::commands::remove_media_checked(&state, "d").unwrap();
     let db = lock(&state.database).unwrap();
     assert!(db.get_media("d").unwrap().is_none());

@@ -1352,12 +1352,11 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     // engine load a pickle-based checkpoint without an approval the user still holds, fails;
     // so does one whose photo was replaced since it was queued.
     let check = |job: &crate::database::PendingJob| {
-        let identity = crate::commands::check_queued_request(state, &job.id, &job.request_json)
-            .map_err(str::to_owned)?;
+        let identities = crate::commands::check_pending_job(state, job).map_err(str::to_owned)?;
         if let Some(reason) = crate::commands::queued_source_changed(&job.request_json) {
             return Err(reason);
         }
-        Ok(identity)
+        Ok(identities)
     };
     let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
         lock(&state.database)?.finish_job(id, "failed", "", reason)?;
@@ -1383,7 +1382,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let mut output_identities = Vec::with_capacity(window.len());
     for job in &window {
         let checked = check(job).and_then(|identity| {
-            match short_of_disk(state, &job.request_json).map_err(|error| error.to_string())? {
+            match short_of_disk(state, job).map_err(|error| error.to_string())? {
                 Some(reason) => Err(reason),
                 None => Ok(identity),
             }
@@ -1417,15 +1416,21 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    let pin_paths = |data: &mut Value, (output, source)| -> AppResult<()> {
+        data["expected_output_dir_identity"] = serde_json::to_value(output)?;
+        if let Some(source) = source {
+            data["expected_source_file_identity"] = serde_json::to_value(source)?;
+        }
+        Ok(())
+    };
     if message["type"] == "image_batch_request" {
         if let Some(jobs) = message["data"]["jobs"].as_array_mut() {
             for (job, identity) in jobs.iter_mut().zip(output_identities) {
-                job["expected_output_dir_identity"] = serde_json::to_value(identity)?;
+                pin_paths(job, identity)?;
             }
         }
     } else {
-        message["data"]["expected_output_dir_identity"] =
-            serde_json::to_value(output_identities[0])?;
+        pin_paths(&mut message["data"], output_identities[0])?;
     }
     if let Err(error) = crate::commands::use_current_programs(state, &mut message) {
         return fail(&ids[0], &error.to_string());
@@ -1731,14 +1736,24 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
 }
 
 /// Why the job stored as `request_json` cannot be written, or None when it fits.
-pub(crate) fn short_of_disk(state: &AppState, request_json: &str) -> AppResult<Option<String>> {
-    let request: Value = serde_json::from_str(request_json)?;
+fn short_of_disk(state: &AppState, job: &crate::database::PendingJob) -> AppResult<Option<String>> {
+    let request: Value = serde_json::from_str(&job.request_json)?;
     let data = &request["data"];
     let source = data["image_path"]
         .as_str()
         .or_else(|| data["video_path"].as_str())
         .unwrap_or_default();
-    let media = lock(&state.database)?.get_media_by_path(source)?;
+    let media = {
+        let db = lock(&state.database)?;
+        if job.chained_from.is_some() {
+            db.job_media_id(&job.id)?
+                .map(|id| db.get_media(&id))
+                .transpose()?
+                .flatten()
+        } else {
+            db.get_media_by_path(source)?
+        }
+    };
     let (model_id, _) = crate::results::request_model(&request);
     let native = lock(&state.catalog)?
         .models

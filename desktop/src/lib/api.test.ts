@@ -48,7 +48,11 @@ import {
   planJob,
   refreshEngineCatalog,
   refreshSnapshot,
+  removeQueued,
+  reorderQueue,
   removeEngine,
+  retryJob,
+  retryJobWith,
   saveCustomEditModel,
   resetModelDirectory,
   setModelDirectory,
@@ -60,6 +64,21 @@ import { demoSnapshot } from './demo';
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   listen.mockReset();
+});
+
+it('passes waiting job IDs and single-job retry options to the host', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce(['second', 'first']);
+  expect(await reorderQueue(['second', 'first'])).toEqual(['second', 'first']);
+  await removeQueued('first');
+  await retryJob('old');
+  await retryJobWith('failed', { safe_memory: true, scale: 2 });
+  expect(invoke.mock.calls).toEqual([
+    ['reorder_queue', { jobIds: ['second', 'first'] }],
+    ['remove_queued', { jobId: 'first' }],
+    ['retry_job', { jobId: 'old' }],
+    ['retry_job_with', { jobId: 'failed', options: { safe_memory: true, scale: 2 } }],
+  ]);
 });
 
 describe('the host state', () => {

@@ -196,6 +196,8 @@ export interface EditSetup {
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
+  then_upscale?: boolean;
+  then_scale?: number;
   media_id: string;
   /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
   media_ids?: string[];
@@ -370,6 +372,7 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  chained_from?: string;
   estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
@@ -697,6 +700,8 @@ export interface UiSettings {
   edit_max_dimension: number;
   edit_steps: number;
   edit_seed: number;
+  then_upscale?: boolean;
+  then_scale?: number;
   edit_text_encoder?: EditPlacement;
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
@@ -1001,6 +1006,7 @@ export interface SpeedProbeProgress {
 export interface FolderScan {
   paths: string[];
   results_left_out: number;
+  queue_running?: boolean;
   /** When adding this folder should also change Save to. */
   output_directory?: string;
 }
@@ -1410,6 +1416,7 @@ export interface BenchmarkModelSpeedEvent extends WorkerEnvelope {
 }
 
 export interface StartBatchInput {
+  append?: boolean;
   ui?: ResultUi;
   media_ids: string[];
   /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
@@ -1461,6 +1468,11 @@ export interface StartBatchInput {
   video_audio_model?: string;
   /** Run only this part of the single video chosen (frames of the source, `end_frame` after the last one). Its result is a short clip in LocalSR's cache; `ResultSummary.section` is true for it. */
   video_range?: VideoRange | null;
+}
+
+export interface RetryJobOptions {
+  safe_memory?: boolean;
+  scale?: number;
 }
 
 /** A part of a video in frames of the source; the end is exclusive. */
