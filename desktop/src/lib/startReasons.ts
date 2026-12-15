@@ -357,9 +357,9 @@ export function allPhrase({
   queueableMedia: readonly MediaItem[];
   settings: Pick<UiSettings, 'task'>;
 }) {
-  return `${startVerb === 'start video' ? 'start' : startVerb} all ${queueableMedia.length}${
-    settings.task === 'video' ? (queueableMedia.length === 1 ? ' video' : ' videos') : ''
-  }`;
+  const verb = startVerb === 'start video' ? 'upscale' : startVerb;
+  void settings;
+  return `${verb} all ${queueableMedia.length}`;
 }
 
 export function lockReason({ cancelling }: { cancelling: boolean }) {

@@ -78,6 +78,7 @@
     subjectOfVideo,
     type ExampleSubject,
   } from './lib/examples';
+  import EmptyState from './EmptyState.svelte';
   import HelpTip from './HelpTip.svelte';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import { timeText } from './lib/timeText';
@@ -268,6 +269,82 @@
   onMount(() => {
     listEl?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'center' });
   });
+
+  function libraryRowButtons(container: HTMLElement): HTMLButtonElement[] {
+    return [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'button.row, .installed-row > button.row-select',
+      ),
+    ];
+  }
+
+  function syncLibraryRowTabStops(container: HTMLElement): void {
+    const rows = libraryRowButtons(container);
+    if (!rows.length) return;
+    const active =
+      rows.find((row) => row.closest('.row')?.classList.contains('selected')) ??
+      rows.find((row) => row === document.activeElement) ??
+      rows[0];
+    for (const row of rows) {
+      const isStop = row === active;
+      row.tabIndex = isStop ? 0 : -1;
+      const installedRow = row.closest('.installed-row');
+      if (installedRow) {
+        const removeBtn = installedRow.querySelector<HTMLButtonElement>(
+          'button.link-button.danger',
+        );
+        if (removeBtn) removeBtn.tabIndex = isStop ? 0 : -1;
+      }
+    }
+  }
+
+  function rovingModelList(node: HTMLElement) {
+    syncLibraryRowTabStops(node);
+    const observer =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => syncLibraryRowTabStops(node));
+    observer?.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    return {
+      destroy() {
+        observer?.disconnect();
+      },
+    };
+  }
+
+  function libraryListKeydown(event: KeyboardEvent): void {
+    if (!listEl) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const rows = libraryRowButtons(listEl);
+    if (!rows.length) return;
+    const currentBtn = target.matches('button.row, .installed-row > button.row-select')
+      ? (target as HTMLButtonElement)
+      : (target.closest('.installed-row')?.querySelector<HTMLButtonElement>('button.row-select') ??
+        null);
+    if (!currentBtn) return;
+    const current = rows.indexOf(currentBtn);
+    if (current < 0) return;
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? rows.length - 1
+          : Math.max(0, Math.min(rows.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+    const nextBtn = rows[next];
+    if (!nextBtn) return;
+    for (const row of rows) row.tabIndex = row === nextBtn ? 0 : -1;
+    nextBtn.scrollIntoView?.({ block: 'nearest' });
+    nextBtn.focus();
+    if (next !== current) nextBtn.click();
+  }
   let termsAccepted = false;
   let showHeavyEdit = false;
   let selectedOwnPath = '';
@@ -1736,7 +1813,14 @@
         {/each}
       </nav>
 
-      <section class="list" aria-label="Models" bind:this={listEl}>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <section
+        class="list"
+        aria-label="Models"
+        bind:this={listEl}
+        use:rovingModelList
+        on:keydown={libraryListKeydown}
+      >
         {#snippet timeCellView(cell: TimeCell | undefined)}
           <!-- The figures are drawn; the spoken form carries them with the job instead. -->
           <div class="right time" title={cell?.title}>
@@ -2588,10 +2672,11 @@
             {/each}
           {/if}
           {#if !hasAvailableInGroup && !soonRows.length}
-            <p class="library-empty">
-              Nothing verified is listed here yet. Import your own file, or suggest a model on the
-              project page.
-            </p>
+            <EmptyState
+              class="library-empty"
+              title="No models match"
+              line="Nothing verified is listed here yet. Import your own file, or suggest a model on the project page."
+            />
           {/if}
           {@render soonSection(soonRows)}
         {/if}

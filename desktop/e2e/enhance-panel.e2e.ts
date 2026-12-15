@@ -1492,7 +1492,9 @@ test('Finish is the last row of the Result block for a photo and a video', async
     await expect(group.getByRole('checkbox')).toHaveCount(2);
     for (const name of ['Dehalo', 'Natural sharpen'])
       await expect(group.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
-    await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0);
+    await expect(page.locator('.enhance-pane').getByRole('button', { name: /^More/ })).toHaveCount(
+      0,
+    );
     const cleanUp = page.getByRole('group', { name: /^Clean up/ });
     expect((await group.boundingBox())!.y).toBeGreaterThan((await cleanUp.boundingBox())!.y);
     const sizeBox = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;

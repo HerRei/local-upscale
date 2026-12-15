@@ -106,7 +106,7 @@ test.describe('adding to a running queue', () => {
 
   test('offers the finished photos again, not the ones waiting or running', async ({ page }) => {
     await openApp(page, { ...queue, photos: 7 });
-    await expect(page.getByRole('button', { name: 'Cancel queue' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel all' })).toBeVisible();
     await expect(add(page)).toHaveText('Add 3 to queue');
   });
 
@@ -118,11 +118,11 @@ test.describe('adding to a running queue', () => {
   });
 });
 
-test('one running job is cancelled with Cancel, a queue with Cancel queue', async ({ page }) => {
+test('one running job is cancelled with Cancel, a queue with Cancel all', async ({ page }) => {
   await openApp(page, { ...ready, photos: 1, running: true });
   const bar = page.locator('.status-bar');
   await expect(bar.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
-  await expect(bar.getByRole('button', { name: 'Cancel queue' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Cancel all' })).toHaveCount(0);
 });
 
 test.describe('removing while a queue runs', () => {
@@ -140,7 +140,8 @@ test.describe('removing while a queue runs', () => {
     await expect(page.getByRole('dialog')).toContainText(sentence);
     await page.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
-    const clear = page.getByRole('button', { name: 'Clear' });
+    await page.getByRole('button', { name: 'More media actions' }).click();
+    const clear = page.getByRole('menuitem', { name: 'Clear' });
     await expect(clear).toBeDisabled();
     await expect(clear).toHaveAttribute('title', 'Cannot clear the list while a queue runs.');
   });
@@ -205,7 +206,7 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   await expect(bar).not.toContainText(/ETA|≈|%/);
   await expect(bar.getByRole('button', { name: 'Stopping…' })).toBeDisabled();
   await expect(
-    bar.getByRole('button', { name: /Cancel|Add \d+ to queue|Only this one/ }),
+    bar.getByRole('button', { name: /Cancel|Add \d+ to queue|Upscale this one/ }),
   ).toHaveCount(0);
   await expect(rows(page).nth(0)).toContainText('Done · 31 s');
   await expect(rows(page).nth(1)).toContainText('Stopping…');
@@ -235,15 +236,67 @@ test('updates a multi-step running row live with no snapshot refresh while anoth
   await expect(rows(page).first()).toHaveClass(/selected/);
 
   const videoRow = rows(page).nth(2);
-  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 40%');
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6');
+  await expect(videoRow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
 
   const refreshesBefore = (await hostCalls(page, 'refresh_snapshot')).length;
   await emit(page, 'worker-message', {
     type: 'progress',
     data: { job_id: 'job-video-1', percentage: 75, completed_tiles: 3, total_tiles: 4 },
   });
-  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 75%');
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6');
+  await expect(videoRow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
   await expect(page.locator('.status-bar strong')).toContainText('75%');
   const refreshesAfter = (await hostCalls(page, 'refresh_snapshot')).length;
   expect(refreshesAfter).toBe(refreshesBefore);
+});
+
+test('D-2 & D-8: footer height delta is 0 across idle, single-job, multi-file, and saving; Start width is reserved between 1 and 2 files', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, { ...ready, photos: 1, running: false });
+  const bar = page.locator('.status-bar');
+  const idleH = (await bar.boundingBox())!.height;
+  const startOneW = (await bar.locator('.status-actions .button.primary.start').boundingBox())!
+    .width;
+
+  await openApp(page, { ...ready, photos: 2, running: false });
+  const twoH = (await bar.boundingBox())!.height;
+  const startTwoW = (await bar.locator('.status-actions .button.primary.start').boundingBox())!
+    .width;
+  expect(Math.round(startTwoW)).toBe(Math.round(startOneW));
+
+  // Single job: % in bar only, not in row text
+  await openApp(page, {
+    ...ready,
+    photos: 1,
+    running: true,
+    rows: { 1: { status: 'running', progress: 44 } },
+  });
+  const singleRunH = (await bar.boundingBox())!.height;
+  await expect(bar.locator('.status-copy strong')).toContainText('44%');
+  await expect(rows(page).nth(0).locator('.queue-state')).not.toContainText('%');
+
+  // Multi-file: row % equals bar %
+  await openApp(page, batch(1));
+  const multiRunH = (await bar.boundingBox())!.height;
+  await expect(bar.locator('.status-copy strong')).toContainText('38%');
+  await expect(rows(page).nth(1).locator('.queue-state')).toContainText('38%');
+
+  // Saving
+  await openApp(page, {
+    ...batch(2),
+    rows: {
+      1: { status: 'completed', progress: 100, elapsed_seconds: 31 },
+      2: { status: 'running', progress: 100 },
+    },
+  });
+  const savingH = (await bar.boundingBox())!.height;
+
+  expect(Math.round(idleH)).toBe(54);
+  expect(twoH - idleH).toBe(0);
+  expect(singleRunH - idleH).toBe(0);
+  expect(multiRunH - idleH).toBe(0);
+  expect(savingH - idleH).toBe(0);
 });

@@ -2713,7 +2713,9 @@
     prepareReady && !sizeProblemAll && !removeProblemAll && allReady(queueableMedia);
   $: startVerb =
     settings.task === 'video'
-      ? 'start video'
+      ? restoring
+        ? 'restore'
+        : 'upscale'
       : settings.task === 'denoise' || (chosenPhotoModel && settings.output_scale === 1)
         ? 'restore'
         : settings.task === 'edit'
@@ -7878,8 +7880,6 @@
   class="app-shell"
   class:booting
   class:mac={isMac}
-  class:queue-timing-visible={Boolean(queueEta)}
-  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
   <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
@@ -8019,6 +8019,10 @@
           }}
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
+          showOutputs={() => {
+            mediaQueue?.showOutputs();
+            if (compactLayout) page = 'media';
+          }}
           asTab
         >
           <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
@@ -8138,6 +8142,7 @@
           {videoResultId}
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
+          addFolder={() => void addFolder()}
           {openWorkflows}
           dropping={filesDragging && !(canDropEditReference && droppingOverComposer)}
           {sectionOffered}

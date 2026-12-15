@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import EmptyState from './EmptyState.svelte';
   import FileName from './FileName.svelte';
+  import Icon from './Icon.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
   import { imageFormatLabel, isSequenceName } from './lib/outputFormats';
   import { unfinishedLabel } from './lib/unfinished';
@@ -138,10 +140,79 @@
     if (!unavailable && !kindBlock(pick) && (slot(pick) || picks.length < MAX_SLOTS))
       togglePick(pick);
   }
+
+  let activeKey = '';
+  $: allOutputKeys = groups.flatMap((group) =>
+    folded.has(group.media.id)
+      ? []
+      : [pickKey(group.original), ...group.outputs.map((entry) => pickKey(entry.pick))],
+  );
+  $: stopKey =
+    (activeKey && allOutputKeys.includes(activeKey) ? activeKey : '') ||
+    (shown && allOutputKeys.includes(pickKey(shown)) ? pickKey(shown) : '') ||
+    allOutputKeys[0] ||
+    '';
+
+  function outputsKeydown(event: KeyboardEvent): void {
+    used();
+    if (!listEl) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const isSelect = target.classList.contains('media-select');
+    const isPickBox = target.classList.contains('pick-box');
+    const isToggle = target.classList.contains('group-toggle');
+    if (!isSelect && !isPickBox && !isToggle) return;
+
+    if (event.key === 'ArrowRight' && isSelect) {
+      const box = target
+        .closest('.media-row')
+        ?.querySelector<HTMLButtonElement>('.pick-box:not(:disabled)');
+      if (box) {
+        event.preventDefault();
+        box.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && isPickBox) {
+      const select = target
+        .closest('.media-row')
+        ?.querySelector<HTMLButtonElement>('.media-select');
+      if (select) {
+        event.preventDefault();
+        select.focus();
+      }
+      return;
+    }
+
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const selects = [...listEl.querySelectorAll<HTMLButtonElement>('.media-select')];
+    if (!selects.length) return;
+    event.preventDefault();
+    const currentBtn =
+      target.closest('.media-row')?.querySelector<HTMLButtonElement>('.media-select') ?? null;
+    const current = currentBtn ? selects.indexOf(currentBtn) : -1;
+    let next = 0;
+    if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = selects.length - 1;
+    else if (current < 0) next = event.key === 'ArrowUp' ? selects.length - 1 : 0;
+    else
+      next = Math.max(
+        0,
+        Math.min(selects.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)),
+      );
+    const nextBtn = selects[next];
+    if (!nextBtn) return;
+    activeKey = nextBtn.dataset.pickKey ?? '';
+    nextBtn.scrollIntoView?.({ block: 'nearest' });
+    nextBtn.focus();
+  }
 </script>
 
-{#if error}<div class="empty-card" role="alert">Could not load outputs: {error}</div>
-{:else if groups.length === 0}<p class="outputs-empty">Results appear here as they finish.</p>
+{#if error}<EmptyState title="Could not load outputs" line={error} tone="error" />
+{:else if groups.length === 0}<EmptyState
+    title="No results yet"
+    line="Results appear here as they finish."
+  />
 {:else}
   <!-- The list only notes that the user is working in it; every action is on a button. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -153,7 +224,7 @@
     on:wheel|passive={used}
     on:touchstart|passive={used}
     on:pointerdown={used}
-    on:keydown={used}
+    on:keydown={outputsKeydown}
   >
     {#each groups as group (group.media.id)}
       <div class="group-head" data-group={group.media.id}>
@@ -170,17 +241,22 @@
       </div>
       {#if !folded.has(group.media.id)}
         {#each [{ pick: group.original, result: null }, ...group.outputs] as entry (pickKey(entry.pick))}
+          {@const key = pickKey(entry.pick)}
+          {@const isStop = key === stopKey}
           {@const n = slot(entry.pick)}
           <!-- Rows read like the Inputs list; a click shows the result, the box at the end picks it. -->
-          <div
-            class="media-row"
-            class:selected={shown !== null && pickKey(shown) === pickKey(entry.pick)}
-          >
+          <div class="media-row" class:selected={shown !== null && pickKey(shown) === key}>
             <button
               class="media-select"
               type="button"
+              tabindex={isStop ? 0 : -1}
+              data-pick-key={key}
               title={rowTip(entry.result)}
-              on:click={() => showResult(entry.pick)}
+              on:focus={() => (activeKey = key)}
+              on:click={() => {
+                activeKey = key;
+                showResult(entry.pick);
+              }}
               on:keydown={(event) =>
                 rowKey(event, entry.pick, !n && entry.result?.available === false)}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
@@ -199,7 +275,10 @@
                     src={group.media.preview_data_url}
                     alt=""
                     on:error={() => requestThumbnail?.(group.media)}
-                  />{:else}<span>{group.media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
+                  />{:else}<Icon
+                    name={group.media.kind === 'video' ? 'video' : 'image'}
+                    size={16}
+                  />{/if}
               </div>
               <div class="media-copy">
                 <strong>{entry.result?.model_label || 'Original'}</strong>
@@ -219,13 +298,18 @@
               class:on={n > 0}
               type="button"
               role="checkbox"
+              tabindex={isStop ? 0 : -1}
               aria-checked={n > 0}
               aria-label={`${entry.result?.model_label ?? 'Original'}, ${group.media.name}`}
               title={kindBlock(entry.pick) ||
                 pickTip(n, picks.length, entry.result?.available === false)}
               disabled={Boolean(kindBlock(entry.pick)) ||
                 (!n && (picks.length >= MAX_SLOTS || entry.result?.available === false))}
-              on:click={() => togglePick(entry.pick)}
+              on:focus={() => (activeKey = key)}
+              on:click={() => {
+                activeKey = key;
+                togglePick(entry.pick);
+              }}
               >{#if n}<b class="slot-number">{n}</b>{/if}</button
             >
           </div>
@@ -299,12 +383,6 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .outputs-empty {
-    margin: 0;
-    padding: var(--space-6) var(--space-5);
-    color: var(--secondary);
-    font-size: var(--text-md);
-  }
   .media-select {
     cursor: pointer;
   }
@@ -338,8 +416,12 @@
     opacity: 0.45;
     cursor: default;
   }
-  /* With Compare offered it takes the free width and Clear only its own; the count line spans
+  /* Keep the two-column foot layout; MediaQueue's .media-actions uses three columns for More.
+     With Compare offered it takes the free width and Clear only its own; the count line spans
      both columns. Labels stay on one line. */
+  .compare-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .compare-bar.comparing {
     grid-template-columns: minmax(0, 1fr) auto;
   }

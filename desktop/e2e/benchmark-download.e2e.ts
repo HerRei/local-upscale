@@ -171,7 +171,7 @@ test('a normal job using the model clears the offer', async ({ page }) => {
     benchmark: 'finished',
     settings: { ...ready.settings, output_directory: '/tmp' },
   });
-  await page.getByRole('button', { name: 'Upscale selected' }).click();
+  await page.getByRole('button', { name: 'Upscale' }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   await expect
     .poll(async () =>

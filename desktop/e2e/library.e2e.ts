@@ -122,7 +122,7 @@ test.describe('Inputs and Outputs tabs', () => {
 
   test('both tabs have an empty state', async ({ page }) => {
     await openApp(page, empty);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
@@ -346,24 +346,27 @@ test.describe('Clear', () => {
   test('asks first, Cancel and Escape keep the list, Clear empties it', async ({ page }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
-    const clear = page.getByRole('button', { name: 'Clear', exact: true });
+    const openClear = async () => {
+      await page.getByRole('button', { name: 'More media actions' }).click();
+      await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
+    };
     const dialog = page.getByRole('dialog');
-    await clear.click();
+    await openClear();
     await expect(dialog).toContainText('Clear all 2 items from the list?');
     await expect(dialog).toContainText('not deleted');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
-    await clear.click();
+    await openClear();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
     await page.getByText('Alpine lake 2.jpg').first().waitFor();
-    await clear.click();
+    await openClear();
     await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await hostCalls(page, 'clear_media')).length).toBe(1);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
   });
 
   test('Unpick all drops the picks without asking, Clear empties the Outputs list after asking', async ({

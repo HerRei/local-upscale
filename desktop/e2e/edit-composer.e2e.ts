@@ -226,7 +226,7 @@ test.describe('Edit composer and mask', () => {
     const note = page.locator('.composer-note');
     await expect(note).toContainText('This model takes no references.');
     await expect(shelf.locator('.ref-tile.over')).toHaveCount(1);
-    const startBtn = page.getByRole('button', { name: 'Edit selected' });
+    const startBtn = page.getByRole('button', { name: 'Edit', exact: true });
     await expect(startBtn).toBeDisabled();
     await expect(startBtn).toHaveAttribute(
       'title',

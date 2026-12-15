@@ -1,7 +1,7 @@
 // Keyboard reachability: Tab order over the whole window, focus indicators, focus return after
 // Escape on popovers, sheets and dialogs. WebKit, 1280x800, both themes for the ring shots.
 import { expect, test, type Page } from '@playwright/test';
-import { emit } from '../../e2e/fake-host';
+import { emit, hostCalls } from '../../e2e/fake-host';
 import { withOutputs } from '../../e2e/fixtures';
 import { dismissNotice, open, saveJson, shot, themed, SHOTS } from './lib';
 import { join } from 'node:path';
@@ -187,19 +187,20 @@ test('Escape and focus return on popovers, sheets and dialogs', async ({ page })
   ).toEqual([]);
 });
 
-test('keyboard list navigation and start without the pointer', async ({ page }) => {
+test('keyboard list navigation and start without the pointer', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const errors = await open(page, themed({ ...QUEUE, startRuns: true }, 'dark'));
   await dismissNotice(page);
   const log: Record<string, unknown>[] = [];
-  const firstRow = page.locator('.media-row').first();
-  await firstRow.focus().catch(() => {});
+  const firstRow = page.locator('.media-row .media-select[tabindex="0"]').first();
+  await firstRow.focus();
   log.push({ step: 'focus first row', focus: await focusInfo(page) });
   await page.keyboard.press('ArrowDown');
   await page.waitForTimeout(200);
+  const afterDown = await focusInfo(page);
   log.push({
     step: 'ArrowDown',
-    focus: await focusInfo(page),
+    focus: afterDown,
     header: await page
       .locator('.main-area')
       .first()
@@ -207,25 +208,53 @@ test('keyboard list navigation and start without the pointer', async ({ page }) 
       .then((t) => t.slice(0, 80))
       .catch(() => ''),
   });
+  await expect(page.locator('.media-row').nth(1)).toHaveClass(/selected/);
   await page.keyboard.press('End');
   await page.waitForTimeout(200);
-  log.push({ step: 'End', focus: await focusInfo(page) });
+  const afterEnd = await focusInfo(page);
+  log.push({ step: 'End', focus: afterEnd });
+  await expect(page.locator('.media-row').nth(3)).toHaveClass(/selected/);
   await shot(page, 'kb-list-end__dark__1280x800');
-  // Count Tab presses from the list to the first enabled start button.
+  // Full keyboard navigation key per engine: Chromium and non-macOS WebKit use Tab;
+  // macOS WebKit skips buttons on plain Tab unless Full Keyboard Access is on, so Option+Tab
+  // exercises full keyboard navigation (FINAL U26 / B-7).
+  const fullNavKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  const startLabel = /^(Upscale|Restore|Edit|Download)/;
   let presses = 0;
+  let reachedStart = false;
+  let listStops = 1;
   for (; presses < 120; presses++) {
     const info = await focusInfo(page);
-    if (info && /^(Upscale|Only this one|Download)/.test(info.label) && info.region === 'status')
+    if (info && info.region === 'status' && startLabel.test(info.label)) {
+      reachedStart = true;
       break;
-    if (info && /^(Upscale|Only this one)/.test(info.label)) break;
-    await page.keyboard.press('Tab');
+    }
+    await page.keyboard.press(fullNavKey);
+    const next = await focusInfo(page);
+    if (next && next.cls.includes('media-select')) listStops++;
   }
-  log.push({ step: 'Tabs from list to a start button', presses, focus: await focusInfo(page) });
+  log.push({
+    step: 'Tabs from list to a start button',
+    engine: browserName,
+    key: fullNavKey,
+    presses,
+    listStops,
+    reachedStart,
+    focus: await focusInfo(page),
+  });
   await shot(page, 'kb-start-focused__dark__1280x800');
-  await emit(page, 'native-menu-action', 'file.start').catch(() => {});
+  await emit(page, 'native-menu-action', 'file.start');
+  const startCalls = await hostCalls(page, 'start_jobs');
   saveJson('keyboard-list-start', log);
   expect(errors, 'page errors').toEqual([]);
-  // Whether Tab reaches a start button is a finding of the audit, not a harness failure: later
-  // tasks assert it. Here the run only has to have recorded every step.
   expect(log, 'steps recorded').toHaveLength(4);
+  // B-2 / B-7: list stays a single Tab stop regardless of row count; full keyboard navigation
+  // reaches the status-bar Start button (region === 'status'); Cmd+R / file.start launches jobs.
+  expect(listStops, 'MediaQueue contributes exactly 1 Tab stop').toBe(1);
+  expect(reachedStart, `${browserName} (${fullNavKey}) reached Start in status bar`).toBe(true);
+  expect(
+    presses,
+    `${browserName} (${fullNavKey}) Tab stops from list to Start`,
+  ).toBeLessThanOrEqual(30);
+  expect(startCalls.length, 'Cmd+R / file.start menu action starts jobs').toBeGreaterThanOrEqual(1);
 });

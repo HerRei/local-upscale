@@ -36,7 +36,7 @@ for (const [name, size, scale] of [
       ...editBatch,
       settings: { ...editBatch.settings, interface_scale: scale },
     });
-    await expect(starts(page)).toHaveText(['Only this one', 'Edit all 12']);
+    await expect(starts(page)).toHaveText(['Edit this one', 'Edit all 12']);
     const barBox = await box(bar(page));
     const text = await box(bar(page).locator('.status-copy'));
     const rects = [];
@@ -87,7 +87,7 @@ test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', as
   await expect
     .poll(() => startEdits(page))
     .toEqual([Array.from({ length: 12 }, (_, index) => `photo-${index + 1}`)]);
-  await expect(bar(page).locator('strong')).toHaveText('Editing · 38% · 10 queued');
+  await expect(bar(page).locator('strong')).toContainText('Editing · 38% · 10 waiting');
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveText('Done · 2 min 5 s');
   await expect(rows(page).nth(1).locator('.queue-state')).toHaveText(
     'Edit · 38% · "Add natural colour to this black-and-whi…"',
@@ -104,7 +104,7 @@ test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', as
   }
   await expect(starts(page)).toHaveCount(0);
 
-  await bar(page).getByRole('button', { name: 'Cancel queue' }).click();
+  await bar(page).getByRole('button', { name: 'Cancel all' }).click();
   // Selected photo 1 finished before the cancel; cancelled rows 2–12 show Cancelled.
   await expect(bar(page).locator('strong')).toHaveText('Complete');
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveCount(0);
@@ -134,8 +134,8 @@ test('after a stop after 2 of 5, Edit the other 3 runs exactly the remaining thr
     },
   });
   await page.getByRole('button', { name: 'Edit all 5' }).click();
-  await bar(page).getByRole('button', { name: 'Cancel queue' }).click();
-  await expect(starts(page)).toHaveText(['Only this one', 'Edit all 5', 'Edit the other 3']);
+  await bar(page).getByRole('button', { name: 'Cancel all' }).click();
+  await expect(starts(page)).toHaveText(['Edit this one', 'Edit all 5', 'Edit the other 3']);
   await expect(starts(page).last()).toHaveClass(/primary/);
   // The three fit the bar of the smallest window, side by side.
   await page.setViewportSize({ width: 880, height: 640 });
@@ -187,7 +187,7 @@ test('Tab reaches Only this one, then Edit all 12, each with a focus ring', asyn
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await ready(page);
-  const one = page.getByRole('button', { name: 'Only this one' });
+  const one = page.getByRole('button', { name: 'Edit this one' });
   const all = page.getByRole('button', { name: 'Edit all 12' });
   // From the last control before the two buttons.
   await one.focus();

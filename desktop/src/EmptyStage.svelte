@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import EmptyState, { type EmptyStateAction } from './EmptyState.svelte';
   import { themeColor } from './lib/themeColor';
 
   export let addFiles: () => void;
+  export let addFolder: (() => void) | undefined = undefined;
   export let dropping = false;
   export let openWorkflows: () => void = () => {};
 
@@ -44,7 +46,7 @@
   }
 
   onMount(() => {
-    const context = canvas.getContext('2d');
+    const context = canvas?.getContext('2d');
     // Headless test environments may provide a canvas without 2D drawing.
     if (!context || typeof context.createLinearGradient !== 'function') return;
     const scale = Math.min(2, window.devicePixelRatio || 1);
@@ -78,32 +80,33 @@
     context.restore();
     dividerLeft = phase * 100;
   });
+
+  $: actions = [
+    { label: 'Add files…', onClick: addFiles },
+    ...(addFolder ? [{ label: 'Add folder…', onClick: addFolder }] : []),
+  ] satisfies EmptyStateAction[];
 </script>
 
 <div class="empty-stage" class:dropping>
-  <button class="well" type="button" on:pointerdown|stopPropagation on:click={addFiles}>
+  <div class="well">
     <svg class="edge" aria-hidden="true"><rect width="100%" height="100%" rx="4" /></svg>
-    <span class="content">
-      <span class="shot" bind:this={shot} aria-hidden="true">
-        <canvas bind:this={canvas}></canvas>
-        <span class="divider" style={`left: ${dividerLeft}%`}></span>
-        <span class="chip before">Original</span>
-        <span class="chip after">4×</span>
-      </span>
-      <span class="title">{dropping ? 'Drop to add' : 'Drop photos or videos here'}</span>
-      <span class="subtitle"
-        >or click to choose · upscaled and restored privately on this computer</span
-      >
-      <span class="capabilities" aria-hidden="true">
-        <span>Upscale 2–4×</span>
-        <span>Remove noise, blur, JPEG</span>
-        <span>Video</span>
-      </span>
-    </span>
-  </button>
-  <button class="link-button workflow-link" type="button" on:click={openWorkflows}
-    >or start from a workflow…</button
-  >
+    <EmptyState
+      size="dropzone"
+      title={dropping ? 'Drop to add' : 'Drop photos or videos here'}
+      line="Upscaled and restored on this computer."
+      {actions}
+      quietAction={{ label: 'Start from a workflow…', onClick: openWorkflows }}
+    >
+      {#snippet picture()}
+        <span class="shot" bind:this={shot}>
+          <canvas bind:this={canvas}></canvas>
+          <span class="divider" style={`left: ${dividerLeft}%`}></span>
+          <span class="chip before">Original</span>
+          <span class="chip after">4×</span>
+        </span>
+      {/snippet}
+    </EmptyState>
+  </div>
 </div>
 
 <style>
@@ -117,7 +120,7 @@
   }
   .well {
     position: absolute;
-    inset: 22px 22px 58px;
+    inset: 22px;
     display: grid;
     place-items: center;
     padding: 0;
@@ -127,32 +130,6 @@
     color: inherit;
     font: inherit;
     text-align: center;
-    cursor: pointer;
-    transition: background var(--dur-2);
-  }
-  .well:hover {
-    background: var(--dropzone-fill);
-  }
-  .well:hover .edge rect {
-    stroke: var(--dropzone-stroke);
-  }
-  .well:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
-  }
-  /* The link sits outside the button, which cannot hold another control. */
-  .workflow-link {
-    position: absolute;
-    left: 50%;
-    bottom: 22px;
-    transform: translateX(-50%);
-    color: var(--secondary);
-    font-size: var(--text-md);
-    white-space: nowrap;
-  }
-  .workflow-link:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
   }
   .edge {
     position: absolute;
@@ -167,27 +144,15 @@
     stroke: var(--dropzone-grid);
     stroke-width: 1.5;
     stroke-dasharray: 7 7;
-    transition: stroke var(--dur-2);
-  }
-  .content {
-    position: relative;
-    display: grid;
-    justify-items: center;
-    gap: 14px;
-    padding: var(--space-7);
   }
   .shot {
     display: block;
     position: relative;
-    width: 216px;
-    height: 144px;
-    margin-bottom: var(--space-2);
+    width: 144px;
+    height: 96px;
     overflow: hidden;
     border-radius: var(--radius-surface);
-    box-shadow:
-      0 18px 40px -14px var(--shadow-card-deep),
-      0 0 0 1px var(--tint-subtle);
-    transition: box-shadow var(--dur-2);
+    box-shadow: 0 0 0 1px var(--tint-subtle);
   }
   .shot canvas {
     position: absolute;
@@ -208,17 +173,17 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 20px;
-    height: 20px;
-    margin: -10px 0 0 -10px;
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
     border: 1.5px solid var(--dropzone-ring);
     border-radius: 50%;
     background: var(--dropzone-pill-bg);
   }
   .chip {
     position: absolute;
-    top: 8px;
-    padding: var(--space-2) var(--space-3);
+    top: 6px;
+    padding: var(--space-1) var(--space-2);
     border-radius: var(--radius);
     background: var(--badge-backdrop);
     color: var(--badge-text);
@@ -227,36 +192,10 @@
     line-height: 1;
   }
   .chip.before {
-    left: 8px;
+    left: 6px;
   }
   .chip.after {
-    right: 8px;
-  }
-  .title {
-    font-size: calc(21px * var(--ui-scale));
-    font-weight: 600;
-    letter-spacing: -0.015em;
-  }
-  .subtitle {
-    margin-top: -6px;
-    color: var(--secondary);
-    font-size: var(--text-lg);
-  }
-  .capabilities {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--space-3) 14px;
-    margin: var(--space-1) 0 0;
-    padding: 0;
-    list-style: none;
-    color: var(--tertiary);
-    font-size: var(--text-md);
-  }
-  .capabilities span + span::before {
-    content: '·';
-    margin-right: 14px;
-    color: var(--sample-muted-text);
+    right: 6px;
   }
   .dropping .well {
     background: var(--sample-hover);
@@ -266,9 +205,7 @@
     stroke-dasharray: none;
   }
   .dropping .shot {
-    box-shadow:
-      0 18px 40px -14px var(--shadow-card-deep),
-      0 0 0 2px var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
   }
   @media (max-height: 520px) {
     .shot {

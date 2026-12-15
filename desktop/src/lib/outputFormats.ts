@@ -268,16 +268,15 @@ export function isSequenceName(name: string): boolean {
 }
 
 /**
- * What the status bar's two buttons for a finished result say: a sequence is a folder, so it is
- * opened as one and shown in the file manager (`Finder`); a file keeps Open and Reveal.
+ * What the status bar's two direct buttons for a finished result say: Show in Finder on macOS
+ * (Show in folder on Windows/Linux), and Open (or Open folder for a .frames sequence).
  */
 export function resultActionLabels(
   path: string,
   fileManager: string,
 ): { open: string; reveal: string } {
-  return isSequenceName(path)
-    ? { open: 'Open folder', reveal: `Show in ${fileManager}` }
-    : { open: 'Open', reveal: 'Reveal' };
+  const reveal = fileManager === 'Finder' ? 'Show in Finder' : 'Show in folder';
+  return isSequenceName(path) ? { open: 'Open folder', reveal } : { open: 'Open', reveal };
 }
 
 /**

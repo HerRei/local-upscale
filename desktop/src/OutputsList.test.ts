@@ -489,7 +489,7 @@ describe('a sequence result', () => {
     expect(screen.queryByText(/plain\.png/)).toBeNull();
   });
 
-  it('requests cleared thumbnails on demand and shows VID placeholder for videos', () => {
+  it('requests cleared thumbnails on demand and shows a video icon placeholder for videos', () => {
     const clip = {
       ...media,
       id: 'v',
@@ -499,7 +499,7 @@ describe('a sequence result', () => {
       probe_status: 'ready',
     } as MediaItem;
     const requestThumbnail = vi.fn();
-    render(OutputsList, {
+    const { container } = render(OutputsList, {
       ...props([]),
       groups: outputGroups([clip], [
         { media_id: 'v', results: [result('v1', { kind: 'video' })] },
@@ -507,7 +507,12 @@ describe('a sequence result', () => {
       thumbnailsActive: true,
       requestThumbnail,
     });
-    expect(screen.getAllByText('VID').length).toBeGreaterThan(0);
+    const thumbs = [...container.querySelectorAll('.thumb')];
+    expect(thumbs.length).toBeGreaterThan(0);
+    for (const thumb of thumbs) {
+      expect((thumb.textContent ?? '').trim()).toBe('');
+      expect(thumb.querySelector('svg')).not.toBeNull();
+    }
     expect(requestThumbnail).toHaveBeenCalledWith(clip);
   });
 });
