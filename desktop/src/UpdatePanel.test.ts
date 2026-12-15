@@ -262,3 +262,69 @@ it('shows an update failure as a plain inline message with Copy details', async 
   expect(alert.textContent).not.toContain('Error:');
   expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
 });
+
+it('the same for an update', async () => {
+  const portableUrl = 'https://localsr.com/download/#portable';
+  const coded = {
+    code: 'unreachable' as const,
+    hosts: ['localsr.com', 'github.com'],
+    portable_url: portableUrl,
+  };
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'windows-x86_64-cpu-native',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: '',
+    settings_recovery: false,
+  });
+  api.checkUpdate.mockRejectedValueOnce(coded);
+  onTestFinished(() => updateError.set(''));
+  const user = userEvent.setup();
+  render(UpdatePanel);
+
+  await user.click(await screen.findByRole('button', { name: 'Check for updates' }));
+
+  expect(await screen.findByText('Could not reach localsr.com or github.com.')).toBeTruthy();
+  expect(
+    screen.getByText('Check your connection, or a firewall or antivirus that blocks them.'),
+  ).toBeTruthy();
+  const portable = screen.getByRole('button', { name: 'Portable download' });
+  expect(portable.getAttribute('title')).toBe(
+    'Opens the download page for the portable copy, which has its engine inside.',
+  );
+  await user.click(portable);
+  await waitFor(() => expect(api.openDownloadPage).toHaveBeenCalledWith(portableUrl));
+
+  api.openDownloadPage.mockRejectedValueOnce({
+    code: 'no_handler',
+    path_or_url: portableUrl,
+  });
+  await user.click(portable);
+  expect(await screen.findByText('No web browser is set up on this system.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+
+  api.checkUpdate.mockResolvedValueOnce({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'windows-x86_64-cpu-native',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: 'LocalSR is up to date.',
+    settings_recovery: false,
+  });
+  expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(api.checkUpdate).toHaveBeenCalledTimes(2));
+});

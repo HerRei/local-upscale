@@ -9893,10 +9893,24 @@ pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str 
     }
 }
 
+pub(crate) fn is_allowed_download_page_url(url: &str) -> bool {
+    url == DOWNLOAD_PAGE_URL
+        || url == crate::portable_copy::DOWNLOAD_PAGE_URL
+        || url == "https://localsr.com/download"
+}
+
 #[tauri::command]
-pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
-    let url = download_page_for(&state.paths);
-    open_detached_coded(url, url, "could not open the download page")
+pub fn open_download_page(state: State<'_, Arc<AppState>>, url: Option<String>) -> AppResult<()> {
+    if let Some(requested) = url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_allowed_download_page_url(requested) {
+            return Err(AppError::Validation(
+                "That is not LocalSR's download page.".into(),
+            ));
+        }
+        return open_detached_coded(requested, requested, "could not open the download page");
+    }
+    let target = download_page_for(&state.paths);
+    open_detached_coded(target, target, "could not open the download page")
 }
 
 /// Show a portable copy's data folder in the system's file manager. Not locked while a job

@@ -4128,7 +4128,7 @@ function hostScript(scenario: Scenario): void {
           throw {
             code: 'no_handler',
             path_or_url: String(
-              args.path ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
+              args.path ?? args.url ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
             ),
           };
         }
@@ -4242,6 +4242,7 @@ function hostScript(scenario: Scenario): void {
         return updateStatus();
       case 'check_update':
       case 'check_update_at_launch':
+      case 'download_update':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4251,8 +4252,9 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return updateStatus();
+        return command === 'download_update' ? null : updateStatus();
       case 'refresh_engine_catalog':
+      case 'install_engine':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4262,7 +4264,7 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return structuredClone(snapshot.engines.catalog);
+        return command === 'install_engine' ? null : structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',
