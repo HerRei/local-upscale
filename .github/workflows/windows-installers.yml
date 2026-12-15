@@ -204,7 +204,7 @@ jobs:
           # clients reuse unchanged chunks from their installed engine instead of redownloading
           # the whole archive.
           $stem = [IO.Path]::GetFileNameWithoutExtension($name)
-          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
           & desktop/src-tauri/target/release/engine-chunks.exe build `
             --engine-dir build/tauri-preview/worker-dist/engine `
             --engine-files "$env:LSR\out\$stem.engine-files.json" `

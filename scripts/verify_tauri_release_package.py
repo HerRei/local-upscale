@@ -5,15 +5,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import plistlib
+import shlex
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 from verify_macho_tree import inspect as inspect_macho_tree
 
 ELF_ARCHES = {62: "x86_64", 183: "arm64"}
 PE_ARCHES = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "arm64"}
+FORBIDDEN_DEB_BINARIES = frozenset({"engine-chunks"})
 
 
 def read_elf_arch(path: Path) -> str:
@@ -127,11 +131,87 @@ def verify_windows(path: Path, architecture: str, smoke_report: Path | None) -> 
     return report
 
 
+def _desktop_exec_program(desktop_path: Path) -> str:
+    in_entry = False
+    for raw_line in desktop_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if in_entry and line.startswith("Exec="):
+            value = line.split("=", 1)[1].strip()
+            parts = shlex.split(value)
+            if not parts:
+                raise ValueError(f"{desktop_path.name} has an empty Exec= entry")
+            return parts[0]
+    raise ValueError(f"{desktop_path.name} is missing Exec= in [Desktop Entry]")
+
+
+def verify_deb_tree(
+    tree: Path, architecture: str, *, artifact_name: str | None = None
+) -> dict[str, object]:
+    usr_bin = tree / "usr" / "bin"
+    if not usr_bin.is_dir():
+        raise ValueError("the .deb tree has no /usr/bin directory")
+    entries = sorted(path for path in usr_bin.iterdir() if path.is_symlink() or path.is_file())
+    forbidden = [path for path in entries if path.name in FORBIDDEN_DEB_BINARIES]
+    if forbidden:
+        names = ", ".join(f"/usr/bin/{path.name}" for path in forbidden)
+        raise ValueError(f"the .deb must not ship release tool(s): {names}")
+    programs = [path for path in entries if os.access(path, os.X_OK)]
+    if len(programs) != 1:
+        names = [f"/usr/bin/{path.name}" for path in programs]
+        raise ValueError(f"the .deb must install one executable in /usr/bin, not {names}")
+    host = programs[0]
+    actual = read_elf_arch(host)
+    applications_dir = tree / "usr" / "share" / "applications"
+    desktop_files = sorted(applications_dir.glob("*.desktop")) if applications_dir.is_dir() else []
+    if not desktop_files:
+        raise ValueError("the .deb installs no .desktop entry under /usr/share/applications")
+    expected_execs = {host.name, f"/usr/bin/{host.name}"}
+    desktop_execs: dict[str, str] = {}
+    for desktop_file in desktop_files:
+        exec_program = _desktop_exec_program(desktop_file)
+        if exec_program not in expected_execs:
+            raise ValueError(
+                f"{desktop_file.name} Exec={exec_program!r} does not point at host {host.name!r}"
+            )
+        desktop_execs[desktop_file.name] = exec_program
+    mismatches = [] if actual == architecture else [{"actual": actual, "expected": architecture}]
+    report: dict[str, object] = {
+        "schema_version": 1,
+        "artifact": artifact_name or tree.name,
+        "container": "Debian package",
+        "required_architectures": [architecture],
+        "native_binary_count": 1,
+        "main": {"path": f"/usr/bin/{host.name}", "architectures": [actual]},
+        "desktop_exec": desktop_execs,
+        "mismatches": mismatches,
+        "result": "PASS" if not mismatches else "FAIL",
+    }
+    if mismatches:
+        raise ValueError(f"/usr/bin/{host.name} is {actual}, expected {architecture}")
+    return report
+
+
+def verify_deb(path: Path, architecture: str, deb_tree: Path | None = None) -> dict[str, object]:
+    if deb_tree is not None:
+        return verify_deb_tree(deb_tree, architecture, artifact_name=path.name)
+    with tempfile.TemporaryDirectory(prefix="localsr-verify-deb-") as temporary:
+        extracted = Path(temporary) / "tree"
+        extracted.mkdir()
+        subprocess.run(["dpkg-deb", "-x", str(path), str(extracted)], check=True)
+        return verify_deb_tree(extracted, architecture, artifact_name=path.name)
+
+
 def verify(
     path: Path,
     platform: str,
     architecture: str,
     smoke_report: Path | None = None,
+    deb_tree: Path | None = None,
 ) -> dict[str, object]:
     if platform == "macos":
         report = verify_macos(path, architecture)
@@ -141,6 +221,8 @@ def verify(
     if platform == "windows":
         return verify_windows(path, architecture, smoke_report)
     elif platform == "linux":
+        if deb_tree is not None or path.suffix.lower() == ".deb":
+            return verify_deb(path, architecture, deb_tree)
         actual = read_elf_arch(path)
         container = "ELF"
     else:
@@ -166,9 +248,16 @@ def main() -> int:
     parser.add_argument("--platform", choices=("linux", "windows", "macos"), required=True)
     parser.add_argument("--architecture", choices=("x86_64", "arm64"), required=True)
     parser.add_argument("--smoke-report", type=Path)
+    parser.add_argument("--deb-tree", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    report = verify(args.artifact.resolve(), args.platform, args.architecture, args.smoke_report)
+    report = verify(
+        args.artifact.resolve(),
+        args.platform,
+        args.architecture,
+        args.smoke_report,
+        args.deb_tree.resolve() if args.deb_tree else None,
+    )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2, sort_keys=True))

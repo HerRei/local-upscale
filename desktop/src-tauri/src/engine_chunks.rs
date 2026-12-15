@@ -556,35 +556,33 @@ pub struct RawListedFile {
     pub sha256: String,
 }
 
-pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
+fn file_mode_of_metadata(meta: &fs::Metadata) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::symlink_metadata(path)?.permissions().mode();
-        Ok(if (mode & 0o111) != 0 {
+        if (meta.permissions().mode() & 0o111) != 0 {
             MODE_EXEC
         } else {
             MODE_FILE
-        })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        MODE_FILE
+    }
+}
+
+pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
+    #[cfg(unix)]
+    {
+        Ok(file_mode_of_metadata(&fs::symlink_metadata(path)?))
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         Ok(MODE_FILE)
     }
-}
-
-/// The file whose bytes and mode stand for `path` in the chunk store. A link counts as the
-/// file it points to when that is a regular file inside the engine, as in
-/// `prepare_engine_payload.py`, which archives such a link as its target: PyInstaller links
-/// `_internal/libfoo.so` to a package's copy on Linux. Any other link is refused.
-fn chunk_source_path(engine_root: &Path, path: &Path) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_symlink() {
-        return Some(path.to_path_buf());
-    }
-    let target = fs::canonicalize(path).ok()?;
-    target.starts_with(engine_root).then_some(target)
 }
 
 pub fn default_build_threads() -> usize {
@@ -1065,7 +1063,7 @@ pub fn build_chunk_store_with_threads(
     check_no_filesystem_aliases(doc.files.iter().map(|f| f.path.as_str()))?;
     fs::create_dir_all(out_dir)?;
 
-    let engine_root = fs::canonicalize(engine_dir)?;
+    let engine_root = VerifiedReadDir::open_existing(engine_dir)?;
     let pack_prefix = format!("{stem}.engine-chunks.pack-");
     let (files, packed) = pack_chunks_with_threads(
         out_dir,
@@ -1078,33 +1076,19 @@ pub fn build_chunk_store_with_threads(
         |submit_chunk| {
             let mut files: Vec<ChunkedFile> = Vec::with_capacity(doc.files.len());
             for listed in &doc.files {
-                let full_path = chunk_source_path(&engine_root, &engine_dir.join(&listed.path))
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "Engine entry is not a plain regular file: {}",
-                            listed.path
-                        ))
-                    })?;
-                let meta = fs::symlink_metadata(&full_path)?;
-                if !meta.file_type().is_file() || is_reparse_or_symlink(&full_path) {
-                    return Err(invalid(format!(
-                        "Engine entry is not a plain regular file: {}",
-                        listed.path
-                    )));
-                }
+                let (reader, meta) = engine_root.open_engine_entry(&listed.path)?;
                 if meta.len() != listed.size {
                     return Err(invalid(format!(
                         "File size mismatch while building chunks for {}",
                         listed.path
                     )));
                 }
-                let mode = file_mode_of(&full_path)?;
+                let mode = file_mode_of_metadata(&meta);
                 let mut file_chunks: Vec<u32> = Vec::new();
                 let mut file_hasher = Sha256::new();
                 let mut total_read = 0u64;
 
                 if listed.size > 0 {
-                    let reader = File::open(&full_path)?;
                     let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
                     for item in cdc {
                         let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
@@ -1187,14 +1171,16 @@ pub fn verify_chunk_store_files(
     let compressed = fs::read(index_zst_path)?;
     let index = parse_and_verify_index(&compressed, &expected_list)?;
 
+    let packs_root = VerifiedReadDir::open_existing(packs_dir)?;
     let mut pack_files: Vec<File> = Vec::with_capacity(index.packs.len());
     for pack in &index.packs {
-        let path = packs_dir.join(&pack.name);
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.file_type().is_file() || is_reparse_or_symlink(&path) || meta.len() != pack.size {
+        let (file, meta) = packs_root
+            .open_plain_file_nofollow(&pack.name)
+            .map_err(|_| invalid(format!("Pack file size mismatch: {}", pack.name)))?;
+        if meta.len() != pack.size {
             return Err(invalid(format!("Pack file size mismatch: {}", pack.name)));
         }
-        pack_files.push(File::open(&path)?);
+        pack_files.push(file);
     }
 
     // Verify every chunk in pack order.
@@ -1872,6 +1858,350 @@ impl VerifiedCacheDir {
     }
 }
 
+/// Verified read-only directory handle for chunk-store building and verification.
+///
+/// Walks every ancestor component without following symlinks or reparse points, and opens child
+/// subdirectories and files strictly relative to the pinned handle so a path swap between check
+/// and open (or a symlinked parent directory) is impossible.
+struct VerifiedReadDir {
+    #[cfg(unix)]
+    dir_fd: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    root_path: PathBuf,
+    #[cfg(windows)]
+    dir_handle: File,
+    #[cfg(all(not(unix), not(windows)))]
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+fn readlinkat_path(dir_fd: libc::c_int, c_name: &std::ffi::CString) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                c_name.as_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let len = n as usize;
+        if len < buf.len() {
+            buf.truncate(len);
+            return Ok(PathBuf::from(OsString::from_vec(buf)));
+        }
+        if buf.len() >= 64 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "symlink target too long",
+            ));
+        }
+        buf.resize(buf.len() * 2, 0);
+    }
+}
+
+#[cfg(unix)]
+fn resolve_intra_engine_symlink(
+    root_path: &Path,
+    current_dir: &[String],
+    target: &Path,
+) -> Option<Vec<String>> {
+    let mut stack: Vec<String>;
+    let components_source: PathBuf;
+    if target.is_absolute() {
+        let normalized = normalize_macos_root_alias(target);
+        let stripped = normalized.strip_prefix(root_path).ok()?;
+        stack = Vec::new();
+        components_source = stripped.to_path_buf();
+    } else {
+        stack = current_dir.to_vec();
+        components_source = target.to_path_buf();
+    }
+    for comp in components_source.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                stack.pop()?;
+            }
+            Component::Normal(part) => {
+                let text = part.to_str()?;
+                if text.is_empty() || text.contains('\0') {
+                    return None;
+                }
+                stack.push(text.to_owned());
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!stack.is_empty()).then_some(stack)
+}
+
+#[cfg(unix)]
+fn walk_unix_read_dir(dir: &Path) -> AppResult<(std::os::fd::OwnedFd, PathBuf)> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let normalized = normalize_macos_root_alias(&abs);
+    let root_c = CString::new("/").unwrap();
+    let root_fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut cur_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    let mut built = PathBuf::from("/");
+    for component in normalized.components() {
+        match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(invalid("Directory path contains traversal component"));
+            }
+            Component::Normal(part) => {
+                let c_part = CString::new(part.as_bytes())
+                    .map_err(|_| invalid("Directory path contains NUL"))?;
+                let next = unsafe {
+                    libc::openat(
+                        cur_fd.as_raw_fd(),
+                        c_part.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if next < 0 {
+                    let err = io::Error::last_os_error();
+                    return Err(invalid(format!(
+                        "Directory path component is not a plain directory (possible symlink): {err}"
+                    )));
+                }
+                cur_fd = unsafe { OwnedFd::from_raw_fd(next) };
+                built.push(part);
+            }
+        }
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(cur_fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(invalid("Path is not a plain directory"));
+    }
+    Ok((cur_fd, built))
+}
+
+fn split_relative_entry_parts(rel_path: &str) -> AppResult<Vec<String>> {
+    let parts: Vec<String> = rel_path.split('/').map(str::to_owned).collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p == "." || p == ".." || p.contains('\0'))
+    {
+        return Err(invalid(format!(
+            "Engine entry is not a plain regular file: {rel_path}"
+        )));
+    }
+    Ok(parts)
+}
+
+impl VerifiedReadDir {
+    fn open_existing(dir: &Path) -> AppResult<Self> {
+        #[cfg(unix)]
+        {
+            let (dir_fd, root_path) = walk_unix_read_dir(dir)?;
+            Ok(Self { dir_fd, root_path })
+        }
+        #[cfg(windows)]
+        {
+            let dir_handle = win_handle::walk_windows_cache_dir(dir, false)?;
+            Ok(Self { dir_handle })
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            if is_reparse_or_symlink(dir) || !dir.is_dir() {
+                return Err(invalid("Directory path is a symlink or non-directory"));
+            }
+            Ok(Self {
+                path: dir.to_path_buf(),
+            })
+        }
+    }
+
+    fn open_plain_file_nofollow(&self, name: &str) -> AppResult<(File, fs::Metadata)> {
+        if !safe_file_name(name) {
+            return Err(invalid(format!("Unsafe filename: {name}")));
+        }
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd};
+
+            let c_name =
+                CString::new(name.as_bytes()).map_err(|_| invalid("Filename contains NUL"))?;
+            let fd = unsafe {
+                libc::openat(
+                    self.dir_fd.as_raw_fd(),
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let file = unsafe { File::from_raw_fd(fd) };
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(invalid(format!(
+                    "Entry is not a plain regular file: {name}"
+                )));
+            }
+            Ok((file, meta))
+        }
+        #[cfg(windows)]
+        {
+            let file = win_handle::open_relative_plain_file_ro_any_links(&self.dir_handle, name)?;
+            let meta = file.metadata()?;
+            Ok((file, meta))
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let path = self.path.join(name);
+            if is_reparse_or_symlink(&path) {
+                return Err(invalid(format!("Entry is a symlink: {name}")));
+            }
+            let file = File::open(&path)?;
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(invalid(format!(
+                    "Entry is not a plain regular file: {name}"
+                )));
+            }
+            Ok((file, meta))
+        }
+    }
+
+    /// Open `rel_path` strictly through verified `O_NOFOLLOW` directory handles under `self`.
+    /// Rejects any symlinked parent directory; allows a leaf symlink only when its resolved target
+    /// stays inside `self` and traverses no symlinked parent directories (matching PyInstaller's
+    /// `_internal/libfoo.so` links on Linux).
+    fn open_engine_entry(&self, rel_path: &str) -> AppResult<(File, fs::Metadata)> {
+        let mut parts = split_relative_entry_parts(rel_path)?;
+        let not_plain = || {
+            invalid(format!(
+                "Engine entry is not a plain regular file: {rel_path}"
+            ))
+        };
+
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+            const MAX_SYMLINK_HOPS: usize = 8;
+            for _ in 0..=MAX_SYMLINK_HOPS {
+                let mut owned_dir: Option<OwnedFd> = None;
+                let parent_parts = &parts[..parts.len() - 1];
+                for part in parent_parts {
+                    let c_part = CString::new(part.as_bytes()).map_err(|_| not_plain())?;
+                    let cur_fd = owned_dir
+                        .as_ref()
+                        .map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                    let next = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_part.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if next < 0 {
+                        return Err(not_plain());
+                    }
+                    owned_dir = Some(unsafe { OwnedFd::from_raw_fd(next) });
+                }
+                let parent_fd = owned_dir
+                    .as_ref()
+                    .map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                let leaf = &parts[parts.len() - 1];
+                let c_leaf = CString::new(leaf.as_bytes()).map_err(|_| not_plain())?;
+                let fd = unsafe {
+                    libc::openat(
+                        parent_fd,
+                        c_leaf.as_ptr(),
+                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                };
+                if fd >= 0 {
+                    let file = unsafe { File::from_raw_fd(fd) };
+                    let meta = file.metadata()?;
+                    if !meta.file_type().is_file() {
+                        return Err(not_plain());
+                    }
+                    return Ok((file, meta));
+                }
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    let target = readlinkat_path(parent_fd, &c_leaf).map_err(|_| not_plain())?;
+                    parts = resolve_intra_engine_symlink(&self.root_path, parent_parts, &target)
+                        .ok_or_else(not_plain)?;
+                    continue;
+                }
+                return Err(not_plain());
+            }
+            Err(not_plain())
+        }
+        #[cfg(windows)]
+        {
+            let mut owned_dir: Option<File> = None;
+            for part in &parts[..parts.len() - 1] {
+                let cur = owned_dir.as_ref().unwrap_or(&self.dir_handle);
+                let next =
+                    win_handle::open_relative_existing_dir(cur, part).map_err(|_| not_plain())?;
+                owned_dir = Some(next);
+            }
+            let parent = owned_dir.as_ref().unwrap_or(&self.dir_handle);
+            let leaf = &parts[parts.len() - 1];
+            let file = win_handle::open_relative_plain_file_ro_any_links(parent, leaf)
+                .map_err(|_| not_plain())?;
+            let meta = file.metadata()?;
+            Ok((file, meta))
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let mut cursor = self.path.clone();
+            for part in &parts[..parts.len() - 1] {
+                cursor.push(part);
+                if is_reparse_or_symlink(&cursor) || !cursor.is_dir() {
+                    return Err(not_plain());
+                }
+            }
+            cursor.push(&parts[parts.len() - 1]);
+            if is_reparse_or_symlink(&cursor) {
+                return Err(not_plain());
+            }
+            let file = File::open(&cursor).map_err(|_| not_plain())?;
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(not_plain());
+            }
+            Ok((file, meta))
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_handle {
     use std::{
@@ -2203,6 +2533,38 @@ mod win_handle {
                 status as u32
             ))),
         }
+    }
+
+    pub(super) fn open_relative_existing_dir(parent_handle: &File, name: &str) -> AppResult<File> {
+        let dir =
+            nt_open_relative_dir(parent_handle, OsStr::new(name), FILE_OPEN).map_err(|status| {
+                invalid(format!(
+                    "Could not open directory component relative to handle (NTSTATUS 0x{:08x})",
+                    status as u32
+                ))
+            })?;
+        verify_windows_dir_handle(&dir)?;
+        Ok(dir)
+    }
+
+    pub(super) fn open_relative_plain_file_ro_any_links(
+        dir_handle: &File,
+        leaf: &str,
+    ) -> AppResult<File> {
+        let file =
+            nt_open_relative(dir_handle, leaf, FILE_GENERIC_READ, FILE_OPEN).map_err(|status| {
+                invalid(format!(
+                    "Could not open regular file relative to handle (NTSTATUS 0x{:08x})",
+                    status as u32
+                ))
+            })?;
+        let info = file_info(&file)?;
+        if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+        {
+            return Err(invalid("Entry is a reparse point or directory"));
+        }
+        Ok(file)
     }
 }
 

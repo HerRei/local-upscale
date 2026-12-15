@@ -51,14 +51,16 @@ jobs:
             --exclude src/localsr/video_models/seedvr2/vendor
 
   e2e-ui:
-    name: UI end-to-end (Chromium + WebKit) ${{ matrix.shard }}/3
+    name: UI end-to-end (Chromium + WebKit) ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # Three parts in parallel: with two, one part hit its 30-minute limit at test 1305 of 1342 (0.8.0).
+    timeout-minutes: 40
+    # Four parts in parallel (2 Chromium, 2 WebKit, ~686 tests each): with two parts, shard
+    # 2/2 hit 30 minutes at test 1305/1342, and three parts still left an all-WebKit shard
+    # with 914 tests.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -80,7 +82,7 @@ jobs:
       # the screenshot tests run on a Mac with `npm run e2e`; the behaviour tests run here.
       - name: Run the UI tests against the Vite dev server
         working-directory: desktop
-        run: npx playwright test --grep-invert @visual --shard=${{ matrix.shard }}/3
+        run: npx playwright test --grep-invert @visual --shard=${{ matrix.shard }}/4
       # The window audit (axe, geometry, keyboard) needs no pixel baselines, so it runs on
       # one shard only.
       - name: Run the window audit and the keyboard audit
@@ -136,6 +138,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Check release-tools binary targets
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets --features release-tools -- -D warnings
       - name: Run Rust host unit tests
         working-directory: desktop/src-tauri
         run: cargo test --lib
@@ -196,6 +201,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Check release-tools binary targets
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets --features release-tools -- -D warnings
       - name: Run Rust host unit tests
         working-directory: desktop/src-tauri
         run: cargo test --lib
@@ -252,6 +260,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Check release-tools binary targets
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets --features release-tools -- -D warnings
       - name: Run Rust host unit tests
         working-directory: desktop/src-tauri
         run: cargo test --lib
