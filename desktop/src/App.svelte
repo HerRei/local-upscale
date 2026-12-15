@@ -95,13 +95,11 @@
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
-  import PerformanceDialog from './PerformanceDialog.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
   import TopNotices from './TopNotices.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
-  import SettingsSheet from './SettingsSheet.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { createCrashReports } from './lib/crashReports';
@@ -109,8 +107,6 @@
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
-  import ModelLibrary from './ModelLibrary.svelte';
-  import RecipesLibrary from './RecipesLibrary.svelte';
   import {
     editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
@@ -742,6 +738,62 @@
   let settingsOpen = false;
   let settingsSection: SettingsSection = 'general';
   let settingsFocusTarget: 'hardware' | 'ffmpeg' | null = null;
+  let modelLibraryComponent: typeof import('./ModelLibrary.svelte').default | null = null;
+  let recipesLibraryComponent: typeof import('./RecipesLibrary.svelte').default | null = null;
+  let settingsSheetComponent: typeof import('./SettingsSheet.svelte').default | null = null;
+  let performanceDialogComponent: typeof import('./PerformanceDialog.svelte').default | null = null;
+
+  function createLazyDialog<T>(
+    name: string,
+    load: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+    onFail: () => void,
+  ): () => Promise<boolean> {
+    let loaded = false;
+    let pending: Promise<boolean> | null = null;
+    return () => {
+      if (loaded) return Promise.resolve(true);
+      pending ??= load()
+        .then((mod) => {
+          loaded = true;
+          assign(mod.default);
+          return true;
+        })
+        .catch((error) => {
+          pending = null;
+          onFail();
+          showModal(`Could not open ${name}`, String(error));
+          return false;
+        });
+      return pending;
+    };
+  }
+
+  const ensureModelLibrary = createLazyDialog(
+    'Model library',
+    () => import('./ModelLibrary.svelte'),
+    (component) => (modelLibraryComponent = component),
+    () => (libraryOpen = false),
+  );
+  const ensureRecipesLibrary = createLazyDialog(
+    'Recipes',
+    () => import('./RecipesLibrary.svelte'),
+    (component) => (recipesLibraryComponent = component),
+    () => (recipesLibraryOpen = false),
+  );
+  const ensureSettingsSheet = createLazyDialog(
+    'Settings',
+    () => import('./SettingsSheet.svelte'),
+    (component) => (settingsSheetComponent = component),
+    () => (settingsOpen = false),
+  );
+  const ensurePerformanceDialog = createLazyDialog(
+    'Performance & Diagnostics',
+    () => import('./PerformanceDialog.svelte'),
+    (component) => (performanceDialogComponent = component),
+    () => {},
+  );
+
   function openSettings(
     section: SettingsSection = 'general',
     focusTarget: 'hardware' | 'ffmpeg' | null = null,
@@ -749,6 +801,7 @@
     settingsSection = section;
     settingsFocusTarget = focusTarget;
     settingsOpen = true;
+    ensureSettingsSheet();
   }
   let startingJob = false;
   let requestingCancel = false;
@@ -3881,6 +3934,7 @@
     trialMedia =
       trialBase && selectedImage ? { id: selectedImage.id, name: selectedImage.name } : undefined;
     libraryOpen = true;
+    ensureModelLibrary();
   }
 
   let trialBase: StartBatchInput | undefined;
@@ -7323,11 +7377,19 @@
 
   function showPerformance(): void {
     void refreshCrashReports();
-    showModal(
-      'Performance & Diagnostics',
-      'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
-      'performance',
-    );
+    const openPerformanceModal = () =>
+      showModal(
+        'Performance & Diagnostics',
+        'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
+        'performance',
+      );
+    if (performanceDialogComponent) {
+      openPerformanceModal();
+      return;
+    }
+    void ensurePerformanceDialog().then((ready) => {
+      if (ready) openPerformanceModal();
+    });
   }
 
   async function showIntegrations(): Promise<void> {
@@ -7754,11 +7816,13 @@
   function openRecipesLibrary(): void {
     recipesLibraryGroup = undefined;
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function openWorkflows(): void {
     recipesLibraryGroup = 'recommended';
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function closeRecipesLibrary(): void {
@@ -8450,8 +8514,9 @@
   {@render statusBar()}
 </div>
 
-{#if libraryOpen}
-  <ModelLibrary
+{#if libraryOpen && modelLibraryComponent}
+  <svelte:component
+    this={modelLibraryComponent}
     {snapshot}
     {settings}
     context={{
@@ -8515,8 +8580,9 @@
   />
 {/if}
 
-{#if recipesLibraryOpen}
-  <RecipesLibrary
+{#if recipesLibraryOpen && recipesLibraryComponent}
+  <svelte:component
+    this={recipesLibraryComponent}
     {snapshot}
     {settings}
     {activeRecipeIds}
@@ -8536,8 +8602,9 @@
   />
 {/if}
 
-{#if settingsOpen}
-  <SettingsSheet
+{#if settingsOpen && settingsSheetComponent}
+  <svelte:component
+    this={settingsSheetComponent}
     {snapshot}
     settings={defaultSettings}
     capabilities={snapshot.capabilities}
@@ -8724,8 +8791,9 @@
           {/each}
         </ul>
       {/if}
-      {#if modalKind === 'performance'}
-        <PerformanceDialog
+      {#if modalKind === 'performance' && performanceDialogComponent}
+        <svelte:component
+          this={performanceDialogComponent}
           {snapshot}
           {settings}
           {cancelling}

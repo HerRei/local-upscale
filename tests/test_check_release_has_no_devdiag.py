@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import marshal
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -153,6 +154,57 @@ def test_window_scanner_passes_release_build_and_fails_devdiag_build(tmp_path: P
     assert scanner.main(["window", str(release_dist), "--expect-present"]) == 1
     assert scanner.main(["window", str(devdiag_dist)]) == 1
     assert scanner.main(["window", str(devdiag_dist), "--expect-present"]) == 0
+
+
+def test_release_window_build_emits_es_module_chunks_and_no_devdiag(tmp_path: Path):
+    desktop_dir = ROOT / "desktop"
+    if not (desktop_dir / "node_modules").is_dir():
+        pytest.skip("desktop/node_modules is not installed")
+    npx = shutil.which("npx")
+    if npx is None:
+        pytest.skip("npx is not available")
+
+    release_dist = tmp_path / "dist-release"
+    env = os.environ.copy()
+    env.pop("VITE_LOCALSR_DEVDIAG", None)
+
+    subprocess.run(
+        [npx, "vite", "build", "--outDir", str(release_dist)],
+        cwd=desktop_dir,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    index_html = (release_dist / "index.html").read_text(encoding="utf-8")
+    assert '<script type="module"' in index_html
+    assert "<script defer" not in index_html
+    assert '<link rel="stylesheet"' in index_html
+    assert "modulepreload" not in index_html.lower()
+
+    assets_dir = release_dist / "assets"
+    js_files = sorted(path.name for path in assets_dir.glob("*.js"))
+    css_files = sorted(path.name for path in assets_dir.glob("*.css"))
+    assert len(js_files) > 1, f"expected split ES module chunks, got {js_files}"
+    assert css_files, "expected split CSS asset in dist/assets/"
+
+    entry_matches = re.findall(r'src="/assets/(index-[^"]+\.js)"', index_html)
+    assert len(entry_matches) == 1, f"expected entry module script in index.html, got {index_html}"
+    entry_js = (assets_dir / entry_matches[0]).read_text(encoding="utf-8")
+
+    for dialog in ("ModelLibrary", "SettingsSheet", "PerformanceDialog", "RecipesLibrary"):
+        chunk_matches = [name for name in js_files if name.startswith(f"{dialog}-")]
+        assert len(chunk_matches) == 1, f"missing lazy chunk for {dialog} in {js_files}"
+        chunk_name = chunk_matches[0]
+        assert f'import("./{chunk_name}")' in entry_js, f"missing dynamic import for {chunk_name}"
+        assert not re.search(
+            rf'(?:from|(?<![.\w$])import)\s*["\']\./{re.escape(chunk_name)}["\']',
+            entry_js,
+        ), f"entry chunk statically imports {chunk_name}"
+
+    assert not any("devdiag" in name.lower() for name in js_files)
+    assert scanner.scan_window(release_dist) == []
 
 
 def test_scanner_cli_subprocess_and_missing_paths(tmp_path: Path):
