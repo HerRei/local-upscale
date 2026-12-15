@@ -380,13 +380,13 @@ test.describe('preview patch', () => {
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('See on photo from an inline fix tray turns the patch on', async ({ page }) => {
+  test('See it on this photo from a fix popover turns the patch on', async ({ page }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'enhance');
     await dismissBanner(page);
     await expandTray(fix(page, 'Noise'));
     const tray = page.getByRole('group', { name: 'Noise options' });
-    await tray.getByRole('button', { name: 'See on photo' }).click();
+    await tray.getByRole('button', { name: 'See it on this photo' }).click();
     await showPane(page, 'preview');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
     await expect(squareControls(page)).toBeVisible();
@@ -398,8 +398,8 @@ test.describe('preview patch', () => {
     await openApp(page, patchScenario);
     await showPane(page, 'enhance');
     const hint = page.locator('.try-others');
-    await expect(hint).toHaveText(/Every photo is different\.\s*Try others on this one/);
-    await hint.getByRole('button', { name: 'Try others on this one' }).click();
+    await expect(hint).toHaveText('Try others on this photo');
+    await hint.getByRole('button', { name: 'Try others on this photo' }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 
@@ -775,7 +775,7 @@ test.describe('preview patch, lifecycle', () => {
     await expandTray(fix(page, 'Noise'));
     await page
       .getByRole('group', { name: 'Noise options' })
-      .getByRole('button', { name: 'See on photo' })
+      .getByRole('button', { name: 'See it on this photo' })
       .click();
     await expect(squareControls(page)).toBeVisible();
     const back = squareControls(page).getByRole('button', { name: 'Back to Noise' });
@@ -1045,7 +1045,7 @@ test.describe('preview patch, Low light', () => {
     await expandTray(fix(page, 'Low light'));
     const slider = page
       .getByRole('group', { name: 'Low light options' })
-      .getByRole('slider', { name: 'Lift' });
+      .getByRole('slider', { name: 'Strength' });
     await slider.evaluate((input: HTMLInputElement) => {
       input.value = '80';
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1056,11 +1056,11 @@ test.describe('preview patch, Low light', () => {
       .toBe(1);
     const drag = (await requests(page)).find((r) => r.stageLimit === 1)!;
     expect(drag.input.step_stages).toEqual([lowStage(0.8)]);
-    // Nothing is saved while it moves.
+    // Nothing is saved while it moves; the live patch updates while the popover stays open.
     expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+    await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
     await showPane(page, 'preview');
     await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
-    await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
   });
 
   /** The patch on, finished, and the Low light inline tray open with its slider. */
@@ -1078,7 +1078,7 @@ test.describe('preview patch, Low light', () => {
     await expandTray(fix(page, 'Low light'));
     return page
       .getByRole('group', { name: 'Low light options' })
-      .getByRole('slider', { name: 'Lift' });
+      .getByRole('slider', { name: 'Strength' });
   }
 
   test('the Low light preview keeps its picture while dragging', async ({ page }) => {
@@ -1089,7 +1089,6 @@ test.describe('preview patch, Low light', () => {
         input.value = next;
         input.dispatchEvent(new Event('input', { bubbles: true }));
       }, value);
-      await showPane(page, 'preview');
       // While the new strength is mixed, the picture of the last one stays on the patch.
       await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(1);
       await expect(frame(page).locator('img')).toHaveCount(1);
@@ -1099,7 +1098,6 @@ test.describe('preview patch, Low light', () => {
       await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
       await expect(frame(page).locator('img')).not.toHaveAttribute('src', shown);
       previous = (await frame(page).locator('img').getAttribute('src')) ?? '';
-      await showPane(page, 'enhance');
     }
   });
 
@@ -1227,7 +1225,14 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
       settings: { ...kandinskyPatch.settings, selected_model_id: QUICK },
     });
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Choose others…' }).click();
+    await page
+      .getByRole('region', { name: 'Upscale' })
+      .getByRole('button', { name: /^Upscale model,/ })
+      .click();
+    await page
+      .getByRole('group', { name: 'Upscale model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library
       .getByRole('button', { name: /^Kandinsky ImageSR/ })

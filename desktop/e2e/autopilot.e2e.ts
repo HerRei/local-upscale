@@ -524,7 +524,11 @@ test('plan comparison uses the same square pill plus A/B and shows the progress 
   await showPane(page, 'enhance');
   await page
     .getByRole('region', { name: 'Upscale' })
-    .getByRole('button', { name: 'Choose others…' })
+    .getByRole('button', { name: /^Upscale model,/ })
+    .click();
+  await page
+    .getByRole('group', { name: 'Upscale model options' })
+    .getByRole('button', { name: /^All \d+ models…$/ })
     .click();
   const library = page.getByRole('dialog', { name: 'Model library' });
   await library.getByRole('button', { name: /^HAT-S ×4/ }).click();

@@ -143,11 +143,11 @@ async function measure(page: Page) {
   });
 }
 
-// A state is ready when its last visible element is there. State 22 has a job running: the
-// lock line "Locked while running" in the Enhance header marks it, so wait for that instead of
-// a fixed pause. (The lock line timing of 0.8.0 task C-6 will extend this table.)
-const READY: Record<string, string> = { '22-job-failed': 'Locked while running' };
+// A state is ready when its last visible element is there. State 22 runs with a failed row, so
+// wait for the media list to mount after the setup's job_failed emission settles.
+const READY: Record<string, string> = { '22-job-failed': 'Alpine lake 1.jpg' };
 const PICKED = STATES.filter((s) => PICK.test(s.id));
+const ASSERT_ENABLED = new Set(['13-running', '22-job-failed']);
 
 test('contrast covers state 22 and every other picked state', () => {
   expect(PICKED).toHaveLength(17);
@@ -167,6 +167,107 @@ for (const spec of PICKED) {
       saveJson(`contrast-${spec.id}__${theme}`, result);
       expect(errors, 'page errors').toEqual([]);
       expect(result.checked, 'text elements measured').toBeGreaterThan(0);
+      if (ASSERT_ENABLED.has(spec.id)) {
+        const enabledFails = result.fails.filter((item) => !item.disabled);
+        expect(enabledFails, `enabled contrast fails in ${spec.id} (${theme})`).toEqual([]);
+      }
     });
   }
+}
+
+for (const theme of ['dark', 'light'] as Theme[]) {
+  test(`contrast locked panel ${theme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    const base = STATES.find((s) => s.id === '13-running')!;
+    const scenario = {
+      ...base.scenario,
+      rows: { 1: { status: 'cancelling' as const, progress: 42 }, 2: { status: 'queued' as const } },
+      settings: {
+        ...(base.scenario.settings ?? {}),
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+      },
+    };
+    const errors = await open(page, themed(scenario, theme));
+    await prepare(page, { ...base, scenario });
+    // Lock line appears after 0.5 s in reserved space.
+    await expect(page.getByText('Locked while running')).toBeVisible();
+    const lockedFails = await page.evaluate(() => {
+      type RGBA = [number, number, number, number];
+      const parse = (c: string): RGBA | null => {
+        const m = c.match(/rgba?\(([^)]+)\)/);
+        if (!m) return null;
+        const p = m[1]
+          .split(/[ ,/]+/)
+          .filter(Boolean)
+          .map(Number);
+        return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+      };
+      const over = (top: RGBA, under: RGBA): RGBA => {
+        const a = top[3] + under[3] * (1 - top[3]);
+        if (a === 0) return [0, 0, 0, 0];
+        return [0, 1, 2]
+          .map((i) => (top[i] * top[3] + under[i] * under[3] * (1 - top[3])) / a)
+          .concat(a) as RGBA;
+      };
+      const lum = (c: RGBA) =>
+        [0, 1, 2]
+          .map((i) => c[i] / 255)
+          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const ratio = (a: RGBA, b: RGBA) => {
+        const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+        return (x + 0.05) / (y + 0.05);
+      };
+      const bgOf = (el: Element): RGBA => {
+        const layers: RGBA[] = [];
+        for (let n: Element | null = el; n; n = n.parentElement) {
+          const bg = parse(getComputedStyle(n).backgroundColor);
+          if (bg && bg[3] > 0) {
+            layers.push(bg);
+            if (bg[3] >= 1) break;
+          }
+        }
+        let acc: RGBA = [255, 255, 255, 1];
+        for (const layer of layers.reverse()) acc = over(layer, acc);
+        return acc;
+      };
+      const selectors = [
+        '.enhance-pane .pane-heading-lock',
+        '.processing-settings .panel-label',
+        '.processing-settings .seg-inline button.active',
+        '.processing-settings select',
+        '.processing-settings .upscale-model-trigger',
+        '.processing-settings .fix-row:has(input:checked) .fix-name',
+        '.processing-settings .fix-row:has(input:checked) .fix-value',
+      ];
+      const fails: { sel: string; text: string; ratio: number; opacity: number }[] = [];
+      for (const sel of selectors) {
+        for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+          const r = el.getBoundingClientRect();
+          if (r.width < 2 || r.height < 2) continue;
+          const s = getComputedStyle(el);
+          let opacity = 1;
+          for (let n: Element | null = el; n; n = n.parentElement)
+            opacity *= Number(getComputedStyle(n).opacity);
+          const fg0 = parse(s.color);
+          if (!fg0) continue;
+          const bg = bgOf(el);
+          const fg = over([fg0[0], fg0[1], fg0[2], fg0[3] * opacity], bg);
+          const cr = ratio(fg, bg);
+          if (cr < 4.5) {
+            fails.push({
+              sel,
+              text: (el.textContent ?? '').trim().slice(0, 40),
+              ratio: Math.round(cr * 100) / 100,
+              opacity: Math.round(opacity * 100) / 100,
+            });
+          }
+        }
+      }
+      return fails;
+    });
+    expect(errors, 'page errors').toEqual([]);
+    expect(lockedFails, `locked panel contrast fails (${theme})`).toEqual([]);
+  });
 }
