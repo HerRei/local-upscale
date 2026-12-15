@@ -24,23 +24,23 @@ function props(extra: Record<string, unknown> = {}) {
   };
 }
 
-const trigger = () => screen.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+const trigger = () => screen.getByRole('button', { name: /^(Find…|\d+ marks?|Looking…)/ });
 async function open(user: ReturnType<typeof userEvent.setup>) {
   await user.click(trigger());
   return screen.getByRole('group', { name: 'Find marks' });
 }
 
 describe('FindMarks', () => {
-  it('the trigger reads Find… before a search and 312 found after', () => {
+  it('the trigger reads Find… before a search and 312 marks after', () => {
     render(FindMarks, props());
     expect(trigger().textContent?.trim()).toBe('Find…');
     expect(trigger().getAttribute('title')).toBe('Looks for dust and scratches by itself');
     cleanup();
     render(FindMarks, props({ found: 312 }));
-    expect(trigger().textContent?.trim()).toBe('312 found');
+    expect(trigger().textContent?.trim()).toBe('312 marks');
     cleanup();
     render(FindMarks, props({ found: 1 }));
-    expect(trigger().textContent?.trim()).toBe('1 found');
+    expect(trigger().textContent?.trim()).toBe('1 mark');
   });
 
   it('the popover has the three stops, Normal pressed, and a Find marks button', async () => {
@@ -120,17 +120,17 @@ describe('FindMarks', () => {
     expect(warning.classList.contains('inline-warning')).toBe(true);
   });
 
-  it('Remove found marks calls clear, and is not there without found marks', async () => {
+  it('Clear found marks calls clear, and is not there without found marks', async () => {
     const user = userEvent.setup();
     const start = props({ found: 5, searched: true });
     render(FindMarks, start);
     const popover = await open(user);
-    await user.click(within(popover).getByRole('button', { name: 'Remove found marks' }));
+    await user.click(within(popover).getByRole('button', { name: 'Clear found marks' }));
     expect(start.clearFound).toHaveBeenCalledTimes(1);
     cleanup();
     render(FindMarks, props({ searched: true }));
     const none = await open(userEvent.setup());
-    expect(within(none).queryByRole('button', { name: 'Remove found marks' })).toBeNull();
+    expect(within(none).queryByRole('button', { name: 'Clear found marks' })).toBeNull();
   });
 
   it('a refusal shows the host’s text as it is', async () => {
@@ -153,7 +153,7 @@ describe('FindMarks', () => {
       /^Nothing is filled until you start\. Careful marks clear dust specks and short hairs/,
     );
     expect(document.getElementById('help-find-marks')?.textContent).toContain(
-      'Find marks misses long thin scratches, so paint those by hand.',
+      'Long scratches and large stains are not found: paint over them.',
     );
   });
 
@@ -179,5 +179,18 @@ describe('FindMarks', () => {
     expect(standIn).toBeDefined();
     expect(standIn!.disabled).toBe(true);
     expect(standIn!.getAttribute('title')).toBe('Coming in an update.');
+  });
+
+  it('the link reads Clear found marks', async () => {
+    const user = userEvent.setup();
+    const start = props({ found: 5, searched: true });
+    render(FindMarks, start);
+    const popover = await open(user);
+    const link = within(popover).getByRole('button', { name: 'Clear found marks' });
+    expect(link.getAttribute('title')).toBe(
+      'Takes the found marks off this photo. Nothing in the photo changes.',
+    );
+    await user.click(link);
+    expect(start.clearFound).toHaveBeenCalledTimes(1);
   });
 });

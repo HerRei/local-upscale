@@ -9,6 +9,7 @@
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import RemoveFill from './RemoveFill.svelte';
+  import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
@@ -59,8 +60,8 @@
   import SectionBar from './SectionBar.svelte';
   import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
   import type { RemoveMethod } from './lib/fixRows';
-  import { markCentre, nextMark } from './lib/foundMarks';
-  import type { FoundMark } from './lib/types';
+  import { marksCount, nextMark, viewForMark } from './lib/foundMarks';
+  import type { FoundMark, StampKind, StampRegion } from './lib/types';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -254,6 +255,19 @@
   export let removeModelMissing = '';
   export let onRemovePreview: (() => void) | undefined = undefined;
   export let removePreviewBlocked = '';
+  /** Remove objects: `Find…` popover (`remove_find` + `text_detect`, W-16). */
+  export let removeFindOffered = false;
+  export let removeFindStatus: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
+  export let removeFindRegions: readonly StampRegion[] = [];
+  export let removeFindOmitted: ReadonlySet<number> = new Set();
+  export let removeFindMessage = '';
+  export let removeFindDetectorMissing = false;
+  export let removeFindDetectorSize = 0;
+  export let onFindStamps: (kinds: StampKind[]) => void = () => {};
+  export let onStopFindStamps: () => void = () => {};
+  export let onToggleStampRegion: (index: number) => void = () => {};
+  export let onPaintOverStamps: (strokes: RepairStroke[]) => void = () => {};
+  export let onClearFoundStamps: () => void = () => {};
   /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
   export let findOffered = false;
   /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
@@ -1988,38 +2002,52 @@
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
   }
 
-  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  // `N` and `Shift+N` go to the next and the previous found mark and ring the current one.
   let markShown: number | null = null;
-  $: if (!painting || foundMarks.length === 0) markShown = null;
-  $: (foundMarks, (markShown = null));
+  let markRingShown = false;
+  $: if (!painting || foundMarks.length === 0) {
+    markShown = null;
+    markRingShown = false;
+  }
+  $: (foundMarks, (markShown = null), (markRingShown = false));
+  $: activeFoundMark =
+    painting && paintTarget.kind === 'repair' && markRingShown && markShown !== null
+      ? (foundMarks[markShown] ?? null)
+      : null;
+  $: markAnnouncement =
+    activeFoundMark && markShown !== null ? `Mark ${markShown + 1} of ${foundMarks.length}` : '';
+  $: liveRepairMarks =
+    paintHistory.strokes.length > 0 || paintHistory.past.length > 0
+      ? marksCount({
+          repair_marks: findFound + paintMarks(paintHistory.strokes),
+          repair_found: findFound,
+        })
+      : marksCount({
+          repair_marks: Math.max(selectedMedia?.repair_marks ?? 0, findFound),
+          repair_found: findFound,
+        });
 
-  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  /** Brings a mark into view if hidden or tiny, without changing the view otherwise. */
   function showMark(mark: FoundMark): void {
-    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
-    const point = markCentre(mark);
-    const sx = stageWidth / Math.max(1, paintImage.width);
-    const sy = stageHeight / Math.max(1, paintImage.height);
-    const bounds = panBounds(
-      { width: canvasWidth, height: canvasHeight },
-      { width: stageWidth, height: stageHeight },
-      target,
-    );
-    const pan = clampPan(
-      {
-        x: -target * (point.x * sx - stageWidth / 2),
-        y: -target * (point.y * sy - stageHeight / 2),
-      },
-      bounds,
-    );
-    zoom = target;
-    panX = pan.x;
-    panY = pan.y;
+    const next = viewForMark(mark, {
+      canvas: { width: canvasWidth, height: canvasHeight },
+      stage: { width: stageWidth, height: stageHeight },
+      image: paintImage,
+      zoom,
+      pan: { x: panX, y: panY },
+      minZoom,
+      maxZoom,
+    });
+    zoom = next.zoom;
+    panX = next.pan.x;
+    panY = next.pan.y;
   }
 
   function stepMark(direction: 1 | -1): boolean {
     const next = nextMark(foundMarks, markShown, direction);
     if (next === null) return false;
     markShown = next;
+    markRingShown = true;
     showMark(foundMarks[next]);
     return true;
   }
@@ -2085,6 +2113,7 @@
     const target = event.target instanceof Element ? event.target : null;
     if (paintsHere) {
       if (target?.closest('button, input, select, textarea')) return;
+      if (event.button === 0 && !spaceHeld && target?.closest('.found-region-outline')) return;
       if (event.button === 0 && !spaceHeld) {
         maskPaint?.begin(event);
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -2305,6 +2334,13 @@
   }
 
   function windowKeyDown(event: KeyboardEvent): void {
+    if (
+      markRingShown &&
+      event.key.toLowerCase() !== 'n' &&
+      !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)
+    ) {
+      markRingShown = false;
+    }
     if (paintsHere && paintKey(event)) return;
     if (patchKey(event)) return;
     if (sectionKey(event)) return;
@@ -2533,6 +2569,9 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointerdown={() => {
+    markRingShown = false;
+  }}
   on:pointermove={(event) => {
     if (!pointerOverCanvas || !canvasWell) return;
     const rect = canvasWell.getBoundingClientRect();
@@ -2935,6 +2974,10 @@
             strokes={paintHistory.strokes}
             {found}
             textLines={paintTarget.kind === 'text' ? textLines : []}
+            foundRegions={paintTarget.kind === 'remove' ? removeFindRegions : []}
+            omittedRegions={paintTarget.kind === 'remove' ? removeFindOmitted : new Set()}
+            onToggleRegion={onToggleStampRegion}
+            currentMark={activeFoundMark}
             size={brush}
             mode={paintMode}
             allowExclude={paintTarget.kind === 'text'}
@@ -2989,6 +3032,7 @@
               <FindMarks
                 found={findFound}
                 painted={paintMarks(paintHistory.strokes)}
+                total={liveRepairMarks}
                 status={findStatus}
                 many={findMany}
                 searched={findSearched}
@@ -3007,9 +3051,27 @@
               />
             {/if}
             {#if paintTarget.kind === 'remove'}
+              {#if removeFindOffered}
+                <RemoveFind
+                  status={removeFindStatus}
+                  regions={removeFindRegions}
+                  omitted={removeFindOmitted}
+                  message={removeFindMessage}
+                  detectorMissing={removeFindDetectorMissing}
+                  detectorSizeBytes={removeFindDetectorSize}
+                  image={paintImage}
+                  find={onFindStamps}
+                  stop={onStopFindStamps}
+                  paintOver={onPaintOverStamps}
+                  clearFound={onClearFoundStamps}
+                />
+              {/if}
               <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
             {/if}
           </PaintBar>
+          {#if paintTarget.kind === 'repair'}
+            <span class="visually-hidden" role="status">{markAnnouncement}</span>
+          {/if}
         {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}
           <div class="mask-peek" class:on={peekMask} aria-hidden="true">
             <MaskPaint

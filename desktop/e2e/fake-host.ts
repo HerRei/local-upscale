@@ -4359,10 +4359,13 @@ function hostScript(scenario: Scenario): void {
           await new Promise((resolve) => setTimeout(resolve, scenario.stamps?.delayMs));
         }
         if (scenario.stamps?.fail) throw new Error(scenario.stamps.fail);
-        const regions = scenario.stamps?.regions ?? [
+        const allRegions = scenario.stamps?.regions ?? [
           { kind: 'date', corners: [120, 920, 280, 920, 280, 960, 120, 960] },
           { kind: 'text', corners: [120, 140, 560, 140, 560, 185, 120, 185] },
         ];
+        const wanted = Array.isArray(args.kinds) ? (args.kinds as string[]) : [];
+        const regions =
+          wanted.length > 0 ? allRegions.filter((r) => wanted.includes(r.kind)) : allRegions;
         return {
           regions: structuredClone(regions),
           width: media.width,

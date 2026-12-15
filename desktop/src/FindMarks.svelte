@@ -15,6 +15,8 @@
   export let found = 0;
   /** Paint strokes the person made on it. */
   export let painted = 0;
+  /** Unified total (found + painted) when supplied by the parent via `marksCount(media)`. */
+  export let total: number | undefined = undefined;
   export let status: 'idle' | 'searching' | 'failed' = 'idle';
   /** So many marks for the photo's size that they should be looked at first. */
   export let many = false;
@@ -38,6 +40,7 @@
 
   $: searching = status === 'searching';
   $: warn = many && !searching && found > 0;
+  $: marks = total ?? found + painted;
 
   function stopKey(event: KeyboardEvent): void {
     const step =
@@ -65,7 +68,7 @@
   bind:open
 >
   <svelte:fragment slot="trigger">
-    <span class="find-trigger-text" class:warn>{triggerText(found, searching)}</span>{#if warn}<span
+    <span class="find-trigger-text" class:warn>{triggerText(marks, searching)}</span>{#if warn}<span
         class="visually-hidden">, many</span
       >{/if}<svg
       class="pop-chevron"
@@ -84,7 +87,7 @@
   <div class="fix-pop-head find-head">
     <span>Find marks</span><HelpTip
       label="Find marks"
-      text="Nothing is filled until you start. Careful marks clear dust specks and short hairs in their own colour, and Thorough catches fainter marks where foliage, stars, eyelashes, or small glints can get flagged too. Find marks misses long thin scratches, so paint those by hand."
+      text="Nothing is filled until you start. Careful marks clear dust specks and short hairs in their own colour, and Thorough catches fainter marks where foliage, stars, eyelashes, or small glints can get flagged too. Long scratches and large stains are not found: paint over them."
     />
   </div>
   {#if searching}
@@ -132,7 +135,12 @@
   {#if status === 'failed' && message}<p class="inline-warning" role="alert">{message}</p>{/if}
   {#if found > 0 && !searching}
     <div class="fix-pop-change find-clear">
-      <button type="button" class="link-button" on:click={clearFound}>Remove found marks</button>
+      <button
+        type="button"
+        class="link-button"
+        title="Takes the found marks off this photo. Nothing in the photo changes."
+        on:click={clearFound}>Clear found marks</button
+      >
     </div>
   {/if}
 </Popover>

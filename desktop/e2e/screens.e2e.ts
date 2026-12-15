@@ -447,9 +447,10 @@ test.describe('screens @visual', () => {
       await page.getByRole('button', { name: 'Not now' }).click();
       await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
       await page.locator('.fix-value[data-paints="repair"]').click();
-      await page.getByRole('button', { name: /^Find…/ }).click();
+      const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+      await bar.getByRole('button', { name: /^(Find…|\d+ marks?)/ }).click();
       await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-      await expect(page.getByRole('button', { name: /^\d+ found/ })).toBeVisible();
+      await expect(bar.getByRole('button', { name: /^\d+ marks?/ })).toBeVisible();
       // The pointer leaves the viewer, and its zoom bar fades out before the picture is taken.
       await page.mouse.move(0, 0, { steps: 8 });
       await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);

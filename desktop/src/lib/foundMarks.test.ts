@@ -6,12 +6,14 @@ import {
   failSearch,
   idleSearches,
   markCentre,
+  marksCount,
   nextMark,
   searchOf,
   SENSITIVITY_STOPS,
   startSearch,
   stoppedSearch,
   triggerText,
+  viewForMark,
 } from './foundMarks';
 import type { FoundSummary } from './types';
 
@@ -101,10 +103,10 @@ describe('a search per photo', () => {
 });
 
 describe('the words', () => {
-  it('the trigger reads Find…, 312 found, 1 found, Looking…', () => {
+  it('the trigger reads Find…, 312 marks, 1 mark, Looking…', () => {
     expect(triggerText(0, false)).toBe('Find…');
-    expect(triggerText(312, false)).toBe('312 found');
-    expect(triggerText(1, false)).toBe('1 found');
+    expect(triggerText(312, false)).toBe('312 marks');
+    expect(triggerText(1, false)).toBe('1 mark');
     expect(triggerText(312, true)).toBe('Looking…');
     expect(triggerText(0, true)).toBe('Looking…');
   });
@@ -144,5 +146,66 @@ describe('the next mark', () => {
 
   it('centres on the middle of the box', () => {
     expect(markCentre(marks[1])).toEqual({ x: 60, y: 115 });
+  });
+
+  it('a visible mark keeps the view; a hidden one is centred at the same zoom', () => {
+    const baseView = {
+      canvas: { width: 800, height: 600 },
+      stage: { width: 800, height: 600 },
+      image: { width: 1600, height: 1200 },
+      zoom: 2,
+      pan: { x: 100, y: -50 },
+      minZoom: 1,
+      maxZoom: 8,
+    };
+    // At zoom 2, sx = 0.5 -> 1 source px = 1 screen px. Mark width = 40 px (>= 24).
+    // Visible near centre of current view: view stays unchanged.
+    const visible: FoundSummary['marks'][number] = [680, 620, 720, 660, 0, 1600];
+    expect(viewForMark(visible, baseView)).toEqual({ zoom: 2, pan: { x: 100, y: -50 } });
+
+    // Off-screen mark of the same size: centred at the same zoom (2), not jumped to 1:1 / 88%.
+    const hidden: FoundSummary['marks'][number] = [1480, 1080, 1520, 1120, 0, 1600];
+    const next = viewForMark(hidden, baseView);
+    expect(next.zoom).toBe(2);
+    expect(next.pan).not.toEqual(baseView.pan);
+    // Clamped pan keeps the hidden mark inside the viewer.
+    const sx = (baseView.stage.width / baseView.image.width) * next.zoom;
+    const sy = (baseView.stage.height / baseView.image.height) * next.zoom;
+    const screenX =
+      baseView.canvas.width / 2 + next.pan.x + 1500 * sx - (baseView.stage.width * next.zoom) / 2;
+    const screenY =
+      baseView.canvas.height / 2 + next.pan.y + 1100 * sy - (baseView.stage.height * next.zoom) / 2;
+    expect(screenX).toBeGreaterThanOrEqual(0);
+    expect(screenX).toBeLessThanOrEqual(baseView.canvas.width);
+    expect(screenY).toBeGreaterThanOrEqual(0);
+    expect(screenY).toBeLessThanOrEqual(baseView.canvas.height);
+  });
+
+  it('a tiny mark raises the zoom to 48 px, at most 400 %', () => {
+    const view = {
+      canvas: { width: 800, height: 600 },
+      stage: { width: 800, height: 600 },
+      image: { width: 1600, height: 1200 },
+      zoom: 1,
+      pan: { x: 0, y: 0 },
+      minZoom: 1,
+      maxZoom: 8,
+    };
+    // At zoom 1, sx = 0.5: a 32 px source mark is 16 screen px (< 24). To reach 48 px, zoom = 3.
+    const small: FoundSummary['marks'][number] = [784, 584, 816, 616, 0, 1024];
+    const raised = viewForMark(small, view);
+    expect(raised.zoom).toBeCloseTo(3, 4);
+    expect(32 * 0.5 * raised.zoom).toBeCloseTo(48, 2);
+
+    // A 6 px source mark would need zoom = 16 to reach 48 px, but caps at 4 (400 %).
+    const speck: FoundSummary['marks'][number] = [797, 597, 803, 603, 0, 36];
+    const capped = viewForMark(speck, view);
+    expect(capped.zoom).toBe(4);
+  });
+
+  it('marksCount reads the unified total from media', () => {
+    expect(marksCount(undefined)).toBe(0);
+    expect(marksCount({ repair_marks: 9, repair_found: 4 })).toBe(9);
+    expect(marksCount({ repair_marks: 0, repair_found: 4 })).toBe(4);
   });
 });

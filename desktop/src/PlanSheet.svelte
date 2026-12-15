@@ -40,6 +40,7 @@
     smoothingOf,
   } from './lib/fixRows';
   import { FIX_NAMES, type FixStageKind } from './lib/steps';
+  import { marksCount } from './lib/foundMarks';
   import { scanChoice, scanOptions, scanRate } from './lib/stepRows';
   import type {
     AppSnapshot,
@@ -229,7 +230,7 @@
     {@const tryOthers = stage.role === 'primary' && canTryOthers}
     {@const name =
       stage.kind === 'repair'
-        ? marksValue(selectedMedia?.repair_marks ?? 0)
+        ? marksValue(marksCount(selectedMedia))
         : stage.model
           ? displayName(stage.model)
           : stage.videoModel
