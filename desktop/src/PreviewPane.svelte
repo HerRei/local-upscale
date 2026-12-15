@@ -2515,6 +2515,20 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointermove={(event) => {
+    if (!pointerOverCanvas || !canvasWell) return;
+    const rect = canvasWell.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    if (
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom
+    ) {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }
+  }}
   on:blur={() => {
     holdingOriginal = false;
     spaceHeld = false;
@@ -2707,6 +2721,10 @@
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }}
+    on:mouseleave={() => {
       pointerOverCanvas = false;
       paintRing = null;
     }}
