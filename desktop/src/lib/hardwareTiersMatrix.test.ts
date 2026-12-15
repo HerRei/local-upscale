@@ -314,7 +314,21 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
       );
 
       if (profile.backend === 'cuda' || profile.backend === 'rocm') {
-        if (profile.vramGb < 4) {
+        if (profile.ramGb === 8 && profile.vramGb >= 4 && profile.vramGb <= 8) {
+          // At the matrix's free-memory levels, Q8 has to stream on these cards.
+          // 8 GB installed RAM leaves too little for streaming. Only the 6/8 GB CUDA
+          // and 8 GB ROCm profiles have room for resident VOSR instead.
+          const q8 = snapshot.catalog.photo_models?.find(
+            (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+          );
+          expect(q8, profile.id).toBeDefined();
+          expect(photoModelUnavailable(q8!, engine, capabilities, device.id)?.tag, profile.id).toBe(
+            'Needs more RAM',
+          );
+          const expected = profile.vramGb === 4 ? undefined : 'vosr_2';
+          expect(quickPhotoBundle?.model_id, profile.id).toBe(expected);
+          expect(bestPhotoBundle?.model_id, profile.id).toBe(expected);
+        } else if (profile.vramGb < 4) {
           expect(quickPhotoBundle, profile.id).toBeUndefined();
           expect(bestPhotoBundle, profile.id).toBeUndefined();
         } else {
