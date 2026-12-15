@@ -45,6 +45,10 @@ enum RuleKind {
         trigger: FindingTrigger,
         action: StrengthAction,
     },
+    JpegStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -205,6 +209,15 @@ impl Rules {
     pub(super) fn noise_strength(&self) -> Option<f64> {
         self.live().find_map(|rule| match rule {
             RuleKind::NoiseStrength { trigger, action } if trigger.finding == "noise" => {
+                Some(action.strength)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn jpeg_strength(&self) -> Option<f64> {
+        self.live().find_map(|rule| match rule {
+            RuleKind::JpegStrength { trigger, action } if trigger.finding == "jpeg" => {
                 Some(action.strength)
             }
             _ => None,

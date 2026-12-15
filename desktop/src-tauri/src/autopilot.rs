@@ -1850,6 +1850,8 @@ fn decide_full_recipe(
                 }
                 let base_strength = if name == "noise" && strength_runs {
                     rules.noise_strength().unwrap_or(candidate.plan.strength)
+                } else if name == "jpeg" && strength_runs {
+                    rules.jpeg_strength().unwrap_or(candidate.plan.strength)
                 } else {
                     candidate.plan.strength
                 };

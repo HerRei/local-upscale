@@ -469,6 +469,25 @@ fn noise_rule_uses_0_7_when_check_does_not_separate_levels() {
 }
 
 #[test]
+fn jpeg_rule_uses_0_7_when_check_cannot_separate_heavy_from_moderate() {
+    let harness = photo();
+    harness.checked(json!({
+        "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false}},
+        "noise": found("none", true),
+        "jpeg": {"severity": 1.0, "level": "strong", "sure": true, "evidence": {"grid_crops": 9}},
+    }));
+    let fix = harness
+        .plan()
+        .change
+        .expect("expected jpeg plan")
+        .fixes
+        .into_iter()
+        .find(|fix| fix.fix == "jpeg")
+        .expect("expected jpeg fix");
+    assert_eq!(fix.strength, 0.7);
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();

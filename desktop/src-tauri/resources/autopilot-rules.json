@@ -57,6 +57,22 @@
       }
     },
     {
+      "id": "jpeg_strength",
+      "trigger": { "finding": "jpeg" },
+      "action": { "strength": 0.7 },
+      "live": true,
+      "evidence": {
+        "n": 156, "kinds": 4,
+        "medians": {
+          "q10_strong_rate": 0.88,
+          "q30_strong_rate": 0.68,
+          "double_strong_rate": 0.59,
+          "q50_strong_rate": 0.35
+        },
+        "source": "guide/restore/FINDINGS.md (JPEG artefacts); results/check_photo_0..3.jsonl"
+      }
+    },
+    {
       "id": "no_dehalo_from_halos",
       "trigger": { "finding": "halos" },
       "action": { "suggest": false },
