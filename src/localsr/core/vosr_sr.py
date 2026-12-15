@@ -29,6 +29,21 @@ COMPACT_VAE_TILE = 256
 MAX_UNTILED_EDGE = 1024
 ACCOUNTED_PIXELS = 4096**2
 PLAN_NAMES = ("resident", "staged", "streamed", "compact")
+# Per-backend free-VRAM budgets (GiB) through 4096^2 with 512 px VAE tiles:
+# - CUDA: Tesla T4 (sm_75, torch 2.13.0+cu130, real weights) 4096^2 reserved peaks
+#   (4.256, 3.137, 1.133, 0.873 GiB; allocated 3.782, 2.934, 0.870, 0.850 GiB) plus
+#   15% allocator/driver variance and 0.25 GiB CUDA/cuDNN context headroom, rounded up
+#   to 0.05 GiB.
+# - ROCm: RX 9060 XT allocated peaks (resident 4.871 GiB at 4096^2, staged 2.890 GiB at
+#   2048^2, staged VAE decode 0.974 / DINO 0.859 GiB at 2048^2 + 0.204 GiB streamed DiT
+#   slots/outside) plus allocator reserve and MIOpen workspace headroom.
+# - MPS: M1 Pro random-weight runs (384 px driver peaks 4.300, 3.196, 1.153, 1.110 GiB;
+#   512 px streamed 2.273 GiB driver); kept unchanged pending full multi-tile 512 px runs.
+BACKEND_BUDGETS_GIB: dict[str, dict[str, float]] = {
+    "cuda": {"resident": 5.15, "staged": 3.90, "streamed": 1.60, "compact": 1.30},
+    "rocm": {"resident": 6.00, "staged": 4.00, "streamed": 2.50, "compact": 2.00},
+    "mps": {"resident": 6.00, "staged": 4.00, "streamed": 3.25, "compact": 2.90},
+}
 
 
 class VosrRefused(Refusal, ValueError):
@@ -49,6 +64,10 @@ class Plan:
     def stream_blocks(self) -> bool:
         return self.name in ("streamed", "compact")
 
+    @property
+    def lossless(self) -> bool:
+        return self.name != "compact"
+
     def sentence(self) -> str:
         vae = f"{self.vae_tile}-pixel VAE tiles" if self.vae_tile else "whole-image VAE"
         return (
@@ -57,26 +76,44 @@ class Plan:
         )
 
 
+def backend_for(device: str) -> str:
+    """Resolve a PyTorch device string to its memory-budget backend ('cuda', 'rocm' or 'mps')."""
+    kind = device.split(":", 1)[0]
+    if kind == "cuda":
+        try:
+            import torch
+        except ImportError:
+            return "cuda"
+        return "rocm" if getattr(getattr(torch, "version", None), "hip", None) else "cuda"
+    return kind
+
+
 def plan_ladder(
-    *, vae_tile: int = DEFAULT_VAE_TILE, output_shape: tuple[int, int] = (4096, 4096)
+    *,
+    vae_tile: int = DEFAULT_VAE_TILE,
+    output_shape: tuple[int, int] = (4096, 4096),
+    backend: str = "cuda",
 ) -> tuple[Plan, ...]:
     """Plans in order of increasing transfers, then reduced VAE tile size.
 
-    Through 4096², estimates include a workspace/allocator reserve over the live
-    tensors. Larger outputs pay for enlarged image or latent buffers on the GPU.
+    Through 4096², estimates come from per-backend measurements plus allocator/workspace
+    margin. Larger outputs pay for enlarged image or latent buffers on the GPU.
     """
+    if backend not in BACKEND_BUDGETS_GIB:
+        raise ValueError(f"Unknown VOSR memory-budget backend {backend!r}.")
     height, width = (-(-edge // 16) * 16 for edge in output_shape)
     extra_pixels = max(0, height * width - ACCOUNTED_PIXELS)
     if not vae_tile:
         return (Plan("resident", 0, 6 * GIB),)
+    budgets = BACKEND_BUDGETS_GIB[backend]
     resident, staged, streamed, compact = PLAN_NAMES
     ladder = (
-        Plan(resident, vae_tile, 6 * GIB + 64 * extra_pixels),
-        Plan(staged, vae_tile, 4 * GIB + 4 * extra_pixels),
-        Plan(streamed, vae_tile, int(3.25 * GIB) + 4 * extra_pixels),
+        Plan(resident, vae_tile, int(budgets[resident] * GIB) + 64 * extra_pixels),
+        Plan(staged, vae_tile, int(budgets[staged] * GIB) + 4 * extra_pixels),
+        Plan(streamed, vae_tile, int(budgets[streamed] * GIB) + 4 * extra_pixels),
     )
     if vae_tile > COMPACT_VAE_TILE:
-        ladder += (Plan(compact, COMPACT_VAE_TILE, int(2.90 * GIB) + 4 * extra_pixels),)
+        ladder += (Plan(compact, COMPACT_VAE_TILE, int(budgets[compact] * GIB) + 4 * extra_pixels),)
     return ladder
 
 
@@ -98,6 +135,7 @@ def choose_plan(
     vae_tile: int = DEFAULT_VAE_TILE,
     total_ram: int | None = None,
     output_shape: tuple[int, int] = (4096, 4096),
+    backend: str | None = None,
 ) -> Plan:
     kind = device.split(":", 1)[0]
     if kind == "cpu":
@@ -113,7 +151,8 @@ def choose_plan(
         )
     if gpu_free is None:
         raise VosrRefused("VOSR 2.0 could not read the GPU's available graphics memory.")
-    ladder = plan_ladder(vae_tile=vae_tile, output_shape=output_shape)
+    resolved = backend if backend is not None else backend_for(device)
+    ladder = plan_ladder(vae_tile=vae_tile, output_shape=output_shape, backend=resolved)
     pixels = output_shape[0] * output_shape[1]
     # Metal and host weights share the same physical memory. The measured
     # small-output process footprint fits within 6 GiB, before full-image buffers.
@@ -122,10 +161,14 @@ def choose_plan(
         if kind == "mps"
         else OFFLOAD_RAM + 80 * max(0, pixels - ACCOUNTED_PIXELS)
     )
-    for plan in ladder:
-        if plan.need_bytes <= gpu_free and (not plan.offload or ram_free >= host_need):
-            return plan
-    minimum = ladder[-1].need_bytes
+    fitting = [
+        plan
+        for plan in ladder
+        if plan.need_bytes <= gpu_free and (not plan.offload or ram_free >= host_need)
+    ]
+    if fitting:
+        return next((plan for plan in fitting if plan.lossless), fitting[0])
+    minimum = min(plan.need_bytes for plan in ladder)
     if gpu_free < minimum:
         raise VosrRefused(
             f"VOSR 2.0 needs at least {minimum / GIB:.2f} GiB of free graphics memory. "
