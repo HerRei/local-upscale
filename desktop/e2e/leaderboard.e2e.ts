@@ -50,7 +50,7 @@ for (const theme of ['light', 'dark'] as const) {
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await expect(settings.locator('.benchmark-hero-score')).toHaveText('1,605');
     for (const label of ['Overall score', 'Public leaderboard']) {
-      await settings.getByRole('button', { name: `About ${label}` }).focus();
+      await settings.getByRole('button', { name: `About ${label}` }).click();
       const tip = settings.getByRole('tooltip');
       await expect(tip).toBeInViewport();
       const tipBox = (await tip.boundingBox())!;
@@ -61,6 +61,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(tip).toContainText('A score of 2,000 means twice the speed on this test.');
       await expect(tip).not.toContainText('M1 Pro');
       await shot(page, `${theme}-${label === 'Overall score' ? 'score' : 'leaderboard'}-help`);
+      await page.keyboard.press('Escape');
     }
     await settings.getByRole('button', { name: 'Export JSON…' }).click();
     expect(await hostCalls(page, 'choose_benchmark_export')).toHaveLength(1);

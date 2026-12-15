@@ -273,6 +273,7 @@
               type="button"
               role="radio"
               aria-checked={bitDepth.value === depth}
+              tabindex={bitDepth.value === depth ? 0 : -1}
               class:active={bitDepth.value === depth}
               disabled={disabled || blocked}
               title={blocked ? bitDepth.disabled?.reason : undefined}

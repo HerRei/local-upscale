@@ -8368,9 +8368,7 @@
         {#if modalConfirm}
           <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
           <button
-            class="button"
-            class:primary={Boolean(modalConfirm.primary)}
-            class:danger={!modalConfirm.primary}
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
           >
         {:else}

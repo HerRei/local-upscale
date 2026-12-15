@@ -49,7 +49,7 @@ test.describe('Edit quality', () => {
     await other.close();
 
     await openPanel(page, qwenMac16);
-    const task = await box(page.getByRole('group', { name: 'Task' }));
+    const task = await box(page.getByRole('radiogroup', { name: 'Task' }));
     const promptBox = await box(page.locator('.composer'));
     const row = await box(lightningRow(page));
     expect(promptBox.y).toBeGreaterThan(task.y);
@@ -89,17 +89,19 @@ test.describe('Edit quality', () => {
     await expect(page.getByText(/FLUX\.2 klein 4B.*is tuned for 4 steps\./)).toBeVisible();
   });
 
-  test('Tab reaches About Lightning then the switch with a focus ring, and Space toggles speed', async ({
+  test('Tab skips About Lightning straight to the switch with a focus ring, ? opens its tip, and Space toggles speed', async ({
     page,
     browserName,
   }) => {
     await openPanel(page, qwenMac16);
     await page.getByLabel('What to change', { exact: true }).focus();
     await page.keyboard.press(tabKey(browserName));
-    // The row follows What to change; its tip comes first, then the switch.
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
-    await page.keyboard.press(tabKey(browserName));
+    // Tips are out of Tab order; Tab goes straight from What to change to the switch.
     await expect(lightning(page)).toBeFocused();
+    await expect(lightning(page)).toHaveAttribute('aria-describedby', /help-lightning/);
+    await page.keyboard.press('?');
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.keyboard.press('Escape');
     expect(await hasFocusRing(lightning(page))).toBe(true);
     await expect(lightning(page)).toBeChecked();
     await page.keyboard.press('Space');

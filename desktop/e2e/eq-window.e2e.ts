@@ -150,7 +150,7 @@ test('the panel stays open while a job runs and a change is saved', async ({ pag
   await expect(page.getByText('Locked while running')).toHaveCount(0);
   await expect(page.getByRole('group', { name: 'Processing settings' })).toBeEnabled();
   const before = (await hostCalls(page, 'save_settings')).length;
-  await page.getByRole('button', { name: /^Best/ }).click();
+  await page.getByRole('radio', { name: /^Best/ }).click();
   await expect
     .poll(async () => (await hostCalls(page, 'save_settings')).length)
     .toBeGreaterThan(before);

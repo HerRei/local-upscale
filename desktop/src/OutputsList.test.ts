@@ -177,9 +177,9 @@ it('opens every group, names the header as a control and tells what a row click 
   expect(screen.getByRole('checkbox', { name: 'one, Lake.jpg' }).getAttribute('title')).toBe(
     'Pick for Compare',
   );
-  expect(screen.getByRole('button', { name: 'Show one, Lake.jpg' }).getAttribute('title')).toBe(
-    'Show this result',
-  );
+  expect(
+    screen.getByRole('button', { name: /^Show one\b.*Lake\.jpg$/ }).getAttribute('title'),
+  ).toBe('Show this result');
 });
 
 it('collapses by the header, keeps that choice while results change and opens for a new result', async () => {
@@ -224,10 +224,10 @@ describe('showing a result and picking it for Compare', () => {
   it('a click on the row shows it; the pick box at its end only picks', async () => {
     const options = props(['one', 'two']);
     render(OutputsList, options);
-    await fireEvent.click(screen.getByRole('button', { name: 'Show two, Lake.jpg' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Show two\b.*Lake\.jpg$/ }));
     expect(options.showResult).toHaveBeenCalledWith(output('two'));
     expect(options.togglePick).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Show the original, Lake.jpg' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Show Original\b.*Lake\.jpg$/ }));
     expect(options.showResult).toHaveBeenLastCalledWith(original);
     await fireEvent.click(screen.getByRole('checkbox', { name: 'one, Lake.jpg' }));
     expect(options.togglePick).toHaveBeenCalledWith(output('one'));
@@ -237,7 +237,7 @@ describe('showing a result and picking it for Compare', () => {
   it('Space on a focused row picks it and Enter shows it', async () => {
     const options = props(['one']);
     render(OutputsList, options);
-    const row = screen.getByRole('button', { name: 'Show one, Lake.jpg' });
+    const row = screen.getByRole('button', { name: /^Show one\b.*Lake\.jpg$/ });
     await fireEvent.keyDown(row, { key: ' ' });
     expect(options.togglePick).toHaveBeenCalledWith(output('one'));
     expect(options.showResult).not.toHaveBeenCalled();
@@ -264,7 +264,7 @@ describe('showing a result and picking it for Compare', () => {
     const box = screen.getByRole('checkbox', { name: 'two, Lake.jpg' }) as HTMLButtonElement;
     expect(box.disabled).toBe(true);
     expect(box.title).toBe('Compare holds 4 at most. Unpick one first.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Show two, Lake.jpg' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Show two\b.*Lake\.jpg$/ }));
     expect(options.showResult).toHaveBeenCalledWith(output('two'));
   });
 });
@@ -287,7 +287,7 @@ it('picks video rows and originals with the same slot controls', async () => {
     showResult,
     togglePick,
   });
-  const row = screen.getByRole('button', { name: 'Show Frame by frame, clip.mp4' });
+  const row = screen.getByRole('button', { name: /^Show Frame by frame\b.*clip\.mp4$/ });
   expect(row.textContent).toContain('4× · 0:16 · 60 fps · 5 B');
   expect(row.title).toContain('Took 31 s');
   await fireEvent.click(row);
@@ -312,12 +312,12 @@ it('shows timing for video without interpolation and omits missing timing', () =
     ...props([]),
     groups: outputGroups([clip], [{ media_id: 'a', results: outputs }] as MediaResults[]),
   });
-  expect(screen.getByRole('button', { name: 'Show plain, Lake.jpg' }).textContent).toContain(
+  expect(screen.getByRole('button', { name: /^Show plain\b.*Lake\.jpg$/ }).textContent).toContain(
     '0:16 · 15 fps',
   );
-  expect(screen.getByRole('button', { name: 'Show unknown, Lake.jpg' }).textContent).not.toContain(
-    '31 s',
-  );
+  expect(
+    screen.getByRole('button', { name: /^Show unknown\b.*Lake\.jpg$/ }).textContent,
+  ).not.toContain('31 s');
 });
 
 it('disables the opposite media kind in both directions and resets after Unpick all', async () => {
@@ -334,7 +334,9 @@ it('disables the opposite media kind in both directions and resets after Unpick 
     screen.getByRole('checkbox', { name: 'v1, clip.mp4' }) as HTMLButtonElement;
   expect(imageBox().disabled).toBe(true);
   expect(imageBox().title).toBe('Compare videos with videos');
-  await fireEvent.keyDown(screen.getByRole('button', { name: 'Show one, Lake.jpg' }), { key: ' ' });
+  await fireEvent.keyDown(screen.getByRole('button', { name: /^Show one\b.*Lake\.jpg$/ }), {
+    key: ' ',
+  });
   expect(options.togglePick).not.toHaveBeenCalled();
   await view.rerender({ picks: [{ kind: 'original', media_id: 'a' }] });
   expect(videoBox().disabled).toBe(true);

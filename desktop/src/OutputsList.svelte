@@ -179,14 +179,15 @@
               class="media-select"
               type="button"
               title={rowTip(entry.result)}
-              aria-label={`Show ${entry.result?.model_label ?? 'the original'}, ${group.media.name}`}
               on:click={() => showResult(entry.pick)}
               on:keydown={(event) =>
                 rowKey(event, entry.pick, !n && entry.result?.available === false)}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
             >
+              <span class="visually-hidden">Show </span>
               <div
                 class="thumb"
+                aria-hidden="true"
                 use:needThumbnail={{
                   media: group.media,
                   active: thumbnailsActive,
@@ -207,6 +208,7 @@
                     : `${group.media.width} × ${group.media.height}`}</span
                 >
               </div>
+              <span class="visually-hidden">, {group.media.name}</span>
             </button>
             <button
               class="pick-box"

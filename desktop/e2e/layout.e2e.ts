@@ -555,8 +555,9 @@ test.describe('overflow and alignment', () => {
       await tip.click();
       await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(1);
       await page.keyboard.press('Escape');
-      await tip.evaluate((element) => (element as HTMLElement).blur());
+      await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
       await tip.focus();
+      await page.keyboard.press('?');
       await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(1);
     });
 
@@ -891,7 +892,7 @@ test.describe('hold M and hint (spec A)', () => {
     await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
     await showPane(page, 'media');
     await page.getByRole('tab', { name: /^Outputs/ }).click();
-    await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+    await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
     await showPane(page, 'preview');
     const header = page.locator('.preview-header');
     await expect(header.locator('.help-tip')).toHaveCount(1);

@@ -15,11 +15,13 @@
   export let disabled = false;
   export let triggerClass = '';
   export let triggerLabel: string | undefined = undefined;
+  export let triggerDescribedBy: string | undefined = undefined;
   export let triggerTitle: string | undefined = undefined;
   export let triggerBusy: boolean | undefined = undefined;
   /** The trigger is a segment of a radio group (the Size row's Custom). */
   export let triggerRole: string | undefined = undefined;
   export let triggerChecked: boolean | undefined = undefined;
+  export let triggerTabIndex: number | undefined = undefined;
   /** Called for every key pressed on the trigger, after the popover's own handling. */
   export let triggerKeydown: ((event: KeyboardEvent) => void) | undefined = undefined;
 
@@ -203,13 +205,16 @@
       type="button"
       class={triggerClass}
       {disabled}
-      aria-expanded={open}
+      aria-expanded={triggerRole === 'radio' ? undefined : open}
+      aria-haspopup={triggerRole === 'radio' ? 'dialog' : undefined}
       aria-controls={open ? panelId : undefined}
       aria-label={triggerLabel}
+      aria-describedby={triggerDescribedBy}
       title={triggerTitle}
       aria-busy={triggerBusy ? 'true' : undefined}
       role={triggerRole}
       aria-checked={triggerChecked}
+      tabindex={triggerTabIndex}
       on:pointerdown={() => {
         usedPointer = true;
         pointerOnTrigger = true;
@@ -249,6 +254,7 @@
     aria-expanded={open}
     aria-controls={open ? panelId : undefined}
     aria-label={triggerLabel}
+    aria-describedby={triggerDescribedBy}
     title={triggerTitle}
     aria-busy={triggerBusy ? 'true' : undefined}
     on:pointerdown={() => {

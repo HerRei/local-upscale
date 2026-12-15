@@ -91,7 +91,7 @@ test('2 trials replace the estimate and restore focus after Stop', async ({ page
     speedProbe: { models: [model, second], measured },
   });
   await page.locator('.foot-plan').click();
-  await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+  await page.getByRole('button', { name: 'Try others: upscalers on this photo' }).click();
   const lib = page.getByRole('dialog', { name: 'Model library' });
   for (const name of [/LocalSR Photo S/, /LocalSR Photo M/])
     await lib.getByRole('checkbox', { name }).check();
