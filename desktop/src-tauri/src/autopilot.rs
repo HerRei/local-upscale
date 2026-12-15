@@ -1708,7 +1708,7 @@ fn decide_full_recipe(
     let mut skipped_for_time: Option<String> = None;
     let multi_fix = has_feature(inputs.features, "image_multi_fix");
 
-    for name in ["blur", "jpeg", "noise"] {
+    for name in ["jpeg", "noise", "blur"] {
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };

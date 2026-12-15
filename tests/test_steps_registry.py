@@ -46,7 +46,7 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
     )
 
     assert FIX_KINDS == frozenset({"blur", "jpeg", "noise", "colour"})
-    assert DEFAULT_FIX_ORDER == ("blur", "jpeg", "noise", "colour")
+    assert DEFAULT_FIX_ORDER == ("jpeg", "noise", "blur", "colour")
     assert fix_chip_order == ("noise", "blur", "jpeg", "colour")
     assert set(ALL_FIX_CHIPS) == {"blur", "jpeg", "noise", "colour"}
     assert MAX_FIX_STAGES == 4
@@ -276,3 +276,23 @@ def test_lowlight_is_a_photo_cleanup_step() -> None:
     ]
     # Each added step runs at most once, so the bound grows with the step.
     assert "lowlight" in STEP_STAGE_IDS and LIMITS.max_step_stages == len(STEP_STAGE_IDS)
+
+
+def test_default_fix_order_runs_jpeg_noise_blur_and_matches_desktop_export() -> None:
+    from localsr.core.pipeline import _FIX_LIST_TEXT
+    from localsr.core.steps import DEFAULT_FIX_ORDER
+
+    assert DEFAULT_FIX_ORDER == ("jpeg", "noise", "blur", "colour")
+    assert _FIX_LIST_TEXT == "jpeg, noise, blur or colour"
+
+    shipped = json.loads(
+        (ROOT / "desktop" / "src-tauri" / "resources" / "steps.json").read_text(encoding="utf-8")
+    )
+    desktop_fix_order = tuple(
+        step["fix_kind"]
+        for step in sorted(
+            (s for s in shipped["steps"] if s["is_fix_stage"] and s["fix_kind"] is not None),
+            key=lambda s: s["order"],
+        )
+    )
+    assert desktop_fix_order == DEFAULT_FIX_ORDER

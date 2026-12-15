@@ -377,7 +377,7 @@
   }
 </script>
 
-<aside class="media-pane pane" class:compact-hidden={compactHidden}>
+<aside class="media-pane pane" aria-label="Media" class:compact-hidden={compactHidden}>
   <!-- The tabs are the pane's heading; each shows how many items it holds. -->
   <div class="pane-heading" data-tauri-drag-region>
     <div

@@ -218,7 +218,7 @@ test.describe('the details under Compare', () => {
       }
 
       // What was cut opens above the strip, whole and inside the pane, from More.
-      const more = strip.getByRole('button', { name: 'All details of slot 4' });
+      const more = strip.getByRole('button', { name: 'More details of slot 4' });
       await more.focus();
       await page.keyboard.press('Enter');
       const full = strip.locator('.details-full');
@@ -491,7 +491,7 @@ test.describe('unfinished results @visual', () => {
     await page.getByRole('button', { name: 'Compare these 4' }).click();
     await showPane(page, 'preview');
     const strip = page.locator('.compare-details');
-    await strip.getByRole('button', { name: 'All details of slot 2' }).click();
+    await strip.getByRole('button', { name: 'More details of slot 2' }).click();
     await expect(strip.locator('.details-full')).toBeVisible();
     await settle(page);
     await expect(page).toHaveScreenshot('compare-details-long.png');

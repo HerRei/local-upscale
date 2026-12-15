@@ -98,7 +98,7 @@ it('shows a Verify button next to Remove and triggers onVerify with the engine i
   });
   const row = screen.getByText('DirectML').closest('li')!;
   const verifyButton = within(row).getByRole('button', { name: 'Verify DirectML' });
-  expect(verifyButton.className).toContain('button compact ghost');
+  expect(verifyButton.className).toContain('link-button');
   await userEvent.click(verifyButton);
   expect(onVerify).toHaveBeenCalledWith('windows-x86_64-directml-ok');
 

@@ -79,9 +79,9 @@ describe('Remove objects rows', () => {
     expect(found.map((row) => row.id)).toEqual([
       'remove',
       'repair',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     const remove = found[0];
@@ -160,8 +160,8 @@ describe('Remove objects rows', () => {
 describe('fixRows', () => {
   it('returns photo rows in engine order with expected labels and no hidden link', () => {
     const rows = fixRows('image', []);
-    expect(rows.map((row) => row.id)).toEqual(['blur', 'jpeg', 'noise', 'colour']);
-    expect(rows.map((row) => row.label)).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    expect(rows.map((row) => row.id)).toEqual(['jpeg', 'noise', 'blur', 'colour']);
+    expect(rows.map((row) => row.label)).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     expect(rows.every((row) => row.tag === '')).toBe(true);
     expect(fixRowOrder()).toEqual([
       'stabilise',
@@ -171,9 +171,9 @@ describe('fixRows', () => {
       'dereflect',
       'lowlight',
       'temporal_denoise',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
@@ -234,17 +234,17 @@ describe('fixRows', () => {
   it('returns video rows with Compression, De-flicker (Labs) and Audio noise last', () => {
     const rows = fixRows('video', []);
     expect(rows.map((row) => row.id)).toEqual([
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
     ]);
     expect(rows.map((row) => row.label)).toEqual([
-      'Blur',
       'Compression',
       'Noise',
+      'Blur',
       'Colour',
       'De-flicker',
       'Audio noise',
@@ -280,16 +280,16 @@ describe('fixRows', () => {
     );
     const collapsed = splitFixRows(twoAdded, () => false, false);
     expect(collapsed.hiddenCount).toBe(2);
-    expect(collapsed.shown.map((row) => row.id)).toEqual(['blur', 'jpeg', 'noise']);
+    expect(collapsed.shown.map((row) => row.id)).toEqual(['jpeg', 'noise', 'blur']);
 
     const oneTicked = splitFixRows(twoAdded, (row) => row.id === 'dust', false);
     expect(oneTicked.hiddenCount).toBe(0);
     expect(oneTicked.shown.map((row) => row.id)).toEqual([
       'dust',
       'scratches',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
     ]);
 
     const expanded = splitFixRows(twoAdded, () => false, true);
@@ -297,9 +297,9 @@ describe('fixRows', () => {
     expect(expanded.shown.map((row) => row.id)).toEqual([
       'dust',
       'scratches',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
     ]);
   });
 
@@ -544,9 +544,9 @@ describe('fixRows, stabilise', () => {
     const rows = fixRows('video', features);
     expect(rows.map((row) => row.id)).toEqual([
       'stabilise',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
@@ -603,7 +603,7 @@ describe('fixRows, Dust & scratches', () => {
 
   it('is the first photo row, a common step_stage row that paints', () => {
     const rows = fixRows('image', features);
-    expect(rows.map((row) => row.id)).toEqual(['repair', 'blur', 'jpeg', 'noise', 'colour']);
+    expect(rows.map((row) => row.id)).toEqual(['repair', 'jpeg', 'noise', 'blur', 'colour']);
     expect(rows[0]).toMatchObject({
       id: 'repair',
       label: 'Dust & scratches',
@@ -664,9 +664,9 @@ describe('fixRows, low light', () => {
     expect(rows.map((row) => row.id)).toEqual([
       'repair',
       'lowlight',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     expect(rows[1]).toMatchObject({
@@ -840,9 +840,9 @@ describe('fixRows, reflections', () => {
       'repair',
       'dereflect',
       'lowlight',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     expect(rows[1]).toMatchObject({

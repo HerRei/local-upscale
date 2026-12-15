@@ -92,6 +92,54 @@ describe('recipeFixStages and recipeMatches', () => {
       { fix: 'noise', model_id: 'nafnet_sidd_width64' },
     ]);
   });
+
+  it('preserves the stored Blur -> JPEG -> Noise stage order of an old saved recipe without rewriting it', () => {
+    const snapshot = demoSnapshot();
+    const oldRecipe: Recipe = {
+      id: 'legacy-blur-jpeg-noise',
+      name: 'Old default order',
+      task: 'upscale',
+      quality: 'best',
+      model_id: 'realplksr_nomoswebphoto_x4',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp16',
+      safe_memory: true,
+      fixes: ['blur', 'jpeg', 'noise'],
+      stages: [
+        { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
+        { kind: 'deblock', model_id: 'fbcnn_color', fix: 'jpeg' },
+        { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+        { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
+      ],
+    };
+
+    const expectedFixStages = [
+      { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+      { fix: 'jpeg', model_id: 'fbcnn_color' },
+      { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+    ];
+    expect(recipeFixStages(oldRecipe, snapshot.catalog)).toEqual(expectedFixStages);
+
+    const patch = recipeSettingsPatch(oldRecipe, snapshot, snapshot.settings);
+    expect(patch.fix_stages).toEqual(expectedFixStages);
+    expect(patch.fixes).toEqual(['blur', 'jpeg', 'noise']);
+
+    const applied: UiSettings = { ...snapshot.settings, ...patch };
+    expect(recipeMatches(oldRecipe, applied, snapshot.catalog)).toBe(true);
+    // Reordered to the new default does not match the old recipe's stored order.
+    const reordered: UiSettings = {
+      ...applied,
+      fix_stages: [
+        { fix: 'jpeg', model_id: 'fbcnn_color' },
+        { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+        { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+      ],
+      fixes: ['jpeg', 'noise', 'blur'],
+    };
+    expect(recipeMatches(oldRecipe, reordered, snapshot.catalog)).toBe(false);
+  });
 });
 
 describe('recipes, strength', () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabFromKey } from './lib/keyboard';
   import { detectPlatform } from './lib/platform';
   import type { AppSnapshot, SettingsSection } from './lib/types';
 
@@ -9,21 +10,53 @@
     section?: SettingsSection,
     focusTarget?: 'hardware' | 'ffmpeg' | null,
   ) => void;
+
+  const pages = ['media', 'preview', 'enhance'] as const;
+
+  function compactNavKey(event: KeyboardEvent): void {
+    const next = tabFromKey(event.key, pages.indexOf(page), pages.length);
+    if (next === null) return;
+    event.preventDefault();
+    page = pages[next];
+    (event.currentTarget as HTMLElement)
+      .closest('nav')
+      ?.querySelectorAll<HTMLButtonElement>('button')
+      [next]?.focus();
+  }
 </script>
 
 <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
 <header class="toolbar" data-tauri-drag-region>
   <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
-    <button class:active={page === 'media'} on:click={() => (page = 'media')}
-      >Media <span>{snapshot.media.length}</span></button
+    <button
+      type="button"
+      class:active={page === 'media'}
+      aria-current={page === 'media' ? 'page' : undefined}
+      tabindex={page === 'media' ? 0 : -1}
+      on:keydown={compactNavKey}
+      on:click={() => (page = 'media')}>Media <span>{snapshot.media.length}</span></button
     >
-    <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
-    <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
+    <button
+      type="button"
+      class:active={page === 'preview'}
+      aria-current={page === 'preview' ? 'page' : undefined}
+      tabindex={page === 'preview' ? 0 : -1}
+      on:keydown={compactNavKey}
+      on:click={() => (page = 'preview')}>Viewer</button
+    >
+    <button
+      type="button"
+      class:active={page === 'enhance'}
+      aria-current={page === 'enhance' ? 'page' : undefined}
+      tabindex={page === 'enhance' ? 0 : -1}
+      on:keydown={compactNavKey}
+      on:click={() => (page = 'enhance')}>Enhance</button
+    >
   </nav>
   {#if compactLayout}
     <button
       type="button"
-      class="button icon-only top-settings-btn toolbar-settings-btn"
+      class="icon-button top-settings-btn toolbar-settings-btn"
       aria-label="Settings"
       aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
       title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}

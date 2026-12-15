@@ -168,7 +168,7 @@ fn keeps_quality(
         return false;
     }
     let mut removed = 0;
-    for name in ["blur", "jpeg", "noise"] {
+    for name in ["jpeg", "noise", "blur"] {
         let before = main.fix_stages.iter().find(|fix| fix.fix == name);
         let after = quicker.fix_stages.iter().find(|fix| fix.fix == name);
         if before == after {

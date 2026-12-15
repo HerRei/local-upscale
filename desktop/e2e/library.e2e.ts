@@ -49,7 +49,7 @@ test.describe('Inputs and Outputs tabs', () => {
     await expect(outputs.getByText('512 × 320 · PNG · 48 s')).toBeVisible();
     await expect(outputs.getByText('Quick · 4× · PNG · 31 s')).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' }).first(),
+      page.getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ }).first(),
     ).toHaveAttribute('title', 'Show this result\nMake it dusk');
     await tick(page, 'Original, Alpine lake 1.jpg').check();
     await edits.first().check();
@@ -103,14 +103,14 @@ test.describe('Inputs and Outputs tabs', () => {
   }) => {
     await openApp(page, withEdits);
     await mediaTabs(page).getByRole('tab', { name: 'Outputs 3' }).click();
-    const row = page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' });
+    const row = page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ });
     await row.click();
     await expect(row.locator('xpath=..')).toHaveClass(/selected/);
     await expect(page.locator('.result-image')).toBeVisible();
     await expect(page.locator('.divider-labels')).toContainText('SPAN ×4');
     await expect(page.getByText(/of 4 chosen/)).toHaveCount(0);
     const edit = page
-      .getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' })
+      .getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ })
       .first();
     await tick(page, 'FLUX.2 klein 4B, Alpine lake 1.jpg').first().click();
     await expect(page.getByText(/^1 of 4 chosen/)).toBeVisible();
@@ -317,14 +317,13 @@ test.describe('Help buttons', () => {
     const tip = page.getByRole('button', { name: 'About Compare' });
     await tip.click();
     await expectShown(page, 'About Compare');
-    await page.mouse.move(0, 0);
-    await tip.focus();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
-    await tip.blur();
-    await page.keyboard.press('Tab');
     await tip.focus();
+    await page.keyboard.press('?');
     await expectShown(page, 'About Compare');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
   });
 
   test('the ? next to Try others shows its text inside the Plan sheet', async ({ page }) => {

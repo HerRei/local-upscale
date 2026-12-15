@@ -59,8 +59,56 @@ describe('AppToolbar', () => {
 
     const settingsBtn = screen.getByRole('button', { name: 'Settings' });
     expect(settingsBtn.classList.contains('toolbar-settings-btn')).toBe(true);
+    expect(settingsBtn.classList.contains('icon-button')).toBe(true);
     await user.click(settingsBtn);
     expect(openSettings).toHaveBeenCalledTimes(1);
     expect(openSettings).toHaveBeenCalledWith('general');
+  });
+
+  it('uses roving tabindex and Arrow/Home/End keys across workspace tabs', async () => {
+    const user = userEvent.setup();
+    render(AppToolbar, {
+      props: {
+        snapshot: demoSnapshot(),
+        page: 'preview',
+        compactLayout: true,
+        openSettings: vi.fn(),
+      },
+    });
+
+    const mediaBtn = screen.getByRole('button', { name: /Media/ });
+    const viewerBtn = screen.getByRole('button', { name: 'Viewer' });
+    const enhanceBtn = screen.getByRole('button', { name: 'Enhance' });
+
+    expect(mediaBtn.tabIndex).toBe(-1);
+    expect(viewerBtn.tabIndex).toBe(0);
+    expect(enhanceBtn.tabIndex).toBe(-1);
+    expect(viewerBtn.getAttribute('aria-current')).toBe('page');
+    expect(mediaBtn.getAttribute('aria-current')).toBeNull();
+    expect(enhanceBtn.getAttribute('aria-current')).toBeNull();
+
+    viewerBtn.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(enhanceBtn);
+    expect(enhanceBtn.tabIndex).toBe(0);
+    expect(viewerBtn.tabIndex).toBe(-1);
+    expect(enhanceBtn.getAttribute('aria-current')).toBe('page');
+
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(mediaBtn);
+    expect(mediaBtn.tabIndex).toBe(0);
+    expect(mediaBtn.getAttribute('aria-current')).toBe('page');
+
+    await user.keyboard('{End}');
+    expect(document.activeElement).toBe(enhanceBtn);
+    expect(enhanceBtn.tabIndex).toBe(0);
+
+    await user.keyboard('{Home}');
+    expect(document.activeElement).toBe(mediaBtn);
+    expect(mediaBtn.tabIndex).toBe(0);
+
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(enhanceBtn);
+    expect(enhanceBtn.tabIndex).toBe(0);
   });
 });

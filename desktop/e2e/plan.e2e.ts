@@ -64,27 +64,27 @@ test.describe('plan card', () => {
   });
 
   test('fixes keep the default order and can be moved earlier or later', async ({ page }) => {
-    // Pick them out of order; the plan still runs deblur first and noise last.
-    await fix(page, 'Noise').click();
+    // Pick them out of order; the plan still runs noise before blur.
     await fix(page, 'Blur').click();
+    await fix(page, 'Noise').click();
     await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(3);
-    expect(await savedFixes(page)).toEqual(['blur', 'noise']);
-    await expect(page.getByRole('button', { name: 'Move the blur fix earlier' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Move the noise fix later' })).toHaveCount(0);
-
-    await page.getByRole('button', { name: 'Move the blur fix later' }).click();
     expect(await savedFixes(page)).toEqual(['noise', 'blur']);
-    await expect(page.getByRole('button', { name: 'Move the blur fix later' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Move the noise fix earlier' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Move the blur fix later' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Move the noise fix later' }).click();
+    expect(await savedFixes(page)).toEqual(['blur', 'noise']);
+    await expect(page.getByRole('button', { name: 'Move the noise fix later' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Move the blur fix earlier' })).toHaveCount(0);
 
     // A moved order stays when another fix is added at its own place.
     await closePlanSheet(page);
     await fix(page, 'JPEG artifacts').click();
     await openPlanSheet(page);
-    expect(await savedFixes(page)).toEqual(['jpeg', 'noise', 'blur']);
-    await page.getByRole('button', { name: 'Move the noise fix later' }).click();
     expect(await savedFixes(page)).toEqual(['jpeg', 'blur', 'noise']);
+    await page.getByRole('button', { name: 'Move the noise fix earlier' }).click();
+    expect(await savedFixes(page)).toEqual(['jpeg', 'noise', 'blur']);
   });
 
   test('each model row keeps its name, Change… and arrows on one line', async ({ page }) => {
@@ -99,26 +99,23 @@ test.describe('plan card', () => {
     const line = await centre('.stage');
     for (const part of ['.name', '.plan-end'])
       expect(Math.abs((await centre(part)) - line)).toBeLessThan(4);
-    for (const label of ['Move the JPEG fix earlier', 'Move the JPEG fix later']) {
+    for (const label of ['Move the noise fix earlier', 'Move the noise fix later']) {
       const arrow = (await page.getByRole('button', { name: label }).boundingBox())!;
       expect(arrow.width).toBeGreaterThanOrEqual(24);
       expect(arrow.height).toBeGreaterThanOrEqual(24);
     }
     // The blur fix's warning stays within two lines under its name.
-    const notes = (await rows(page).first().locator('.plan-note').boundingBox())!;
+    const blurRow = rows(page).nth(2);
+    const notes = (await blurRow.locator('.plan-note').boundingBox())!;
     expect(notes.height).toBeLessThanOrEqual(2 * 18);
-    await expect(
-      rows(page)
-        .first()
-        .getByRole('button', { name: /^Change/ }),
-    ).toHaveCount(0);
+    await expect(blurRow.getByRole('button', { name: /^Change/ })).toHaveCount(0);
     const cut = await rows(page)
       .locator('.name')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
     // The note spans the name column to the right edge.
-    const name = (await rows(page).first().locator('.name').boundingBox())!;
-    const rowBox = (await rows(page).first().boundingBox())!;
+    const name = (await blurRow.locator('.name').boundingBox())!;
+    const rowBox = (await blurRow.boundingBox())!;
     expect(Math.abs(notes.x - name.x)).toBeLessThan(1);
     expect(notes.x + notes.width).toBeGreaterThan(rowBox.x + rowBox.width - 4);
   });
@@ -184,7 +181,7 @@ test.describe('plan card', () => {
 
   test('Try others… opens the library for trial runs', async ({ page }) => {
     await openPlanSheet(page);
-    await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+    await page.getByRole('button', { name: 'Try others: upscalers on this photo' }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 });
@@ -194,7 +191,7 @@ test('Try others… waits for a ready worker', async ({ page }) => {
   await showPane(page, 'enhance');
   await openPlanSheet(page);
   await expect(
-    page.getByRole('button', { name: 'Try other upscalers on this photo' }),
+    page.getByRole('button', { name: 'Try others: upscalers on this photo' }),
   ).toBeDisabled();
 });
 

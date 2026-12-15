@@ -81,13 +81,7 @@
 </script>
 
 <div class="empty-stage" class:dropping>
-  <button
-    class="well"
-    type="button"
-    aria-label="Add photos or videos: drop them here or click to choose files"
-    on:pointerdown|stopPropagation
-    on:click={addFiles}
-  >
+  <button class="well" type="button" on:pointerdown|stopPropagation on:click={addFiles}>
     <svg class="edge" aria-hidden="true"><rect width="100%" height="100%" rx="4" /></svg>
     <span class="content">
       <span class="shot" bind:this={shot} aria-hidden="true">
