@@ -45,6 +45,9 @@
     activeProgress?: number | undefined;
     activeJobSteps?: readonly JobStep[];
     stepNameSettings?: StepNameSettings | undefined;
+    showJobProgress?: boolean;
+    showProgressNumbers?: boolean;
+    savingJobIds?: ReadonlySet<string> | undefined;
     /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
     engineJobIds?: string[];
     compactHidden?: boolean;
@@ -79,6 +82,9 @@
     activeProgress = undefined,
     activeJobSteps = [],
     stepNameSettings = undefined,
+    showJobProgress = true,
+    showProgressNumbers = true,
+    savingJobIds = undefined,
     engineJobIds = [],
     compactHidden = false,
     scopeWarning,
@@ -130,7 +136,15 @@
   let keptRows: Map<string, QueueRowState> | undefined;
   /** Every row without the active job's live state, each kept while it reads the same. */
   const rows = $derived.by(() => {
-    keptRows = keepSameRows(keptRows, queueRowStates(jobList, activeJobId, batchJobIds));
+    keptRows = keepSameRows(
+      keptRows,
+      queueRowStates(
+        jobList,
+        activeJobId,
+        batchJobIds,
+        savingJobIds ? { savingJobIds } : undefined,
+      ),
+    );
     return keptRows;
   });
   const activeMediaId = $derived(
@@ -142,6 +156,8 @@
       progress: activeProgress,
       steps: activeJobSteps,
       stepNameSettings,
+      showProgressNumbers,
+      savingJobIds,
     })?.state,
   );
   const rowState = (id: string): QueueRowState =>
@@ -609,7 +625,7 @@
               stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg
             ></button
           >
-          {#if run.kind === 'running'}
+          {#if run.kind === 'running' && (media.id !== activeMediaId || showJobProgress)}
             <!-- Only running rows carry a progress bar, so a long list stays quiet for screen readers. -->
             <Progress
               class="row-progress"

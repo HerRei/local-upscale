@@ -1673,3 +1673,213 @@ it('keeps the highest completed main-model tile count and ignores later steps', 
   state.runtime.main_model = 'done';
   expect(withFinishedTiles(state, tile(7))).toBe(state);
 });
+
+describe('F2 fast-job saving & silent idle reducer (F-2, F-4a)', () => {
+  function activeJobSnapshot(jobId = 'job-photo-1', batchIds?: string[]): AppSnapshot {
+    const state = demoSnapshot();
+    state.runtime.worker = 'ready';
+    state.runtime.active_job_id = jobId;
+    state.runtime.status_title = 'Enhancing';
+    state.runtime.progress = 100;
+    if (batchIds) state.runtime.active_batch_job_ids = batchIds;
+    return state;
+  }
+
+  it('tracks saving entry through save status -> result_picture_ready -> preview_ready -> job_completed and carries preview', () => {
+    let state = activeJobSnapshot('job-1');
+    state = applyWorkerEnvelope(state, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message: 'Writing a 6,400 × 4,268 PNG (27 MP).', saving: true },
+    });
+    expect(state.runtime.saving).toEqual([
+      {
+        job_id: 'job-1',
+        width: 0,
+        height: 0,
+        preview_url: '',
+        preview_width: 0,
+        preview_height: 0,
+      },
+    ]);
+    expect(state.runtime.result_preview_data_url).toBe('');
+
+    state = applyWorkerEnvelope(state, {
+      type: 'result_picture_ready',
+      data: { job_id: 'job-1', width: 6400, height: 4268 },
+    });
+    expect(state.runtime.saving).toEqual([
+      {
+        job_id: 'job-1',
+        width: 6400,
+        height: 4268,
+        preview_url: '',
+        preview_width: 0,
+        preview_height: 0,
+      },
+    ]);
+
+    state = applyWorkerEnvelope(state, {
+      type: 'preview_ready',
+      data: {
+        job_id: 'job-1',
+        image_path: '',
+        width: 6400,
+        height: 4268,
+        preview_width: 2048,
+        preview_height: 1366,
+        preview_url: 'asset://saving/job-1.jpg',
+      },
+    });
+    expect(state.runtime.saving).toEqual([
+      {
+        job_id: 'job-1',
+        width: 6400,
+        height: 4268,
+        preview_url: 'asset://saving/job-1.jpg',
+        preview_width: 2048,
+        preview_height: 1366,
+      },
+    ]);
+    // Must not leak into result_preview_data_url before job_completed.
+    expect(state.runtime.result_preview_data_url).toBe('');
+
+    state = applyWorkerEnvelope(state, {
+      type: 'job_completed',
+      data: { job_id: 'job-1', output_path: '/out/job-1.png', elapsed_seconds: 8 },
+    });
+    expect(state.runtime.saving).toEqual([]);
+    expect(state.runtime.active_job_id).toBe('');
+    expect(state.runtime.last_output_path).toBe('/out/job-1.png');
+    // Carried over for zero-flash transition to the saved file's preview.
+    expect(state.runtime.result_preview_data_url).toBe('asset://saving/job-1.jpg');
+  });
+
+  it('clears saving entry and carried preview cleanly on job_failed or job_cancelled after preview_ready', () => {
+    for (const endType of ['job_failed', 'job_cancelled'] as const) {
+      let state = activeJobSnapshot('job-1');
+      state = applyWorkerEnvelope(state, {
+        type: 'engine_status',
+        data: { job_id: 'job-1', message: 'Writing a 6,400 × 4,268 PNG (27 MP).', saving: true },
+      });
+      state = applyWorkerEnvelope(state, {
+        type: 'result_picture_ready',
+        data: { job_id: 'job-1', width: 6400, height: 4268 },
+      });
+      state = applyWorkerEnvelope(state, {
+        type: 'preview_ready',
+        data: {
+          job_id: 'job-1',
+          image_path: '',
+          width: 6400,
+          height: 4268,
+          preview_width: 2048,
+          preview_height: 1366,
+          preview_url: 'asset://saving/job-1.jpg',
+        },
+      });
+      state = applyWorkerEnvelope(state, {
+        type: endType,
+        data:
+          endType === 'job_failed'
+            ? { job_id: 'job-1', error_message: 'File already exists.' }
+            : { job_id: 'job-1' },
+      });
+      expect(state.runtime.saving).toEqual([]);
+      expect(state.runtime.result_preview_data_url).toBe('');
+      expect(state.runtime.active_job_id).toBe('');
+      if (endType === 'job_failed') {
+        expect(state.runtime.status_title).toBe('Could not finish');
+        expect(state.runtime.status_detail).toBe('File already exists.');
+      }
+    }
+  });
+
+  it('handles saving without result_picture_ready (e.g. 16-bit output) and preview_failed withdrawal', () => {
+    // No picture ready: save status -> job_completed
+    let state = activeJobSnapshot('job-16bit');
+    state = applyWorkerEnvelope(state, {
+      type: 'engine_status',
+      data: { job_id: 'job-16bit', message: 'Writing a 4,000 × 3,000 TIFF.', saving: true },
+    });
+    expect(state.runtime.saving).toHaveLength(1);
+    state = applyWorkerEnvelope(state, {
+      type: 'job_completed',
+      data: { job_id: 'job-16bit', output_path: '/out/16bit.tiff' },
+    });
+    expect(state.runtime.saving).toEqual([]);
+    expect(state.runtime.result_preview_data_url).toBe('');
+
+    // Withdrawn preview: preview_failed leaves entry without picture and does not fail the job
+    let withdrawn = activeJobSnapshot('job-w');
+    withdrawn = applyWorkerEnvelope(withdrawn, {
+      type: 'engine_status',
+      data: { job_id: 'job-w', message: 'Writing a PNG.', saving: true },
+    });
+    withdrawn = applyWorkerEnvelope(withdrawn, {
+      type: 'result_picture_ready',
+      data: { job_id: 'job-w', width: 2000, height: 1000 },
+    });
+    withdrawn = applyWorkerEnvelope(withdrawn, {
+      type: 'preview_failed',
+      data: { job_id: 'job-w', image_path: '', error_message: 'Picture no longer available.' },
+    });
+    expect(withdrawn.runtime.active_job_id).toBe('job-w');
+    expect(withdrawn.runtime.saving).toEqual([
+      {
+        job_id: 'job-w',
+        width: 2000,
+        height: 1000,
+        preview_url: '',
+        preview_width: 0,
+        preview_height: 0,
+      },
+    ]);
+  });
+
+  it('tracks off-screen batch saving by job id and ignores stale job ids', () => {
+    let state = activeJobSnapshot('job-2', ['job-1', 'job-2']);
+    state = applyWorkerEnvelope(state, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message: 'Writing a PNG.', saving: true },
+    });
+    expect(state.runtime.saving?.map((s) => s.job_id)).toEqual(['job-1']);
+    expect(state.runtime.active_job_id).toBe('job-2');
+
+    state = applyWorkerEnvelope(state, {
+      type: 'job_completed',
+      data: { job_id: 'job-1', output_path: '/out/job-1.png' },
+    });
+    expect(state.runtime.saving).toEqual([]);
+    expect(state.runtime.active_job_id).toBe('job-2');
+
+    // Stale job id not in active_job_id or active_batch_job_ids is ignored.
+    const beforeStale = state;
+    state = applyWorkerEnvelope(state, {
+      type: 'result_picture_ready',
+      data: { job_id: 'job-old', width: 100, height: 100 },
+    });
+    expect(state).toBe(beforeStale);
+  });
+
+  it('F-2: keeps worker_ready and idle engine_status silent without idle startup/warm-up text', () => {
+    const idle = demoSnapshot();
+    idle.runtime.worker = 'starting';
+    idle.runtime.status_title = 'Ready';
+    idle.runtime.status_detail = '';
+    const negotiated = applyWorkerEnvelope(idle, { type: 'worker_ready', data: {} });
+    expect(negotiated.runtime.worker).toBe('negotiating');
+    expect(negotiated.runtime.status_title).not.toBe('Checking engine');
+    expect(negotiated.runtime.status_detail).not.toMatch(/Negotiating/i);
+
+    const readyIdle = demoSnapshot();
+    readyIdle.runtime.worker = 'ready';
+    readyIdle.runtime.active_job_id = '';
+    readyIdle.runtime.status_detail = '';
+    const warmed = applyWorkerEnvelope(readyIdle, {
+      type: 'engine_status',
+      data: { message: 'Warming up model on GPU…' },
+    });
+    expect(warmed.runtime.status_detail).toBe('');
+    expect(warmed.runtime.hardware_note).toBe('');
+  });
+});

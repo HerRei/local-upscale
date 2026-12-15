@@ -1335,7 +1335,7 @@
     patchVideoReady = false;
     clearScheduledRegions(true);
     resetProgressivePreview();
-    resetView();
+    resetMediaViewport();
     scheduleViewportReset();
   }
 
@@ -2459,11 +2459,22 @@
     if (request) void api.cancelVideoComparison(request).catch(() => {});
   }
 
+  /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
+  function resetMediaViewport(): void {
+    comparisonView = 'split';
+    fitView();
+  }
+
   /** New media or a new result: fit it and return to a centred split. */
   export function resetView(): void {
     compare = 50;
     comparisonView = 'split';
     fitView();
+  }
+
+  /** Land in Split when the open photo's result arrives, keeping pan, zoom and the last divider. */
+  export function landInSplit(): void {
+    if (!slowResult) comparisonView = 'split';
   }
 
   /** Fit keeps the divider where it was put. */
@@ -2486,7 +2497,7 @@
     }
     previewNaturalWidth = Math.max(1, image.naturalWidth);
     previewNaturalHeight = Math.max(1, image.naturalHeight);
-    if (processing || patchBar) {
+    if (processing || patchBar || zoom !== 1 || panX !== 0 || panY !== 0) {
       updateViewport(false);
       return;
     }

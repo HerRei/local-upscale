@@ -22,30 +22,51 @@
   $: actionVerbTitle = actionVerb.charAt(0).toUpperCase() + actionVerb.slice(1);
   $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
-  $: isRunning = Boolean(view.runtime.active_job_id || view.queueStuck);
+  $: isRunning = Boolean(
+    view.runtime.active_job_id || view.queueStuck || view.optimisticRun || view.startingEngine,
+  );
+  $: effectiveInflightCount = Math.max(
+    view.inflightJobCount,
+    view.optimisticRun ? view.optimisticRunCount : 0,
+  );
   $: hasPreview = Boolean(view.squareOffered || view.sectionOffer || view.anyPreviewOn);
+
+  let pressedButton: string | null = null;
+  function pressStart(id: string): void {
+    pressedButton = id;
+  }
+  function clearPress(): void {
+    pressedButton = null;
+  }
 
   // Line 1: single-line state summary; while running, route note and hardware hint live in its title (D78).
   $: line1Text = view.booting
-    ? 'Starting'
-    : view.cancelling && view.runtime.active_job_id
-      ? 'Stopping…'
-      : view.saving
-        ? 'Saving the result'
-        : view.runtime.active_job_id
-          ? [
-              view.activeStepTitle || view.runtime.status_title,
-              view.runtime.progress > 0 ? `${Math.round(view.runtime.progress)}%` : '',
-              view.queuedCount ? `${view.queuedCount} waiting` : '',
-              view.queueEta && view.shownEta.queue ? `about ${view.shownEta.queue} left` : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')
-          : view.downloadStatus
-            ? `${view.downloadStatus.title} · ${Math.round(view.downloadStatus.percent)}%`
-            : !view.preparing && view.downloadFailureLine
-              ? view.downloadFailureLine.title
-              : view.effectiveStatusTitle;
+    ? ''
+    : view.startingEngine
+      ? 'Starting engine…'
+      : view.savingShown
+        ? 'Saving…'
+        : view.cancelling && view.runtime.active_job_id
+          ? 'Stopping…'
+          : view.runtime.active_job_id || view.optimisticRun
+            ? [
+                view.activeStepTitle ||
+                  (view.runtime.active_job_id ? view.runtime.status_title : 'Processing'),
+                view.showProgressNumbers && !view.saving && view.runtime.progress > 0
+                  ? `${Math.round(view.runtime.progress)}%`
+                  : '',
+                view.queuedCount ? `${view.queuedCount} waiting` : '',
+                view.showProgressNumbers && !view.saving && view.queueEta && view.shownEta.queue
+                  ? `about ${view.shownEta.queue} left`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : view.downloadStatus
+              ? `${view.downloadStatus.title} · ${Math.round(view.downloadStatus.percent)}%`
+              : !view.preparing && view.downloadFailureLine
+                ? view.downloadFailureLine.title
+                : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [
@@ -67,7 +88,7 @@
   };
 
   $: line2 = ((): Line2 => {
-    if (view.booting) return { text: 'Starting the engine…' };
+    if (view.booting || view.startingEngine) return { text: '' };
     if (view.livePreviewWarning) {
       const text = `Preview warning: ${view.livePreviewWarning} Processing continues normally.`;
       return { text, title: text, role: 'status' };
@@ -103,6 +124,7 @@
         view.idleSummary ||
         view.runningStatusDetail;
       const currentEta =
+        view.showProgressNumbers &&
         view.queueEta &&
         !view.saving &&
         !view.cancelling &&
@@ -115,7 +137,7 @@
         .join(' · ');
       const titleParts = [
         base,
-        view.queueEta && !view.saving && !view.cancelling
+        view.showProgressNumbers && view.queueEta && !view.saving && !view.cancelling
           ? `Current item: ${view.shownEta.current === null ? 'measuring…' : `≈ ${view.shownEta.current}`} · Whole queue: ${view.shownEta.queue === null ? `measuring ${view.queueEta.unknownItems} item${view.queueEta.unknownItems === 1 ? '' : 's'}…` : `≈ ${view.shownEta.queue}`}`
           : '',
         alsoDl,
@@ -336,7 +358,10 @@
 
 <footer class="status-bar">
   <div class="status-copy">
-    <i class:working={Boolean(view.runtime.active_job_id)}></i>
+    <i
+      class:working={Boolean(view.runtime.active_job_id && view.showJobProgress) ||
+        view.startingEngine}
+    ></i>
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
       <div class="status-line-2">
@@ -351,7 +376,7 @@
       </div>
     </div>
   </div>
-  {#if view.runtime.active_job_id}<Progress
+  {#if view.runtime.active_job_id && view.showJobProgress}<Progress
       class="progress"
       edge="top"
       sheen
@@ -421,24 +446,33 @@
         <button
           type="button"
           class="button"
-          disabled={view.cancelling || view.cancellingImage}
-          title={view.selectedIsRunning
-            ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
-            : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
+          disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
+          title={view.selectedIsSaving
+            ? 'The photo is finished and is being saved.'
+            : view.selectedIsRunning
+              ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
+              : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
           on:click={() => void actions.cancelSelectedImage()}>Remove from queue</button
         >
       {/if}
-      <button
-        type="button"
-        class="button danger"
-        disabled={view.cancelling}
-        on:click={actions.cancelWork}
-        >{view.cancelling
-          ? 'Stopping…'
-          : view.inflightJobCount > 1
-            ? 'Cancel all'
-            : 'Cancel'}</button
-      >
+      {#key 'cancel-action'}
+        <button
+          type="button"
+          class="button danger"
+          disabled={view.cancelling || (view.savingShown && effectiveInflightCount <= 1)}
+          title={view.savingShown
+            ? effectiveInflightCount > 1
+              ? 'Cancels the waiting files. The photo being saved is kept.'
+              : 'The photo is finished and is being saved.'
+            : undefined}
+          on:click={actions.cancelWork}
+          >{view.cancelling && !view.savingShown
+            ? 'Stopping…'
+            : effectiveInflightCount > 1
+              ? 'Cancel all'
+              : 'Cancel'}</button
+        >
+      {/key}
     {:else if view.preparing}
       <button
         type="button"
@@ -522,22 +556,39 @@
         <button
           type="button"
           class="button start scope-one"
+          class:pressed={pressedButton === 'scope-one'}
           disabled={!view.canStartOne && !view.canPrepareOne}
           title={view.oneTitle ||
             (!view.canStartOne && !view.canPrepareOne ? view.startBlockReason : '') ||
             undefined}
-          on:click={() => void actions.startScope(false)}
-          >{actionVerbTitle} this one{askEllipsis}</button
+          on:pointerdown={() => pressStart('scope-one')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.startScope(false);
+          }}>{actionVerbTitle} this one{askEllipsis}</button
         >
         <button
           type="button"
           class="button start"
           class:primary={!view.offerEditRest}
+          class:pressed={pressedButton === 'scope-all'}
           disabled={!view.canStartAll && !view.canPrepareAll}
           title={view.allTitle ||
             (!view.canStartAll && !view.canPrepareAll ? view.allBlockReason : '') ||
             undefined}
-          on:click={() => void actions.startScope(true)}
+          on:pointerdown={() => pressStart('scope-all')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.startScope(true);
+          }}
           >{view.canPrepareAll
             ? `Download ${formatBytes(view.downloads.bytes)}, then ${view.allPhrase}`
             : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}</button
@@ -546,20 +597,37 @@
           <button
             type="button"
             class="button primary start"
+            class:pressed={pressedButton === 'edit-rest'}
             disabled={!view.canStartRest}
             title={view.canStartRest
               ? `Edits the ${view.editBatchLeft.length === 1 ? 'photo' : `${view.editBatchLeft.length} photos`} of the last batch that ${view.editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${view.settings.edit_seed}.`
               : view.startBlockReason}
-            on:click={() => void actions.startEditRest()}
-            >Edit the other {view.editBatchLeft.length}{askEllipsis}</button
+            on:pointerdown={() => pressStart('edit-rest')}
+            on:pointerup={clearPress}
+            on:pointerleave={clearPress}
+            on:pointercancel={clearPress}
+            on:blur={clearPress}
+            on:click={() => {
+              clearPress();
+              void actions.startEditRest();
+            }}>Edit the other {view.editBatchLeft.length}{askEllipsis}</button
           >
         {/if}
       {:else if view.canPrepare}
         <button
           type="button"
           class="button primary start"
+          class:pressed={pressedButton === 'prepare'}
           title={view.singleHint || undefined}
-          on:click={() => void actions.prepareAndStart()}
+          on:pointerdown={() => pressStart('prepare')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.prepareAndStart();
+          }}
           >{`Download ${formatBytes(view.downloads.bytes)}, then ${actionVerb}`}{askEllipsis}</button
         >
       {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
@@ -579,9 +647,18 @@
         <button
           type="button"
           class="button primary start"
+          class:pressed={pressedButton === 'start'}
           disabled={!view.canStart}
           title={view.singleHint || (!view.canStart ? view.startBlockReason : '') || undefined}
-          on:click={() => actions.start()}>{actionVerbTitle}{askEllipsis}</button
+          on:pointerdown={() => pressStart('start')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.start();
+          }}>{actionVerbTitle}{askEllipsis}</button
         >
       {/if}
     {/if}

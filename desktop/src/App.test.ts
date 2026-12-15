@@ -883,25 +883,27 @@ describe('Edit task', () => {
     await user.type(screen.getByLabelText('What to change'), 'Make the sky dramatic');
     expect(start.disabled).toBe(false);
     await user.click(start);
-    expect(api.startEdit).toHaveBeenCalledWith({
-      media_id: 'photo',
-      media_ids: ['photo'],
-      model_id: 'qwen_edit_2511_q3_k_s',
-      prompt: 'Make the sky dramatic',
-      runtime_path: '/engine/edit/sd-cli',
-      device: 'mps',
-      max_dimension: 512,
-      steps: 40,
-      speed: 'full',
-      seed: 42,
-      accepted_terms: false,
-      output_directory: '',
-      edit_text_encoder: 'auto',
-      edit_vae: 'auto',
-      edit_vram_limit_mb: 0,
-      edit_allow_any_size: false,
-      edit_allow_over_minimum: false,
-    });
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith({
+        media_id: 'photo',
+        media_ids: ['photo'],
+        model_id: 'qwen_edit_2511_q3_k_s',
+        prompt: 'Make the sky dramatic',
+        runtime_path: '/engine/edit/sd-cli',
+        device: 'mps',
+        max_dimension: 512,
+        steps: 40,
+        speed: 'full',
+        seed: 42,
+        accepted_terms: false,
+        output_directory: '',
+        edit_text_encoder: 'auto',
+        edit_vae: 'auto',
+        edit_vram_limit_mb: 0,
+        edit_allow_any_size: false,
+        edit_allow_over_minimum: false,
+      }),
+    );
     expect(api.startJobs).not.toHaveBeenCalled();
   });
 
@@ -925,8 +927,10 @@ describe('Edit task', () => {
     expect(api.chooseEditRuntime).toHaveBeenCalledTimes(1);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({ runtime_path: '/chosen/sd-cli' }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ runtime_path: '/chosen/sd-cli' }),
+      ),
     );
   });
 
@@ -945,8 +949,10 @@ describe('Edit task', () => {
     expect(within(stages).getByText('Balanced')).toBeTruthy();
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({ model_id: 'flux2_klein_4b_q4_0', steps: 4, max_dimension: 512 }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ model_id: 'flux2_klein_4b_q4_0', steps: 4, max_dimension: 512 }),
+      ),
     );
   });
 
@@ -1007,13 +1013,15 @@ describe('Edit task', () => {
     const start = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
     expect(start.disabled).toBe(false);
     await userAllowed.click(start);
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model_id: 'qwen_edit_2511_q2_k',
-        device: 'cuda:0',
-        max_dimension: 512,
-        edit_allow_over_minimum: true,
-      }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model_id: 'qwen_edit_2511_q2_k',
+          device: 'cuda:0',
+          max_dimension: 512,
+          edit_allow_over_minimum: true,
+        }),
+      ),
     );
 
     await userAllowed.click(screen.getByRole('button', { name: /Advanced/ }));
@@ -1028,7 +1036,7 @@ describe('Edit task', () => {
     expect(statuses).toContain(
       'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB. Choose a smaller model.',
     );
-    expect(start.disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
 
     // Free memory short on the 4 GB card keeps Larger than this GPU in the Model note and shows the free-memory note above Start.
     cleanup();
@@ -1494,8 +1502,10 @@ describe('Edit Lightning toggle', () => {
     expect(footCost()).toBeUndefined();
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({ steps: 40, speed: 'full' }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ steps: 40, speed: 'full' }),
+      ),
     );
   });
 
@@ -1602,14 +1612,18 @@ describe('Edit Lightning toggle', () => {
     const user = await mountWith(snapshot);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ model_id: 'qwen_edit_2511_q2_k', steps: 4, speed: 'lightning' }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model_id: 'qwen_edit_2511_q2_k', steps: 4, speed: 'lightning' }),
+      ),
     );
     await user.click(lightningSwitch());
     expect(lightningSwitch().title).toBe('30 steps');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ steps: 30, speed: 'full' }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ steps: 30, speed: 'full' }),
+      ),
     );
   });
 
@@ -1619,8 +1633,10 @@ describe('Edit Lightning toggle', () => {
     const user = await mountWith(snapshot);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ steps: 40, speed: 'full' }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ steps: 40, speed: 'full' }),
+      ),
     );
   });
 
@@ -1961,7 +1977,7 @@ describe('Job activity', () => {
     render(App);
     await screen.findByRole('button', { name: 'Cancel' });
     await waitFor(() =>
-      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Saving the result'),
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Saving…'),
     );
     const bar = document.querySelector('.status-bar')!;
     const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
@@ -2844,14 +2860,16 @@ describe('LocalSR desktop interface', () => {
     expect(memory.checked).toBe(true);
     await user.click(memory);
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
-    expect(api.startJobs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        // The row takes its default quantisation.
-        video_model_id: 'seedvr2_3b_q4',
-        video_hdr_mode: 'tone_map',
-        video_target_resolution: 512,
-        video_low_memory: false,
-      }),
+    await waitFor(() =>
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          // The row takes its default quantisation.
+          video_model_id: 'seedvr2_3b_q4',
+          video_hdr_mode: 'tone_map',
+          video_target_resolution: 512,
+          video_low_memory: false,
+        }),
+      ),
     );
     await useGreen2Upscaler(user, /^HAT-S ×4/);
     output = await openOutputSheet(user);
@@ -3596,14 +3614,16 @@ describe('LocalSR desktop interface', () => {
 
     await pickUpscaler(user, /^FlashVSR v1\.1 — Labs/);
     await user.click(screen.getByRole('button', { name: 'Upscale' }));
-    expect(api.startJobs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        video_model_id: 'flashvsr_v11',
-        fix_stages: [],
-        deflicker: false,
-        video_interpolation: 'off',
-        video_hdr_mode: 'tone_map',
-      }),
+    await waitFor(() =>
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          video_model_id: 'flashvsr_v11',
+          fix_stages: [],
+          deflicker: false,
+          video_interpolation: 'off',
+          video_hdr_mode: 'tone_map',
+        }),
+      ),
     );
   });
 
@@ -4346,10 +4366,9 @@ describe('LocalSR desktop interface', () => {
       Object.assign(restarted.runtime, { worker, status_title: title, status_detail: detail });
       api.refreshSnapshot.mockResolvedValue(restarted);
       refresh();
+      // F-2: engine startup stays silent at idle ('Ready').
       await waitFor(() =>
-        expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(
-          new RegExp(`^${title}`),
-        ),
+        expect(document.querySelector('.status-copy strong')?.textContent ?? '').toBe('Ready'),
       );
     }
     const failure = screen.getByRole('alert', { name: 'Last error' });
@@ -4378,10 +4397,10 @@ describe('LocalSR desktop interface', () => {
       api.bootstrap.mockResolvedValue(structuredClone(snapshot));
       api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
       render(App);
+      const expectedTitle =
+        snapshot.runtime.worker === 'starting' ? 'Ready' : snapshot.runtime.status_title;
       await waitFor(() =>
-        expect(document.querySelector('.status-copy strong')?.textContent).toBe(
-          snapshot.runtime.status_title,
-        ),
+        expect(document.querySelector('.status-copy strong')?.textContent).toBe(expectedTitle),
       );
       return userEvent.setup();
     }
@@ -6531,7 +6550,9 @@ describe('LocalSR desktop interface', () => {
       type: 'job_completed',
       data: { job_id: 'job-progressive', output_path: '/output/complete.png' },
     });
-    await waitFor(() => expect(screen.getByTitle(/Dynamic maximum/).textContent).toBe('100%'));
+    // F-1a: zoom stays steady across job_completed (no resetView on job events).
+    await tick();
+    expect(screen.getByTitle(/Dynamic maximum/).textContent).toMatch(/^40[67]%$/);
     expect(stage?.style.left).toBe('50%');
     expect(stage?.style.top).toBe('50%');
   });
@@ -9257,7 +9278,7 @@ describe('Dialogs and refused host calls', () => {
     }
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(start);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Upscale' }));
   });
 
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
@@ -15946,9 +15967,10 @@ describe('Step names', () => {
       data: { job_id: 'job-steps', percentage: 31, completed_tiles: 0, total_tiles: 1 },
     });
 
+    // F-1a: progress percentage is suppressed before 1 s of a newly started job.
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent).toBe(
-        'Step 2 of 4 · Colour · 31%',
+        'Step 2 of 4 · Colour',
       ),
     );
     const stepLabelEl = document.querySelector('.step-label') as HTMLElement;
@@ -15982,9 +16004,7 @@ describe('Step names', () => {
         foot.querySelector('.foot-plan')?.getAttribute('aria-describedby') ?? '',
       )?.textContent,
     ).toBe('Plan: JPEG, Colour, Noise, Upscale 4×');
-    expect(document.querySelector('.status-copy strong')?.textContent).toBe(
-      'Step 2 of 4 · Colour · 31%',
-    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Step 2 of 4 · Colour');
   });
 
   it('holds a skipped step label in the viewer for 4 s and hides label and marks for a one-step job', async () => {
@@ -24482,10 +24502,12 @@ describe('Edit references', () => {
       ),
     );
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reference_ids: ['r-first', 'r-second'],
-      }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reference_ids: ['r-first', 'r-second'],
+        }),
+      ),
     );
   });
 
@@ -25936,11 +25958,11 @@ describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)',
     api.bootstrap.mockResolvedValue(structuredClone(snapshot));
     api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
     render(App);
-    await waitFor(() =>
-      expect(document.querySelector('.status-copy strong')?.textContent ?? '').not.toMatch(
-        /^Starting/,
-      ),
-    );
+    await waitFor(() => {
+      const text = document.querySelector('.status-copy strong')?.textContent ?? '';
+      expect(text).not.toBe('');
+      expect(text).not.toMatch(/^Starting/);
+    });
   };
 
   function countBarButtons() {

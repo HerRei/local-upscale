@@ -9,6 +9,13 @@ export interface StatusBarView {
   booting: boolean;
   cancelling: boolean;
   saving: boolean;
+  savingShown: boolean;
+  optimisticRun: boolean;
+  optimisticRunCount: number;
+  startingEngine: boolean;
+  showJobProgress: boolean;
+  showProgressNumbers: boolean;
+  selectedIsSaving: boolean;
   activeStepTitle: string;
   downloadStatus: DownloadLine | null;
   preparing: boolean;
