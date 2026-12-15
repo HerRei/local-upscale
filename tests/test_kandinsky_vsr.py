@@ -603,7 +603,10 @@ def _staged_engine(monkeypatch, plan: plans.KVSRPlan, free: dict) -> tuple:
 
     def read_vae(_path, device, dtype, *, parts, cancel_event=None, mapped=False):
         reads.append("+".join(parts))
-        return copy.deepcopy(vae)
+        partial = copy.deepcopy(vae)
+        for unused in set(kp.VAE_PARTS) - set(parts):
+            partial.get_submodule(unused).to("meta")
+        return partial
 
     def read_transformer(_path, device, dtype, *, cancel_event=None, mapped=False):
         reads.append("transformer")
@@ -1649,3 +1652,91 @@ def test_streamed_discrete_plans_disable_host_cache_and_release_stages(monkeypat
     )
     assert staged_engine.models.host_cache is True
     staged_engine.close()
+
+
+def test_pin_module_cpu_skips_unmaterialised_meta_tensors():
+    """Pinning a module whose unused half or buffer remains on meta must not raise
+    NotImplementedError while keeping materialised weights intact on CPU."""
+    _, vae, _ = _tiny_parts(53)
+    vae.decoder.to("meta")
+    vae.encoder.register_buffer("unmaterialised_buf", torch.empty(4, device="meta"))
+    before = {name: p.detach().clone() for name, p in vae.encoder.named_parameters()}
+
+    kp._pin_module_cpu(vae, pin=False)
+
+    assert all(p.device.type == "cpu" for p in vae.encoder.parameters())
+    assert all(p.device.type == "meta" for p in vae.decoder.parameters())
+    assert vae.encoder.unmaterialised_buf.device.type == "meta"
+    for name, param in vae.encoder.named_parameters():
+        assert torch.equal(param, before[name]), name
+
+    # Cached stage restore via _take_staged also skips meta tensors cleanly.
+    transformer, _, _ = _tiny_parts(53)
+    models = kp.KVSRModels(
+        transformer=transformer,
+        vae=None,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        staged=True,
+        host_cache=True,
+        transformer_path=Path("t"),
+        vae_path=Path("v"),
+    )
+    models._cached_stages["encoder"] = vae
+    restored = models._take_staged("encoder", lambda _where: vae)
+    assert restored is vae
+    assert models.stage_host_cache_hits == 1
+    assert restored.encoder.unmaterialised_buf.device.type == "meta"
+
+
+@pytest.mark.parametrize("plan_base", [plans.STAGED, plans.STAGED_SMALL])
+def test_non_streamed_staged_host_cache_with_partial_meta_vae(monkeypatch, plan_base):
+    """Non-streamed staged / staged-small plans with host_cache=True keep partial-meta VAEs
+    working across chunks without copying out of the unloaded half's meta tensors."""
+    plan = replace(
+        TINY_STAGED,
+        name=plan_base.name,
+        window=9,
+        overlap=4,
+        chunk_windows=1,
+        decode_tile=0,
+    )
+    monkeypatch.setattr(kp, "_available_host_ram_bytes", lambda: 32 * GIB)
+    engine, reads = _staged_engine(monkeypatch, plan, {"bytes": 10**12})
+    engine.models.host_cache = True
+    frames = _frames(14, 64, 48)
+    reference = _tiny_engine().process_frames(frames, resolution=96)
+
+    outputs = engine.process_frames(frames, resolution=96)
+    for got, want in zip(outputs, reference, strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert reads == ["encoder", "upscaler x2", "transformer", "decoder"]
+    assert engine.models.stage_host_cache_hits == 4
+    cached_enc = engine.models._cached_stages["encoder"]
+    cached_dec = engine.models._cached_stages["decoder"]
+    assert all(p.device.type == "cpu" for p in cached_enc.encoder.parameters())
+    assert all(p.device.type == "meta" for p in cached_enc.decoder.parameters())
+    assert all(p.device.type == "meta" for p in cached_dec.encoder.parameters())
+    assert all(p.device.type == "cpu" for p in cached_dec.decoder.parameters())
+
+
+def test_plan_boundary_between_8_and_12_gib_across_host_ram_tiers():
+    """Between 8 and 12 GiB free VRAM, normal and moderate host RAM pick stream-8 / stream-4
+    consistently (no jump to short-tiled or staged); tight host RAM falls back to short-tiled
+    at 12 GiB 2x, staged at 9.5-12 GiB, and refuses cleanly at 8 GiB."""
+    for scale in (2, 4):
+        for gib in (8.0, 9.5, 11.0, 12.0):
+            picked, _ = plans.choose_plan(int(gib * GIB), "cuda", scale, host_free_bytes=16 * GIB)
+            assert picked is plans.STREAM_8
+            picked_mod, _ = plans.choose_plan(
+                int(gib * GIB), "cuda", scale, host_free_bytes=int(3.0 * GIB)
+            )
+            assert picked_mod is plans.STREAM_4
+
+    tight_ram = int(1.5 * GIB)
+    assert plans.choose_plan(12 * GIB, "cuda", 2, host_free_bytes=tight_ram)[0] is plans.SHORT_TILED
+    assert plans.choose_plan(12 * GIB, "cuda", 4, host_free_bytes=tight_ram)[0] is plans.STAGED
+    assert plans.choose_plan(10 * GIB, "cuda", 2, host_free_bytes=tight_ram)[0] is plans.STAGED
+    assert plans.choose_plan(10 * GIB, "cuda", 4, host_free_bytes=tight_ram)[0] is plans.STAGED
+    assert plans.choose_plan(8 * GIB, "cuda", 2, host_free_bytes=tight_ram)[0] is None
+    assert plans.choose_plan(8 * GIB, "cuda", 4, host_free_bytes=tight_ram)[0] is None

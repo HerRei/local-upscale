@@ -610,9 +610,19 @@ def _module_nbytes(module: nn.Module) -> int:
     return sum(seen.values())
 
 
+def _move_materialised(
+    module: nn.Module, device: torch.device | str, *, non_blocking: bool = False
+) -> None:
+    """Move only materialised parameters and buffers of ``module``, leaving meta tensors untouched."""
+    target = torch.device(device)
+    module._apply(
+        lambda t: t if t.device.type == "meta" else t.to(target, non_blocking=non_blocking)
+    )
+
+
 def _pin_module_cpu(module: nn.Module, *, pin: bool) -> None:
     """Move a staged module to host RAM, pinning its tensors on CUDA/ROCm when allowed."""
-    module.to("cpu")
+    _move_materialised(module, "cpu")
     if not pin:
         return
     try:
@@ -715,7 +725,7 @@ class KVSRModels:
             if not host:
                 part = cached.get_submodule(key) if key in VAE_PARTS else cached
                 try:
-                    part.to(where, non_blocking=(self.device.type == "cuda"))
+                    _move_materialised(part, where, non_blocking=(self.device.type == "cuda"))
                 except BaseException:
                     del self._cached_stages[key]
                     part.to("meta")
