@@ -63,14 +63,14 @@ describe('photo bundles', () => {
     expect(photoModelUnavailable(q8, engine, mac16, 'mps')).toBeUndefined();
     expect(photoModelUnavailable(bf16, engine, mac16, 'mps')).toEqual({
       reason: `Kandinsky ImageSR 2.0 BF16 needs ${bf16.min_unified_memory_gb} GB of memory. This Mac has 16 GB.`,
-      tag: `Needs ${bf16.min_unified_memory_gb} GB`,
+      tag: `Needs ${bf16.min_unified_memory_gb} GB memory`,
     });
     expect(photoModelUnavailable(q8, engine, capabilities(8, [device('mps', 5)]), 'mps')?.tag).toBe(
-      `Needs ${q8.min_unified_memory_gb} GB`,
+      `Needs ${q8.min_unified_memory_gb} GB memory`,
     );
     const pc = capabilities(32, [device('cuda:0', 4), device('cuda:1', 16), device('cuda:2', 3)]);
     expect(photoModelUnavailable(q8, engine, pc, 'cuda:0')).toBeUndefined();
-    expect(photoModelUnavailable(q8, engine, pc, 'cuda:2')?.tag).toBe('Needs 4 GB');
+    expect(photoModelUnavailable(q8, engine, pc, 'cuda:2')?.tag).toBe('Needs 4 GB GPU');
     expect(photoModelUnavailable(q8, engine, pc, 'cuda:1')).toBeUndefined();
     expect(photoModelUnavailable(bf16, engine, pc, 'cuda:1')).toBeUndefined();
     // Both variants are too slow on the CPU (measured): the window hides them there.
@@ -204,7 +204,7 @@ describe('VOSR 2.0', () => {
     expect(photoModelUnavailable(vosr, { features }, mac16, 'mps')).toBeUndefined();
     expect(photoModelUnavailable(vosr, { features }, mac8, 'mps')).toEqual({
       reason: 'VOSR 2.0 needs 16 GB of memory. This Mac has 8 GB.',
-      tag: 'Needs 16 GB',
+      tag: 'Needs 16 GB memory',
     });
     expect(photoModelNeeds(vosr, 'mps')).toBe('needs 16 GB of memory');
     expect(photoModelRequirement(vosr, 'mps')).toBe('16 GB memory');

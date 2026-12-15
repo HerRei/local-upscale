@@ -651,6 +651,7 @@ impl Database {
         for item in &mut media {
             item.step_areas = areas.remove(&item.id).unwrap_or_default();
             item.own_settings = own.remove(&item.id);
+            item.scan = media_scan_choice(item);
         }
         Ok(media)
     }
@@ -688,6 +689,7 @@ impl Database {
             .remove(&item.id)
             .unwrap_or_default();
         item.own_settings = self.own_settings(Some(&item.id))?.remove(&item.id);
+        item.scan = media_scan_choice(&item);
         Ok(Some(item))
     }
 
@@ -2893,6 +2895,29 @@ fn side(stored: i64) -> u32 {
     u32::try_from(stored.max(0)).unwrap_or(u32::MAX)
 }
 
+fn media_scan_choice(media: &MediaItem) -> Option<String> {
+    if media.kind != "video" {
+        return None;
+    }
+    let scan = media
+        .own_settings
+        .as_ref()?
+        .step_stages
+        .iter()
+        .find(|stage| stage.step == "deinterlace")?;
+    let param = |key| scan.params.as_ref()?.get(key)?.as_str();
+    let mode = param("mode")
+        .filter(|mode| matches!(*mode, "field" | "film" | "detect"))
+        .unwrap_or("frame");
+    let parity = param("parity")
+        .filter(|parity| matches!(*parity, "tff" | "bff"))
+        .unwrap_or("auto");
+    if matches!(mode, "film" | "detect") && parity != "auto" {
+        return None;
+    }
+    Some(format!("{mode}:{parity}"))
+}
+
 fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
     Ok(MediaItem {
         id: row.get(0)?,
@@ -2945,6 +2970,7 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        scan: None,
         proxy: None,
         probe_error_code: row.get(31)?,
     })

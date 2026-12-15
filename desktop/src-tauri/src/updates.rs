@@ -301,6 +301,13 @@ impl EngineUpdate {
             .ok_or_else(|| invalid("This engine package has no signed file list"))
     }
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MlxComponentUpdate {
+    pub id: String,
+    pub manifest: DownloadFile,
+    pub archive: DownloadFile,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct ReleaseContract {
     pub channel: String,
@@ -335,6 +342,10 @@ pub struct ReleaseContract {
     /// Pack file URLs matching `AppBundleChunkIndex.packs` by filename for HTTP Range downloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_packs: Vec<crate::engine_chunks::PackUrl>,
+    /// Optional signed on-demand macOS MLX runtime component (FIX-PLAN P6). Outside
+    /// `ReleaseStatement` so older updaters ignore it; bound by its own minisign signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlx_component: Option<MlxComponentUpdate>,
 }
 
 impl ReleaseContract {

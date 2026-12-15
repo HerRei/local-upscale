@@ -474,9 +474,11 @@ def fake_apt(
         if command[:2] == ["dpkg-deb", "-f"]:
             stdout = package.encode() + b"\n"
         elif command[1:3] == ["apt-get", "install"]:
-            for path in (host, worker, menu):
+            for path in (host, worker):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"x")
+            menu.parent.mkdir(parents=True, exist_ok=True)
+            menu.write_text("[Desktop Entry]\nName=LocalSR\nExec=localsr-next\n", encoding="utf-8")
             host.chmod(0o755)
             worker.chmod(0o755)
         elif command[0] == "dpkg-query":
@@ -549,28 +551,47 @@ def test_deb_smoke_fails_when_the_host_runs_an_engine_apt_did_not_install(
     assert calls[-1] == ["sudo", "apt-get", "remove", "-y", "localsr"]
 
 
-def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) -> None:
+def test_deb_forbids_engine_chunks_and_checks_desktop_exec(tmp_path) -> None:
     import stat
 
     usr_bin = tmp_path / "usr/bin"
     apps = tmp_path / "usr/share/applications"
     usr_bin.mkdir(parents=True)
     apps.mkdir(parents=True)
-    for name in ("localsr-next", "engine-chunks"):
-        (usr_bin / name).write_bytes(b"")
-        (usr_bin / name).chmod(stat.S_IRWXU)
-    (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
-    listing = [
-        str(usr_bin / "localsr-next"),
-        str(usr_bin / "engine-chunks"),
-        str(apps / "LocalSR.desktop"),
-    ]
+    host_bin = usr_bin / "localsr-next"
+    host_bin.write_bytes(b"")
+    host_bin.chmod(stat.S_IRWXU)
+    desktop = apps / "LocalSR.desktop"
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=localsr-next %U\n", encoding="utf-8")
+    listing = [str(host_bin), str(desktop)]
+
     host, _files = smoke.deb_host_and_files(listing)
     assert host.name == "localsr-next"
-    (usr_bin / "other").write_bytes(b"")
-    (usr_bin / "other").chmod(stat.S_IRWXU)
+
+    # /usr/bin/engine-chunks must never be shipped in the .deb.
+    tool_bin = usr_bin / "engine-chunks"
+    tool_bin.write_bytes(b"")
+    tool_bin.chmod(stat.S_IRWXU)
+    with pytest.raises(RuntimeError, match="engine-chunks"):
+        smoke.deb_host_and_files(listing + [str(tool_bin)])
+    tool_bin.unlink()
+
+    # Any extra program in /usr/bin is still refused.
+    other_bin = usr_bin / "other"
+    other_bin.write_bytes(b"")
+    other_bin.chmod(stat.S_IRWXU)
     with pytest.raises(RuntimeError, match="one program"):
-        smoke.deb_host_and_files(listing + [str(usr_bin / "other")])
+        smoke.deb_host_and_files(listing + [str(other_bin)])
+    other_bin.unlink()
+
+    # .desktop Exec= must point at the host binary.
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=wrong-bin\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Exec="):
+        smoke.deb_host_and_files(listing)
+
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Exec="):
+        smoke.deb_host_and_files(listing)
 
 
 OLD_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.32.0.dist-info/RECORD")

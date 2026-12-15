@@ -476,6 +476,7 @@ fn fixture_engine_files_from(
         engine: Some(engine_update.clone()),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     let config = UpdateConfig {
         public_key,
@@ -3640,4 +3641,375 @@ fn older_nvidia_snapshot_omits_cuda_offers_and_marks_no_compatible_engine() {
     assert!(snapshot.active_backend.is_empty());
     assert!(snapshot.active_engine_id.is_empty());
     assert!(snapshot.installed.iter().all(|engine| !engine.active));
+}
+
+fn build_test_mlx_component_archive(
+    entries: &[(&str, &[u8])],
+) -> (
+    Vec<u8>,
+    Vec<crate::engine_payload::InstalledEngineFile>,
+    u64,
+) {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut files = Vec::new();
+    let mut unpacked_bytes = 0u64;
+    {
+        let mut tar = tar::Builder::new(&mut encoder);
+        for (path, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, path, *data).unwrap();
+            unpacked_bytes += data.len() as u64;
+            files.push(crate::engine_payload::InstalledEngineFile {
+                path: (*path).to_owned(),
+                size: data.len() as u64,
+                sha256: sha256_hex(data),
+            });
+        }
+        tar.finish().unwrap();
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    (encoder.finish().unwrap(), files, unpacked_bytes)
+}
+
+#[test]
+fn mlx_component_manifest_verification_checks_signature_platform_and_required_files() {
+    let public_key = crate::engine_files::test_signing::public_key();
+    let (archive, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"core-so"),
+        ("mlx/lib/libmlx.dylib", b"libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-metallib"),
+    ]);
+    let manifest_json =
+        |component_id: &str,
+         os: &str,
+         arch: &str,
+         listed: &[crate::engine_payload::InstalledEngineFile]| {
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "component": "mlx",
+                "format": "tar.gz",
+                "version": "0.8.0-rc2",
+                "mlx_version": "0.32.4",
+                "python_abi": "cp311",
+                "os": os,
+                "arch": arch,
+                "protocol_version": PROTOCOL_VERSION,
+                "component_id": component_id,
+                "archive": {
+                    "filename": "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz",
+                    "size": archive.len() as u64,
+                    "sha256": sha256_hex(&archive),
+                },
+                "file_count": listed.len() as u64,
+                "unpacked_bytes": listed.iter().map(|f| f.size).sum::<u64>(),
+                "files": listed,
+            }))
+            .unwrap()
+        };
+
+    let valid_bytes = manifest_json("mlx-0324-cp311-macos-aarch64", "macos", "aarch64", &files);
+    let valid_sig = crate::engine_files::test_signing::sign(&valid_bytes);
+    let verified =
+        verify_mlx_component_manifest(&valid_bytes, &valid_sig, &public_key, "macos", "aarch64")
+            .unwrap();
+    assert_eq!(
+        verified.manifest.component_id,
+        "mlx-0324-cp311-macos-aarch64"
+    );
+    assert_eq!(verified.manifest.unpacked_bytes, unpacked_bytes);
+
+    // Wrong key signature is refused.
+    let bad_sig = crate::engine_files::test_signing::sign_with_another_key(&valid_bytes);
+    assert!(
+        verify_mlx_component_manifest(&valid_bytes, &bad_sig, &public_key, "macos", "aarch64",)
+            .is_err()
+    );
+
+    // Wrong OS/arch is refused.
+    assert!(verify_mlx_component_manifest(
+        &valid_bytes,
+        &valid_sig,
+        &public_key,
+        "linux",
+        "x86_64",
+    )
+    .is_err());
+
+    // Path traversal component_id is refused.
+    let traversal = manifest_json("../escape", "macos", "aarch64", &files);
+    let traversal_sig = crate::engine_files::test_signing::sign(&traversal);
+    assert!(verify_mlx_component_manifest(
+        &traversal,
+        &traversal_sig,
+        &public_key,
+        "macos",
+        "aarch64",
+    )
+    .is_err());
+
+    // Missing required mlx.metallib is refused.
+    let without_metallib: Vec<_> = files
+        .iter()
+        .filter(|file| !file.path.ends_with("mlx.metallib"))
+        .cloned()
+        .collect();
+    let missing = manifest_json(
+        "mlx-missing-metallib",
+        "macos",
+        "aarch64",
+        &without_metallib,
+    );
+    let missing_sig = crate::engine_files::test_signing::sign(&missing);
+    assert!(
+        verify_mlx_component_manifest(&missing, &missing_sig, &public_key, "macos", "aarch64",)
+            .is_err()
+    );
+}
+
+#[test]
+fn mlx_component_install_isolates_path_and_reuses_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-test";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"core-so-payload"),
+        ("mlx/lib/libmlx.dylib", b"libmlx-dylib-payload"),
+        ("mlx/lib/mlx.metallib", b"MTLB-metallib-payload"),
+        ("mlx/utils.py", b"VALUE = 1\n"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let source_dir = tempfile::tempdir().unwrap();
+    fs::write(source_dir.path().join(manifest_name), &manifest_bytes).unwrap();
+    fs::write(
+        source_dir.path().join(format!("{manifest_name}.sig")),
+        &manifest_sig,
+    )
+    .unwrap();
+    fs::write(source_dir.path().join(archive_name), &archive_bytes).unwrap();
+    fs::write(
+        source_dir.path().join(format!("{archive_name}.sig")),
+        &archive_sig,
+    )
+    .unwrap();
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: "http://127.0.0.1:1/unreachable-offline.json".into(),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+
+    // Install from verified local manifest + archive (isolated from engines/ and models/).
+    let installed_runtime = install_mlx_component_from_dir_for(
+        &state,
+        None,
+        &config,
+        &source_dir.path().join(manifest_name),
+        "macos",
+        "aarch64",
+    )
+    .unwrap();
+
+    let expected_runtime = paths
+        .next_root
+        .join("components")
+        .join("mlx")
+        .join(component_id)
+        .join("runtime");
+    assert_eq!(installed_runtime, expected_runtime);
+    assert!(expected_runtime.join("mlx/lib/libmlx.dylib").is_file());
+    assert!(expected_runtime.join("mlx/lib/mlx.metallib").is_file());
+    // Install path isolation: engines/ and models/ remain untouched.
+    assert!(!paths.next_root.join("engines").join(component_id).exists());
+    assert!(!paths.model_root.join(component_id).exists());
+    let listed_engines = list_installed_engines_for(&paths, &config, None, "macos", "aarch64");
+    assert!(listed_engines.iter().all(|item| item.id != component_id));
+
+    // Offline reuse: with an unreachable feed URL, resolving and ensuring MLX succeeds
+    // completely offline without any network call.
+    let reused =
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64");
+    assert_eq!(reused.as_deref(), Some(expected_runtime.as_path()));
+    let ensured = tauri::async_runtime::block_on(ensure_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    assert_eq!(ensured, expected_runtime);
+
+    // Tampering with an installed file (even same-size corruption) invalidates offline reuse.
+    fs::write(
+        expected_runtime.join("mlx/lib/libmlx.dylib"),
+        b"Xibmlx-dylib-payload",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64"),
+        None
+    );
+
+    // Removal cleans up components/mlx cleanly without touching engines/ or models/.
+    remove_mlx_component_in(&state, None).unwrap();
+    assert!(!paths.next_root.join("components/mlx").exists());
+}
+
+#[test]
+fn mlx_component_online_download_verifies_and_isolates_from_engines() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-http";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"http-core-so"),
+        ("mlx/lib/libmlx.dylib", b"http-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-http-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (base, _seen_ranges, server) = serve_with_ranges(
+        vec![
+            (manifest_name.to_owned(), manifest_bytes.clone()),
+            (archive_name.to_owned(), archive_bytes.clone()),
+        ],
+        2,
+    );
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let runtime_dir = tauri::async_runtime::block_on(install_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(
+        runtime_dir,
+        paths
+            .next_root
+            .join("components")
+            .join("mlx")
+            .join(component_id)
+            .join("runtime")
+    );
+    // Server has stopped: a second ensure call succeeds completely offline.
+    let offline_dir = tauri::async_runtime::block_on(ensure_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    assert_eq!(offline_dir, runtime_dir);
+
+    let snap = mlx_component_snapshot_for(&state, &config, "macos", "aarch64").unwrap();
+    assert!(snap.installed);
+    assert!(snap.available);
+    assert_eq!(snap.component_id.as_deref(), Some(component_id));
+    assert_eq!(snap.stage, "installed");
+    // Non-macOS returns None.
+    assert!(mlx_component_snapshot_for(&state, &config, "linux", "x86_64").is_none());
 }

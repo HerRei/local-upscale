@@ -3,9 +3,9 @@
 //! offline payloads, switch between installed engines and remove unused ones.
 
 use std::{
-    collections::HashMap,
-    fs::{self, OpenOptions},
-    io::Write,
+    collections::{HashMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,8 +14,10 @@ use std::{
     time::Duration,
 };
 
+use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use reqwest::{header, StatusCode, Url};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 
@@ -27,14 +29,14 @@ use crate::{
     state::{emit_state_changed, lock, AppState},
     types::{
         EngineCatalogEntry, EngineDownloadStatus, EngineManagerSnapshot, EngineRecommendation,
-        InstalledEngine, PROTOCOL_VERSION,
+        InstalledEngine, MlxComponentSnapshot, PROTOCOL_VERSION,
     },
     update_storage,
     updates::{
         self, acquire, active_engine_id, channel, engine_executable_path_for_os,
         engine_meta_valid_for_host, invalid, key, read_engine_meta, require_space, safe_file_name,
         safe_id, signature, validate_contract_for_backend, verify_file, verify_statement_for_entry,
-        DownloadFile, EngineMeta, EngineUpdate, ReleaseContract, UpdateConfig,
+        DownloadFile, EngineMeta, EngineUpdate, MlxComponentUpdate, ReleaseContract, UpdateConfig,
     },
     worker,
 };
@@ -49,6 +51,23 @@ pub struct VerifiedCatalogEntry {
     pub engine: EngineUpdate,
 }
 
+#[derive(Clone, Debug)]
+pub struct VerifiedMlxCatalogEntry {
+    pub component_id: String,
+    pub version: String,
+    pub size: u64,
+    pub component: MlxComponentUpdate,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MlxDownloadStatus {
+    pub stage: String,
+    pub component_id: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct EngineControl {
     pub busy: AtomicBool,
@@ -56,6 +75,8 @@ pub struct EngineControl {
     status: Mutex<EngineDownloadStatus>,
     catalog: Mutex<Vec<VerifiedCatalogEntry>>,
     catalog_error: Mutex<Option<String>>,
+    mlx_catalog: Mutex<Option<VerifiedMlxCatalogEntry>>,
+    mlx_status: Mutex<MlxDownloadStatus>,
     /// Why the last feed read could not give an installed engine its signed file list, by
     /// engine id; the Engine dialog shows it on that engine's row.
     file_list_errors: Mutex<HashMap<String, String>>,
@@ -92,16 +113,17 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
         "cuda" => 0,
         "rocm" => 1,
         "directml" => 2,
-        "mps" => 3,
-        "cpu" => 4,
-        _ => 5,
+        "qnn" => 3,
+        "mps" => 4,
+        "cpu" => 5,
+        _ => 6,
     };
     (rank, backend)
 }
 
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda"),
+        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
         "linux" => matches!(backend, "cpu" | "cuda" | "rocm"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",
@@ -113,6 +135,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
         "CUDA" => Ok("cuda".into()),
         "ROCM" => Ok("rocm".into()),
         "DIRECTML" => Ok("directml".into()),
+        "QNN" => Ok("qnn".into()),
         "CPU" => Ok("cpu".into()),
         "MPS" => Ok("mps".into()),
         _ => Err(invalid("Unsupported engine payload backend")),
@@ -120,7 +143,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
 }
 
 fn infer_backend_from_id(id: &str) -> Option<String> {
-    for backend in ["cuda", "rocm", "directml", "mps", "cpu"] {
+    for backend in ["cuda", "rocm", "directml", "qnn", "mps", "cpu"] {
         if id.contains(&format!("-{backend}-")) {
             return Some(backend.into());
         }
@@ -345,6 +368,18 @@ pub(crate) fn update_catalog_from_feed(
             }
             if let Ok(mut err) = state.engines.catalog_error.lock() {
                 *err = None;
+            }
+            if let Ok(mlx_entry) = parse_feed_mlx_component_for(
+                raw_json,
+                config,
+                feed_channel,
+                installed_version,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ) {
+                if let Ok(mut slot) = state.engines.mlx_catalog.lock() {
+                    *slot = mlx_entry;
+                }
             }
             Some(entries)
         }
@@ -613,6 +648,8 @@ pub(crate) fn snapshot_for(
         .lock()
         .ok()
         .and_then(|guard| guard.clone());
+    let mlx_component =
+        mlx_component_snapshot_for(state, config, std::env::consts::OS, std::env::consts::ARCH);
     EngineManagerSnapshot {
         supported: !managed_by_store && !cfg!(target_os = "macos"),
         managed_by_store,
@@ -627,6 +664,7 @@ pub(crate) fn snapshot_for(
         download: state.engines.snapshot_status(),
         offer_after_move: engine_after_move(&state.paths.next_root)
             .filter(|backend| !cuda_blocked || backend != "cuda"),
+        mlx_component,
     }
 }
 
@@ -906,6 +944,16 @@ pub(crate) async fn refresh_engine_catalog_in(
     )?;
     *lock(&state.engines.catalog)? = parsed.clone();
     *lock(&state.engines.catalog_error)? = None;
+    if let Ok(mlx_entry) = parse_feed_mlx_component_for(
+        &feed_json,
+        config,
+        &chosen_channel,
+        installed_version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ) {
+        *lock(&state.engines.mlx_catalog)? = mlx_entry;
+    }
     anchor_from_catalog(state, app, config, &parsed).await;
     let snapshot = snapshot_for(
         state,
@@ -2678,6 +2726,1011 @@ pub(crate) fn anchor_installed_engines_at_start(state: &Arc<AppState>, app: &App
         }
         Err(_) => eprintln!("LocalSR stopped waiting for the update feed's engine file lists"),
     }
+}
+
+// --- On-demand macOS arm64 MLX runtime component (FIX-PLAN P6) -----------------------------
+
+const MLX_COMPONENT_SCHEMA: u32 = 1;
+const MLX_SIGNED_MANIFEST_FILE: &str = "mlx-component.signed.json";
+const MLX_ACTIVE_FILE: &str = "active.txt";
+const MAX_MLX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MLX_UNPACKED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const REQUIRED_MLX_FILES: [&str; 2] = ["mlx/lib/libmlx.dylib", "mlx/lib/mlx.metallib"];
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MlxComponentArchiveSpec {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MlxComponentManifest {
+    pub schema_version: u32,
+    pub component: String,
+    pub format: String,
+    pub version: String,
+    pub mlx_version: String,
+    pub python_abi: String,
+    pub os: String,
+    pub arch: String,
+    pub protocol_version: u32,
+    pub component_id: String,
+    pub archive: MlxComponentArchiveSpec,
+    pub file_count: u64,
+    pub unpacked_bytes: u64,
+    pub files: Vec<engine_payload::InstalledEngineFile>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedMlxComponentManifest {
+    pub manifest: MlxComponentManifest,
+    pub document: String,
+    pub signature: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredMlxComponentManifest {
+    document: String,
+    signature: String,
+}
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn mlx_supported_on(os: &str, arch: &str) -> bool {
+    os == "macos" && arch == "aarch64"
+}
+
+pub(crate) fn mlx_components_root(next_root: &Path) -> PathBuf {
+    next_root.join("components").join("mlx")
+}
+
+fn ensure_real_dir_if_exists(path: &Path) -> AppResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(invalid(format!(
+                    "MLX component path is not a regular directory: {}",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn ensure_real_component_parents(next_root: &Path) -> AppResult<PathBuf> {
+    let components = next_root.join("components");
+    if !ensure_real_dir_if_exists(&components)? {
+        fs::create_dir(&components)?;
+    }
+    let mlx_root = components.join("mlx");
+    if !ensure_real_dir_if_exists(&mlx_root)? {
+        fs::create_dir(&mlx_root)?;
+    }
+    Ok(mlx_root)
+}
+
+pub(crate) fn mlx_component_install_root(
+    next_root: &Path,
+    component_id: &str,
+) -> AppResult<PathBuf> {
+    if !safe_id(component_id) {
+        return Err(invalid("Invalid MLX component identifier"));
+    }
+    let components = next_root.join("components");
+    let _ = ensure_real_dir_if_exists(&components)?;
+    let mlx_root = components.join("mlx");
+    let _ = ensure_real_dir_if_exists(&mlx_root)?;
+    Ok(mlx_root.join(component_id))
+}
+
+/// Verify the minisign signature, schema, target platform, required MLX assets, and file
+/// listing of an MLX component manifest.
+pub(crate) fn verify_mlx_component_manifest(
+    bytes: &[u8],
+    signature_text: &str,
+    public_key: &str,
+    expected_os: &str,
+    expected_arch: &str,
+) -> AppResult<VerifiedMlxComponentManifest> {
+    let refused = || invalid("The MLX component manifest is not signed by this release's key");
+    if bytes.is_empty() || bytes.len() > MAX_MLX_MANIFEST_BYTES || public_key.is_empty() {
+        return Err(refused());
+    }
+    key(public_key)?
+        .verify(bytes, &signature(signature_text)?, false)
+        .map_err(|_| refused())?;
+    let document = std::str::from_utf8(bytes)
+        .map_err(|_| invalid("The MLX component manifest is not valid UTF-8"))?;
+    let manifest: MlxComponentManifest = serde_json::from_str(document)
+        .map_err(|error| invalid(format!("The MLX component manifest is invalid: {error}")))?;
+    if manifest.schema_version != MLX_COMPONENT_SCHEMA
+        || manifest.component != "mlx"
+        || manifest.format != "tar.gz"
+        || !mlx_supported_on(&manifest.os, &manifest.arch)
+        || manifest.os != expected_os
+        || manifest.arch != expected_arch
+        || manifest.protocol_version != PROTOCOL_VERSION
+        || semver::Version::parse(manifest.version.trim()).is_err()
+        || manifest.mlx_version.trim().is_empty()
+        || manifest.python_abi.trim().is_empty()
+        || !safe_id(&manifest.component_id)
+        || !safe_file_name(&manifest.archive.filename)
+        || manifest.archive.size == 0
+        || manifest.archive.size >= 2 * 1024u64.pow(3)
+        || !is_valid_sha256_hex(&manifest.archive.sha256)
+        || manifest.file_count == 0
+        || manifest.file_count > 50_000
+        || manifest.unpacked_bytes == 0
+        || manifest.unpacked_bytes > MAX_MLX_UNPACKED_BYTES
+        || manifest.files.len() as u64 != manifest.file_count
+    {
+        return Err(invalid(
+            "MLX component manifest metadata does not match this platform or schema",
+        ));
+    }
+    crate::engine_chunks::check_no_filesystem_aliases(
+        manifest.files.iter().map(|entry| entry.path.as_str()),
+    )?;
+    let mut total_size = 0u64;
+    let mut listed_paths = HashSet::with_capacity(manifest.files.len());
+    for entry in &manifest.files {
+        let rel = Path::new(&entry.path);
+        if !engine_payload::safe_relative(rel)
+            || engine_payload::canonical_relative_path(rel) != entry.path
+            || !is_valid_sha256_hex(&entry.sha256)
+            || !listed_paths.insert(entry.path.as_str())
+        {
+            return Err(invalid(
+                "MLX component manifest contains an invalid file entry",
+            ));
+        }
+        total_size = total_size
+            .checked_add(entry.size)
+            .ok_or_else(|| invalid("MLX component unpacked size overflow"))?;
+    }
+    if total_size != manifest.unpacked_bytes {
+        return Err(invalid(
+            "MLX component manifest file sizes do not match unpacked_bytes",
+        ));
+    }
+    for required in REQUIRED_MLX_FILES {
+        if !listed_paths.contains(required) {
+            return Err(invalid(format!(
+                "MLX component manifest is missing required runtime file {required}"
+            )));
+        }
+    }
+    Ok(VerifiedMlxComponentManifest {
+        manifest,
+        document: document.to_owned(),
+        signature: signature_text.trim().to_owned(),
+    })
+}
+
+fn verify_mlx_runtime_files(
+    runtime_dir: &Path,
+    expected_files: &[engine_payload::InstalledEngineFile],
+) -> AppResult<()> {
+    if !ensure_real_dir_if_exists(runtime_dir)? {
+        return Err(invalid("MLX component runtime directory is missing"));
+    }
+    let mut expected: HashMap<&str, &engine_payload::InstalledEngineFile> = expected_files
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    let mut stack = vec![runtime_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(invalid("MLX component contains a symbolic link"));
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.file_type().is_file() {
+                return Err(invalid("MLX component contains a non-regular file"));
+            }
+            let relative = path
+                .strip_prefix(runtime_dir)
+                .map_err(|_| invalid("MLX component file escaped runtime directory"))?;
+            let canonical = engine_payload::canonical_relative_path(relative);
+            let Some(expected_entry) = expected.remove(canonical.as_str()) else {
+                return Err(invalid(format!(
+                    "Unexpected file in MLX component runtime: {canonical}"
+                )));
+            };
+            if meta.len() != expected_entry.size {
+                return Err(invalid(format!(
+                    "MLX component file size mismatch: {canonical}"
+                )));
+            }
+            let (actual_size, actual_sha) = engine_payload::sha256_file(&path)?;
+            if actual_size != expected_entry.size || actual_sha != expected_entry.sha256 {
+                return Err(invalid(format!(
+                    "MLX component file checksum mismatch: {canonical}"
+                )));
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return Err(invalid("MLX component runtime is missing signed files"));
+    }
+    Ok(())
+}
+
+fn read_verified_installed_mlx(
+    next_root: &Path,
+    public_key: &str,
+    os: &str,
+    arch: &str,
+) -> Option<(VerifiedMlxComponentManifest, PathBuf)> {
+    if !mlx_supported_on(os, arch) || public_key.is_empty() {
+        return None;
+    }
+    if !ensure_real_dir_if_exists(&next_root.join("components")).ok()? {
+        return None;
+    }
+    let mlx_root = mlx_components_root(next_root);
+    if !ensure_real_dir_if_exists(&mlx_root).ok()? {
+        return None;
+    }
+    let active_path = mlx_root.join(MLX_ACTIVE_FILE);
+    let active_meta = fs::symlink_metadata(&active_path).ok()?;
+    if active_meta.file_type().is_symlink()
+        || !active_meta.file_type().is_file()
+        || active_meta.len() > 256
+    {
+        return None;
+    }
+    let id = fs::read_to_string(&active_path).ok()?.trim().to_owned();
+    if !safe_id(&id) {
+        return None;
+    }
+    let install_root = mlx_root.join(&id);
+    if !ensure_real_dir_if_exists(&install_root).ok()? {
+        return None;
+    }
+    let signed_path = install_root.join(MLX_SIGNED_MANIFEST_FILE);
+    let signed_meta = fs::symlink_metadata(&signed_path).ok()?;
+    if signed_meta.file_type().is_symlink()
+        || !signed_meta.file_type().is_file()
+        || signed_meta.len() > 2 * MAX_MLX_MANIFEST_BYTES as u64
+    {
+        return None;
+    }
+    let stored: StoredMlxComponentManifest =
+        serde_json::from_slice(&fs::read(&signed_path).ok()?).ok()?;
+    let verified = verify_mlx_component_manifest(
+        stored.document.as_bytes(),
+        &stored.signature,
+        public_key,
+        os,
+        arch,
+    )
+    .ok()?;
+    if verified.manifest.component_id != id {
+        return None;
+    }
+    let runtime_dir = install_root.join("runtime");
+    verify_mlx_runtime_files(&runtime_dir, &verified.manifest.files).ok()?;
+    Some((verified, runtime_dir))
+}
+
+/// Resolve an already-installed, release-signed MLX runtime folder completely offline.
+pub(crate) fn resolve_installed_mlx_runtime_dir_for(
+    next_root: &Path,
+    public_key: &str,
+    os: &str,
+    arch: &str,
+) -> Option<PathBuf> {
+    read_verified_installed_mlx(next_root, public_key, os, arch).map(|(_, dir)| dir)
+}
+
+pub(crate) fn installed_mlx_runtime_dir(next_root: &Path) -> Option<PathBuf> {
+    let config = UpdateConfig::load();
+    resolve_installed_mlx_runtime_dir_for(
+        next_root,
+        &config.public_key,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+pub(crate) fn parse_feed_mlx_component_for(
+    raw_json: &serde_json::Value,
+    config: &UpdateConfig,
+    feed_channel: &str,
+    installed_version: &str,
+    os: &str,
+    arch: &str,
+) -> AppResult<Option<VerifiedMlxCatalogEntry>> {
+    if !mlx_supported_on(os, arch) {
+        return Ok(None);
+    }
+    let config = &config.feed_config();
+    let feed_version = raw_json["version"]
+        .as_str()
+        .ok_or_else(|| invalid("Update feed is missing a release version"))?;
+    let platforms = raw_json["platforms"]
+        .as_object()
+        .ok_or_else(|| invalid("Update feed is missing platform entries"))?;
+    let target_key = format!("darwin-aarch64-mps-{}", config.kind);
+    let Some(entry) = platforms.get(&target_key) else {
+        return Ok(None);
+    };
+    let localsr = &entry["localsr"];
+    if localsr.is_null() {
+        return Ok(None);
+    }
+    let contract: ReleaseContract = serde_json::from_value(localsr.clone())?;
+    if contract.protocol != PROTOCOL_VERSION {
+        return Ok(None);
+    }
+    validate_contract_for_backend(config, "mps", feed_channel, feed_version, &contract, true)?;
+    verify_statement_for_entry(
+        config,
+        &target_key,
+        "mps",
+        feed_channel,
+        feed_version,
+        installed_version,
+        &contract,
+        false,
+    )?;
+    let Some(component) = contract.mlx_component else {
+        return Ok(None);
+    };
+    if !safe_id(&component.id) {
+        return Err(invalid("Invalid MLX component id in update feed"));
+    }
+    let size = component
+        .manifest
+        .size
+        .checked_add(component.archive.size)
+        .ok_or_else(|| invalid("MLX component size overflow"))?;
+    Ok(Some(VerifiedMlxCatalogEntry {
+        component_id: component.id.clone(),
+        version: feed_version.to_owned(),
+        size,
+        component,
+    }))
+}
+
+fn publish_mlx_status(state: &AppState, app: Option<&AppHandle>, status: &MlxDownloadStatus) {
+    if let Ok(mut stored) = state.engines.mlx_status.lock() {
+        *stored = status.clone();
+    }
+    if let Some(app) = app {
+        let _ = app.emit(
+            "mlx-component-status",
+            serde_json::json!({
+                "stage": status.stage,
+                "component_id": status.component_id,
+                "downloaded": status.downloaded,
+                "total": status.total,
+                "error": status.error,
+            }),
+        );
+    }
+}
+
+fn mlx_component_snapshot_for(
+    state: &AppState,
+    config: &UpdateConfig,
+    os: &str,
+    arch: &str,
+) -> Option<MlxComponentSnapshot> {
+    if !mlx_supported_on(os, arch) {
+        return None;
+    }
+    let installed_info =
+        read_verified_installed_mlx(&state.paths.next_root, &config.public_key, os, arch);
+    let catalog_entry = state
+        .engines
+        .mlx_catalog
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let status = state
+        .engines
+        .mlx_status
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    let stage = if status.stage.is_empty() {
+        if installed_info.is_some() {
+            "installed".to_owned()
+        } else {
+            "idle".to_owned()
+        }
+    } else {
+        status.stage
+    };
+    let installed = installed_info.is_some();
+    let component_id = installed_info
+        .as_ref()
+        .map(|(verified, _)| verified.manifest.component_id.clone())
+        .or_else(|| {
+            catalog_entry
+                .as_ref()
+                .map(|entry| entry.component_id.clone())
+        })
+        .or_else(|| (!status.component_id.is_empty()).then_some(status.component_id));
+    let version = installed_info
+        .as_ref()
+        .map(|(verified, _)| verified.manifest.mlx_version.clone())
+        .or_else(|| catalog_entry.as_ref().map(|entry| entry.version.clone()));
+    let size = catalog_entry
+        .as_ref()
+        .map(|entry| entry.size)
+        .or_else(|| {
+            installed_info
+                .as_ref()
+                .map(|(verified, _)| verified.manifest.unpacked_bytes)
+        })
+        .unwrap_or(0);
+    Some(MlxComponentSnapshot {
+        installed,
+        available: catalog_entry.is_some(),
+        component_id,
+        version,
+        size,
+        stage,
+        downloaded: status.downloaded,
+        total: status.total,
+        error: status.error,
+    })
+}
+
+fn extract_and_commit_mlx_component(
+    next_root: &Path,
+    verified: &VerifiedMlxComponentManifest,
+    archive_path: &Path,
+) -> AppResult<PathBuf> {
+    let manifest = &verified.manifest;
+    let archive_meta = fs::symlink_metadata(archive_path)
+        .map_err(|_| invalid("MLX component archive does not exist"))?;
+    if archive_meta.file_type().is_symlink() || !archive_meta.file_type().is_file() {
+        return Err(invalid("MLX component archive must be a regular file"));
+    }
+    let (archive_size, archive_sha) = engine_payload::sha256_file(archive_path)?;
+    if archive_size != manifest.archive.size || archive_sha != manifest.archive.sha256 {
+        return Err(invalid("MLX component archive checksum or size mismatch"));
+    }
+
+    let mlx_root = ensure_real_component_parents(next_root)?;
+    require_space(
+        available_space(&mlx_root)?,
+        manifest
+            .unpacked_bytes
+            .checked_add(32 * 1024 * 1024)
+            .ok_or_else(|| invalid("MLX component unpacked size overflow"))?,
+    )?;
+
+    let staging = mlx_root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
+    let runtime_staging = staging.join("runtime");
+    fs::create_dir_all(&runtime_staging)?;
+
+    let unpack_result: AppResult<()> = (|| {
+        let file = File::open(archive_path)?;
+        let mut archive = tar::Archive::new(GzDecoder::new(file));
+        archive.set_overwrite(false);
+        let mut expected: HashMap<&str, &engine_payload::InstalledEngineFile> = manifest
+            .files
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect();
+        let mut count = 0u64;
+        let mut total_bytes = 0u64;
+        let mut seen_lower = HashSet::with_capacity(manifest.files.len());
+        let mut folders = HashSet::from([staging.clone(), runtime_staging.clone()]);
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let relative = entry.path()?.into_owned();
+            if !engine_payload::safe_relative(&relative) || !entry.header().entry_type().is_file() {
+                return Err(invalid(
+                    "MLX component archive contains an unsafe or non-file entry",
+                ));
+            }
+            let canonical = engine_payload::canonical_relative_path(&relative);
+            if !seen_lower.insert(canonical.to_lowercase()) {
+                return Err(invalid("MLX component archive contains duplicate entries"));
+            }
+            let Some(expected_file) = expected.remove(canonical.as_str()) else {
+                return Err(invalid(format!(
+                    "MLX component archive contains an unlisted file: {canonical}"
+                )));
+            };
+            let entry_size = entry.size();
+            count += 1;
+            total_bytes = total_bytes
+                .checked_add(entry_size)
+                .ok_or_else(|| invalid("MLX component unpacked size overflow"))?;
+            if count > manifest.file_count || total_bytes > manifest.unpacked_bytes {
+                return Err(invalid("MLX component archive exceeds its manifest"));
+            }
+            if !entry.unpack_in(&runtime_staging)? {
+                return Err(invalid(
+                    "MLX component archive entry escaped staging directory",
+                ));
+            }
+            let unpacked = runtime_staging.join(&relative);
+            update_storage::sync_file(&unpacked)?;
+            let (actual_size, actual_sha) = engine_payload::sha256_file(&unpacked)?;
+            if actual_size != expected_file.size || actual_sha != expected_file.sha256 {
+                return Err(invalid(format!(
+                    "MLX component unpacked file digest mismatch: {canonical}"
+                )));
+            }
+            let mut cursor = unpacked.parent();
+            while let Some(parent) = cursor.filter(|p| p.starts_with(&runtime_staging)) {
+                if !folders.insert(parent.to_path_buf()) {
+                    break;
+                }
+                cursor = parent.parent();
+            }
+        }
+        let mut decoded = archive.into_inner();
+        let mut tail = (&mut decoded).take(1024 * 1024 + 1);
+        if io::copy(&mut tail, &mut io::sink())? > 1024 * 1024 {
+            return Err(invalid("MLX component archive has excess trailing data"));
+        }
+        if count != manifest.file_count
+            || total_bytes != manifest.unpacked_bytes
+            || !expected.is_empty()
+        {
+            return Err(invalid("MLX component archive is incomplete"));
+        }
+        let stored = StoredMlxComponentManifest {
+            document: verified.document.clone(),
+            signature: verified.signature.clone(),
+        };
+        update_storage::write_atomic(
+            &staging.join(MLX_SIGNED_MANIFEST_FILE),
+            &serde_json::to_vec(&stored)?,
+        )?;
+        for folder in &folders {
+            update_storage::sync_dir(folder)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = unpack_result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let destination = mlx_component_install_root(next_root, &manifest.component_id)?;
+    let retired = mlx_root.join(format!(".retired-{}", uuid::Uuid::new_v4()));
+    let had_existing = ensure_real_dir_if_exists(&destination)?;
+    if had_existing {
+        fs::rename(&destination, &retired)?;
+    }
+    if let Err(error) = fs::rename(&staging, &destination) {
+        if had_existing {
+            let _ = fs::rename(&retired, &destination);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error.into());
+    }
+    update_storage::sync_dir(&mlx_root)?;
+    if had_existing {
+        let _ = fs::remove_dir_all(&retired);
+    }
+    update_storage::write_atomic(
+        &mlx_root.join(MLX_ACTIVE_FILE),
+        manifest.component_id.as_bytes(),
+    )?;
+    Ok(destination.join("runtime"))
+}
+
+/// Install an MLX component from a local folder containing the signed manifest and archive
+/// (offline import and test helper).
+#[cfg(test)]
+pub(crate) fn install_mlx_component_from_dir_for(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+    config: &UpdateConfig,
+    manifest_path: &Path,
+    os: &str,
+    arch: &str,
+) -> AppResult<PathBuf> {
+    if !mlx_supported_on(os, arch) {
+        return Err(invalid(
+            "The MLX component is only available on Apple Silicon Macs",
+        ));
+    }
+    ensure_not_managed_or_busy(state)?;
+    ensure_no_running_jobs(state)?;
+    let _busy = acquire(&state.engines.busy)?;
+
+    let meta_fs = fs::symlink_metadata(manifest_path)
+        .map_err(|_| invalid("The selected MLX component manifest does not exist"))?;
+    if meta_fs.file_type().is_symlink() || !meta_fs.file_type().is_file() {
+        return Err(invalid("MLX component manifest must be a regular file"));
+    }
+    if meta_fs.len() == 0 || meta_fs.len() > MAX_MLX_MANIFEST_BYTES as u64 {
+        return Err(invalid("MLX component manifest size is invalid"));
+    }
+    let source_dir = manifest_path
+        .parent()
+        .ok_or_else(|| invalid("MLX component manifest has no parent folder"))?;
+    let manifest_bytes = fs::read(manifest_path)?;
+    let manifest_sig = read_signature_file(manifest_path)?;
+    let verified = verify_mlx_component_manifest(
+        &manifest_bytes,
+        &manifest_sig,
+        &config.public_key,
+        os,
+        arch,
+    )?;
+    let archive_path = source_dir.join(&verified.manifest.archive.filename);
+    let archive_sig = read_signature_file(&archive_path)?;
+    let archive_spec = DownloadFile {
+        name: verified.manifest.archive.filename.clone(),
+        url: String::new(),
+        size: verified.manifest.archive.size,
+        sha256: verified.manifest.archive.sha256.clone(),
+        signature: archive_sig,
+    };
+    verify_file(&archive_path, &archive_spec, &config.public_key)?;
+
+    let engine_files = lock(&state.worker.engine_files)?;
+    let runtime_dir =
+        extract_and_commit_mlx_component(&state.paths.next_root, &verified, &archive_path)?;
+    drop(engine_files);
+
+    if let Some(app) = app {
+        let _ = worker::restart_for_engine_switch(state, app);
+        emit_state_changed(app);
+    }
+    Ok(runtime_dir)
+}
+
+/// Download, verify, and install the signed on-demand MLX component from the update feed.
+pub(crate) async fn install_mlx_component_for(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+    config: &UpdateConfig,
+    installed_version: &str,
+    os: &str,
+    arch: &str,
+) -> AppResult<PathBuf> {
+    if !mlx_supported_on(os, arch) {
+        return Err(invalid(
+            "The MLX component is only available on Apple Silicon Macs",
+        ));
+    }
+    ensure_not_managed_or_busy(state)?;
+    if !lock(&state.settings)?.privacy_choice_made {
+        return Err(invalid("Choose update privacy settings first"));
+    }
+    ensure_no_running_jobs(state)?;
+    let _busy = acquire(&state.engines.busy)?;
+    state.engines.cancel.store(false, Ordering::SeqCst);
+
+    let entry = {
+        let existing = lock(&state.engines.mlx_catalog)?.clone();
+        match existing {
+            Some(entry) => entry,
+            None => {
+                let feed_channel = channel(state);
+                let feed_json = fetch_feed_json(config, &feed_channel).await?;
+                let parsed = parse_feed_mlx_component_for(
+                    &feed_json,
+                    config,
+                    &feed_channel,
+                    installed_version,
+                    os,
+                    arch,
+                )?
+                .ok_or_else(|| {
+                    invalid("No signed MLX component package was found in the update feed")
+                })?;
+                *lock(&state.engines.mlx_catalog)? = Some(parsed.clone());
+                parsed
+            }
+        }
+    };
+
+    if let Some((installed, runtime_dir)) =
+        read_verified_installed_mlx(&state.paths.next_root, &config.public_key, os, arch)
+    {
+        if installed.manifest.component_id == entry.component_id {
+            let status = MlxDownloadStatus {
+                stage: "installed".into(),
+                component_id: entry.component_id,
+                downloaded: entry.size,
+                total: entry.size,
+                error: None,
+            };
+            publish_mlx_status(state, app, &status);
+            return Ok(runtime_dir);
+        }
+    }
+
+    let component = entry.component.clone();
+    let component_id = entry.component_id.clone();
+    let cache_dir = state
+        .paths
+        .next_root
+        .join("updates")
+        .join("component-cache")
+        .join("mlx")
+        .join(&component_id);
+    fs::create_dir_all(&cache_dir)?;
+
+    let already_present = file_on_disk_progress(&cache_dir, &component.manifest)
+        .saturating_add(file_on_disk_progress(&cache_dir, &component.archive));
+    let total = entry.size;
+    let remaining = total.saturating_sub(already_present);
+    require_space(
+        available_space(&cache_dir)?,
+        remaining
+            .checked_add(128 * 1024 * 1024)
+            .ok_or_else(|| invalid("MLX component download size overflow"))?,
+    )?;
+
+    let mut status = MlxDownloadStatus {
+        stage: "downloading".into(),
+        component_id: component_id.clone(),
+        downloaded: already_present,
+        total,
+        error: None,
+    };
+    publish_mlx_status(state, app, &status);
+
+    let result: AppResult<PathBuf> = async {
+        let mut last_emit = std::time::Instant::now();
+        let mut on_progress = |delta: i64| {
+            if delta >= 0 {
+                status.downloaded = status.downloaded.saturating_add(delta as u64).min(total);
+            } else {
+                status.downloaded = status.downloaded.saturating_sub((-delta) as u64);
+            }
+            if last_emit.elapsed() >= Duration::from_millis(100) || status.downloaded >= total {
+                publish_mlx_status(state, app, &status);
+                last_emit = std::time::Instant::now();
+            }
+        };
+
+        download_file_resumable(
+            &component.manifest,
+            &cache_dir,
+            config,
+            &state.engines.cancel,
+            &mut on_progress,
+        )
+        .await?;
+        let manifest_bytes = updates::read_verified(
+            &cache_dir.join(&component.manifest.name),
+            &component.manifest,
+            &config.public_key,
+        )?;
+        let verified = verify_mlx_component_manifest(
+            &manifest_bytes,
+            &component.manifest.signature,
+            &config.public_key,
+            os,
+            arch,
+        )?;
+        if verified.manifest.component_id != component_id
+            || verified.manifest.archive.filename != component.archive.name
+            || verified.manifest.archive.size != component.archive.size
+            || verified.manifest.archive.sha256 != component.archive.sha256
+        {
+            return Err(invalid(
+                "MLX component manifest does not match the signed feed entry",
+            ));
+        }
+
+        download_file_resumable(
+            &component.archive,
+            &cache_dir,
+            config,
+            &state.engines.cancel,
+            &mut on_progress,
+        )
+        .await?;
+
+        status.stage = "installing".into();
+        status.downloaded = total;
+        publish_mlx_status(state, app, &status);
+
+        let next_root = state.paths.next_root.clone();
+        let archive_path = cache_dir.join(&component.archive.name);
+        let state_for_commit = state.clone();
+        let runtime_dir = tauri::async_runtime::spawn_blocking(move || -> AppResult<PathBuf> {
+            let _engine_files = lock(&state_for_commit.worker.engine_files)?;
+            extract_and_commit_mlx_component(&next_root, &verified, &archive_path)
+        })
+        .await
+        .map_err(|error| invalid(error.to_string()))??;
+
+        let _ = fs::remove_dir_all(&cache_dir);
+        status.stage = "installed".into();
+        status.error = None;
+        publish_mlx_status(state, app, &status);
+
+        if let Some(app) = app {
+            let _ = worker::restart_for_engine_switch(state, app);
+            emit_state_changed(app);
+        }
+        Ok(runtime_dir)
+    }
+    .await;
+
+    if let Err(error) = &result {
+        status.stage = if matches!(error, AppError::Validation(message) if message == "Engine download cancelled")
+        {
+            "cancelled".into()
+        } else {
+            "error".into()
+        };
+        status.error = Some(error.to_string());
+        publish_mlx_status(state, app, &status);
+    }
+    result
+}
+
+/// Reuse an already-installed verified MLX component offline when present, or download and
+/// install it via the signed feed when absent.
+pub(crate) async fn ensure_mlx_component_for(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+    config: &UpdateConfig,
+    installed_version: &str,
+    os: &str,
+    arch: &str,
+) -> AppResult<PathBuf> {
+    if let Some(runtime_dir) =
+        resolve_installed_mlx_runtime_dir_for(&state.paths.next_root, &config.public_key, os, arch)
+    {
+        return Ok(runtime_dir);
+    }
+    install_mlx_component_for(state, app, config, installed_version, os, arch).await
+}
+
+pub(crate) fn remove_mlx_component_in(
+    state: &Arc<AppState>,
+    app: Option<&AppHandle>,
+) -> AppResult<()> {
+    ensure_not_managed_or_busy(state)?;
+    let _busy = acquire(&state.engines.busy)?;
+    let _scheduler = lock(&state.scheduler)?;
+    ensure_no_running_jobs(state)?;
+    let engine_files = lock(&state.worker.engine_files)?;
+
+    let mlx_root = mlx_components_root(&state.paths.next_root);
+    if ensure_real_dir_if_exists(&mlx_root)? {
+        fs::remove_dir_all(&mlx_root)?;
+    }
+    let cache = state
+        .paths
+        .next_root
+        .join("updates")
+        .join("component-cache")
+        .join("mlx");
+    if ensure_real_dir_if_exists(&cache).unwrap_or(false) {
+        let _ = fs::remove_dir_all(&cache);
+    }
+    drop(engine_files);
+    publish_mlx_status(state, app, &MlxDownloadStatus::default());
+    if let Some(app) = app {
+        let _ = worker::restart_for_engine_switch(state, app);
+        emit_state_changed(app);
+    }
+    Ok(())
+}
+
+/// Queue the verified MLX component download when FlashVSR is installed on an Apple Silicon
+/// Mac whose default worker does not bundle MLX (and no verified MLX component is on disk).
+pub(crate) fn queue_mlx_component_install_for_flashvsr(state: Arc<AppState>, app: AppHandle) {
+    if !mlx_supported_on(std::env::consts::OS, std::env::consts::ARCH) {
+        return;
+    }
+    if crate::distribution::managed_by_store() {
+        return;
+    }
+    let already_has_flashvsr = lock(&state.engine)
+        .ok()
+        .and_then(|engine| {
+            engine
+                .as_ref()
+                .map(|info| info.video_engines.iter().any(|k| k == "flashvsr"))
+        })
+        .unwrap_or(false);
+    if already_has_flashvsr {
+        return;
+    }
+    let config = UpdateConfig::load();
+    if resolve_installed_mlx_runtime_dir_for(
+        &state.paths.next_root,
+        &config.public_key,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .is_some()
+    {
+        return;
+    }
+    if !config.enabled() {
+        return;
+    }
+    let privacy_ok = lock(&state.settings)
+        .ok()
+        .is_some_and(|settings| settings.privacy_choice_made);
+    if !privacy_ok || state.engines.busy.load(Ordering::SeqCst) {
+        return;
+    }
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = ensure_mlx_component_for(
+            &state,
+            Some(&app),
+            &config,
+            &version,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .await
+        {
+            eprintln!(
+                "LocalSR could not install the on-demand MLX component for FlashVSR: {error}"
+            );
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn install_mlx_component(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> AppResult<()> {
+    let config = UpdateConfig::load();
+    let version = app.package_info().version.to_string();
+    ensure_mlx_component_for(
+        &state,
+        Some(&app),
+        &config,
+        &version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .await
+    .map(|_| ())
+}
+
+#[tauri::command]
+pub fn cancel_mlx_component_install(state: State<'_, Arc<AppState>>) {
+    state.engines.cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub async fn remove_mlx_component(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> AppResult<()> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || remove_mlx_component_in(&state, Some(&app)))
+        .await
+        .map_err(|error| invalid(error.to_string()))?
 }
 
 #[cfg(test)]

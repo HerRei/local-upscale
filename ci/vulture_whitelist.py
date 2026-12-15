@@ -301,3 +301,6 @@ load_preview_probe
 FindStampsRequest
 SequenceProxyRequest
 media_id
+
+# On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
+describe_mlx_runtime

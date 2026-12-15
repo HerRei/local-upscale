@@ -3,7 +3,13 @@ import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
-import { containerLabel, imageQualityName, isRawName } from './outputFormats';
+import {
+  containerLabel,
+  imageQualityName,
+  isFitsName,
+  isRawName,
+  photoDepthRow,
+} from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
@@ -48,6 +54,7 @@ const PHOTO_FORMAT_NAMES: Record<UiSettings['output_format'], string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 
 const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
@@ -87,6 +94,9 @@ const PHOTO_EXTENSION_NAMES: Record<string, string> = {
   tiff: 'TIFF',
   webp: 'WebP',
   heic: 'HEIC',
+  fits: 'FITS',
+  fit: 'FITS',
+  fts: 'FITS',
 };
 
 function photoTypeFromName(name: string): string {
@@ -108,7 +118,36 @@ export function mediaFacts(media: MediaItem | undefined): string {
     const hdr = media.hdr_format || '';
     return [size, fps, duration, hdr].filter(Boolean).join(' · ');
   }
+  if (media.source_format === 'fits' || isFitsName(media.name)) {
+    const bits = media.bits ? `${media.bits}-bit` : '';
+    const mono = media.fits?.mono ? 'mono' : '';
+    return [size, 'FITS', bits, mono].filter(Boolean).join(' · ');
+  }
   return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
+}
+
+function outputFolder(
+  settings: UiSettings,
+  options: {
+    includeFolder?: boolean;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
+  } = {},
+): string {
+  if (options.includeFolder === false) return '';
+  const mode = settings.output_location ?? 'folder';
+  const destination =
+    mode === 'beside'
+      ? (options.besideFolder ?? '')
+      : mode === 'ask' && options.runBusy
+        ? options.activeAskFolder || settings.output_directory
+        : settings.output_directory;
+  return mode === 'ask' && !options.runBusy
+    ? 'asks at start'
+    : mode === 'beside' && !destination
+      ? 'next to each original'
+      : outputFolderName(destination);
 }
 
 /** One-line summary for the Output row in the Enhance panel foot. */
@@ -122,8 +161,12 @@ export function outputSummary(
     includeFolder?: boolean;
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
-    /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
+    /** The open photo's name: DNG/FITS is saved as a 16-bit TIFF for a photo that is not RAW/FITS. */
     photoName?: string;
+    /** The open photo's probed source_format (e.g. `fits`). */
+    sourceFormat?: string;
+    /** The open photo's source bit depth (8, 16, or 32) for resolving Automatic photo depth. */
+    photoBits?: number;
     besideFolder?: string | null;
     runBusy?: boolean;
     activeAskFolder?: string;
@@ -133,21 +176,7 @@ export function outputSummary(
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
-  const mode = settings.output_location ?? 'folder';
-  const destination =
-    mode === 'beside'
-      ? (options.besideFolder ?? '')
-      : mode === 'ask' && options.runBusy
-        ? options.activeAskFolder || settings.output_directory
-        : settings.output_directory;
-  const folder =
-    options.includeFolder === false
-      ? ''
-      : mode === 'ask' && !options.runBusy
-        ? 'asks at start'
-        : mode === 'beside' && !destination
-          ? 'next to each original'
-          : outputFolderName(destination);
+  const folder = outputFolder(settings, options);
   if (settings.task === 'video') {
     const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
@@ -172,12 +201,28 @@ export function outputSummary(
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
-  const format = savesAsTiff(saved, options.photoName)
-    ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
-    : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
-  const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
+  const alphaReplaced = saved !== settings.output_format;
+  const format =
+    savesAsTiff(saved, options.photoName) ||
+    savesFitsAsTiff(saved, options.photoName, options.sourceFormat)
+      ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
+      : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
+  const chosenName =
+    PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
+  const formatPart = alphaReplaced
+    ? `${format}, not ${chosenName}`
+    : imageQualityName(saved)
+      ? `${format} ${settings.jpeg_quality}`
+      : format;
+  const photoDepth = photoDepthRow(
+    settings,
+    options.photoBits !== undefined ? { bits: options.photoBits } : undefined,
+    options.steps,
+  );
+  const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
   const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
-  return [formatPart, transparent, folder].filter(Boolean).join(' · ');
+  const shownFolder = alphaReplaced ? '' : folder;
+  return [formatPart, depth, transparent, shownFolder].filter(Boolean).join(' · ');
 }
 
 /** Whether a stored step sets the alpha channel of the photo it runs on. */
@@ -205,7 +250,19 @@ function savesAsTiff(saved: UiSettings['output_format'], photoName: string | und
   return saved === 'dng' && photoName !== undefined && !isRawName(photoName);
 }
 
+/** FITS is chosen for a photo that is not a FITS file: it is saved as a 16-bit TIFF instead. */
+function savesFitsAsTiff(
+  saved: UiSettings['output_format'],
+  photoName: string | undefined,
+  sourceFormat?: string,
+): boolean {
+  return (
+    saved === 'fits' && photoName !== undefined && sourceFormat !== 'fits' && !isFitsName(photoName)
+  );
+}
+
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
+export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
@@ -220,7 +277,15 @@ export function outputTitle(
   if (settings.task === 'video') return summary;
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
-  return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
+  if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
+    return `${summary} · ${NOT_FITS_NOTE}`;
+  }
+  if (saved !== settings.output_format) {
+    return [summary, outputFolder(settings, options), ALPHA_FORMAT_NOTE]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return summary;
 }
 
 /** What the preview on the photo can be asked to show: a fix, or a step by its id. */
@@ -299,6 +364,8 @@ export interface EnhancePanelView {
   hasNothingToRun: boolean;
   nothingToRunReason: string;
   temporalUnavailableReason: string;
+  /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
+  removeGenerativeNote?: string;
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;
@@ -392,6 +459,8 @@ export interface EnhancePanelActions {
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   paintRemove: () => void;
+  /** Switches Remove objects fill method to MI-GAN from the foot note (W-15). */
+  useRemoveMiGan?: () => void;
   paintText: () => void;
   /** Opens painting the area of a step (named as its row is) on the open photo. */
   paintArea: (step: string, label: string) => void;

@@ -24,6 +24,7 @@
     libraryModelsForTask,
     rightsAllowPreset,
     stageTargets,
+    temporalDenoiseDetail,
     type PlanStage,
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
@@ -261,11 +262,17 @@
             }`
           : stage.model
             ? [
-                stage.kind === 'lowlight'
-                  ? lowLightPercent(
-                      lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
-                    )
-                  : '',
+                stage.kind === 'temporal_denoise'
+                  ? (stage.detail ??
+                    temporalDenoiseDetail(
+                      settings.step_stages?.find((s) => s.step === 'temporal_denoise'),
+                      stage.model,
+                    ))
+                  : stage.kind === 'lowlight'
+                    ? lowLightPercent(
+                        lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
+                      )
+                    : '',
                 stage.remembered ? 'Your pick' : '',
                 stage.model.support_tier === 'labs' ? 'Labs' : '',
                 stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
@@ -305,7 +312,12 @@
                         ? smoothingNote(
                             smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
                           )
-                        : ''}
+                        : stage.kind === 'temporal_denoise'
+                          ? (stage.detail ??
+                            temporalDenoiseDetail(
+                              settings.step_stages?.find((s) => s.step === 'temporal_denoise'),
+                            ))
+                          : (stage.detail ?? '')}
     <!-- The marks are what the user did; the model is a detail, said on the note line. -->
     {@const meta =
       stage.kind === 'repair' ? (stage.model ? displayName(stage.model) : '') : modelMeta}
@@ -509,6 +521,7 @@
   {settings}
   {selectedModel}
   capabilities={snapshot.capabilities}
+  build={snapshot.build}
   {usingTemporalVideo}
   {ownTiles}
   updateSettings={chooseInAdvanced}

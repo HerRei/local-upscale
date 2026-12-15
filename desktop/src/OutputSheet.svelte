@@ -20,6 +20,8 @@
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    photoDepthRow,
+    type PhotoBitDepth,
   } from './lib/outputFormats';
   import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './lib/types';
 
@@ -27,6 +29,8 @@
   export let selectedMedia: MediaItem | undefined = undefined;
   /** A camera RAW photo is in the queue: DNG is a format for it. */
   export let rawQueued = false;
+  /** A FITS astronomy photo is in the queue: FITS is a format for it. */
+  export let fitsQueued = false;
   /** `engine.features`: 10-bit SDR export is on offer when it lists it. */
   export let features: readonly string[] = [];
   /** Arrow keys between the segments of a row (the panel's own handler). */
@@ -60,7 +64,13 @@
       ? 'via FFmpeg'
       : 'needs your FFmpeg';
 
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format, rawQueued);
+  $: imageFormats = imageFormatChoices(
+    capabilities,
+    settings.output_format,
+    rawQueued,
+    fitsQueued,
+    features,
+  );
   // The long edge of the result of the open photo, or the size asked for in pixels: a format that
   // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
   $: limitEdge = ((): number => {
@@ -75,7 +85,13 @@
   })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
+  $: photoDepth = photoDepthRow(settings, selectedMedia);
   $: qualityName = imageQualityName(savedFormat);
+  const PHOTO_DEPTH_OPTIONS: readonly { value: PhotoBitDepth; label: string }[] = [
+    { value: 'auto', label: 'Automatic' },
+    { value: '8', label: '8-bit' },
+    { value: '16', label: '16-bit' },
+  ];
   $: containers = containerChoices(capabilities, settings.video_container, features);
   $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
   // ProRes and the image sequences have no quality setting.
@@ -156,7 +172,7 @@
       <span class="label-with-tip"
         ><label for="format">Format</label><HelpTip
           label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}`}
+          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}${imageFormats.some((choice) => choice.value === 'fits') ? " FITS writes 32-bit values for stacking and astro programs and keeps the file's header." : ''}`}
         /></span
       ><select
         id="format"
@@ -180,6 +196,35 @@
           >{/each}</select
       >
     </div>
+    {#if photoDepth.shown}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+            label="Bit depth"
+            text="Automatic keeps 16 bits when the photo has them, such as a 16-bit TIFF, a RAW or a FITS, and writes 8 bits otherwise. 16-bit files are about twice as large and hold smoother gradients for further editing."
+          /></span
+        >
+        <div
+          class="seg-inline photo-depth-switch"
+          role="radiogroup"
+          aria-labelledby="bit-depth-label"
+        >
+          {#each PHOTO_DEPTH_OPTIONS as option (option.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={photoDepth.value === option.value}
+              tabindex={photoDepth.value === option.value ? 0 : -1}
+              class:active={photoDepth.value === option.value}
+              {disabled}
+              on:keydown={radioGroupKeydown}
+              on:click={() => updateSettings({ photo_bit_depth: option.value })}
+              >{option.label}</button
+            >
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if qualityName}<div class="range-row">
         <div class="range-head">
           <span class="label-with-tip"
@@ -436,3 +481,13 @@
     mediaId={selectedMedia?.id ?? null}
   />
 </div>
+
+<style>
+  .photo-depth-switch {
+    grid-template-columns: minmax(max-content, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .photo-depth-switch button {
+    padding: 0 var(--space-2);
+    white-space: nowrap;
+  }
+</style>

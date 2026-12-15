@@ -65,7 +65,7 @@
     type SpeedEntry,
     type TimeCell,
   } from './lib/modelTime';
-  import { familyOf, type FamilyContext, type SizeLine } from './lib/families';
+  import { familyOf, formatFactMemory, type FamilyContext, type SizeLine } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
@@ -94,7 +94,12 @@
     videoModelSummary,
     videoModelsForJob,
   } from './lib/videoEngines';
-  import { estimateModelTrials, modelTimes, openCustomModelTutorial } from './lib/api';
+  import {
+    estimateModelTrials,
+    installMlxComponent,
+    modelTimes,
+    openCustomModelTutorial,
+  } from './lib/api';
   import {
     EDIT_FAMILIES,
     EDIT_GIB,
@@ -2878,10 +2883,12 @@
                 <dt>Download</dt>
                 <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
               </div>
-              <div>
-                <dt>Memory</dt>
-                <dd>{selectedVideo.min_unified_memory_gb} GB unified</dd>
-              </div>
+              {#if formatFactMemory(selectedVideo)}
+                <div>
+                  <dt>Memory</dt>
+                  <dd>{formatFactMemory(selectedVideo)}</dd>
+                </div>
+              {/if}
               <div>
                 <dt>Engine</dt>
                 <dd>{videoEngineName(selectedVideo.engine_kind)}</dd>
@@ -2896,6 +2903,23 @@
                 <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
                   ?.reason}
               </div>
+              {#if selectedVideo.engine_kind === 'flashvsr' && snapshot.engines?.mlx_component?.available && !snapshot.engines.mlx_component.installed}
+                {@const mlx = snapshot.engines.mlx_component}
+                {@const mlxBusy = mlx.stage === 'downloading' || mlx.stage === 'installing'}
+                <div class="actions">
+                  <button
+                    class="button"
+                    type="button"
+                    disabled={busy || mlxBusy}
+                    on:click={() => void installMlxComponent()}
+                    >{mlxBusy
+                      ? mlx.stage === 'installing'
+                        ? 'Installing MLX runtime…'
+                        : `Downloading MLX runtime (${mlx.total > 0 ? Math.round((mlx.downloaded / mlx.total) * 100) : 0}%)…`
+                      : `Download MLX runtime${mlx.size > 0 ? ` (${formatBytes(mlx.size)})` : ''}`}</button
+                  >
+                </div>
+              {/if}
             {:else if videoEst}
               <p class="time-basis">{videoEst.basisText}</p>
               {@render improveModel(selectedVideo.model_id)}
@@ -3040,10 +3064,12 @@
               <dt>Download</dt>
               <dd>{formatBytes(selectedInterpolation.total_size_bytes)}</dd>
             </div>
-            <div>
-              <dt>Memory</dt>
-              <dd>{selectedInterpolation.min_unified_memory_gb} GB unified</dd>
-            </div>
+            {#if formatFactMemory(selectedInterpolation)}
+              <div>
+                <dt>Memory</dt>
+                <dd>{formatFactMemory(selectedInterpolation)}</dd>
+              </div>
+            {/if}
             <div>
               <dt>Works on</dt>
               <dd>{selectedInterpolation.temporal_window} frames at once</dd>
@@ -3264,7 +3290,7 @@
                 Larger than this GPU · about {sysState.availableGbText} GB of system memory free right
                 now
               {:else if overMinimum}
-                Larger than this GPU · needs {need.gb} GB, the card has {cardGb} GB
+                Larger than this GPU · needs {need.gb} GB of GPU memory, the card has {cardGb} GB
               {:else if (fit === 'runs' || fit === 'heavy') && sysState?.exceedsAvailable}
                 {EDIT_FIT_LABELS[fit]} · needs about {sysState.neededGb} GB of system memory, about {sysState.availableGbText}
                 GB free right now

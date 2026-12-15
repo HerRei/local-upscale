@@ -1834,3 +1834,136 @@ test('opening a fix or finish popover shifts no panel row and stays inside 880×
   expect(dehaloBox.x + dehaloBox.width).toBeLessThanOrEqual(880);
   expect(dehaloBox.y + dehaloBox.height).toBeLessThanOrEqual(640);
 });
+
+test('astro: content, stretch and the blur amount', async ({ page }) => {
+  await openApp(page, {
+    photos: 0,
+    fits: { name: 'M31.fits', bits: 32, linear: true, mono: true },
+    worker: 'ready',
+    features: ['image_multi_fix', 'fix_strength', 'image_fits', 'diagnosis'],
+    extraModels: [
+      {
+        model_id: 'localsr_astro_deconv_x1',
+        name: 'AstroDeconv',
+        display_name: 'AstroDeconv',
+        native_scale: 1,
+        purposes: ['deblur'],
+        fixes: ['blur'],
+        content: ['astro'],
+        parameters: ['amount'],
+        preset_eligible: false,
+        commercial_use_allowed: true,
+        availability: 'available',
+        installed: true,
+        size_bytes: 24_000_000,
+      },
+      {
+        model_id: 'localsr_astro_denoise_x1',
+        name: 'AstroDenoise',
+        display_name: 'AstroDenoise',
+        native_scale: 1,
+        purposes: ['denoise'],
+        fixes: ['noise'],
+        content: ['astro'],
+        preset_eligible: false,
+        commercial_use_allowed: true,
+        availability: 'available',
+        installed: true,
+        size_bytes: 22_000_000,
+      },
+    ],
+    suggestions: {},
+    settings: {
+      task: 'upscale',
+      output_scale: 4,
+      auto_detect_content: true,
+      suggestions: true,
+      fits_stretch: 'auto',
+    },
+  });
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  // Photo facts line shows dimensions, FITS, bit depth, and mono.
+  await expect(page.locator('.pane-heading-facts')).toHaveText(
+    '4144 × 2822 · FITS · 32-bit · mono',
+  );
+
+  // Content auto-detects Astro (Auto) and Size starts at Same.
+  const content = page.locator('#upscale-content');
+  await expect(content).toHaveValue('astro');
+  await expect(content.locator('option[value="astro"]')).toHaveText('Astro (Auto)');
+  await expect(page.getByRole('radio', { name: 'Same size' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+
+  // Stretch row shows for linear FITS and writes fits_stretch.
+  const stretch = page.getByRole('radiogroup', { name: 'Stretch' });
+  await expect(stretch).toBeVisible();
+  await expect(stretch.getByRole('radio', { name: 'Automatic' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await stretch.getByRole('radio', { name: 'None' }).click();
+  await expect(stretch.getByRole('radio', { name: 'None' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { fits_stretch?: string };
+          }
+        )?.settings?.fits_stretch,
+    )
+    .toBe('none');
+
+  // Ticking Blur picks AstroDeconv with Amount slider (default 50%) and Astro copy.
+  await expect(page.locator('.fix-row[data-step="blur"]')).toHaveAttribute(
+    'title',
+    'Sharpens stars and fine detail blurred by the air and by tracking.',
+  );
+  await expect(page.locator('.fix-row[data-step="noise"]')).toHaveAttribute(
+    'title',
+    'Removes the grain of a stacked picture and keeps faint stars.',
+  );
+  await fix(page, 'Blur').check();
+  const blurValue = value(page, 'Blur');
+  await expect(blurValue).toHaveText('AstroDeconv · 50%');
+  await blurValue.click();
+  const blurPop = page.getByRole('group', { name: 'Blur options' });
+  const amountSlider = blurPop.getByRole('slider', { name: 'Amount' });
+  await expect(amountSlider).toHaveValue('50');
+  await amountSlider.evaluate((input: HTMLInputElement) => {
+    input.value = '75';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(blurValue).toHaveText('AstroDeconv · 75%');
+  await expect
+    .poll(async () => {
+      const saved = (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+        settings?: { fix_stages?: { fix: string; params?: { amount?: number } }[] };
+      };
+      return saved?.settings?.fix_stages?.find((s) => s.fix === 'blur')?.params?.amount;
+    })
+    .toBe(0.75);
+  await page.keyboard.press('Escape');
+
+  // Output sheet lists FITS enabled for a FITS photo.
+  await page.locator('.foot-output').click();
+  const fitsOpt = page.locator('#format option[value="fits"]');
+  await expect(fitsOpt).toHaveText('FITS');
+  await expect(fitsOpt).toBeEnabled();
+  await page.keyboard.press('Escape');
+
+  // Suggest is not offered for Astro content.
+  await page.getByRole('button', { name: 'Suggest' }).click();
+  await expect(page.locator('.recipe-draft')).toContainText(
+    'Not offered: astro photos are not checked.',
+  );
+});

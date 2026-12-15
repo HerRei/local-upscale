@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatBytes } from './lib/format';
-  import type { SizeLine } from './lib/families';
+  import { quantBlurb, type SizeLine } from './lib/families';
 
   /** The family's members, smallest download first. */
   export let lines: SizeLine[];
@@ -17,69 +17,6 @@
     too_heavy: 'Too heavy',
     unavailable: 'Unavailable',
   };
-
-  function quantBlurb(line: SizeLine): string {
-    const rawTag = line.tag.toLowerCase();
-    const combined = `${rawTag} ${line.variant}`.toLowerCase();
-    if (line.kind === 'photo_bundle') {
-      if (/\bq8\b|q8_/.test(rawTag)) {
-        return '8-bit quantized weights; fits 16 GB Macs and 10 GB GPUs with near-identical detail.';
-      }
-      if (/bf16|fp16/.test(rawTag)) {
-        return 'Full 16-bit BF16 weights; original precision for 24+ GB Macs and 16+ GB GPUs.';
-      }
-    }
-    if (line.kind === 'edit' || line.kind === 'reflection') {
-      if (/q2_k\s*mix/.test(rawTag)) {
-        return 'Mixed 2-bit; smallest download & lowest memory, softens fine detail.';
-      }
-      if (/\bq2\b|q2_/.test(rawTag)) {
-        return '2-bit compact; fits 16 GB machines with slightly softer fine detail.';
-      }
-      if (/\bq3\b|q3_/.test(rawTag)) {
-        return '3-bit compact; sharper than Q2 with moderate memory use.';
-      }
-      if (/\bq4\b|q4_/.test(rawTag)) {
-        return '4-bit balanced; best everyday trade-off of size, speed, and edit detail.';
-      }
-      if (/\bq5\b|q5_/.test(rawTag)) {
-        return '5-bit sharper; closer to full fidelity with a larger download.';
-      }
-      if (/\bq6\b|q6_/.test(rawTag)) {
-        return '6-bit high detail; near-lossless edit fidelity on higher-memory machines.';
-      }
-      if (/\bq8\b|q8_|bf16|fp8/.test(rawTag)) {
-        return '8-bit full detail; closest to original weights, largest download.';
-      }
-      if (/compact|small/.test(combined)) {
-        return 'Smaller download & lower memory; slight loss in fine detail.';
-      }
-      if (/balanced/.test(combined)) {
-        return 'Good balance of download size, speed, and edit detail.';
-      }
-      if (/high detail|full detail/.test(combined)) {
-        return 'Highest fidelity, closest to original weights; largest download.';
-      }
-    }
-    if (line.kind === 'video') {
-      if (/sharp/.test(combined)) {
-        return 'Crisper 4-bit Sharp tuning for stronger fine edge detail.';
-      }
-      if (/7b.*\bq4\b/.test(combined)) {
-        return 'Standard 4-bit 7B weights; smoother grain and natural texture.';
-      }
-      if (/q4/.test(combined)) {
-        return 'Compact 4-bit weights; smallest download and lowest memory.';
-      }
-      if (/fp8/.test(combined)) {
-        return '8-bit FP8 weights; mid-size download for higher-memory GPUs.';
-      }
-      if (/bf16|fp16|full/.test(combined)) {
-        return 'Full 16-bit weights; largest download.';
-      }
-    }
-    return '';
-  }
 
   $: isQuant =
     lines[0]?.kind === 'edit' ||

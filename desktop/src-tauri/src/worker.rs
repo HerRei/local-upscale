@@ -612,6 +612,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     }
     command.env("PYTHONUNBUFFERED", "1");
     command.env("LOCALSR_MODEL_DIR", state.model_root());
+    if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
+    {
+        command.env("LOCALSR_MLX_DIR", mlx_dir);
+    } else {
+        command.env_remove("LOCALSR_MLX_DIR");
+    }
     #[cfg(feature = "devdiag")]
     {
         command.env("LOCALSR_DEVDIAG", "1");
@@ -4504,6 +4510,12 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
         command.env("PYTHONUTF8", "1");
     }
     command.env("PYTHONUNBUFFERED", "1");
+    if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
+    {
+        command.env("LOCALSR_MLX_DIR", mlx_dir);
+    } else {
+        command.env_remove("LOCALSR_MLX_DIR");
+    }
     crate::process_priority::configure_command(&mut command, low_priority);
     Ok(command)
 }

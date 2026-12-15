@@ -993,7 +993,7 @@ describe('Edit task', () => {
     await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
     expect(stages.textContent).not.toContain('May not fit right now');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
@@ -1118,7 +1118,7 @@ describe('Edit task', () => {
     await user.click(heavyFamily);
     const quants = within(dialog).getByRole('list', { name: 'Quantisations' });
     const heavy = within(quants).getByRole('button', {
-      name: /^Full detail, Q8_0, .*, needs 48 GB, too heavy/,
+      name: /^Full detail, Q8_0, .*, graphics card 24 GB\+ · Mac 48 GB\+, too heavy/,
     }) as HTMLButtonElement;
     expect(heavy.disabled).toBe(false);
     await user.click(heavy);
@@ -1784,6 +1784,7 @@ afterEach(() => {
   updateState.set(emptyUpdateStatus);
   updateDialogOpen.set(false); // the dialog's store outlives each test's window
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -2896,6 +2897,7 @@ describe('LocalSR desktop interface', () => {
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
     const name = screen.getByRole('textbox', { name: 'Recipe name' });
     expect(document.activeElement).toBe(name);
+    await user.clear(name);
     await user.type(name, 'Portrait cleanup');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -3152,7 +3154,9 @@ describe('LocalSR desktop interface', () => {
       await user.type(field(), `  ${instruction}`);
       await openMenu(user);
       await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-      await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Colourise prints');
+      const nameField = screen.getByRole('textbox', { name: 'Recipe name' });
+      await user.clear(nameField);
+      await user.type(nameField, 'Colourise prints');
       await user.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
       const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
@@ -3613,7 +3617,7 @@ describe('LocalSR desktop interface', () => {
       'cuda:0',
       16,
       true,
-      'Needs 12 GB',
+      'Needs 12 GB GPU',
       /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
     ],
     [
@@ -3621,7 +3625,7 @@ describe('LocalSR desktop interface', () => {
       'mps',
       8,
       true,
-      'Needs 16 GB',
+      'Needs 16 GB memory',
       /^FlashVSR needs 16 GB of memory\. This Mac has 8 GB\.$/,
     ],
     [
@@ -3785,9 +3789,9 @@ describe('LocalSR desktop interface', () => {
     const kandinskyRow = within(library).getByRole('button', {
       name: /^Kandinsky VSR 2\.0 — Labs/,
     });
-    expect(within(row).getByText('Needs 16 GB')).toBeTruthy();
+    expect(within(row).getByText('Needs 16 GB memory')).toBeTruthy();
     expect(within(kandinskyRow).getByText('Unavailable')).toBeTruthy();
-    expect(within(library).getAllByText(/^Needs 16 GB$|^Unavailable$/)).toHaveLength(2);
+    expect(within(library).getAllByText(/^Needs 16 GB memory$|^Unavailable$/)).toHaveLength(2);
     await user.click(row);
     expect(
       within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),
@@ -7688,7 +7692,9 @@ describe('Several fixes in one pass', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Two fixes');
+    const twoFixesField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(twoFixesField);
+    await user.type(twoFixesField, 'Two fixes');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const recipe = api.saveRecipe.mock.calls[0][0];
@@ -10211,7 +10217,9 @@ describe('crash reports', () => {
     api.refreshSnapshot.mockResolvedValue(toggledSnap);
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByPlaceholderText('Name this setup'), 'Clean Speech');
+    const speechField = screen.getByPlaceholderText('Name this setup');
+    await user.clear(speechField);
+    await user.type(speechField, 'Clean Speech');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(
@@ -10682,6 +10690,63 @@ describe('Concurrent model downloads in the Model Library', () => {
       ),
     );
   });
+
+  it('a download error does not follow to another photo', async () => {
+    const snapshot = readySnapshot([image('photo-a', true), image('photo-b', false)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = false;
+
+    const hostSnapshot = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      for (const item of hostSnapshot.media) item.selected = item.id === id;
+      return undefined;
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(hostSnapshot));
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    emitWorker({
+      type: 'download-failed',
+      data: {
+        model_id: 'localsr_quick_x4_v1',
+        error_message: 'LocalSR Photo S: download checksum mismatch',
+        reason: 'damaged',
+        downloaded_bytes: 0,
+        total_bytes: 2_479_984,
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
+
+    // Selecting another photo hides the download error line.
+    await user.click(screen.getByRole('button', { name: /^photo-b\.png/ }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toContain(
+        'Download failed',
+      ),
+    );
+
+    // Returning to photo-a shows it again while the model is still needed.
+    await user.click(screen.getByRole('button', { name: /^photo-a\.png/ }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
+
+    // Switching away from the failed model hides the error line on photo-a too.
+    await user.click(screen.getByRole('radio', { name: 'Best' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toContain(
+        'Download failed',
+      ),
+    );
+  });
 });
 
 describe('video Same size, Fix, and Output resolution', () => {
@@ -10730,7 +10795,9 @@ describe('video Same size, Fix, and Output resolution', () => {
     // Save recipe as a video same-size recipe.
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Video Restore Fix');
+    const videoField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(videoField);
+    await user.type(videoField, 'Video Restore Fix');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const savedRecipe = api.saveRecipe.mock.calls.at(-1)![0] as Recipe;
@@ -13607,6 +13674,7 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
 
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
     nameField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(nameField);
     await user.type(nameField, 'Crisp 4x{Enter}');
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(expect.objectContaining({ name: 'Crisp 4x' })),
@@ -13638,7 +13706,9 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
     const trigger = screen.getByRole('button', { name: 'Recipes' });
     await user.click(trigger);
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Portraits 2x{Enter}');
+    const portraitsField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(portraitsField);
+    await user.type(portraitsField, 'Portraits 2x{Enter}');
 
     await waitFor(() =>
       expect(api.saveRecipe).toHaveBeenCalledWith(
@@ -17424,7 +17494,7 @@ describe('Backgr.', () => {
     expect(screen.queryByRole('checkbox', { name: 'Remove background' })).toBeNull();
   });
 
-  it('Remove stores the step, names it first on the plan line and says PNG · transparent', async () => {
+  it('Remove stores the step, names it first on the plan line and says PNG, not JPEG · transparent', async () => {
     const user = await mountWith(cutoutSnapshot());
     await user.click(screen.getByRole('checkbox', { name: 'Remove background' }));
     await waitFor(() =>
@@ -17435,7 +17505,7 @@ describe('Backgr.', () => {
       ),
     );
     await waitFor(() => expect(green2PlanLine()).toBe('Background → Upscale 4×'));
-    expect(within(foot()).getByText('PNG · transparent · Desktop')).toBeTruthy();
+    expect(within(foot()).getByText('PNG, not JPEG · transparent')).toBeTruthy();
   });
 
   it('a missing model shows its size on the cost line, Start and the segment', async () => {
@@ -17460,9 +17530,9 @@ describe('Backgr.', () => {
     const snapshot = cutoutSnapshot();
     snapshot.settings.step_stages = [{ step: 'remove_background', model_id: 'birefnet_general' }];
     const user = await mountWith(snapshot);
-    const line = within(foot()).getByText('PNG · transparent · Desktop');
+    const line = within(foot()).getByText('PNG, not JPEG · transparent');
     expect(line.closest('button')?.getAttribute('title')).toBe(
-      'PNG · transparent · Desktop · Saved as PNG to keep the transparent background.',
+      'PNG, not JPEG · transparent · Desktop · Saved as PNG to keep the transparent background.',
     );
     await user.click(line);
     const format = (await screen.findByLabelText('Format')) as HTMLSelectElement;
@@ -18511,14 +18581,14 @@ describe('Low light', () => {
     expect(value()!.textContent?.trim()).toBe('50%');
   });
 
-  it('unticking forgets the strength, ticking again starts at 50 %', async () => {
+  it('unticking remembers the strength, ticking again brings it back', async () => {
     const snapshot = dimSnapshot(true);
     snapshot.settings.step_stages = [stored(0.8)];
     const user = await mountWith(snapshot);
     await user.click(box()!);
     await waitFor(() => expect(lastSteps()).toEqual([]));
     await user.click(box()!);
-    await waitFor(() => expect(lastSteps()).toEqual([stored(0.5)]));
+    await waitFor(() => expect(lastSteps()).toEqual([stored(0.8)]));
   });
 
   it('leaves a stored repair and background alone and plans Dust & scratches → Low light → Background', async () => {
@@ -20096,7 +20166,7 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     const quants = within(library).getByRole('list', { name: 'Quantisations' });
     const bf16Btn = within(quants).getByRole('button', {
-      name: /^Full detail, BF16, .*, needs 24 GB, too heavy/,
+      name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
     });
     expect(bf16Btn).toBeTruthy();
     expect(
@@ -20131,11 +20201,13 @@ describe('Kandinsky ImageSR', () => {
     const library = await openGreen2UpscalerLibrary(user);
     await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const quants = within(library).getByRole('list', { name: 'Quantisations' });
-    const q8Btn = within(quants).getByRole('button', { name: /^Compact, Q8, .*, needs 4 GB/ });
+    const q8Btn = within(quants).getByRole('button', {
+      name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
+    });
     expect(q8Btn.getAttribute('aria-label')).not.toContain('too heavy');
     expect(
       within(quants).getByRole('button', {
-        name: /^Full detail, BF16, .*, needs 16 GB, too heavy/,
+        name: /^Full detail, BF16, .*, graphics card 16 GB\+ · Mac 24 GB\+, too heavy/,
       }),
     ).toBeTruthy();
   });
@@ -20605,7 +20677,9 @@ describe('Custom size', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
-    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Print 20x30');
+    const printField = screen.getByRole('textbox', { name: 'Recipe name' });
+    await user.clear(printField);
+    await user.type(printField, 'Print 20x30');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
@@ -21210,6 +21284,92 @@ describe('Remove objects', () => {
     };
     // Centred on (500, 400): x = round((500 - 192)/16)*16 = 304, y = round((400 - 192)/16)*16 = 208.
     expect(req.region).toEqual({ x: 304, y: 208, width: 384, height: 384 });
+  });
+
+  it('a stored Generative with too much paint blocks Start and offers MI-GAN', async () => {
+    const snapshot = objectsSnapshot(
+      {
+        remove_marks: 1,
+        remove_rev: 1,
+        remove_generative: { share: 0.231, limit: 0.159 },
+      },
+      [...FEATURES, 'image_remove_objects_model', 'image_remove_objects_generative'],
+    );
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'generative' } }];
+    snapshot.edit.step_models = [
+      ...(snapshot.edit.step_models ?? []),
+      {
+        ...snapshot.edit.step_models![0],
+        model_id: 'remove_gen_fill',
+        task: 'remove',
+        installed: true,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    const expectedTitle =
+      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+
+    const note = within(foot()).getByText(
+      /Remove objects: the painted area is too large for Generative\./,
+    );
+    expect(note).toBeTruthy();
+    const useMigan = within(foot()).getByRole('button', { name: 'Use MI-GAN' });
+    expect(useMigan.classList.contains('link-button')).toBe(true);
+
+    const start = document.querySelector<HTMLButtonElement>(
+      '.status-actions button.primary.start',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe(expectedTitle);
+
+    await user.click(useMigan);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'remove', params: { remove_method: 'gan' } }],
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        within(foot()).queryByText(/the painted area is too large for Generative\./),
+      ).toBeNull(),
+    );
+    expect(start.disabled).toBe(false);
+  });
+
+  it('in a batch the Generative size-limit note names the first affected photo', async () => {
+    const first = { ...image('first', true), remove_marks: 1, remove_rev: 1 };
+    const second = {
+      ...image('second', false),
+      remove_marks: 1,
+      remove_rev: 1,
+      remove_generative: { share: 0.21, limit: 0.15 },
+    };
+    const snapshot = readySnapshot([first, second]);
+    snapshot.engine!.features.push(
+      ...FEATURES,
+      'image_remove_objects_model',
+      'image_remove_objects_generative',
+    );
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+      step_stages: [{ step: 'remove', params: { remove_method: 'generative' } }],
+    });
+    await mountWith(snapshot);
+    expect(
+      within(foot()).getByText(/second\.png: the painted area is too large for Generative\./),
+    ).toBeTruthy();
+    const onlyOne = screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+    const all = screen.getByRole('button', { name: 'Upscale all 2' }) as HTMLButtonElement;
+    expect(onlyOne.disabled).toBe(false);
+    expect(all.disabled).toBe(true);
+    expect(all.title).toBe(
+      'One painted object covers 21 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.',
+    );
   });
 });
 

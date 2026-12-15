@@ -62,10 +62,13 @@ export const GENERATIVE_TIP =
   'Draws the picture anew from the photo and invents fine detail like hair, skin, and fabric, where faces are redrawn too so they do not match the real people. GPU only. Experimental (Labs).';
 
 /** The creativity the next start sends: the saved one, the release default without one. */
-export function creativityOf(primaryParams: Record<string, number> | undefined): number {
+export function creativityOf(primaryParams: Record<string, number | boolean> | undefined): number {
   const value = primaryParams?.[CREATIVITY_PARAM];
-  return Number.isInteger(value) && value! >= CREATIVITY_MIN && value! <= CREATIVITY_MAX
-    ? value!
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CREATIVITY_MIN &&
+    value <= CREATIVITY_MAX
+    ? value
     : CREATIVITY_DEFAULT;
 }
 
@@ -120,7 +123,7 @@ export function photoModelUnavailable(
     return installed > 0 && installed < needed
       ? {
           reason: `${name} needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB memory`,
         }
       : undefined;
   }
@@ -131,7 +134,7 @@ export function photoModelUnavailable(
     return needed > 0 && memory > 0 && memory < needed
       ? {
           reason: `${name} needs ${needed} GB of GPU memory. This GPU has ${memory} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB GPU`,
         }
       : undefined;
   }
@@ -146,7 +149,7 @@ export function photoModelUnavailable(
     return installed > 0 && installed < needed
       ? {
           reason: `${name} needs about ${needed} GB of memory on the CPU. This computer has ${installed} GB.`,
-          tag: `Needs ${needed} GB`,
+          tag: `Needs ${needed} GB RAM`,
         }
       : undefined;
   }
@@ -163,7 +166,9 @@ export function creativityLabel(value: number): string {
 
 /** What the plan line adds in brackets: '' at the default, else `Faithful`, `Creative` or
  * `creativity 6` for a level a recipe brought between the stops. */
-export function creativityNote(primaryParams: Record<string, number> | undefined): string {
+export function creativityNote(
+  primaryParams: Record<string, number | boolean> | undefined,
+): string {
   const value = creativityOf(primaryParams);
   if (value === CREATIVITY_DEFAULT) return '';
   return CREATIVITY_STOPS.some((stop) => stop.value === value)
@@ -171,7 +176,7 @@ export function creativityNote(primaryParams: Record<string, number> | undefined
     : `creativity ${value}`;
 }
 
-/** What a photo bundle needs on `deviceId`: `needs 10 GB of GPU memory`, `needs 16 GB of
+/** What a photo bundle needs on `deviceId`: `needs 4 GB of GPU memory`, `needs 16 GB of
  * memory` on a Mac, `not on the CPU`, `not on this device` elsewhere. */
 export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
   if (deviceId === 'mps')
@@ -182,7 +187,7 @@ export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
   return deviceId === 'cpu' && model.gpu_only ? 'not on the CPU' : 'not on this device';
 }
 
-/** The need on `deviceId` as the library's Needs line prints it: `10 GB GPU memory`,
+/** The need on `deviceId` as the library's Needs line prints it: `4 GB GPU memory`,
  * `16 GB memory`, `Not on the CPU`. */
 export function photoModelRequirement(model: PhotoBundle, deviceId: string): string {
   if (deviceId === 'mps')

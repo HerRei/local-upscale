@@ -2,7 +2,7 @@ import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { demoSnapshot } from './demo';
-import { createModelDownloads } from './modelDownloads';
+import { createModelDownloads, visibleDownloadFailures } from './modelDownloads';
 import type { AppSnapshot, ModelDownloadStatus, WorkerEnvelope } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 
@@ -233,5 +233,63 @@ describe('model downloads controller', () => {
     expect(get(controller.keptDownloadBytes)).toEqual({ first: 700 });
     worker('download-completed', first.model_id);
     expect(get(controller.keptDownloadBytes)).toEqual({});
+  });
+
+  it('scopes download failures to the photo and whether the model is still needed', () => {
+    const failures = {
+      m1: {
+        modelId: 'm1',
+        name: 'Model 1',
+        reason: 'offline' as const,
+        done: 0,
+        total: 100,
+        message: 'offline',
+      },
+      m2: {
+        modelId: 'm2',
+        name: 'Model 2',
+        reason: 'server' as const,
+        done: 0,
+        total: 100,
+        message: 'server',
+      },
+    };
+    const scopes = {
+      m1: { mediaId: 'photo-a', fromLibrary: false },
+      m2: { mediaId: 'photo-a', fromLibrary: true },
+    };
+
+    // Shown on photo-a while m1 is needed.
+    expect(
+      visibleDownloadFailures({
+        ids: ['m1', 'm2'],
+        failures,
+        scopes,
+        selectedMediaId: 'photo-a',
+        neededModelIds: new Set(['m1']),
+      }).map((entry) => entry.modelId),
+    ).toEqual(['m1', 'm2']);
+
+    // Hidden on photo-b.
+    expect(
+      visibleDownloadFailures({
+        ids: ['m1', 'm2'],
+        failures,
+        scopes,
+        selectedMediaId: 'photo-b',
+        neededModelIds: new Set(['m1']),
+      }),
+    ).toEqual([]);
+
+    // Plan failure m1 hides on photo-a once m1 is no longer needed; library failure m2 remains on photo-a.
+    expect(
+      visibleDownloadFailures({
+        ids: ['m1', 'm2'],
+        failures,
+        scopes,
+        selectedMediaId: 'photo-a',
+        neededModelIds: new Set(),
+      }).map((entry) => entry.modelId),
+    ).toEqual(['m2']);
   });
 });

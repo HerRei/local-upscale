@@ -47,6 +47,11 @@ notice, not a replacement for their license texts.
   third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML 1.24.4 and
   Torch 2.13.0 CPU for loading and conversion; `ml_dtypes` is Apache-2.0. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
+- **Windows ARM64 Snapdragon (QNN) Labs engine** — ONNX 1.23.2 (Apache-2.0), ONNX Runtime
+  1.31.1 (MIT), Torch 2.13.0 CPU, and `onnxruntime-qnn` 2.9.0 (Qualcomm Technologies, Inc., MIT
+  License, <https://github.com/onnxruntime/onnxruntime-qnn/releases/tag/v2.9.0>). The QNN plugin
+  carries its bundled Hexagon HTP runtime libraries and retains its shipped license and notice
+  files inside the frozen worker.
 - **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
@@ -210,8 +215,10 @@ notice, not a replacement for their license texts.
   [Pinned model release](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/tree/5932d05392420b67c1dac144d74212c442f0079e)
   · [Kandinsky Lab reference code](https://github.com/kandinskylab/kandinsky-6-sr/tree/45594943c2929538392ca3bf6272621b6dc7740c)
   · [Diffusers 0.42.1 source](https://github.com/huggingface/diffusers/tree/v0.42.1/src/diffusers/pipelines/kandinsky6).
-- **MLX** (Apple silicon packages only): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023
-  Apple Inc. They run FlashVSR and the Kandinsky ImageSR Q8 MLX backend on the GPU.
+- **MLX** (Apple silicon packages, or downloaded on demand as a signed macOS arm64 runtime
+  component): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023 Apple Inc. They run FlashVSR
+  and the Kandinsky ImageSR Q8 MLX backend on the GPU; when MLX is not installed, Kandinsky
+  ImageSR falls back to PyTorch MPS.
 - **RIFE frame interpolation** — the IFNet network code from Practical-RIFE (MIT, copyright
   2021 hzwer), with the license text in `src/localsr/video_models/rife/NOTICE.md`. The RIFE 4.26
   checkpoint (MIT, per the Practical-RIFE README) is an optional, checksum-pinned download and is

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "release": "v0.6.4",
+      "dir": "v0.6.4",
+      "settings_schema_version": 1,
+      "expected_media_count": 2,
+      "expected_job_count": 3,
+      "expected_recipe_count": 2,
+      "absent_db_columns": {
+        "media": [
+          "field_order",
+          "image_sequence",
+          "beside_folder",
+          "thumbnail_data_url",
+          "source_format",
+          "probe_error_code"
+        ],
+        "jobs": [
+          "queue_position",
+          "chained_from",
+          "scratch_identity_json",
+          "output_sha256"
+        ]
+      },
+      "absent_db_tables": [
+        "patch_timings",
+        "step_paint",
+        "media_settings",
+        "saved_model_runs",
+        "saved_engine_speeds"
+      ]
+    },
+    {
+      "release": "v0.7.4",
+      "dir": "v0.7.4",
+      "settings_schema_version": 2,
+      "expected_media_count": 2,
+      "expected_job_count": 3,
+      "expected_recipe_count": 2,
+      "absent_db_columns": {
+        "media": [
+          "beside_folder",
+          "thumbnail_data_url",
+          "source_format",
+          "bits",
+          "raw_cfa",
+          "fits_json",
+          "probe_error_code"
+        ],
+        "jobs": [
+          "queue_position",
+          "chained_from"
+        ],
+        "step_paint": [
+          "largest_share"
+        ]
+      },
+      "absent_db_tables": [
+        "media_settings"
+      ]
+    }
+  ]
+}

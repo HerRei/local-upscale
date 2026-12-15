@@ -14,7 +14,15 @@ import type {
 } from './types';
 
 const PLAIN_ROUTE_CONFIRMATION =
-  /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
+  /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|QNN|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
+
+const NPU_PREPARING_MESSAGE =
+  /^(?:(?:Preparing|Compiling|Converting) the model for .+?\((?:NPU|QNN)\)|(?:Preparing|Compiling|Converting) (?:the model|[A-Za-z0-9_-]+) for (?:the )?NPU)(?:\.|…|$)/;
+
+function activeJobModelName(snapshot: AppSnapshot): string {
+  const first = jobModelsInOrder(snapshot)[0];
+  return first ? modelDisplayName(snapshot, first.model_id) : 'the model';
+}
 
 const ARCH_ALIASES: Record<string, string> = {
   RealESRGAN: 'ESRGAN',
@@ -56,6 +64,9 @@ export function formatEngineStatus(message: string, snapshot: AppSnapshot): stri
   const trimmed = message.trim();
   if (!trimmed) return '';
   if (PLAIN_ROUTE_CONFIRMATION.test(trimmed)) return null;
+  if (NPU_PREPARING_MESSAGE.test(trimmed)) {
+    return `Preparing ${activeJobModelName(snapshot)} for the NPU…`;
+  }
   const archSet = new Set<string>(['PLKSR', 'ESRGAN', 'NERVE', 'HEART']);
   for (const model of snapshot.catalog.models) {
     if (
@@ -316,7 +327,8 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       'video_frame_completed',
       'video_stage_progress',
     ].includes(envelope.type) &&
-    next.runtime.hardware_note.includes(' s so far;')
+    (next.runtime.hardware_note.includes(' s so far;') ||
+      next.runtime.hardware_note.endsWith('for the NPU…'))
   )
     next.runtime.hardware_note = '';
   switch (envelope.type) {
@@ -794,11 +806,23 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = 'Could not finish';
       next.runtime.status_detail = String(data.error_message ?? 'Unknown worker error.');
       break;
+    case 'npu_preparing': {
+      if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
+      const modelId = String(data.model_id ?? '');
+      const modelName = modelId ? modelDisplayName(next, modelId) : activeJobModelName(next);
+      next.runtime.status_detail = `Preparing ${modelName} for the NPU…`;
+      next.runtime.estimated_remaining_seconds = 0;
+      next.runtime.hardware_note = '';
+      break;
+    }
     case 'engine_status': {
       if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
       const formatted = formatEngineStatus(String(data.message ?? ''), next);
       if (formatted === null) break;
       next.runtime.status_detail = formatted;
+      if (formatted.endsWith('for the NPU…')) {
+        next.runtime.estimated_remaining_seconds = 0;
+      }
       // The next progress tick replaces the detail line; the route note (a check, a GPU
       // slower than the CPU, part of a model on the CPU) stays until the job ends.
       next.runtime.hardware_note = next.runtime.status_detail;

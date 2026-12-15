@@ -5,6 +5,7 @@ import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps'
 import type {
   AppSnapshot,
   CatalogModel,
+  ContentKind,
   DeviceInfo,
   FixKind,
   FixStageSelection,
@@ -104,6 +105,11 @@ export function rememberedFixModel(
   return model && fitsFix(model, fix) && rightsAllowPreset(model) ? model : undefined;
 }
 
+/** True when a catalog model is dedicated solely to astrophotography (`content: ['astro']`). */
+export function isAstroOnlyModel(model: Pick<CatalogModel, 'content'>): boolean {
+  return Boolean(model.content?.length && model.content.every((kind) => kind === 'astro'));
+}
+
 /** The 1× checkpoint a Fix chip resolves to: the user's own choice, else by quality and hardware. */
 export function chooseFixModel(
   snapshot: AppSnapshot,
@@ -111,11 +117,28 @@ export function chooseFixModel(
   quality: 'quick' | 'best',
   pins: Record<string, string> = {},
   device?: DeviceInfo,
+  content?: ContentKind,
 ): CatalogModel | undefined {
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
   if (remembered) return remembered;
-  const candidates = available(snapshot.catalog.models).filter(
-    (model) => fitsFix(model, fix) && presetMayPick(model),
+  const usable = available(snapshot.catalog.models);
+  if (content === 'astro' && (fix === 'blur' || fix === 'noise')) {
+    const astroCandidates = usable.filter(
+      (model) =>
+        fitsFix(model, fix) && model.content?.includes('astro') && rightsAllowPreset(model),
+    );
+    const pool =
+      astroCandidates.length > 0
+        ? astroCandidates
+        : usable.filter((model) => fitsFix(model, fix) && model.content?.includes('astro'));
+    if (pool.length > 0) {
+      return (
+        device ? rankFixesForHardware(pool, quality, device) : rankForQuality(pool, quality)
+      )[0];
+    }
+  }
+  const candidates = usable.filter(
+    (model) => fitsFix(model, fix) && presetMayPick(model) && !isAstroOnlyModel(model),
   );
   return (
     device ? rankFixesForHardware(candidates, quality, device) : rankForQuality(candidates, quality)

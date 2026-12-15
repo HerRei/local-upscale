@@ -1,0 +1,112 @@
+{
+  "schema_version": 2,
+  "ui": {
+    "task": "upscale",
+    "quality": "best",
+    "content": "photo",
+    "content_domain": "film",
+    "selected_model_id": "hat_s_x4",
+    "fix_stages": [
+      {
+        "fix": "blur",
+        "model_id": "nafnet_gopro_deblur"
+      }
+    ],
+    "step_stages": [
+      {
+        "step": "grain",
+        "params": {
+          "strength": 35,
+          "size": 1.5
+        }
+      }
+    ],
+    "fixes": [
+      "blur"
+    ],
+    "output_scale": 4,
+    "output_format": "tif",
+    "output_format_070": "dng",
+    "output_bit_depth": 16,
+    "jpeg_quality": 95,
+    "tile_size": 256,
+    "halo": 32,
+    "precision": "fp32",
+    "precision_automatic": true,
+    "safe_memory": true,
+    "automatic_video_format": true,
+    "video_codec": "auto",
+    "video_container": "mp4",
+    "output_directory": "/synthetic/v074/exports",
+    "recipe_pins": [
+      "r074-film-scan"
+    ],
+    "recipe_recent": [
+      "r074-archive-video",
+      "r074-film-scan"
+    ],
+    "privacy_choice_made": true
+  },
+  "recipes": [
+    {
+      "id": "r074-film-scan",
+      "name": "35mm Film Scan",
+      "task": "upscale",
+      "model_id": "hat_s_x4",
+      "output_scale": 4,
+      "target_size": {
+        "kind": "long_edge",
+        "pixels": 4096,
+        "ppi": 300
+      },
+      "tile_size": 256,
+      "halo": 32,
+      "precision": "fp32",
+      "precision_automatic": true,
+      "safe_memory": true,
+      "output_format": "tif",
+      "output_format_070": "dng",
+      "output_bit_depth": 16,
+      "quality": "best",
+      "content": "photo",
+      "content_domain": "film",
+      "fixes": [
+        "blur"
+      ],
+      "stages": [
+        {
+          "kind": "fix",
+          "fix": "blur",
+          "model_id": "nafnet_gopro_deblur"
+        }
+      ],
+      "step_stages": [
+        {
+          "step": "grain",
+          "params": {
+            "strength": 35,
+            "size": 1.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "r074-archive-video",
+      "name": "Archive Video Master",
+      "task": "video",
+      "model_id": "localsr_quick_x4_v1",
+      "output_scale": 2,
+      "tile_size": 256,
+      "halo": 16,
+      "precision": "fp32",
+      "precision_automatic": true,
+      "safe_memory": true,
+      "video_container": "mkv",
+      "video_codec": "ffv1",
+      "video_hdr_mode": "preserve",
+      "video_crf": 18,
+      "quality": "quick",
+      "content": "photo"
+    }
+  ]
+}

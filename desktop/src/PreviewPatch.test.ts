@@ -726,4 +726,87 @@ describe('PreviewPatch', () => {
     expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
   });
+
+  it('a comparison that ends on a settings change says so', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = renderPatch({
+        patch: donePatch(),
+        patchB: donePatch(),
+        compare: {
+          kind: 'plan',
+          groupLabel: 'Compare plans',
+          aName: 'As set',
+          bName: 'Suggested',
+          bEntries: PLAN,
+        },
+        side: 'b',
+      });
+      await rerender({
+        compare: null,
+        compareEnded: 'Comparison ended: the settings changed.',
+      });
+      const status = screen.getByRole('status');
+      expect(status.textContent?.trim()).toBe('Comparison ended: the settings changed.');
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(screen.getByRole('status').textContent?.trim()).toBe(
+        'Comparison ended: the settings changed.',
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      expect(screen.queryByText('Comparison ended: the settings changed.')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('X moves focus with the pressed side', async () => {
+    renderPatch({
+      patch: donePatch(),
+      patchB: donePatch(),
+      compare: {
+        kind: 'plan',
+        groupLabel: 'Compare plans',
+        aName: 'As set',
+        bName: 'Suggested',
+        bEntries: PLAN,
+      },
+      side: 'a',
+    });
+    const compareGroup = screen.getByRole('group', { name: 'Compare plans' });
+    const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
+    aBtn.focus();
+    expect(document.activeElement).toBe(aBtn);
+
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(bBtn);
+
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(aBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(aBtn);
+
+    // Focus outside the Compare plans group is left untouched when pressing X.
+    const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+    handle.focus();
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(handle);
+  });
+
+  it('does not show a stalling synthetic percentage on a single-step run without granular progress', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      const slowSingle = runningPatch();
+      slowSingle.run_estimate_seconds = 12;
+      const { container } = renderPatch({ patch: slowSingle });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+      expect(loadingPill.textContent).not.toMatch(/%/);
+      const progress = container.querySelector('[role="progressbar"].patch-progress');
+      expect(progress?.hasAttribute('aria-valuenow')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

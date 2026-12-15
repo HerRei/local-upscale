@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import TargetSize from './TargetSize.svelte';
@@ -173,6 +174,29 @@ describe('TargetSize, in pixels', () => {
     const written = second.commit.mock.calls.at(-1)![0] as TargetSizeSetting;
     expect(written.pixels).toBe(3000);
     expect(written.ppi ?? null).toBeNull();
+  });
+
+  it('a typed size applies after a pause, without blur', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = props(edge(3000));
+      render(TargetSize, start);
+      const input = field('Long edge');
+      await fireEvent.input(input, { target: { value: '4500' } });
+      vi.advanceTimersByTime(399);
+      expect(start.commit).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(start.commit).toHaveBeenCalledTimes(1);
+      expect(start.commit).toHaveBeenLastCalledWith({ kind: 'long_edge', pixels: 4500 });
+
+      await fireEvent.input(input, { target: { value: '0' } });
+      vi.advanceTimersByTime(400);
+      await tick();
+      expect(start.commit).toHaveBeenCalledTimes(1);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('changing the kind keeps the number between the pixel kinds', async () => {

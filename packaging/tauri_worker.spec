@@ -90,9 +90,10 @@ datas = spandrel_datas + [
     ),
 ]
 edit_runtime = ROOT / ".cache" / "edit-runtime"
-if not edit_runtime.is_dir():
-    raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
-datas += [(str(edit_runtime), "edit")]
+if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
+    if not edit_runtime.is_dir():
+        raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
+    datas += [(str(edit_runtime), "edit")]
 # Diffusers checks installed distribution versions when SeedVR2 is imported.
 # Bundling importable modules alone leaves the packaged temporal engine broken.
 datas += copy_metadata("diffusers", recursive=True)
@@ -165,6 +166,20 @@ if find_spec("onnxruntime_ep_openvino") is not None:
         raise RuntimeError(f"The OpenVINO manifests must be bundled: {sorted(package_manifests)}")
     datas += openvino_notices + copy_metadata("onnxruntime-ep-openvino")
     onnx_hidden += ["onnxruntime_ep_openvino"]
+if find_spec("onnxruntime_qnn") is not None:
+    # Snapdragon NPU on Windows ARM64: standalone QNN plugin, HTP runtime DLLs, and Hexagon
+    # DSP skel/cat libraries. collect_all preserves onnxruntime_qnn's libs/ directory layout
+    # and platform_loader path setup (including non-PE .so/.cat skel files).
+    qnn_datas, qnn_binaries, qnn_hidden = collect_all("onnxruntime_qnn")
+    qnn_names = {Path(entry[0]).name.lower() for entry in (*qnn_datas, *qnn_binaries)}
+    for required_qnn in ("onnxruntime_providers_qnn.dll", "QnnHtp.dll"):
+        if required_qnn.lower() not in qnn_names:
+            raise RuntimeError(
+                f"The QNN runtime library ({required_qnn}) was not found for bundling"
+            )
+    datas += qnn_datas + copy_metadata("onnxruntime-qnn")
+    spandrel_binaries += qnn_binaries
+    onnx_hidden += ["onnxruntime_qnn", *qnn_hidden]
 coreml_hidden = []
 if sys.platform == "darwin" and find_spec("coremltools") is not None:
     # Core ML conversion and execution on Apple silicon. coremltools swallows a
@@ -204,7 +219,9 @@ if sys.platform == "darwin" and find_spec("coremltools") is not None:
     ):
         datas += copy_metadata(distribution)
 mlx_hidden = []
-if sys.platform == "darwin" and find_spec("mlx") is not None:
+separate_mlx = sys.platform == "darwin" and os.environ.get("LOCALSR_SEPARATE_MLX") == "1"
+mlx_excludes = ["mlx"] if separate_mlx else []
+if sys.platform == "darwin" and not separate_mlx and find_spec("mlx") is not None:
     # FlashVSR (Labs) runs on Metal through MLX. libmlx loads mlx.metallib from its own
     # directory, so the package keeps its layout; headers and CMake files stay out.
     mlx_datas, mlx_binaries, mlx_hidden = collect_all(
@@ -317,6 +334,7 @@ analysis = Analysis(
         "triton",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",
+        *mlx_excludes,
     ],
     noarchive=False,
     optimize=1,
@@ -358,6 +376,14 @@ def _is_unused_bundle_entry(dest_name: str) -> bool:
         return True
     if ".dsym/" in lower or lower.endswith(".dsym"):
         return True
+    if separate_mlx:
+        base_name = Path(normalized).name
+        if (
+            normalized == "mlx"
+            or normalized.startswith(("mlx/", "mlx-", "mlx_metal-"))
+            or base_name in ("libmlx.dylib", "libjaccl.dylib", "mlx.metallib")
+        ):
+            return True
     return False
 
 
@@ -433,7 +459,7 @@ if openvino_package_libraries:
 # importing mlx.core aborts the worker (SIGTRAP in mlx::core::metal::Device) before the
 # handshake. A link would be copied as a second 214 MB file by the app bundler, so the
 # library moves to the top level; the copy of libmlx.dylib in mlx/lib is never loaded.
-if sys.platform == "darwin" and find_spec("mlx") is not None:
+if sys.platform == "darwin" and not separate_mlx and find_spec("mlx") is not None:
     internal = Path(DISTPATH) / "engine" / "_internal"
     metallib = internal / "mlx" / "lib" / "mlx.metallib"
     if not (internal / "libmlx.dylib").is_file():
@@ -442,6 +468,18 @@ if sys.platform == "darwin" and find_spec("mlx") is not None:
         raise RuntimeError(f"The MLX Metal library is missing: {metallib}")
     metallib.replace(internal / "mlx.metallib")
     print("Moved mlx.metallib next to the libmlx.dylib that Python loads")
+elif separate_mlx:
+    internal = Path(DISTPATH) / "engine" / "_internal"
+    leaked = [
+        name
+        for name in ("mlx", "libmlx.dylib", "libjaccl.dylib", "mlx.metallib")
+        if (internal / name).exists()
+    ]
+    if leaked:
+        raise RuntimeError(
+            f"LOCALSR_SEPARATE_MLX=1 must not bundle MLX into the default worker: {leaked}"
+        )
+    print("Omitted MLX from the default macOS worker (LOCALSR_SEPARATE_MLX=1)")
 
 # PyInstaller collects a package's libraries where the package keeps them and links each from
 # the top of _internal (libtorch_cpu.dylib -> torch/lib/libtorch_cpu.dylib). The app bundler

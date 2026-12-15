@@ -216,6 +216,121 @@ describe('Precision selection', () => {
     expect(update).toHaveBeenLastCalledWith({ precision: 'auto' });
     expect(screen.getByRole('button', { name: 'About Precision' })).toBeTruthy();
   });
+
+  it('an NPU shows FP16', () => {
+    const qnnCapabilities: CapabilityInfo = {
+      ...base,
+      devices: [
+        {
+          id: 'qnn:0',
+          type: 'npu',
+          name: 'Snapdragon X Elite NPU (QNN)',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    };
+    render(RunSettings, {
+      settings: {
+        ...demoSnapshot().settings,
+        task: 'upscale',
+        device_id: 'qnn:0',
+        precision: 'auto',
+      },
+      selectedModel: { ...demoSnapshot().catalog.models[0], architecture: 'SPAN' },
+      capabilities: qnnCapabilities,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    const hardware = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    expect([...hardware.options].map((option) => option.textContent)).toEqual([
+      'Snapdragon X Elite NPU',
+      'CPU',
+    ]);
+    expect((screen.getByLabelText('Precision') as HTMLSelectElement).value).toBe('fp16');
+    expect(document.getElementById('help-precision')?.textContent).toContain(
+      'Keep FP32 on CPU, DirectML, and OpenVINO; NPUs run FP16.',
+    );
+    expect(document.getElementById('help-hardware')?.textContent).toContain(
+      ' On a Snapdragon PC the NPU runs supported models like Quick.',
+    );
+  });
+
+  it('puts the CPU-was-faster note in the Hardware select title until manually picked', async () => {
+    const slowGpuCaps: CapabilityInfo = {
+      ...base,
+      devices: [
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'NVIDIA GeForce GT 1030 (DirectML)',
+          total_memory: 2 * 1024 ** 3,
+          free_memory: 1.5 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 10 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      device_choice: {
+        device_id: 'cpu',
+        code: 'cpu_faster',
+        slower_name: 'GT 1030',
+      },
+    };
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'upscale', device_id: 'cpu' },
+      selectedModel: demoSnapshot().catalog.models[0],
+      capabilities: slowGpuCaps,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    const select = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    expect(select.title).toBe(
+      'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.',
+    );
+    await fireEvent.change(select, { target: { value: 'directml:0' } });
+    expect(select.title).not.toContain('faster than the GT 1030');
+  });
+
+  it('describes Safe memory mode accurately without claiming it is only a bit slower', () => {
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'upscale' },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    const tip = document.getElementById('help-safe-memory-mode')?.textContent ?? '';
+    expect(tip).not.toContain('a bit slower');
+    expect(tip).toMatch(/noticeably slower on some GPUs/i);
+  });
 });
 
 describe('help tips in RunSettings', () => {

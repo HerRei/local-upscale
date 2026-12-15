@@ -524,9 +524,9 @@ def _apple_silicon() -> bool:
 
 
 def _mlx_available() -> bool:
-    from localsr.core.video_engines import mlx_installed, mlx_usable
+    from localsr.core.mlx_runtime import is_mlx_available
 
-    if not mlx_installed() or not mlx_usable():
+    if not is_mlx_available(probe=True):
         return False
     try:
         from mlx import core as mx

@@ -1,6 +1,22 @@
 import rawCatalog from '../../src-tauri/resources/model-catalog.json';
 import rawEditModels from '../../../src/localsr/core/edit_catalog.json';
-import type { AppSnapshot, CatalogManifest, EditModel } from './types';
+import type {
+  AppSnapshot,
+  AutopilotOffer,
+  CatalogManifest,
+  DeviceChoice,
+  EditKindRule,
+  EditModel,
+  EnhanceSettings,
+  FeedUnreachableError,
+  FoundStamps,
+  JobRecord,
+  MediaItem,
+  OpenTargetError,
+  QueueSummary,
+  SequenceProxyStatus,
+  UiSettings,
+} from './types';
 
 const catalog = structuredClone(rawCatalog) as unknown as CatalogManifest;
 for (const model of [...catalog.models, ...(catalog.step_downloads ?? [])]) {
@@ -129,13 +145,43 @@ const editModels = [...editEntries.filter((model) => !model.kind), demoEditSoon]
 const editAddons = editEntries.filter((model) => model.kind === 'speed_addon');
 const editStepModels = editEntries.filter((model) => model.kind === 'step_model');
 
-export function demoSnapshot(): AppSnapshot {
-  return {
+export interface DemoScenario {
+  fitsItem?: boolean | Partial<MediaItem>;
+  rawItem?: boolean | Partial<MediaItem>;
+  interlacedClip?: boolean | Partial<MediaItem>;
+  sequenceProxy?: boolean | SequenceProxyStatus | Partial<MediaItem>;
+  folderFrames?: UiSettings['folder_frames'];
+  offers?: AutopilotOffer[];
+  stamps?: boolean | FoundStamps;
+  trash?: boolean | JobRecord[];
+  armQnn?: boolean;
+  npuArchitectures?: string[];
+  deviceChoice?: DeviceChoice;
+  unreachableHosts?: string[] | FeedUnreachableError;
+  ownSettings?: EnhanceSettings | null;
+  queueSummary?: QueueSummary;
+  skipReason?: string;
+  about?: AppSnapshot['about'];
+  build?: AppSnapshot['build'];
+  editKinds?: boolean | EditKindRule[];
+  openNoHandler?: OpenTargetError;
+}
+
+const demoEditKinds: EditKindRule[] = Array.isArray(rawEditModels)
+  ? []
+  : (((rawEditModels as unknown as { edit_kinds?: EditKindRule[] }).edit_kinds ??
+      []) as EditKindRule[]);
+
+/** Builds a demo snapshot, optionally seeded with scenario fixtures without changing the default state. */
+export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
+  const media: MediaItem[] = [];
+  const jobs: JobRecord[] = [];
+  const snapshot: AppSnapshot = {
     app_version: '0.8.0-beta',
     protocol_version: 1,
     catalog,
-    media: [],
-    jobs: [],
+    media,
+    jobs,
     settings: {
       interface_scale: 100,
       batch_mode: false,
@@ -337,4 +383,204 @@ export function demoSnapshot(): AppSnapshot {
       },
     },
   };
+  if (!scenario) return snapshot;
+
+  const basePhoto = (id: string, path: string, name: string): MediaItem => ({
+    id,
+    path,
+    name,
+    kind: 'image',
+    width: 1600,
+    height: 1067,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: media.length === 0,
+  });
+
+  if (scenario.fitsItem) {
+    media.push({
+      ...basePhoto('demo-fits', '/demo/m31.fits', 'M31.fits'),
+      width: 4144,
+      height: 2822,
+      source_format: 'fits',
+      bits: 32,
+      fits: { linear: true, mono: true },
+      ...(typeof scenario.fitsItem === 'object' ? scenario.fitsItem : {}),
+    });
+  }
+  if (scenario.rawItem) {
+    media.push({
+      ...basePhoto('demo-raw', '/demo/DSC0001.ARW', 'DSC0001.ARW'),
+      width: 6000,
+      height: 4000,
+      source_format: 'raw',
+      bits: 16,
+      raw_cfa: 'bayer',
+      ...(typeof scenario.rawItem === 'object' ? scenario.rawItem : {}),
+    });
+  }
+  if (scenario.interlacedClip) {
+    media.push({
+      id: 'demo-interlaced',
+      path: '/demo/tape.mp4',
+      name: 'Tape.mp4',
+      kind: 'video',
+      width: 768,
+      height: 576,
+      frame_count: 250,
+      fps: 25,
+      duration_seconds: 10,
+      preview_data_url: '',
+      probe_status: 'ready',
+      field_order: 'tff',
+      has_audio: true,
+      scan: 'auto',
+      error: '',
+      selected: media.length === 0,
+      ...(typeof scenario.interlacedClip === 'object' ? scenario.interlacedClip : {}),
+    });
+  }
+  if (scenario.sequenceProxy) {
+    const seq = scenario.sequenceProxy;
+    const isProxyStatus =
+      typeof seq === 'object' && 'state' in seq && !('id' in seq) && !('path' in seq);
+    media.push({
+      id: 'demo-sequence',
+      path: '/demo/frames',
+      name: 'Frames',
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      frame_count: 240,
+      fps: 24,
+      image_sequence: true,
+      sequence_fps: null,
+      duration_seconds: 10,
+      preview_data_url: '',
+      probe_status: 'ready',
+      has_audio: false,
+      proxy: isProxyStatus ? seq : { state: 'none', progress: 0 },
+      error: '',
+      selected: media.length === 0,
+      ...(typeof seq === 'object' && !isProxyStatus ? seq : {}),
+    });
+  }
+  if (
+    (scenario.ownSettings !== undefined || scenario.skipReason !== undefined) &&
+    media.length === 0
+  ) {
+    media.push(basePhoto('demo-photo-1', '/demo/photo.jpg', 'Photo.jpg'));
+  }
+  if (media.length > 0) {
+    if (scenario.ownSettings !== undefined) media[0].own_settings = scenario.ownSettings;
+    if (scenario.skipReason !== undefined) media[0].skip_reason = scenario.skipReason;
+  }
+
+  if (scenario.folderFrames) snapshot.settings.folder_frames = scenario.folderFrames;
+  if (scenario.queueSummary) snapshot.runtime.queue_summary = scenario.queueSummary;
+  if (scenario.about) snapshot.about = scenario.about;
+  if (scenario.build) snapshot.build = scenario.build;
+  if (scenario.editKinds) {
+    snapshot.edit.edit_kinds = Array.isArray(scenario.editKinds)
+      ? scenario.editKinds
+      : structuredClone(demoEditKinds);
+  }
+  if (scenario.offers) {
+    snapshot.runtime.autopilot = {
+      plan_id: 'demo-ap-offers',
+      media_id: media[0]?.id ?? 'demo-photo-1',
+      quality: snapshot.settings.quality || 'best',
+      data_version: 'demo',
+      measured: true,
+      check: 'checked',
+      findings: [],
+      regions: [],
+      state: 'suggest',
+      change: { fix: 'noise', model_id: 'nafnet_sidd_width64', strength: 0.7 },
+      reason: { code: 'found', args: { defect: 'noise', level: 'strong' } },
+      notes: [],
+      added_cost: 12,
+      download_bytes: 0,
+      offers: scenario.offers,
+    };
+  }
+  if (scenario.stamps) {
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.8.0',
+      features: ['image', 'remove_find'],
+      model_formats: ['pth'],
+      video_engines: [],
+    };
+  }
+  if (scenario.trash) {
+    if (Array.isArray(scenario.trash)) {
+      jobs.push(...scenario.trash);
+    } else {
+      const targetId = media[0]?.id ?? 'demo-photo-1';
+      jobs.push({
+        id: 'demo-trash-job-1',
+        media_id: targetId,
+        media_name: media[0]?.name ?? 'Photo.jpg',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/demo/results/photo_upscaled_4x.png',
+        error: '',
+        created_at: 1794160000,
+      });
+    }
+  }
+  if (scenario.armQnn) {
+    snapshot.capabilities.devices = [
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'Snapdragon X Elite (CPU)',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 10 * 1024 ** 3,
+        supports_fp16: false,
+        is_integrated: false,
+        recommended_tile_sizes: [64, 128, 192, 256],
+      },
+      {
+        id: 'qnn:0',
+        type: 'npu',
+        name: 'Hexagon NPU (QNN)',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 10 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [64, 128, 192, 256],
+      },
+    ];
+    snapshot.capabilities.npu_architectures = scenario.npuArchitectures ?? [
+      'SPAN',
+      'PULSE',
+      'NAFNet',
+    ];
+    snapshot.capabilities.device_choice = scenario.deviceChoice ?? {
+      device_id: 'qnn:0',
+      code: 'picked',
+    };
+    snapshot.settings.device_id = 'qnn:0';
+    snapshot.build = scenario.build ?? { arch: 'arm64', labs: true, emulated: false };
+  } else {
+    if (scenario.npuArchitectures)
+      snapshot.capabilities.npu_architectures = scenario.npuArchitectures;
+    if (scenario.deviceChoice) snapshot.capabilities.device_choice = scenario.deviceChoice;
+  }
+  if (scenario.unreachableHosts && snapshot.engines) {
+    const hosts = Array.isArray(scenario.unreachableHosts)
+      ? scenario.unreachableHosts
+      : scenario.unreachableHosts.hosts;
+    snapshot.engines.catalog_error = `Could not reach ${hosts.join(', ')}`;
+  }
+  return snapshot;
 }
