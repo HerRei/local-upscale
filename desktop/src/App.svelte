@@ -225,7 +225,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
+  import { createEngineManager } from './lib/engineManager';
   import { setErrorContext } from './lib/errorContext';
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
@@ -257,7 +258,6 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
-    EngineDownloadStatus,
     FixKind,
     IntegrationStatus,
     JobRecord,
@@ -4812,184 +4812,31 @@
   }
 
   let updateNoticeVisible = false;
-  let engineDialogOpen = false;
-  let engineActionBusy = false;
-  let engineRefreshingCatalog = false;
-  let engineError = '';
-  let engineErrorBackend = '';
-  let engineErrorAction: 'download' | 'use' | 'remove' | 'verify' | '' = '';
-  let engineVerifiedBackend = '';
+  const {
+    engineDialogOpen,
+    engineActionBusy,
+    engineRefreshingCatalog,
+    engineError,
+    engineVerifiedBackend,
+    handleEngineStatus,
+    refreshEngineCatalogList,
+    openEngineManager,
+    closeEngineManager,
+    downloadEngine,
+    cancelEngineDownload,
+    activateEngine,
+    verifyInstalledEngine,
+    deleteEngine,
+    importEngineFromFile,
+  } = createEngineManager({
+    api,
+    getSnapshot: () => snapshot,
+    refresh,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+  });
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
-
-  function clearEngineError(): void {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-  }
-
-  function handleEngineStatus(status: EngineDownloadStatus): void {
-    if (!snapshot.engines) return;
-    snapshot = {
-      ...snapshot,
-      engines: {
-        ...snapshot.engines,
-        download: status,
-      },
-    };
-    if (status.stage === 'error') {
-      engineError = status.error ? plainEngineError(status.error) : 'Engine installation failed.';
-      engineErrorBackend = status.backend;
-      engineErrorAction = 'download';
-    } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      clearEngineError();
-    } else if (status.stage === 'installed') {
-      clearEngineError();
-      void refresh();
-    }
-  }
-
-  async function refreshEngineCatalogList(): Promise<void> {
-    if (engineRefreshingCatalog) return;
-    engineRefreshingCatalog = true;
-    clearEngineError();
-    try {
-      const catalog = await api.refreshEngineCatalog();
-      if (snapshot.engines) {
-        snapshot = {
-          ...snapshot,
-          engines: {
-            ...snapshot.engines,
-            catalog,
-            catalog_error: null,
-          },
-        };
-      }
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineRefreshingCatalog = false;
-    }
-  }
-
-  async function openEngineManager(): Promise<void> {
-    clearEngineError();
-    engineVerifiedBackend = '';
-    engineDialogOpen = true;
-    if (
-      snapshot.engines?.supported &&
-      snapshot.engines.configured &&
-      !snapshot.engines.catalog.length
-    ) {
-      await refreshEngineCatalogList();
-    }
-  }
-
-  function closeEngineManager(): void {
-    engineDialogOpen = false;
-    clearEngineError();
-    engineVerifiedBackend = '';
-  }
-
-  async function downloadEngine(backend: string): Promise<void> {
-    clearEngineError();
-    try {
-      await api.installEngine(backend);
-      await refresh();
-    } catch (error) {
-      if (snapshot.engines?.download.stage !== 'cancelled' && !/cancelled/i.test(String(error))) {
-        engineError = plainEngineError(error);
-        engineErrorBackend = backend;
-        engineErrorAction = 'download';
-      }
-      await refresh().catch(() => undefined);
-    }
-  }
-
-  async function cancelEngineDownload(): Promise<void> {
-    try {
-      await api.cancelEngineInstall();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    }
-  }
-
-  async function activateEngine(backend: string): Promise<void> {
-    if (engineActionBusy) return;
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.useEngine(backend);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = backend;
-      engineErrorAction = 'use';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function verifyInstalledEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.verifyEngine(id);
-      engineVerifiedBackend = targetBackend;
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'verify';
-      await refresh().catch(() => undefined);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function deleteEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.removeEngine(id);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'remove';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function importEngineFromFile(): Promise<void> {
-    if (engineActionBusy) return;
-    clearEngineError();
-    let path: string | null = null;
-    try {
-      path = await api.chooseEngineManifest();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      return;
-    }
-    if (!path) return;
-    engineActionBusy = true;
-    try {
-      await api.importEngine(path);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
 
   const {
     linuxMenuBusy,
@@ -8308,7 +8155,7 @@
     busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
     bind:updateNoticeVisible
     {engineOffer}
-    {engineError}
+    engineError={$engineError.message}
     linuxMenuBusy={$linuxMenuBusy}
     {downloadEngine}
     {cancelEngineDownload}
@@ -8792,16 +8639,16 @@
   />
 {/if}
 
-{#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
+{#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
     processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    actionBusy={engineActionBusy}
-    refreshingCatalog={engineRefreshingCatalog}
-    errorMessage={engineError}
-    errorBackend={engineErrorBackend}
-    errorAction={engineErrorAction}
-    verifiedBackend={engineVerifiedBackend}
+    actionBusy={$engineActionBusy}
+    refreshingCatalog={$engineRefreshingCatalog}
+    errorMessage={$engineError.message}
+    errorBackend={$engineError.backend}
+    errorAction={$engineError.action}
+    verifiedBackend={$engineVerifiedBackend}
     onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
