@@ -107,6 +107,7 @@ def bundles(monkeypatch, tmp_path):
         (Q8, "mps", 12, RESIDENT),
         (Q8, "mps", 8, replace(LOSSLESS, mapped=True)),
         (Q8, "mps", 6, replace(LOSSLESS, mapped=True)),
+        (Q8, "mps", 4, replace(SMALL, mapped=True)),
         (CPU_Q8, "cpu", 12, RESIDENT),
         (CPU_Q8, "cpu", 8, SAVERS),
     ],
@@ -141,7 +142,7 @@ def test_a_gpu_budget_under_the_smallest_plan_is_refused(bundles):
 
 @pytest.mark.parametrize(
     ("model", "kind", "budget_gib"),
-    [(Q8, "mps", 4), (CPU_Q8, "cpu", 6)],
+    [(Q8, "mps", 3), (CPU_Q8, "cpu", 6)],
 )
 def test_a_mac_or_cpu_below_every_plan_is_refused(bundles, model, kind, budget_gib):
     """When no plan fits the measured budget, Apple GPUs and CPU refuse rather than forcing
@@ -176,7 +177,13 @@ def test_the_budget_only_caps_what_the_device_has(bundles):
 def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
     bundles.reading["free"] = int(4.6 * GIB)
     kandinsky_sr.load(make_engine(), Q8, bundles.directory, admission("mps"))
-    assert bundles.calls[0]["plan"] == replace(STREAM, mapped=True)
+    assert bundles.calls[0]["plan"] == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_decode_band_rows=128,
+    )
 
 
 # ----- a loaded bundle --------------------------------------------------------------------------

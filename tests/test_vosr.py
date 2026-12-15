@@ -73,7 +73,9 @@ def test_admission_names_refusals():
         choose_plan("cpu", None, 32 * GIB)
     with pytest.raises(VosrRefused, match="at least 16 GB of memory"):
         choose_plan("mps", 5 * GIB, 5 * GIB, total_ram=8 * GIB)
-    with pytest.raises(VosrRefused, match="free graphics memory"):
+    with pytest.raises(
+        VosrRefused, match=r"free memory on this Mac.*2\.5 GB is free now\. Use Faithful\."
+    ):
         choose_plan("mps", int(2.5 * GIB), 10 * GIB, total_ram=16 * GIB)
 
 

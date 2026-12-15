@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
@@ -43,11 +43,17 @@ class LowMemoryPlan:
     # With streaming: the Q8 blocks stay in the memory-mapped GGUF file instead of a host copy,
     # so the system can drop and re-read them; see MappedQ8Linear.
     mapped: bool = False
+    # Proactive Diffusers VAE tiling (e.g. 512 or 256 px tiles) instead of full-tile VAE.
+    vae_tile: int | None = None
+    # Keep the VAE on CPU except during encode/decode so it does not stack with DiT memory.
+    stage_vae: bool = False
+    # Band only the VAE decoder (keeps whole-tile encode latent exact while shrinking decode peak).
+    vae_decode_band_rows: int | None = None
 
     @classmethod
     def parse(cls, text: str | None) -> LowMemoryPlan:
-        """``"stream,attn:1024,vae:128,direct,map"``; empty, None or ``"resident"`` is the
-        resident plan."""
+        """``"stream,attn:1024,vae:128,direct,map,vae_tile:512,stage_vae"``; empty, None or
+        ``"resident"`` is the resident plan."""
         values: dict = {}
         for part in (text or "").split(","):
             part = part.strip()
@@ -64,6 +70,12 @@ class LowMemoryPlan:
                 values["direct_q8"] = True
             elif name == "map":
                 values["mapped"] = True
+            elif name == "vae_tile":
+                values["vae_tile"] = int(number)
+            elif name == "stage_vae":
+                values["stage_vae"] = True
+            elif name == "vae_decode":
+                values["vae_decode_band_rows"] = int(number)
             else:
                 raise ValueError(f"Unknown low-memory option {part!r}")
         return cls(**values)
@@ -79,10 +91,16 @@ class LowMemoryPlan:
             parts.append(f"attn:{self.attention_chunk}")
         if self.vae_band_rows:
             parts.append(f"vae:{self.vae_band_rows}")
+        if self.vae_decode_band_rows:
+            parts.append(f"vae_decode:{self.vae_decode_band_rows}")
         if self.direct_q8:
             parts.append("direct")
         if self.mapped:
             parts.append("map")
+        if self.vae_tile:
+            parts.append(f"vae_tile:{self.vae_tile}")
+        if self.stage_vae:
+            parts.append("stage_vae")
         return ",".join(parts) or "resident"
 
 
@@ -130,10 +148,15 @@ class StreamedBlocks(nn.Module):
         object.__setattr__(self, "_host", host)
         template = copy.deepcopy(blocks[0])
         blocks[0].to("meta")
-        self.slots = nn.ModuleList([copy.deepcopy(template).to(self.device) for _ in range(2)])
+        self._cuda = self.device.type == "cuda"
+        # CUDA/ROCm overlaps copy and compute across two slots; MPS and CPU run synchronously
+        # and only need one device slot (saving one full block of unified memory on Macs).
+        slot_count = 2 if self._cuda else 1
+        self.slots = nn.ModuleList(
+            [copy.deepcopy(template).to(self.device) for _ in range(slot_count)]
+        )
         del template
         self._slot_tensors = [_tensors(slot) for slot in self.slots]
-        self._cuda = self.device.type == "cuda"
         self._copy_stream = torch.cuda.Stream(self.device) if self._cuda else None
         self.copied_bytes = 0
 
@@ -150,8 +173,8 @@ class StreamedBlocks(nn.Module):
         count = len(self._host)
         if not self._cuda:
             for index in range(count):
-                self._load(index, index % 2)
-                yield self.slots[index % 2]
+                self._load(index, 0)
+                yield self.slots[0]
             return
         compute = torch.cuda.current_stream(self.device)
         copier = self._copy_stream
@@ -454,18 +477,28 @@ def _step(banded, whole, module, sample: torch.Tensor, rows: int, large: bool) -
     return banded(module, box, rows)
 
 
+def _release_mps(tensor: torch.Tensor) -> None:
+    """Flush PyTorch's Metal allocator cache between banded VAE stages so dead band buffers
+    do not stack with the next resolution's activations."""
+    if tensor.device.type == "mps":
+        torch.mps.empty_cache()
+
+
 def banded_decode(decoder: nn.Module, z: torch.Tensor, rows: int) -> torch.Tensor:
     """Diffusers' Decoder.forward with every layer at 256 px or more in row bands."""
     sample = decoder.conv_in(z)
     sample = decoder.mid_block(sample, None)
     for up_block in decoder.up_blocks:
         for resnet in up_block.resnets:
-            sample = _step(
-                _resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, _large(sample)
-            )
+            large = _large(sample)
+            sample = _step(_resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, large)
+            if large:
+                _release_mps(sample)
         for upsampler in up_block.upsamplers or ():
             large = 2 * sample.shape[2] >= BAND_MIN_ROWS
             sample = _step(_upsample, upsampler, upsampler, sample, rows, large)
+            if large:
+                _release_mps(sample)
     tail = (decoder.conv_norm_out, decoder.conv_act, decoder.conv_out)
     return _step(
         lambda parts, box, r: _norm_act_conv(*parts, box, r),
@@ -487,21 +520,26 @@ def banded_encode(encoder: nn.Module, x: torch.Tensor, rows: int) -> torch.Tenso
             ],
             dim=2,
         )
+        _release_mps(sample)
     else:
         sample = encoder.conv_in(x)
     for down_block in encoder.down_blocks:
         for resnet in down_block.resnets:
-            sample = _step(
-                _resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, _large(sample)
-            )
+            large = _large(sample)
+            sample = _step(_resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, large)
+            if large:
+                _release_mps(sample)
         for downsampler in down_block.downsamplers or ():
-            sample = _step(_downsample, downsampler, downsampler, sample, rows, _large(sample))
+            large = _large(sample)
+            sample = _step(_downsample, downsampler, downsampler, sample, rows, large)
+            if large:
+                _release_mps(sample)
     sample = encoder.mid_block(sample)
     return encoder.conv_out(encoder.conv_act(encoder.conv_norm_out(sample)))
 
 
-def use_banded_vae(vae: nn.Module, rows: int) -> None:
-    """Make ``vae.encoder`` and ``vae.decoder`` run in bands of ``rows`` rows."""
+def use_banded_vae(vae: nn.Module, rows: int, *, encode: bool = True) -> None:
+    """Make ``vae.decoder`` (and ``vae.encoder`` when ``encode``) run in bands of ``rows`` rows."""
     if rows < 2:
         raise ValueError("VAE bands need at least 2 rows.")
     encoder, decoder = vae.encoder, vae.decoder
@@ -511,7 +549,8 @@ def use_banded_vae(vae: nn.Module, rows: int) -> None:
             raise ValueError("The banded VAE decoder takes no latent embeddings.")
         return banded_decode(decoder, sample, rows)
 
-    encoder.forward = lambda sample: banded_encode(encoder, sample, rows)
+    if encode:
+        encoder.forward = lambda sample: banded_encode(encoder, sample, rows)
     decoder.forward = decode
 
 
@@ -563,7 +602,7 @@ class MappedQ8Linear(nn.Module):
 def apply_plan(pipeline: nn.Module, plan: LowMemoryPlan) -> None:
     """Put ``plan`` on a loaded ``KandinskyImageSR`` (whose transformer is on its device or,
     for streaming, may still be on the CPU)."""
-    from .engine import Q8Linear
+    from .engine import Q8Linear, _release_cached
 
     transformer = pipeline.transformer
     if plan.direct_q8:
@@ -574,8 +613,20 @@ def apply_plan(pipeline: nn.Module, plan: LowMemoryPlan) -> None:
         chunk_transformer_attention(transformer, plan.attention_chunk)
     if plan.stream_blocks and pipeline.device.type != "cpu":
         stream_transformer_blocks(transformer, pipeline.device)
+    if plan.vae_tile:
+        pipeline.vae.enable_tiling()
+        pipeline.vae.tile_sample_min_size = plan.vae_tile
+        pipeline.vae.tile_latent_min_size = plan.vae_tile // 8
+        pipeline.vae_tile_size = plan.vae_tile
+        pipeline.vae_tiled = True
     if plan.vae_band_rows:
         use_banded_vae(pipeline.vae, plan.vae_band_rows)
+    elif plan.vae_decode_band_rows:
+        use_banded_vae(pipeline.vae, plan.vae_decode_band_rows, encode=False)
+    if plan.stage_vae and pipeline.device.type != "cpu":
+        pipeline.stage_vae = True
+        pipeline.vae.to("cpu")
+        _release_cached(pipeline.device)
     pipeline.low_memory = plan
 
 
@@ -596,11 +647,20 @@ _VAE_MIB = 160
 # and ran at an 8 GiB cap on ROCm with Diffusers' VAE tiling. This multiplier estimates
 # workspace on discrete GPUs; the Metal table below uses separate real-weight measurements.
 _OVERHEAD = 1.17
-# Metal budgets for one tile of the real Q8 bundle on an M1 Pro. The resident peak was
-# 9737 MiB (clean at a 9.51 GiB cap). The mapped whole VAE was clean at 6.0 GiB and
-# tiled at 5.0. Mapped savers were clean at 4.5 GiB and tiled at 4.0. The 64-row
-# plan still tiled at 4.5 GiB. BF16 adds the weight difference for the device's slots.
-_MPS_Q8_NEED_MIB = {"resident": 9737, "whole_vae": 6144, "savers": 4608}
+# Metal budgets for one tile of the real Q8 bundle on an M1 Pro (11.84 GiB working set,
+# capped to 5.3 GiB for 8 GB-Mac simulation). Resident peaked at 9737 MiB (clean at 9.51 GiB).
+# Mapped whole_vae was clean at 6.0 GiB (6.31–6.33 GiB phys peak). Below 6.0 GiB, banded
+# decode only (vae_decode:128, keeping whole-tile encode exact) peaked at 4.07 GiB at both
+# 1 MP and 4 MP; small (vae:64 with inter-stage MPS cache flush) peaked at 3.13 GiB (1 MP)
+# and 3.54 GiB (4 MP); proactive 512 px VAE tiling + staged VAE peaked at 2.96–3.00 GiB.
+# BF16 adds the weight difference for the device's single streamed slot.
+_MPS_Q8_NEED_MIB = {
+    "resident": 9737,
+    "whole_vae": 6144,
+    "vaedec128": 4608,
+    "small": 4096,
+    "tiled": 3584,
+}
 # CPU uses an FP32 VAE. Peaks are from KLM raw/memacct.jsonl (q8_fp32_cpu and
 # q8_fp32_cpu_lowmem); the resident catalog value supersedes this estimate.
 _CPU_ACTIVATION_MIB = {"resident": 3075, "savers": 2249}
@@ -630,7 +690,8 @@ def plan_need_bytes(
 
     def transformer_weights(q8: bool) -> float:
         if plan.stream_blocks:
-            return _OUTSIDE_BLOCKS_MIB + 2 * _BLOCK_MIB[q8]
+            slots = 2 if device_kind == "cuda" else 1
+            return _OUTSIDE_BLOCKS_MIB + slots * _BLOCK_MIB[q8]
         return _TRANSFORMER_MIB[q8]
 
     weights = transformer_weights(quantized)
@@ -646,15 +707,55 @@ def plan_need_bytes(
 def plan_ladder(device_kind: str, *, quantized: bool) -> list[tuple[LowMemoryPlan, str]]:
     """The ladder for ``device_kind``. Apple GPUs stream a Q8 bundle's blocks from the
     memory-mapped file (unified memory: a host copy would take the memory the GPU uses) and
-    skip the small plan, which needed no less than the streamed savers there."""
+    step down through decode-only banding (vaedec128, 4.07 GiB peak), 64-row banding (small,
+    3.54 GiB peak at 4 MP), and proactive 512 px VAE tiling + staged VAE (tiled, 2.96 GiB peak)
+    for 8 GB and busy Macs."""
     if device_kind == "cpu":
         return list(CPU_LADDER)
     if device_kind != "mps":
         return list(PLAN_LADDER)
     return [
-        (replace(plan, mapped=quantized) if plan.stream_blocks else plan, activations)
-        for plan, activations in PLAN_LADDER
-        if activations != "small"
+        (LowMemoryPlan(), "resident"),
+        (
+            LowMemoryPlan(
+                stream_blocks=True,
+                attention_chunk=1024,
+                direct_q8=True,
+                mapped=quantized,
+            ),
+            "whole_vae",
+        ),
+        (
+            LowMemoryPlan(
+                stream_blocks=True,
+                attention_chunk=512,
+                direct_q8=True,
+                mapped=quantized,
+                vae_decode_band_rows=128,
+            ),
+            "vaedec128",
+        ),
+        (
+            LowMemoryPlan(
+                stream_blocks=True,
+                attention_chunk=512,
+                vae_band_rows=64,
+                direct_q8=True,
+                mapped=quantized,
+            ),
+            "small",
+        ),
+        (
+            LowMemoryPlan(
+                stream_blocks=True,
+                attention_chunk=512,
+                direct_q8=True,
+                mapped=quantized,
+                vae_tile=512,
+                stage_vae=True,
+            ),
+            "tiled",
+        ),
     ]
 
 
