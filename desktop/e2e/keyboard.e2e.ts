@@ -240,7 +240,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await updatePill.click();
     await expect(updatePill).toHaveCount(0);
 
-    // Two-model comparison: the unified pill in reading order (Move, switch, A, B, Use B, [Back to], Close).
+    // The compact two-model pill starts with Back, followed by Move, switch, A, B, Use B, and Close.
     await showPane(page, 'enhance');
     const noise = page
       .getByRole('group', { name: 'Clean up' })
@@ -262,12 +262,12 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeEnabled();
     await headLead.focus();
     const order = [
+      ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
       controls.getByRole('switch', { name: 'Toggle enhanced preview' }),
       controls.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
       controls.getByRole('button', { name: /^B\s*SCUNet Color/ }),
       controls.getByRole('button', { name: 'Use B' }),
-      ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
       controls.getByRole('button', { name: 'Close preview' }),
     ];
     for (const stop of order) {
