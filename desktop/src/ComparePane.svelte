@@ -25,6 +25,7 @@
   import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
   import CornerLabels from './CornerLabels.svelte';
+  import EmptyState from './EmptyState.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -51,6 +52,7 @@
   } from './lib/viewport';
 
   export let items: CompareItem[];
+  export let showOutputs: (() => void) | undefined = undefined;
   export let generation = 0;
   export let engineBusy = false;
   export let prepareVideo: typeof api.prepareCompareVideo = (...args) =>
@@ -1619,8 +1621,11 @@
       {/if}
       {#if items.length < 2}
         <div class="canvas-empty">
-          <h2>Pick two outputs</h2>
-          <p>Tick them under Outputs; the first two take the slider, up to four fill the boxes.</p>
+          <EmptyState
+            title="Nothing to compare yet"
+            line="Tick two results in Outputs."
+            actions={showOutputs ? [{ label: 'Show Outputs', onClick: showOutputs }] : []}
+          />
         </div>
       {:else if shownLayout === 'slider'}
         <div
@@ -2354,19 +2359,8 @@
     padding: 0 var(--space-6) var(--space-3);
   }
   .compare-well .canvas-empty {
-    max-width: 320px;
+    max-width: 360px;
     text-align: center;
-  }
-  .compare-well .canvas-empty h2 {
-    margin: 0 0 var(--space-3);
-    font-size: calc(14px * var(--ui-scale));
-    font-weight: 600;
-  }
-  .compare-well .canvas-empty p {
-    margin: 0;
-    color: var(--secondary);
-    font-size: var(--text-md);
-    line-height: 1.5;
   }
   .boxes {
     position: absolute;

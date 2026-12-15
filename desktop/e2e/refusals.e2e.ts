@@ -11,10 +11,10 @@ test.describe('a refused host call', () => {
     await showPane(page, 'media');
   });
 
-  test('Add Media… names the problem', async ({ page }) => {
+  test('Add files… names the problem', async ({ page }) => {
     await answer(page, 'choose_media_files', ['/fixture/photo.heic']);
     await refuse(page, 'add_media', 'unsupported media file type');
-    await page.getByRole('button', { name: 'Add Media…' }).click();
+    await page.getByRole('button', { name: 'Add files…' }).click();
     await expect(page.getByRole('dialog')).toContainText('Could not add files');
     await expect(page.getByRole('dialog')).toContainText('unsupported media file type');
   });

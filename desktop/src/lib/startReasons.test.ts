@@ -574,14 +574,14 @@ cases(
   [
     ['uses the number of images', {}, 'upscale all 2'],
     [
-      'uses start and the singular video noun',
-      { startVerb: 'start video', queueableMedia: media(1), settings: { task: 'video' } },
-      'start all 1 video',
+      'uses upscale for video with one clip',
+      { startVerb: 'upscale', queueableMedia: media(1), settings: { task: 'video' } },
+      'upscale all 1',
     ],
     [
-      'uses the plural video noun',
-      { startVerb: 'start video', settings: { task: 'video' } },
-      'start all 2 videos',
+      'uses upscale for video with several clips',
+      { startVerb: 'upscale', settings: { task: 'video' } },
+      'upscale all 2',
     ],
   ],
 );

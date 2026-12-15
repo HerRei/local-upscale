@@ -379,3 +379,68 @@ test.describe('section preview keys', () => {
     await expect(bar).toHaveCount(0);
   });
 });
+
+test.describe('list keyboard navigation (B-2)', () => {
+  test('MediaQueue, OutputsList, and ModelLibrary lists each take one Tab stop and navigate with ArrowUp, ArrowDown, Home, End', async ({
+    page,
+  }) => {
+    await openApp(page, { ...withOutputs, photos: 4 });
+    // 1. MediaQueue Inputs list: single tabindex=0 stop, ArrowDown/ArrowUp/Home/End move selection.
+    const mediaSelects = page.locator('.media-list .media-select');
+    await expect(mediaSelects).toHaveCount(4);
+    const mediaTabbable = await mediaSelects.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(mediaTabbable).toBe(1);
+    await mediaSelects.first().focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.media-list .media-row').nth(1)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(page.locator('.media-list .media-row').nth(3)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(3)).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(page.locator('.media-list .media-row').nth(0)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(0)).toBeFocused();
+
+    // 2. OutputsList: single row Tab stop, ArrowDown/End/Home move focus.
+    await tabsNamed(page, 'Media')
+      .getByRole('tab', { name: /^Outputs/ })
+      .click();
+    const outSelects = page.locator('.outputs-list .media-select');
+    expect(await outSelects.count()).toBeGreaterThanOrEqual(2);
+    const outTabbable = await outSelects.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(outTabbable).toBe(1);
+    await outSelects.first().focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(outSelects.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(outSelects.last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(outSelects.first()).toBeFocused();
+
+    // 3. ModelLibrary list: single row Tab stop, ArrowDown/End/Home move selection and focus.
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Choose others…' }).click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await expect(library).toBeVisible();
+    const libRows = library.locator('section.list button.row');
+    expect(await libRows.count()).toBeGreaterThanOrEqual(3);
+    const libTabbable = await libRows.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(libTabbable).toBe(1);
+    const firstTabbable = library.locator('section.list button.row[tabindex="0"]');
+    await firstTabbable.focus();
+    await page.keyboard.press('Home');
+    await expect(libRows.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(libRows.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(libRows.last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(libRows.first()).toBeFocused();
+  });
+});

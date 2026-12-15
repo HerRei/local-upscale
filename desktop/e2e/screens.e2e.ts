@@ -1168,7 +1168,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: 'Edit all 12' }).click();
-    await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
+    await expect(page.locator('.status-bar strong')).toContainText('Editing · 38% · 10 waiting');
     await showPane(page, 'media');
     await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');
     await page.mouse.move(0, 0);

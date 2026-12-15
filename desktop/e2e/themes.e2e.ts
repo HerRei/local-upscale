@@ -191,7 +191,7 @@ for (const appearance of ['dark', 'light'] as const) {
       7,
     );
     expect(
-      await contrastOnPage(page.getByRole('button', { name: 'Upscale selected' })),
+      await contrastOnPage(page.getByRole('button', { name: 'Upscale' })),
     ).toBeGreaterThanOrEqual(7);
 
     await page.locator('.foot-plan').click();

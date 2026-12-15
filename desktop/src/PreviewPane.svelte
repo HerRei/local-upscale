@@ -4,6 +4,7 @@
   import VideoComparison from './VideoComparison.svelte';
   import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
+  import EmptyState from './EmptyState.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
@@ -303,6 +304,7 @@
   export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
+  export let addFolder: (() => void) | undefined = undefined;
   export let openWorkflows: () => void = () => {};
   export let dropping = false;
   export let photoFocus = false;
@@ -3105,30 +3107,39 @@
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="status">
-              This preview needs the engine, which is busy with the video. It will load when the
-              video is done.
-            </p>
+            <EmptyState
+              title="Preview unavailable"
+              line="This preview needs the engine, which is busy with the video. It will load when the video is done."
+              status
+            >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {:else if selectedMedia.probe_status === 'pending'}
           {#key selectedMedia.id}<PreviewActivity media={selectedMedia} />{/key}
         {:else}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="alert">
-              {selectedMedia.error ||
+            <EmptyState
+              title={`Can't open ${selectedMedia.name}`}
+              line={selectedMedia.error ||
                 'No preview could be created. Try again or choose another file.'}
-            </p>
-            <button
-              class="button"
-              on:click={() => {
-                previewRetryMediaId = '';
-                void repairSelectedPreview();
-              }}>Try again</button
+              tone="error"
+              actions={[
+                {
+                  label: 'Try again',
+                  onClick: () => {
+                    previewRetryMediaId = '';
+                    void repairSelectedPreview();
+                  },
+                },
+              ]}
             >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {/if}
         {@render patchView()}
@@ -3240,7 +3251,7 @@
         </p>
       {/if}
     {:else}
-      <EmptyStage {addFiles} {dropping} {openWorkflows} />
+      <EmptyStage {addFiles} {addFolder} {dropping} {openWorkflows} />
     {/if}
   </div>
 </section>

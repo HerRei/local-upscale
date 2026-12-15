@@ -104,6 +104,22 @@ function activeStepIndex(steps: readonly JobStep[]): number {
   return -1;
 }
 
+/** Whether the current run involves more than one job (single job keeps % in the bar only). */
+function isMultiJobRun(jobs: JobRecord[], activeJobId: string): boolean {
+  const inflight = jobs.filter((job) => INFLIGHT.includes(job.status));
+  if (inflight.length > 1) return true;
+  const active = inflight.find((job) => job.id === activeJobId) ?? inflight[0];
+  if (!active || !Number.isFinite(active.created_at)) return false;
+  return jobs.some(
+    (job) =>
+      job.id !== active.id &&
+      job.media_id !== active.media_id &&
+      (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') &&
+      Number.isFinite(job.created_at) &&
+      Math.abs(job.created_at - active.created_at) <= SAME_RUN_MS,
+  );
+}
+
 /** The state of one picture's row in the Inputs list, from the snapshot's jobs and live active state. */
 export function rowRun(
   jobs: JobRecord[],
@@ -123,6 +139,7 @@ export function rowRun(
           INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
       ),
     live,
+    isMultiJobRun(jobs, activeJobId),
   );
 }
 
@@ -133,6 +150,7 @@ function rowRunFor(
   order: Map<string, { i: number; n: number }>,
   hasRecentWork: (createdAt: number) => boolean,
   live?: ActiveJobLive,
+  showRowPercent = true,
 ): RowRun {
   const inflight = own.filter((job) => INFLIGHT.includes(job.status));
   if (inflight.length) {
@@ -194,26 +212,25 @@ function rowRunFor(
     const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
     if (progress !== null && isSaving(progress))
       return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
+    const pctText = showRowPercent && progress !== null ? `${Math.round(progress)}%` : '';
     if (stepIndex >= 0) {
       const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
       return withLines({
         kind: 'running',
         progress,
-        text: progress === null ? prefix : `${prefix} · ${Math.round(progress)}%`,
+        text: pctText ? `${prefix} · ${pctText}` : prefix,
         title,
       });
     }
     if (running.kind === 'edit') {
       const words = running.label ? `"${running.label}"` : '';
-      const text = ['Edit', progress === null ? '' : `${Math.round(progress)}%`, words]
-        .filter(Boolean)
-        .join(' · ');
+      const text = ['Edit', pctText, words].filter(Boolean).join(' · ');
       return withLines({ kind: 'running', progress, text, title });
     }
     return withLines({
       kind: 'running',
       progress,
-      text: progress === null ? 'Running' : `Running · ${Math.round(progress)}%`,
+      text: pctText ? `Running · ${pctText}` : 'Running',
       title,
     });
   }
@@ -308,11 +325,12 @@ export function queueRowStates(
     );
   };
   const rows = new Map<string, QueueRowState>();
+  const multiJob = isMultiJobRun(jobs, activeJobId);
   for (const [id, own] of groups) {
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
     rows.set(id, {
-      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live),
+      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live, multiJob),
       worked: own.some(
         (job) =>
           ['starting', 'running', 'cancelling'].includes(job.status) ||

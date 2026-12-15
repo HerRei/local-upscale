@@ -396,11 +396,11 @@ test.describe('downloads', () => {
     await library.getByRole('button', { name: 'Close model library' }).click();
 
     const bar = page.locator('.status-bar');
-    const buttons = bar.locator('.status-actions button');
+    const buttons = bar.locator('.status-actions > button, .status-actions > .more-menu > button');
     await expect(bar.getByRole('button', { name: 'Cancel download' })).toBeVisible();
-    await expect(buttons.getByText('Only this one')).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Reveal' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Use as input' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Upscale this one' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: /^Show in / })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'More actions' })).toBeVisible();
 
     const barBox = await box(bar);
     const text = await box(bar.locator('.status-copy'));

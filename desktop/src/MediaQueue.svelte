@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
+  import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import Progress from './Progress.svelte';
   import { tabFromKey } from './lib/keyboard';
   import {
@@ -220,6 +222,12 @@
     return low;
   }
   const focusedIndex = $derived(focusedId ? list.findIndex((media) => media.id === focusedId) : -1);
+  /** The one row index in the Tab order: the focused row, else the selected row, else the first. */
+  const activeRowIndex = $derived.by(() => {
+    if (focusedIndex >= 0) return focusedIndex;
+    const selected = list.findIndex((media) => media.selected);
+    return selected >= 0 ? selected : 0;
+  });
   /** The list's height; before it has one, the window's stands in for it. */
   const shownHeight = $derived(
     viewHeight || (typeof window === 'undefined' ? 0 : window.innerHeight),
@@ -235,7 +243,7 @@
   const drawnIndexes = $derived.by(() => {
     const first = rowAt(shownTop - DRAWN_BEYOND_PX);
     const last = Math.min(list.length, rowAt(shownTop + shownHeight + DRAWN_BEYOND_PX) + 1);
-    const wanted = new Set([0, list.length - 1]);
+    const wanted = new Set([0, list.length - 1, activeRowIndex]);
     if (focusedIndex >= 0) {
       for (const index of [focusedIndex - 1, focusedIndex, focusedIndex + 1]) wanted.add(index);
     }
@@ -355,6 +363,11 @@
     await revealRow(list.findIndex((media) => media.id === id));
   }
 
+  /** Switches the Media pane to the Outputs tab (e.g. from Compare's empty state). */
+  export function showOutputs(): void {
+    tab = 'outputs';
+  }
+
   /** A picture that starts running scrolls into view; focus and selection stay where they are. */
   async function followWork(now: Set<string>): Promise<void> {
     const started = [...now].filter((id) => !runningIds.has(id));
@@ -375,6 +388,65 @@
     const index = row ? drawnRows().indexOf(row as HTMLElement) : -1;
     focusedId = event.type === 'focusin' && index >= 0 ? (drawn[index]?.id ?? '') : '';
   }
+  async function listKeydown(event: KeyboardEvent): Promise<void> {
+    listUsed();
+    if (!list.length) return;
+    const target = event.target as HTMLElement | null;
+    const rowEl = target?.closest?.('.media-row') as HTMLElement | null;
+    if (!rowEl) return;
+    const mediaId = rowEl.dataset.mediaId ?? '';
+    const current = list.findIndex((media) => media.id === mediaId);
+    if (current < 0) return;
+
+    if (event.key === 'ArrowRight' && target?.closest('.media-select')) {
+      const removeBtn = rowEl.querySelector<HTMLButtonElement>('.remove');
+      if (removeBtn) {
+        event.preventDefault();
+        removeBtn.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && target?.closest('.remove')) {
+      const selectBtn = rowEl.querySelector<HTMLButtonElement>('.media-select');
+      if (selectBtn) {
+        event.preventDefault();
+        selectBtn.focus();
+      }
+      return;
+    }
+
+    let next = -1;
+    if (event.key === 'ArrowDown') next = Math.min(list.length - 1, current + 1);
+    else if (event.key === 'ArrowUp') next = Math.max(0, current - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = list.length - 1;
+    if (next < 0) return;
+
+    event.preventDefault();
+    const targetMedia = list[next];
+    if (!targetMedia) return;
+    focusedId = targetMedia.id;
+    await revealRow(next);
+    await tick();
+    listEl
+      ?.querySelector<HTMLButtonElement>(
+        `.media-row[data-media-id="${CSS.escape(targetMedia.id)}"] .media-select`,
+      )
+      ?.focus();
+    if (next !== current || !targetMedia.selected) {
+      void selectQueueMedia(targetMedia.id);
+    }
+  }
+
+  const mediaMoreItems = $derived<MoreMenuItem[]>([
+    {
+      id: 'clear',
+      label: 'Clear',
+      disabled: Boolean(activeJobId),
+      title: activeJobId ? 'Cannot clear the list while a queue runs.' : undefined,
+      onSelect: clearMedia,
+    },
+  ]);
 </script>
 
 <aside class="media-pane pane" aria-label="Media" class:compact-hidden={compactHidden}>
@@ -404,24 +476,6 @@
         >Outputs{#if outputCount}{' '}<span class="tab-count">{outputCount}</span>{/if}</button
       >
     </div>
-    {#if list.length && tab === 'inputs'}<button
-        class="icon-button add-media"
-        title="Add Media…"
-        aria-label="Add Media…"
-        disabled={locked || benchmarkRunning}
-        onclick={() => addFiles(false)}
-        ><svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-        ></button
-      >{/if}
   </div>
 
   {#if tab === 'outputs'}
@@ -441,27 +495,7 @@
       bind:folded={foldedOutputs}
     />
   {:else if list.length === 0}
-    <div class="empty-card">
-      <div class="empty-plus" aria-hidden="true">
-        <svg
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg
-        >
-      </div>
-      <strong>Add media to begin</strong>
-      <p>Images, camera RAW, or video clips. A folder becomes a batch.</p>
-      <div class="empty-actions">
-        <button class="button" disabled={benchmarkRunning} onclick={() => addFiles(false)}
-          >Add files…</button
-        >
-        <button class="button" disabled={benchmarkRunning} onclick={addFolder}>Add folder…</button>
-      </div>
-    </div>
+    <p class="media-empty">No files yet</p>
   {:else}
     {#if list.length === 1 && scopeWarning}
       <p class="mode-scope warning">{scopeHint}</p>
@@ -472,7 +506,7 @@
       role="list"
       bind:this={listEl}
       onpointerdown={listUsed}
-      onkeydown={listUsed}
+      onkeydown={listKeydown}
       onfocusin={focusMoved}
       onfocusout={focusMoved}
     >
@@ -480,10 +514,12 @@
         {@const state = rowState(media.id)}
         {@const run = state.run}
         {@const gap = gapBefore(index)}
+        {@const isStop = drawnIndexes[index] === activeRowIndex}
         {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
           role="listitem"
+          data-media-id={media.id}
           aria-setsize={list.length}
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
@@ -493,6 +529,7 @@
           <button
             class="media-select"
             type="button"
+            tabindex={isStop ? 0 : -1}
             aria-current={media.selected ? 'true' : undefined}
             onclick={() => selectQueueMedia(media.id)}
           >
@@ -511,8 +548,8 @@
                   width="44"
                   height="44"
                   onerror={() => thumbRequest?.(media)}
-                />{:else}<span>{media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
-              {#if media.kind === 'video'}<b>▶</b>{/if}
+                />{:else}<Icon name={media.kind === 'video' ? 'video' : 'image'} size={16} />{/if}
+              {#if media.kind === 'video'}<b><Icon name="play" size={12} /></b>{/if}
             </div>
             <div class="media-copy">
               <strong><FileName name={media.name} /></strong>
@@ -551,6 +588,7 @@
           <button
             type="button"
             class="remove"
+            tabindex="-1"
             aria-disabled={state.worked || inflight.has(media.id) ? 'true' : undefined}
             title={state.worked || inflight.has(media.id) ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
@@ -593,17 +631,19 @@
   {#if list.length && tab === 'inputs'}
     <div class="media-actions">
       <button
+        type="button"
+        class="button"
+        disabled={benchmarkRunning || locked}
+        onclick={() => addFiles(false)}>Add files…</button
+      >
+      <button
+        type="button"
         class="button"
         title="Add every image in a folder as a batch"
         disabled={benchmarkRunning || locked}
         onclick={addFolder}>Add folder…</button
       >
-      <button
-        class="button"
-        disabled={Boolean(activeJobId)}
-        title={activeJobId ? 'Cannot clear the list while a queue runs.' : undefined}
-        onclick={clearMedia}>Clear</button
-      >
+      <MoreMenu label="More media actions" items={mediaMoreItems} />
     </div>
   {/if}
 </aside>
@@ -618,5 +658,11 @@
     color: var(--secondary);
     font-size: var(--text-md);
     font-weight: 400;
+  }
+  .media-empty {
+    margin: 0;
+    padding: var(--space-6) var(--space-6);
+    color: var(--tertiary);
+    font-size: var(--text-md);
   }
 </style>

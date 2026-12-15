@@ -846,7 +846,7 @@ test.describe('preview patch, lifecycle', () => {
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Upscale selected' }).click();
+    await page.getByRole('button', { name: 'Upscale' }).click();
     await showPane(page, 'preview');
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
@@ -868,9 +868,19 @@ test.describe('preview patch, lifecycle', () => {
       type: 'job_completed',
       data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
     });
-    await expect(previewButton(page)).toBeEnabled();
-    // It does not come back by itself: not pressed, no controls, no frame, and no new request.
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    if (isCompact(page)) {
+      await expect(previewButton(page)).toBeEnabled();
+      await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    } else {
+      // Wide layout moves Preview into More while a finished result is shown (B-6).
+      const more = page.getByRole('button', { name: 'More actions' });
+      await expect(more).toBeEnabled();
+      await more.click();
+      await expect(page.getByRole('menuitem', { name: /^Preview\b/ })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: /^Preview on\b/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    }
+    // It does not come back by itself: no controls, no frame, and no new request.
     await page.waitForTimeout(900);
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
@@ -935,14 +945,15 @@ test.describe('preview patch, lifecycle', () => {
       'aria-checked',
       'true',
     );
-    await expect(previewButton(page)).toBeEnabled();
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    // While a result is shown, Preview lives in the status bar's More menu (B-6).
+    const more = page.getByRole('button', { name: 'More actions' });
+    await expect(more).toBeEnabled();
     await page.waitForTimeout(500);
     expect(await requests(page)).toHaveLength(0);
 
-    // One click: the square, on the Original, and the head keeps the file and the button only.
-    await previewButton(page).click();
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    // Opening Preview from More shows the square on Original and hides the result controls.
+    await more.click();
+    await page.getByRole('menuitem', { name: /^Preview\b/ }).click();
     await expect(squareControls(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     await expect(stepChips).toHaveCount(0);
@@ -955,7 +966,6 @@ test.describe('preview patch, lifecycle', () => {
     await page.keyboard.press('Escape');
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
     await expect(stepChips).toBeVisible();
     await expect(views).toBeVisible();
   });

@@ -508,17 +508,17 @@ describe('Bit depth', () => {
 });
 
 describe('the actions of a sequence result', () => {
-  it('a sequence offers Open folder and Show in the file manager, other results keep Open and Reveal', () => {
+  it('uses Show in Finder on macOS and Show in folder elsewhere, with Open folder for sequences', () => {
     expect(resultActionLabels('/out/clip_x4.frames', 'Finder')).toEqual({
       open: 'Open folder',
       reveal: 'Show in Finder',
     });
     expect(resultActionLabels('/out/clip_x4.frames', 'the file manager').reveal).toBe(
-      'Show in the file manager',
+      'Show in folder',
     );
     expect(resultActionLabels('/out/clip_x4.mp4', 'Finder')).toEqual({
       open: 'Open',
-      reveal: 'Reveal',
+      reveal: 'Show in Finder',
     });
   });
 });

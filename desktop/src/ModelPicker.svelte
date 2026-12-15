@@ -5,6 +5,7 @@
    * nothing, Space or Enter chooses, Tab goes on to whatever follows the list.
    */
   import HelpTip from './HelpTip.svelte';
+  import Icon from './Icon.svelte';
   import { tabFromKey } from './lib/keyboard';
   import type { PickerOption } from './lib/modelPicker';
 
@@ -117,7 +118,9 @@
       data-autofocus={option.modelId === stopId ? '' : undefined}
       on:click={() => select(option)}
     >
-      <span class="picker-dot" aria-hidden="true">{isChosen ? '✓' : ''}</span>
+      <span class="picker-dot" aria-hidden="true"
+        >{#if isChosen}<Icon name="check" size={12} />{/if}</span
+      >
       <span class="picker-body">
         <span class="picker-line">
           <span class="picker-name"
@@ -190,10 +193,12 @@
   }
   .picker-dot {
     flex: none;
-    width: 1em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 17px;
     color: var(--accent-text);
-    font-weight: 600;
-    line-height: 1.4;
   }
   .picker-body {
     display: flex;

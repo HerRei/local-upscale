@@ -1079,19 +1079,6 @@ select:focus-visible {
 .app-shell.booting {
   cursor: progress;
 }
-/* A route note or a hardware hint adds a status line; the bar grows to hold it. */
-.app-shell.status-extra {
-  grid-template-rows: auto 1fr minmax(54px, auto);
-}
-.app-shell.status-extra .status-bar {
-  padding-block: 7px;
-}
-.app-shell.queue-timing-visible {
-  grid-template-rows: auto 1fr minmax(90px, auto);
-}
-.status-copy .queue-eta {
-  color: var(--text);
-}
 .toolbar {
   position: relative;
   display: none;
@@ -1189,11 +1176,6 @@ select:focus-visible {
   left: auto;
   width: min(280px, 80vw);
   white-space: normal;
-}
-/* With work queued the footer may take a second line for its buttons. */
-.app-shell.queue-timing-visible .status-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
 }
 .installed-row .row-select {
   min-width: 0;
@@ -1700,12 +1682,16 @@ select:focus-visible {
 }
 .media-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: var(--space-3);
   padding: 0 var(--space-6) var(--space-4);
 }
 .media-actions .button {
   min-height: 28px;
+}
+.media-actions .more-trigger {
+  width: 28px;
+  min-width: 28px;
 }
 
 .preview-pane {
@@ -4187,6 +4173,7 @@ select {
 }
 .status-bar {
   position: relative;
+  height: 54px;
   display: flex;
   align-items: center;
   gap: var(--space-6);
@@ -4214,37 +4201,34 @@ select {
 }
 .status-copy > div {
   min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
 }
 .status-copy strong {
   font-size: var(--text-md);
+  font-weight: 600;
+  line-height: var(--leading-ui, 1.3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-line-2 {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
 }
 .status-copy span {
-  max-width: 52vw;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--secondary);
   font-size: var(--text-sm);
+  line-height: var(--leading-ui, 1.3);
 }
-/* A failure or a GPU note can run long; two lines keep its instruction readable, and the
-   tooltip holds the rest. */
-.status-copy span.status-detail,
-.status-copy span.status-note {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  white-space: normal;
-  line-height: 1.35;
-}
-/* The engine's route note and the hint for a faster unit, on a line of their own. */
-.status-copy span.status-note {
-  color: var(--text);
-}
-.status-note .link-button {
+.status-detail .link-button {
   color: var(--text);
   font-size: inherit;
   text-decoration: underline;
@@ -4252,26 +4236,19 @@ select {
 }
 .status-actions {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
   flex: none;
   gap: var(--space-3);
-}
-/* From 1280 px Preview and the main button span the Enhance panel's content width above them
-   (the panel column minus its two 16 px insets and its 1 px border). */
-@media (min-width: 1280px) {
-  .status-actions:not(:empty) {
-    min-width: calc(var(--inspector-width) - 33px);
-  }
-  .status-actions .button.primary {
-    flex: 1 0 auto;
-  }
 }
 /* The buttons keep their size; the status text gives way first. */
 .status-actions .button {
   flex: none;
   white-space: nowrap;
 }
+/* Reserved width keeps the primary Start button identical between 1 and 2 files (D-8 / U30). */
 .status-actions .start:not(.scope-one) {
-  min-width: 150px;
+  min-width: calc(150px * var(--ui-scale));
 }
 /* ---- Finished result: the result's buttons stand a little apart from the run buttons ---- */
 @media (min-width: 1024px) {
@@ -5237,12 +5214,6 @@ select {
 @media (max-width: 1279px) {
   .app-shell {
     grid-template-rows: 52px auto 1fr 54px;
-  }
-  .app-shell.status-extra {
-    grid-template-rows: 52px auto 1fr minmax(54px, auto);
-  }
-  .app-shell.queue-timing-visible {
-    grid-template-rows: 52px auto 1fr minmax(90px, auto);
   }
   .toolbar {
     display: flex;

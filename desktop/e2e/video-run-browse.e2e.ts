@@ -221,7 +221,7 @@ test('closing returns the player to the time and rate it had, and the range stay
 
 test('Start closes the preview and sends no range', async ({ page }) => {
   const bar = await openSection(page, sectionClip);
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Upscale' }).click();
   await expect(bar).toHaveCount(0);
   const calls = await hostCalls(page, 'start_jobs');
   expect(calls).toHaveLength(1);

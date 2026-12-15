@@ -295,7 +295,7 @@ test.describe('Workflows', () => {
     page,
   }) => {
     await openApp(page, empty);
-    await page.getByRole('button', { name: 'or start from a workflow…' }).click();
+    await page.getByRole('button', { name: 'Start from a workflow…' }).click();
     const sheet = dialog(page);
     await expect(sheet.getByRole('button', { name: /^Recommended/ })).toHaveAttribute(
       'aria-pressed',
@@ -304,7 +304,7 @@ test.describe('Workflows', () => {
     await row(page, 'Old scan').click();
     await sheet.getByRole('button', { name: 'Use workflow' }).click();
     await expect(dialog(page)).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'or start from a workflow…' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start from a workflow…' })).toBeVisible();
     await showPane(page, 'enhance');
     await expect(page.getByRole('radio', { name: '2×' })).toBeChecked();
     await expect(
