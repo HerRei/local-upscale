@@ -22,6 +22,7 @@ the KVAE and blended with Hann windows. LocalSR changes how, not what (NOTICE.md
 from __future__ import annotations
 
 import math
+import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -882,20 +883,61 @@ def _conv3d_by_taps(self, hidden_states: torch.Tensor) -> torch.Tensor:
     out_w = (width + 2 * pw - kw) // sw + 1
     per_frame = self.out_channels * out_h * out_w
     step = max(1, TAPS_CHUNK_ELEMENTS // per_frame)
+    clip = hidden_states[0]
+    copy_opt = os.getenv("LOCALSR_DISABLE_TAPS_COPY_OPT") != "1"
+    if copy_opt:
+        # Transpose once across the whole clip instead of re-copying overlapping frames
+        # for each temporal tap; when frames == 1, transpose(0, 1) is already contiguous.
+        clip_tchw = clip.transpose(0, 1).contiguous()
+        if step >= out_frames:
+            total = None
+            for tap in range(kt):
+                first = tap
+                picked = clip_tchw[first : first + (out_frames - 1) * st + 1 : st]
+                if st > 1:
+                    picked = picked.contiguous()
+                part = F.conv2d(
+                    picked,
+                    self.tap_weights[tap],
+                    self.bias if tap == 0 else None,
+                    stride=(sh, sw),
+                    padding=(ph, pw),
+                )
+                if kt == 1:
+                    total = part
+                elif total is None:
+                    total = part.float()
+                else:
+                    total.add_(part)
+                del part
+            if total.dtype != hidden_states.dtype:
+                total = total.to(hidden_states.dtype)
+            out_5d = total.transpose(0, 1).unsqueeze(0)
+            return out_5d if out_frames == 1 else out_5d.contiguous()
+    else:
+        clip_tchw = None
     output = torch.empty(
         (1, self.out_channels, out_frames, out_h, out_w),
         dtype=hidden_states.dtype,
         device=hidden_states.device,
     )
-    clip = hidden_states[0]
     for start in range(0, out_frames, step):
         stop = min(out_frames, start + step)
         total = None
         for tap in range(kt):
             first = start * st + tap
-            picked = clip[:, first : first + (stop - start - 1) * st + 1 : st]
+            if clip_tchw is not None:
+                picked = clip_tchw[first : first + (stop - start - 1) * st + 1 : st]
+                if st > 1:
+                    picked = picked.contiguous()
+            else:
+                picked = (
+                    clip[:, first : first + (stop - start - 1) * st + 1 : st]
+                    .transpose(0, 1)
+                    .contiguous()
+                )
             part = F.conv2d(
-                picked.transpose(0, 1).contiguous(),
+                picked,
                 self.tap_weights[tap],
                 self.bias if tap == 0 else None,
                 stride=(sh, sw),
@@ -915,15 +957,14 @@ def _conv3d_by_taps(self, hidden_states: torch.Tensor) -> torch.Tensor:
 
 @contextmanager
 def conv3d_by_taps(
-    module: nn.Module, device: torch.device, *, restore: bool = True
+    module: nn.Module, device: torch.device, *, restore: bool = True, force: bool = False
 ) -> Iterator[None]:
-    """On an Apple GPU, run the Conv3d layers of ``module`` as Conv2d taps
-    (``_conv3d_by_taps``). Each layer's weight is stored per tap instead of once, in place,
-    and put back afterwards unless ``restore`` is off (a staged plan lets the weights go
-    after the stage anyway); elsewhere nothing changes."""
+    """On an Apple GPU (or when ``force=True`` for ROCm/CUDA benchmarking), run the Conv3d
+    layers of ``module`` as Conv2d taps (``_conv3d_by_taps``). Each layer's weight is stored
+    per tap instead of once, in place, and put back afterwards unless ``restore`` is off."""
     import types
 
-    if device.type != "mps":
+    if device.type != "mps" and not force:
         yield
         return
     convs = [
@@ -947,6 +988,85 @@ def conv3d_by_taps(
             restored = conv.tap_weights.permute(1, 2, 0, 3, 4).contiguous()
             del conv.tap_weights, conv.forward
             conv._parameters["weight"] = nn.Parameter(restored, requires_grad=False)
+
+
+def _kvae_rms_dispatch(
+    norm_layer: nn.Module, hidden_states: torch.Tensor, *, apply_silu: bool
+) -> torch.Tensor | None:
+    if hidden_states.device.type == "mps":
+        from localsr.core.metal_kernels import metal_rms_silu
+
+        return metal_rms_silu(
+            hidden_states, norm_layer.gamma, norm_layer.scale, apply_silu=apply_silu
+        )
+    if hidden_states.device.type == "cuda":
+        from localsr.core.triton_kernels import triton_rms_silu
+
+        return triton_rms_silu(
+            hidden_states, norm_layer.gamma, norm_layer.scale, apply_silu=apply_silu
+        )
+    return None
+
+
+def _make_fused_kvae_rms_forward(original):
+    def _forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        out = _kvae_rms_dispatch(self, hidden_states, apply_silu=False)
+        if out is not None:
+            return out
+        return original(hidden_states)
+
+    return _forward
+
+
+def _make_fused_kvae_resnet_forward(original):
+    def _forward(
+        self, hidden_states: torch.Tensor, cache: dict, zq: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        if zq is not None or self.training or torch.is_grad_enabled():
+            return original(hidden_states, cache, zq)
+        residual = hidden_states
+        h = _kvae_rms_dispatch(self.norm1, hidden_states, apply_silu=True)
+        if h is None:
+            h = F.silu(self.norm1(hidden_states))
+        h = self.conv1(h, cache["conv1"])
+        h2 = _kvae_rms_dispatch(self.norm2, h, apply_silu=True)
+        if h2 is None:
+            h2 = F.silu(self.norm2(h))
+        h = self.conv2(h2, cache["conv2"])
+        if self.in_channels != self.out_channels:
+            residual = self.nin_shortcut(residual)
+        return residual + h
+
+    return _forward
+
+
+@contextmanager
+def fused_kvae_norms(module: nn.Module, device: torch.device) -> Iterator[None]:
+    """Fuse ``Kandinsky6VAERMSNorm`` (and encoder ``RMSNorm + SiLU``) on MPS/Triton."""
+    import types
+
+    if device.type not in ("mps", "cuda"):
+        yield
+        return
+    rms_norms = [m for m in module.modules() if type(m).__name__ == "Kandinsky6VAERMSNorm"]
+    resnets = [
+        m
+        for m in module.modules()
+        if type(m).__name__ == "Kandinsky6SRResnetBlock3D"
+        and type(m.norm1).__name__ == "Kandinsky6VAERMSNorm"
+        and type(m.norm2).__name__ == "Kandinsky6VAERMSNorm"
+    ]
+    for norm in rms_norms:
+        norm.forward = types.MethodType(_make_fused_kvae_rms_forward(norm.forward), norm)
+    for block in resnets:
+        block.forward = types.MethodType(_make_fused_kvae_resnet_forward(block.forward), block)
+    try:
+        yield
+    finally:
+        for block in resnets:
+            del block.forward
+        for norm in rms_norms:
+            del norm.forward
 
 
 def release_cached(device: torch.device) -> None:
@@ -1272,6 +1392,7 @@ def run_windows(
     restore_taps = not models.staged or models.host_cache
     with (
         models.encoder_stage() as vae,
+        fused_kvae_norms(vae.encoder, device),
         conv3d_by_taps(vae.encoder, device, restore=restore_taps),
         paced(vae.encoder, device),
     ):
@@ -1307,6 +1428,7 @@ def run_windows(
     with (
         models.decoder_stage() as vae,
         lean_decoder(vae.decoder),
+        fused_kvae_norms(vae.decoder, device),
         conv3d_by_taps(vae.decoder, device, restore=restore_taps),
         paced(vae.decoder, device, release=True),
     ):
