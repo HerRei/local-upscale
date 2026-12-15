@@ -1,8 +1,30 @@
 import * as api from './api';
-import { patchRequestKey } from './previewPatch';
-import type { PatchRegion, PatchReplace, PatchState, StartBatchInput } from './types';
+import { suggestedEntries } from './autopilot';
+import { formatBytes } from './format';
+import { findDownloadModel, modelDisplayName } from './modelNames';
+import { displayName, FIX_LABELS, type PlanStage } from './plan';
+import { patchRequestKey, type PatchPlanEntry } from './previewPatch';
+import { buildStartInput } from './startInput';
+import type {
+  AppSnapshot,
+  AutopilotChange,
+  AutopilotPlan,
+  CatalogModel,
+  CatalogVideoModel,
+  EditModel,
+  FixKind,
+  MediaItem,
+  PatchRegion,
+  PatchReplace,
+  PatchState,
+  StartBatchInput,
+  TaskKind,
+  UiSettings,
+} from './types';
 
 export type PatchSlot = 'a' | 'b';
+export type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
+export type StepDraft = { step: string; params: Record<string, unknown> };
 export type PatchWanted = {
   mediaId: string;
   slot: PatchSlot;
@@ -16,6 +38,435 @@ export type PatchWanted = {
   /** A slider is moving: only the stages up to and including this many are mixed again. */
   stageLimit?: number | null;
 };
+
+export interface PatchSyncSlot {
+  request: PatchWanted | null;
+  installed: string;
+  renewed: boolean;
+  dragReady: boolean;
+}
+
+export interface PatchSyncPlan {
+  pickKey: string;
+  a: PatchSyncSlot;
+  b: PatchSyncSlot;
+}
+
+export type PatchCompare =
+  | {
+      kind: 'model';
+      label: string;
+      aName: string;
+      bName: string;
+      fix: string;
+      modelId: string;
+    }
+  | {
+      kind: 'plan';
+      label: string;
+      groupLabel: string;
+      aName: string;
+      bName: string;
+      bEntries: PatchPlanEntry[];
+    };
+
+type DownloadableModel = CatalogModel | CatalogVideoModel | EditModel;
+
+// A step's own bundle (Reflections' size) is the missing model of its chip too.
+export function patchMissingStageFor(plan: readonly PlanStage[]): PlanStage | undefined {
+  return plan.find(
+    (stage) =>
+      (stage.model || stage.photoModel || (stage.role === 'step' && stage.editModel)) &&
+      !stage.installed &&
+      stage.canDownload,
+  );
+}
+
+export function patchActiveAnswerFor(input: {
+  patchBPick: PatchReplace | null;
+  suggestionPick: SuggestionPick | null;
+  patchSide: PatchSlot;
+  patchAnswerA: PatchState | null;
+  patchAnswerB: PatchState | null;
+}): PatchState | null {
+  return (input.patchBPick || input.suggestionPick) && input.patchSide === 'b'
+    ? input.patchAnswerB
+    : input.patchAnswerA;
+}
+
+export function patchMissingStepIdFor(answer: PatchState | null): string {
+  return answer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
+}
+
+export function patchMissingModelFor(
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'> | null | undefined,
+  missingStepId: string,
+): DownloadableModel | undefined {
+  return missingStepId && snapshot ? findDownloadModel(snapshot, missingStepId) : undefined;
+}
+
+export function patchMissingTargetFor(
+  missingModel: DownloadableModel | undefined,
+  missingStage: PlanStage | undefined,
+): DownloadableModel | undefined {
+  return (
+    (missingModel && !missingModel.installed && missingModel.automated_download_allowed
+      ? missingModel
+      : undefined) ??
+    missingStage?.model ??
+    missingStage?.photoModel ??
+    missingStage?.editModel
+  );
+}
+
+export function patchDownloadSizeFor(
+  missingModel: DownloadableModel | undefined,
+  missingStage: PlanStage | undefined,
+): string {
+  if (missingModel && !missingModel.installed && missingModel.automated_download_allowed) {
+    const bytes =
+      'size_bytes' in missingModel ? missingModel.size_bytes : missingModel.total_size_bytes;
+    return bytes > 0 ? formatBytes(bytes) : '';
+  }
+  return missingStage && missingStage.sizeBytes > 0 ? formatBytes(missingStage.sizeBytes) : '';
+}
+
+export function isPatchActive(input: {
+  patchAvailable: boolean;
+  patchOn: boolean;
+  patchJobBusy: boolean;
+  speedProbeState: string | undefined;
+  patchMedia: MediaItem | undefined;
+  patchPlan: readonly PatchPlanEntry[];
+  suggestionPick: SuggestionPick | null;
+  patchRegion: PatchRegion | null;
+  paintingRepair: boolean;
+  planStatus: string;
+}): boolean {
+  return (
+    input.patchAvailable &&
+    input.patchOn &&
+    !input.patchJobBusy &&
+    input.speedProbeState !== 'running' &&
+    input.patchMedia?.probe_status === 'ready' &&
+    (input.patchPlan.length > 0 || Boolean(input.suggestionPick)) &&
+    input.patchRegion !== null &&
+    !input.paintingRepair &&
+    input.planStatus === 'ready'
+  );
+}
+
+export function patchEstimateSecondsFor(input: {
+  patchActive: boolean;
+  patchMedia: MediaItem | undefined;
+  patchRegion: PatchRegion | null;
+  startSeconds: number | null;
+  usingTemporalVideo: boolean;
+}): number {
+  if (!input.patchActive || !input.patchMedia || !input.patchRegion) return 0;
+  const full = input.startSeconds;
+  if (full === null || !(full > 0)) return 0;
+  const areaRatio = Math.min(
+    1,
+    ((input.patchRegion.width + 64) * (input.patchRegion.height + 64)) /
+      Math.max(1, input.patchMedia.width * input.patchMedia.height),
+  );
+  if (input.patchMedia.kind === 'video') {
+    if (input.usingTemporalVideo) {
+      const totalFrames = Math.max(1, input.patchMedia.frame_count || 37);
+      const previewFrames = Math.min(totalFrames, 5);
+      return Math.max(1, full * (previewFrames / totalFrames) * Math.max(0.18, areaRatio));
+    }
+    const perFrame = full / Math.max(1, input.patchMedia.frame_count || 1);
+    return perFrame * Math.max(0.15, areaRatio);
+  }
+  return full * Math.max(0.15, areaRatio);
+}
+
+export function draftSettingsFor(settings: UiSettings, stepDraft: StepDraft | null): UiSettings {
+  if (!stepDraft) return settings;
+  return {
+    ...settings,
+    step_stages: (settings.step_stages ?? []).map((entry) =>
+      entry.step === stepDraft.step
+        ? { ...entry, params: { ...entry.params, ...stepDraft.params } }
+        : entry,
+    ),
+  };
+}
+
+export function patchStageLimitFor(
+  plan: readonly PlanStage[],
+  stepDraft: StepDraft | null,
+): number | null {
+  if (!stepDraft) return null;
+  const at = plan.findIndex((stage) => stage.kind === stepDraft.step);
+  return at < 0 ? null : at + 1;
+}
+
+export function patchDragReadyFor(input: {
+  patches: AppSnapshot['runtime']['patches'];
+  patchMedia: MediaItem | undefined;
+  patchRegion: PatchRegion | null;
+  patchStageLimit: number | null;
+  isStepDone: (
+    state: PatchState | undefined,
+    mediaId: string,
+    region: PatchRegion,
+    stageLimit: number,
+  ) => boolean;
+}): Record<PatchSlot, boolean> {
+  const ready = (slot: PatchSlot): boolean =>
+    Boolean(
+      input.patchStageLimit !== null &&
+      input.patchMedia &&
+      input.patchRegion &&
+      input.isStepDone(
+        input.patches?.[slot],
+        input.patchMedia.id,
+        input.patchRegion,
+        input.patchStageLimit,
+      ),
+    );
+  return { a: ready('a'), b: ready('b') };
+}
+
+export function patchInputFor(input: {
+  patchActive: boolean;
+  patchMedia: MediaItem | undefined;
+  draftSettings: UiSettings;
+  task: TaskKind;
+  audioHasSource: boolean;
+}): StartBatchInput | null {
+  return input.patchActive && input.patchMedia
+    ? buildStartInput(input.draftSettings, {
+        mediaIds: [input.patchMedia.id],
+        task: input.task,
+        batchMode: false,
+        hasAudio: input.audioHasSource,
+      })
+    : null;
+}
+
+export function patchSyncPlanFor(input: {
+  installed: string;
+  seenPick: string;
+  patchBPick: PatchReplace | null;
+  suggestionPick: SuggestionPick | null;
+  catalog: AppSnapshot['catalog'];
+  patchInput: StartBatchInput | null;
+  patchMedia: MediaItem | undefined;
+  patchRegion: PatchRegion | null;
+  patchFrame: number;
+  patchPlan: readonly PatchPlanEntry[];
+  patchStageLimit: number | null;
+  patchDragReady: Record<PatchSlot, boolean>;
+}): PatchSyncPlan {
+  const pickKey = input.patchBPick
+    ? `replace:${input.patchBPick.fix}|${input.patchBPick.model_id}`
+    : input.suggestionPick
+      ? `alt:${input.suggestionPick.planId}`
+      : '';
+  const renewed = Boolean(pickKey) && pickKey !== input.seenPick;
+  const bInstalled = input.suggestionPick
+    ? [
+        input.suggestionPick.change.model_id,
+        input.suggestionPick.change.upscaler_model_id,
+        ...(input.suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
+        ...(input.suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
+      ]
+        .filter(Boolean)
+        .every(
+          (id) =>
+            input.catalog.models.some((model) => model.model_id === id && model.installed) ||
+            (input.catalog.photo_models ?? []).some(
+              (model) => model.model_id === id && model.installed,
+            ),
+        )
+      ? '1'
+      : '0'
+    : '';
+  const aRequest: PatchWanted | null =
+    input.patchInput && input.patchMedia && input.patchRegion && input.patchPlan.length > 0
+      ? {
+          mediaId: input.patchMedia.id,
+          slot: 'a',
+          region: input.patchRegion,
+          frameIndex: input.patchFrame,
+          input: input.patchInput,
+          repairRev: input.patchMedia.repair_rev ?? 0,
+          removeRev: input.patchMedia.remove_rev ?? 0,
+          stageLimit: input.patchStageLimit,
+        }
+      : null;
+  const bRequest: PatchWanted | null =
+    input.patchInput &&
+    input.patchMedia &&
+    input.patchRegion &&
+    (input.patchBPick || input.suggestionPick)
+      ? {
+          mediaId: input.patchMedia.id,
+          slot: 'b',
+          region: input.patchRegion,
+          frameIndex: input.patchFrame,
+          input: input.patchInput,
+          ...(input.patchBPick
+            ? { replace: input.patchBPick }
+            : { alternative: input.suggestionPick!.planId }),
+          repairRev: input.patchMedia.repair_rev ?? 0,
+          removeRev: input.patchMedia.remove_rev ?? 0,
+          stageLimit: input.patchStageLimit,
+        }
+      : null;
+  return {
+    pickKey,
+    a: {
+      request: aRequest,
+      installed: input.installed,
+      renewed: false,
+      dragReady: input.patchDragReady.a,
+    },
+    b: {
+      request: bRequest,
+      installed: `${input.installed}|${bInstalled}`,
+      renewed,
+      dragReady: input.patchDragReady.b,
+    },
+  };
+}
+
+export function patchSlotStageFor(plan: readonly PlanStage[], fix: string): PlanStage | undefined {
+  return plan.find((stage) =>
+    fix === 'upscale' ? stage.kind === 'upscale' && stage.role === 'primary' : stage.fix === fix,
+  );
+}
+
+export function patchBModelFor(
+  catalog: AppSnapshot['catalog'],
+  patchBPick: PatchReplace | null,
+): CatalogModel | undefined {
+  return patchBPick
+    ? catalog.models.find((model) => model.model_id === patchBPick.model_id)
+    : undefined;
+}
+
+// A photo bundle (Kandinsky ImageSR) can be B for the size step too.
+export function patchBBundleFor(
+  catalog: AppSnapshot['catalog'],
+  patchBPick: PatchReplace | null,
+): CatalogVideoModel | undefined {
+  return patchBPick && patchBPick.fix === 'upscale'
+    ? (catalog.photo_models ?? []).find((model) => model.model_id === patchBPick.model_id)
+    : undefined;
+}
+
+export function patchBNameFor(
+  patchBModel: CatalogModel | undefined,
+  patchBBundle: CatalogVideoModel | undefined,
+): string {
+  return patchBModel
+    ? displayName(patchBModel)
+    : patchBBundle
+      ? patchBBundle.name.split(' — ')[0]
+      : '';
+}
+
+export function followAutopilotSuggestionPick(
+  suggestionPick: SuggestionPick,
+  autopilot: AutopilotPlan | null | undefined,
+): SuggestionPick {
+  if (
+    autopilot &&
+    autopilot.plan_id !== suggestionPick.planId &&
+    !autopilot.alternatives?.some((alternative) => alternative.plan_id === suggestionPick.planId) &&
+    autopilot.change
+  ) {
+    return {
+      ...suggestionPick,
+      planId: autopilot.plan_id,
+      change: { ...autopilot.change },
+    };
+  }
+  return suggestionPick;
+}
+
+export function suggestionModelNameFor(
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>,
+  suggestionPick: SuggestionPick | null,
+): string {
+  if (!suggestionPick) return '';
+  const id = suggestionPick.change.model_id || suggestionPick.change.upscaler_model_id || '';
+  if (!id) return '';
+  const name = modelDisplayName(snapshot, id, true);
+  return name === 'a model' ? id : name;
+}
+
+export function patchCompareFor(input: {
+  patchBPick: PatchReplace | null;
+  patchBModel: CatalogModel | undefined;
+  patchBBundle: CatalogVideoModel | undefined;
+  patchBName: string;
+  getSlotStage: (fix: string) => PlanStage | undefined;
+  suggestionPick: SuggestionPick | null;
+  patchPlan: PatchPlanEntry[];
+  patchAnswerB: PatchState | null;
+  suggestionModelName: string;
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>;
+}): PatchCompare | null {
+  if (input.patchBPick && (input.patchBModel || input.patchBBundle)) {
+    const stage = input.getSlotStage(input.patchBPick.fix);
+    return {
+      kind: 'model',
+      label:
+        input.patchBPick.fix === 'upscale'
+          ? 'Upscaler'
+          : `${FIX_LABELS[input.patchBPick.fix as FixKind]} model`,
+      aName: stage?.model
+        ? displayName(stage.model)
+        : stage?.photoModel
+          ? stage.photoModel.name.split(' — ')[0]
+          : 'Current',
+      bName: input.patchBName,
+      fix: input.patchBPick.fix,
+      modelId: input.patchBPick.model_id,
+    };
+  }
+  if (input.suggestionPick) {
+    return {
+      kind: 'plan',
+      label: 'Plan',
+      groupLabel: 'Compare plans',
+      aName: 'As set',
+      bName: 'Suggested',
+      bEntries: suggestedEntries(
+        input.patchPlan,
+        input.patchAnswerB?.steps,
+        input.suggestionPick.change,
+        input.suggestionModelName,
+        (id) => {
+          const name = modelDisplayName(input.snapshot, id, true);
+          return name === 'a model' ? id : name;
+        },
+      ),
+    };
+  }
+  return null;
+}
+
+const PATCH_ROW_LABELS: Record<string, string> = {
+  lowlight: 'Low light',
+  dereflect: 'Reflections',
+  upscale: 'Upscaler',
+  dehalo: 'Dehalo',
+  sharpen: 'Natural sharpen',
+  grain: 'Film grain',
+  faces: 'Faces',
+  text: 'Text',
+};
+
+export function patchRowLabel(key: string): string {
+  return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+}
 
 interface PreviewSquareBindings {
   isOpen: () => boolean;

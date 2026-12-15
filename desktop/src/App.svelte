@@ -131,10 +131,8 @@
   import {
     activeStepStages,
     choosePresetModel,
-    displayName,
     effectiveVideoTask,
     fixesOf,
-    FIX_LABELS,
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
@@ -238,15 +236,41 @@
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchPlanEntries } from './lib/previewPatch';
-  import { PreviewSquare, type PatchSlot, type PatchWanted } from './lib/previewSquare';
-  import { carriesOn, strongestPlace, suggestedEntries, suggestionHolds } from './lib/autopilot';
+  import {
+    PreviewSquare,
+    draftSettingsFor,
+    followAutopilotSuggestionPick,
+    isPatchActive,
+    patchActiveAnswerFor,
+    patchBBundleFor,
+    patchBModelFor,
+    patchBNameFor,
+    patchCompareFor,
+    patchDownloadSizeFor,
+    patchDragReadyFor,
+    patchEstimateSecondsFor,
+    patchInputFor,
+    patchMissingModelFor,
+    patchMissingStageFor,
+    patchMissingStepIdFor,
+    patchMissingTargetFor,
+    patchRowLabel,
+    patchSlotStageFor,
+    patchStageLimitFor,
+    patchSyncPlanFor,
+    suggestionModelNameFor,
+    type PatchSlot,
+    type PatchWanted,
+    type StepDraft,
+    type SuggestionPick,
+  } from './lib/previewSquare';
+  import { carriesOn, strongestPlace, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
-    AutopilotChange,
     AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
@@ -5079,7 +5103,6 @@
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
   // hides the patch, and ends with Done, Use B, or when the plan no longer has that slot.
   let patchBPick: PatchReplace | null = null;
-  type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
@@ -5224,189 +5247,86 @@
   }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
-  $: patchMissingStage = plan.find(
-    (stage) =>
-      (stage.model || stage.photoModel || (stage.role === 'step' && stage.editModel)) &&
-      !stage.installed &&
-      stage.canDownload,
-  );
-  $: patchActiveAnswer =
-    (patchBPick || suggestionPick) && patchSide === 'b' ? patchAnswerB : patchAnswerA;
-  $: patchMissingStepId =
-    patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
-  $: patchMissingModel =
-    patchMissingStepId && snapshot ? findDownloadModel(snapshot, patchMissingStepId) : undefined;
-  $: patchMissingTarget =
-    (patchMissingModel &&
-    !patchMissingModel.installed &&
-    patchMissingModel.automated_download_allowed
-      ? patchMissingModel
-      : undefined) ??
-    patchMissingStage?.model ??
-    patchMissingStage?.photoModel ??
-    patchMissingStage?.editModel;
-  $: patchDownloadSize = (() => {
-    if (
-      patchMissingModel &&
-      !patchMissingModel.installed &&
-      patchMissingModel.automated_download_allowed
-    ) {
-      const bytes =
-        'size_bytes' in patchMissingModel
-          ? patchMissingModel.size_bytes
-          : patchMissingModel.total_size_bytes;
-      return bytes > 0 ? formatBytes(bytes) : '';
-    }
-    return patchMissingStage && patchMissingStage.sizeBytes > 0
-      ? formatBytes(patchMissingStage.sizeBytes)
-      : '';
-  })();
+  $: patchMissingStage = patchMissingStageFor(plan);
+  $: patchActiveAnswer = patchActiveAnswerFor({
+    patchBPick,
+    suggestionPick,
+    patchSide,
+    patchAnswerA,
+    patchAnswerB,
+  });
+  $: patchMissingStepId = patchMissingStepIdFor(patchActiveAnswer);
+  $: patchMissingModel = patchMissingModelFor(snapshot, patchMissingStepId);
+  $: patchMissingTarget = patchMissingTargetFor(patchMissingModel, patchMissingStage);
+  $: patchDownloadSize = patchDownloadSizeFor(patchMissingModel, patchMissingStage);
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
-  $: patchActive =
-    patchAvailable &&
-    patchOn &&
-    !patchJobBusy &&
-    snapshot.runtime.speed_probe?.state !== 'running' &&
-    patchMedia?.probe_status === 'ready' &&
-    (patchPlan.length > 0 || Boolean(suggestionPick)) &&
-    patchRegion !== null &&
-    !paintingRepair &&
-    $planState.status === 'ready';
-  $: patchEstimateSeconds = (() => {
-    if (!patchActive || !patchMedia || !patchRegion) return 0;
-    const full = $startSeconds;
-    if (full === null || !(full > 0)) return 0;
-    const areaRatio = Math.min(
-      1,
-      ((patchRegion.width + 64) * (patchRegion.height + 64)) /
-        Math.max(1, patchMedia.width * patchMedia.height),
-    );
-    if (patchMedia.kind === 'video') {
-      if (usingTemporalVideo) {
-        const totalFrames = Math.max(1, patchMedia.frame_count || 37);
-        const previewFrames = Math.min(totalFrames, 5);
-        return Math.max(1, full * (previewFrames / totalFrames) * Math.max(0.18, areaRatio));
-      }
-      const perFrame = full / Math.max(1, patchMedia.frame_count || 1);
-      return perFrame * Math.max(0.15, areaRatio);
-    }
-    return full * Math.max(0.15, areaRatio);
-  })();
+  $: patchActive = isPatchActive({
+    patchAvailable,
+    patchOn,
+    patchJobBusy,
+    speedProbeState: snapshot.runtime.speed_probe?.state,
+    patchMedia,
+    patchPlan,
+    suggestionPick,
+    patchRegion,
+    paintingRepair,
+    planStatus: $planState.status,
+  });
+  $: patchEstimateSeconds = patchEstimateSecondsFor({
+    patchActive,
+    patchMedia,
+    patchRegion,
+    startSeconds: $startSeconds,
+    usingTemporalVideo,
+  });
   // A step's parameters while its slider moves (Low light): the patch follows them, nothing
   // is saved. A job that starts ends the draft.
-  let stepDraft: { step: string; params: Record<string, unknown> } | null = null;
+  let stepDraft: StepDraft | null = null;
   function previewStepParams(step: string, params: Record<string, unknown> | null): void {
     stepDraft = params ? { step, params } : null;
   }
   $: if (patchJobBusy) stepDraft = null;
-  $: draftSettings = stepDraft
-    ? {
-        ...settings,
-        step_stages: (settings.step_stages ?? []).map((entry) =>
-          entry.step === stepDraft?.step
-            ? { ...entry, params: { ...entry.params, ...stepDraft.params } }
-            : entry,
-        ),
-      }
-    : settings;
-  $: patchStageLimit = (() => {
-    if (!stepDraft) return null;
-    const at = plan.findIndex((stage) => stage.kind === stepDraft?.step);
-    return at < 0 ? null : at + 1;
-  })();
+  $: draftSettings = draftSettingsFor(settings, stepDraft);
+  $: patchStageLimit = patchStageLimitFor(plan, stepDraft);
   // A moving slider asks only once the stage it moves is finished for this photo and position
   // (the photo is analysed) and the request before it is answered: the host takes a stage that
   // is still running for a stage to run again. The answer lets the latest request go out.
-  $: patchDragReady = {
-    a: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.a, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-    b: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.b, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-  };
-  $: patchInput =
-    patchActive && patchMedia
-      ? buildStartInput(draftSettings, {
-          mediaIds: [patchMedia.id],
-          task: settings.task as TaskKind,
-          batchMode: false,
-          hasAudio: audioHasSource,
-        })
-      : null;
+  $: patchDragReady = patchDragReadyFor({
+    patches: snapshot.runtime.patches,
+    patchMedia,
+    patchRegion,
+    patchStageLimit,
+    isStepDone: patchStepDone,
+  });
+  $: patchInput = patchInputFor({
+    patchActive,
+    patchMedia,
+    draftSettings,
+    task: settings.task as TaskKind,
+    audioHasSource,
+  });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.
   $: if ($planState.status !== 'loading') {
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
-    const pickKey = patchBPick
-      ? `replace:${patchBPick.fix}|${patchBPick.model_id}`
-      : suggestionPick
-        ? `alt:${suggestionPick.planId}`
-        : '';
-    const renewed = Boolean(pickKey) && pickKey !== patchSeen.pick;
-    patchSeen.pick = pickKey;
-    const bInstalled = suggestionPick
-      ? [
-          suggestionPick.change.model_id,
-          suggestionPick.change.upscaler_model_id,
-          ...(suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
-          ...(suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
-        ]
-          .filter(Boolean)
-          .every(
-            (id) =>
-              snapshot.catalog.models.some((model) => model.model_id === id && model.installed) ||
-              (snapshot.catalog.photo_models ?? []).some(
-                (model) => model.model_id === id && model.installed,
-              ),
-          )
-        ? '1'
-        : '0'
-      : '';
-    syncPatch(
-      'a',
-      patchInput && patchMedia && patchRegion && patchPlan.length > 0
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'a',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
+    const sync = patchSyncPlanFor({
       installed,
-      false,
-      patchDragReady.a,
-    );
-    syncPatch(
-      'b',
-      patchInput && patchMedia && patchRegion && (patchBPick || suggestionPick)
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'b',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            ...(patchBPick ? { replace: patchBPick } : { alternative: suggestionPick!.planId }),
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
-      `${installed}|${bInstalled}`,
-      renewed,
-      patchDragReady.b,
-    );
+      seenPick: patchSeen.pick,
+      patchBPick,
+      suggestionPick,
+      catalog: snapshot.catalog,
+      patchInput,
+      patchMedia,
+      patchRegion,
+      patchFrame,
+      patchPlan,
+      patchStageLimit,
+      patchDragReady,
+    });
+    patchSeen.pick = sync.pickKey;
+    syncPatch('a', sync.a.request, sync.a.installed, sync.a.renewed, sync.a.dragReady);
+    syncPatch('b', sync.b.request, sync.b.installed, sync.b.renewed, sync.b.dragReady);
   } else {
     // The plan of a newer change is being worked out: what waits for its delay, and what was
     // sent before, belongs to the settings that are going away.
@@ -5417,25 +5337,12 @@
     previewSquare.holdPatch(slot);
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
-    return plan.find((stage) =>
-      fix === 'upscale' ? stage.kind === 'upscale' && stage.role === 'primary' : stage.fix === fix,
-    );
+    return patchSlotStageFor(plan, fix);
   }
-  $: patchBModel = patchBPick
-    ? snapshot.catalog.models.find((model) => model.model_id === patchBPick?.model_id)
-    : undefined;
+  $: patchBModel = patchBModelFor(snapshot.catalog, patchBPick);
   // A photo bundle (Kandinsky ImageSR) can be B for the size step too.
-  $: patchBBundle =
-    patchBPick && patchBPick.fix === 'upscale'
-      ? (snapshot.catalog.photo_models ?? []).find(
-          (model) => model.model_id === patchBPick?.model_id,
-        )
-      : undefined;
-  $: patchBName = patchBModel
-    ? displayName(patchBModel)
-    : patchBBundle
-      ? patchBBundle.name.split(' — ')[0]
-      : '';
+  $: patchBBundle = patchBBundleFor(snapshot.catalog, patchBPick);
+  $: patchBName = patchBNameFor(patchBModel, patchBBundle);
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
@@ -5468,85 +5375,30 @@
       !carriesOn(suggestionPick, snapshot.runtime.autopilot))
   ) {
     suggestionPick = null;
-  } else if (
-    suggestionPick &&
-    snapshot.runtime.autopilot &&
-    snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
-    !snapshot.runtime.autopilot.alternatives?.some(
-      (alternative) => alternative.plan_id === suggestionPick?.planId,
-    ) &&
-    snapshot.runtime.autopilot.change
-  ) {
-    suggestionPick = {
-      ...suggestionPick,
-      planId: snapshot.runtime.autopilot.plan_id,
-      change: { ...snapshot.runtime.autopilot.change },
-    };
+  } else if (suggestionPick) {
+    const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
+    if (next !== suggestionPick) suggestionPick = next;
   }
   $: if (!patchBPick && !suggestionPick) patchSide = 'a';
-  $: suggestionModelName = suggestionPick
-    ? (() => {
-        const id = suggestionPick.change.model_id || suggestionPick.change.upscaler_model_id || '';
-        if (!id) return '';
-        const name = modelDisplayName(snapshot, id, true);
-        return name === 'a model' ? id : name;
-      })()
-    : '';
-  $: patchCompare =
-    patchBPick && (patchBModel || patchBBundle)
-      ? {
-          kind: 'model' as const,
-          label:
-            patchBPick.fix === 'upscale'
-              ? 'Upscaler'
-              : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
-          aName: patchSlotStage(patchBPick.fix)?.model
-            ? displayName(patchSlotStage(patchBPick.fix)!.model!)
-            : patchSlotStage(patchBPick.fix)?.photoModel
-              ? patchSlotStage(patchBPick.fix)!.photoModel!.name.split(' — ')[0]
-              : 'Current',
-          bName: patchBName,
-          fix: patchBPick.fix,
-          modelId: patchBPick.model_id,
-        }
-      : suggestionPick
-        ? {
-            kind: 'plan' as const,
-            label: 'Plan',
-            groupLabel: 'Compare plans',
-            aName: 'As set',
-            bName: 'Suggested',
-            bEntries: suggestedEntries(
-              patchPlan,
-              patchAnswerB?.steps,
-              suggestionPick.change,
-              suggestionModelName,
-              (id) => {
-                const name = modelDisplayName(snapshot, id, true);
-                return name === 'a model' ? id : name;
-              },
-            ),
-          }
-        : null;
+  $: suggestionModelName = suggestionModelNameFor(snapshot, suggestionPick);
+  $: patchCompare = patchCompareFor({
+    patchBPick,
+    patchBModel,
+    patchBBundle,
+    patchBName,
+    getSlotStage: patchSlotStage,
+    suggestionPick,
+    patchPlan,
+    patchAnswerB,
+    suggestionModelName,
+    snapshot,
+  });
 
   // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
   // row that opened it, and to the panel for a step that needs a file.
   let compactLayout = false;
   // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
   let patchOpener = '';
-  const PATCH_ROW_LABELS: Record<string, string> = {
-    lowlight: 'Low light',
-    dereflect: 'Reflections',
-    upscale: 'Upscaler',
-    dehalo: 'Dehalo',
-    sharpen: 'Natural sharpen',
-    grain: 'Film grain',
-    faces: 'Faces',
-    text: 'Text',
-  };
-  function patchRowLabel(key: string): string {
-    return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
-  }
   $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
 
   /** `Back to Noise`: the Enhance page, with focus on the row the preview was opened from. */

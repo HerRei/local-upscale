@@ -1,9 +1,44 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { demoSnapshot } from './demo';
-import { PreviewSquare, type PatchSlot, type PatchWanted } from './previewSquare';
+import {
+  PreviewSquare,
+  draftSettingsFor,
+  followAutopilotSuggestionPick,
+  isPatchActive,
+  patchActiveAnswerFor,
+  patchBBundleFor,
+  patchBModelFor,
+  patchBNameFor,
+  patchCompareFor,
+  patchDownloadSizeFor,
+  patchDragReadyFor,
+  patchEstimateSecondsFor,
+  patchInputFor,
+  patchMissingModelFor,
+  patchMissingStageFor,
+  patchMissingStepIdFor,
+  patchMissingTargetFor,
+  patchRowLabel,
+  patchSlotStageFor,
+  patchStageLimitFor,
+  patchSyncPlanFor,
+  suggestionModelNameFor,
+  type PatchSlot,
+  type PatchWanted,
+  type SuggestionPick,
+} from './previewSquare';
+import type { PlanStage } from './plan';
 import { buildStartInput } from './startInput';
-import type { PatchState } from './types';
+import type {
+  AppSnapshot,
+  AutopilotPlan,
+  CatalogModel,
+  CatalogVideoModel,
+  MediaItem,
+  PatchReplace,
+  PatchState,
+} from './types';
 
 vi.mock('./api', () => ({
   isTauri: () => true,
@@ -164,5 +199,603 @@ describe('PreviewSquare requests', () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     expect(setPending).toHaveBeenLastCalledWith({ a: false, b: false });
+  });
+});
+
+function makePhoto(overrides: Partial<MediaItem> = {}): MediaItem {
+  return {
+    id: 'photo-1',
+    path: '/tmp/photo.png',
+    name: 'photo.png',
+    kind: 'image',
+    width: 1000,
+    height: 1000,
+    probe_status: 'ready',
+    ...overrides,
+  } as MediaItem;
+}
+
+function makeStage(overrides: Partial<PlanStage> = {}): PlanStage {
+  return {
+    kind: 'upscale',
+    role: 'primary',
+    label: 'Upscale',
+    installed: true,
+    canDownload: false,
+    needsFile: false,
+    sizeBytes: 0,
+    ...overrides,
+  };
+}
+
+function makePatchState(overrides: Partial<PatchState> = {}): PatchState {
+  return {
+    state: 'ready',
+    media_id: 'photo-1',
+    region,
+    estimate_seconds: 0,
+    error: '',
+    steps: [],
+    ...overrides,
+  };
+}
+
+describe('PreviewSquare S42 plan and estimate derivations', () => {
+  it('picks the first downloadable missing stage including step edit models', () => {
+    const snap = demoSnapshot();
+    const model = snap.catalog.models[0];
+    const editModel = snap.edit.step_models?.[0] ?? snap.edit.models[0];
+    const nonStepEdit = makeStage({
+      kind: 'edit',
+      role: 'primary',
+      editModel,
+      installed: false,
+      canDownload: true,
+    });
+    const stepEdit = makeStage({
+      kind: 'dereflect',
+      role: 'step',
+      editModel,
+      installed: false,
+      canDownload: true,
+    });
+    const primaryModel = makeStage({
+      kind: 'upscale',
+      role: 'primary',
+      model,
+      installed: false,
+      canDownload: true,
+    });
+
+    expect(patchMissingStageFor([nonStepEdit])).toBeUndefined();
+    expect(patchMissingStageFor([nonStepEdit, stepEdit, primaryModel])).toBe(stepEdit);
+    expect(
+      patchMissingStageFor([
+        makeStage({ model, installed: true, canDownload: true }),
+        makeStage({ model, installed: false, canDownload: false }),
+        primaryModel,
+      ]),
+    ).toBe(primaryModel);
+  });
+
+  it('selects active answer, missing step id, missing model, target and download size', () => {
+    const snap = demoSnapshot();
+    const downloadableModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'missing_model_1',
+      installed: false,
+      automated_download_allowed: true,
+      size_bytes: 10_000_000,
+    };
+    const manualModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'manual_model_1',
+      installed: false,
+      automated_download_allowed: false,
+      size_bytes: 5_000_000,
+    };
+    const photoBundle: CatalogVideoModel = {
+      ...(snap.catalog.photo_models?.[0] ?? snap.catalog.video_models[0]),
+      model_id: 'photo_bundle_1',
+      installed: false,
+      automated_download_allowed: true,
+      total_size_bytes: 2_000_000_000,
+    };
+    snap.catalog.models = [downloadableModel, manualModel];
+    snap.catalog.photo_models = [photoBundle];
+
+    const answerA = makePatchState({
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'missing_model_1',
+          state: 'missing',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    });
+    const answerB = makePatchState({
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'photo_bundle_1',
+          state: 'missing',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    });
+    const bPick: PatchReplace = { slot: 'b', fix: 'upscale', model_id: 'photo_bundle_1' };
+
+    expect(
+      patchActiveAnswerFor({
+        patchBPick: null,
+        suggestionPick: null,
+        patchSide: 'b',
+        patchAnswerA: answerA,
+        patchAnswerB: answerB,
+      }),
+    ).toBe(answerA);
+    expect(
+      patchActiveAnswerFor({
+        patchBPick: bPick,
+        suggestionPick: null,
+        patchSide: 'b',
+        patchAnswerA: answerA,
+        patchAnswerB: answerB,
+      }),
+    ).toBe(answerB);
+
+    expect(patchMissingStepIdFor(answerA)).toBe('missing_model_1');
+    expect(patchMissingStepIdFor(null)).toBe('');
+    expect(patchMissingModelFor(snap, 'missing_model_1')).toBe(downloadableModel);
+    expect(patchMissingModelFor(snap, '')).toBeUndefined();
+
+    const fallbackStage = makeStage({
+      model: downloadableModel,
+      installed: false,
+      canDownload: true,
+      sizeBytes: 3_000_000,
+    });
+    expect(patchMissingTargetFor(downloadableModel, fallbackStage)).toBe(downloadableModel);
+    expect(patchMissingTargetFor(manualModel, fallbackStage)).toBe(downloadableModel);
+    expect(patchMissingTargetFor(undefined, undefined)).toBeUndefined();
+
+    expect(patchDownloadSizeFor(downloadableModel, fallbackStage)).toBe('10 MB');
+    expect(patchDownloadSizeFor(photoBundle, fallbackStage)).toBe('2.0 GB');
+    expect(patchDownloadSizeFor(manualModel, fallbackStage)).toBe('3 MB');
+    expect(patchDownloadSizeFor(undefined, undefined)).toBe('');
+  });
+
+  it('derives patchActive and patchEstimateSeconds for photos, frame video and temporal video', () => {
+    const photo = makePhoto({ width: 1000, height: 1000 });
+    const video = makePhoto({
+      id: 'video-1',
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      frame_count: 100,
+    });
+    const planEntry = [{ name: '×2' }];
+
+    expect(
+      isPatchActive({
+        patchAvailable: true,
+        patchOn: true,
+        patchJobBusy: false,
+        speedProbeState: 'idle',
+        patchMedia: photo,
+        patchPlan: planEntry,
+        suggestionPick: null,
+        patchRegion: region,
+        paintingRepair: false,
+        planStatus: 'ready',
+      }),
+    ).toBe(true);
+    expect(
+      isPatchActive({
+        patchAvailable: true,
+        patchOn: true,
+        patchJobBusy: false,
+        speedProbeState: 'running',
+        patchMedia: photo,
+        patchPlan: planEntry,
+        suggestionPick: null,
+        patchRegion: region,
+        paintingRepair: false,
+        planStatus: 'ready',
+      }),
+    ).toBe(false);
+    expect(
+      isPatchActive({
+        patchAvailable: true,
+        patchOn: true,
+        patchJobBusy: false,
+        speedProbeState: undefined,
+        patchMedia: photo,
+        patchPlan: [],
+        suggestionPick: {
+          planId: 'p1',
+          mediaId: 'photo-1',
+          change: { fix: 'noise', model_id: '', strength: 0.5 },
+        },
+        patchRegion: region,
+        paintingRepair: false,
+        planStatus: 'ready',
+      }),
+    ).toBe(true);
+
+    expect(
+      patchEstimateSecondsFor({
+        patchActive: false,
+        patchMedia: photo,
+        patchRegion: region,
+        startSeconds: 10,
+        usingTemporalVideo: false,
+      }),
+    ).toBe(0);
+    expect(
+      patchEstimateSecondsFor({
+        patchActive: true,
+        patchMedia: photo,
+        patchRegion: region,
+        startSeconds: null,
+        usingTemporalVideo: false,
+      }),
+    ).toBe(0);
+
+    // Photo: areaRatio = ((384+64)*(384+64)) / 1_000_000 = 0.200704 > 0.15
+    const photoEst = patchEstimateSecondsFor({
+      patchActive: true,
+      patchMedia: photo,
+      patchRegion: region,
+      startSeconds: 10,
+      usingTemporalVideo: false,
+    });
+    expect(photoEst).toBeCloseTo(10 * ((448 * 448) / 1_000_000), 6);
+
+    // Frame-by-frame video: perFrame = 100 / 100 = 1, areaRatio ~ 0.0968 < 0.15 -> floored at 0.15
+    const frameVideoEst = patchEstimateSecondsFor({
+      patchActive: true,
+      patchMedia: video,
+      patchRegion: region,
+      startSeconds: 100,
+      usingTemporalVideo: false,
+    });
+    expect(frameVideoEst).toBeCloseTo(0.15, 6);
+
+    // Temporal video: max(1, 200 * (5/100) * max(0.18, areaRatio)) = max(1, 10 * 0.18) = 1.8
+    const temporalEst = patchEstimateSecondsFor({
+      patchActive: true,
+      patchMedia: video,
+      patchRegion: region,
+      startSeconds: 200,
+      usingTemporalVideo: true,
+    });
+    expect(temporalEst).toBeCloseTo(1.8, 6);
+  });
+
+  it('derives draftSettings, patchStageLimit, patchDragReady and patchInput', () => {
+    const snap = demoSnapshot();
+    const settings = {
+      ...snap.settings,
+      task: 'upscale' as const,
+      step_stages: [
+        { step: 'lowlight', params: { strength: 0.4, keep: true } },
+        { step: 'sharpen', params: { strength: 0.2 } },
+      ],
+    };
+    const draft = { step: 'lowlight', params: { strength: 0.85 } };
+
+    expect(draftSettingsFor(settings, null)).toBe(settings);
+    const drafted = draftSettingsFor(settings, draft);
+    expect(drafted.step_stages).toEqual([
+      { step: 'lowlight', params: { strength: 0.85, keep: true } },
+      { step: 'sharpen', params: { strength: 0.2 } },
+    ]);
+
+    const stages: PlanStage[] = [
+      makeStage({ kind: 'deblock', role: 'fix' }),
+      makeStage({ kind: 'lowlight', role: 'step' }),
+      makeStage({ kind: 'upscale', role: 'primary' }),
+    ];
+    expect(patchStageLimitFor(stages, null)).toBeNull();
+    expect(patchStageLimitFor(stages, draft)).toBe(2);
+    expect(patchStageLimitFor(stages, { step: 'missing', params: {} })).toBeNull();
+
+    const photo = makePhoto();
+    const patches: AppSnapshot['runtime']['patches'] = {
+      a: makePatchState(),
+      b: makePatchState({ state: 'running' }),
+    };
+    const isStepDone = vi.fn((state: PatchState | undefined) => state?.state === 'ready');
+    expect(
+      patchDragReadyFor({
+        patches,
+        patchMedia: photo,
+        patchRegion: region,
+        patchStageLimit: 2,
+        isStepDone,
+      }),
+    ).toEqual({ a: true, b: false });
+    expect(
+      patchDragReadyFor({
+        patches,
+        patchMedia: photo,
+        patchRegion: region,
+        patchStageLimit: null,
+        isStepDone,
+      }),
+    ).toEqual({ a: false, b: false });
+
+    expect(
+      patchInputFor({
+        patchActive: false,
+        patchMedia: photo,
+        draftSettings: drafted,
+        task: 'upscale',
+        audioHasSource: false,
+      }),
+    ).toBeNull();
+    const input = patchInputFor({
+      patchActive: true,
+      patchMedia: photo,
+      draftSettings: drafted,
+      task: 'upscale',
+      audioHasSource: false,
+    });
+    expect(input).not.toBeNull();
+    expect(input?.media_ids).toEqual(['photo-1']);
+    expect(input?.step_stages).toEqual(drafted.step_stages);
+  });
+
+  it('builds slot a/b sync plans with pick renewal and suggestion install state', () => {
+    const snap = demoSnapshot();
+    const installedModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'inst_m',
+      installed: true,
+    };
+    const missingModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'miss_m',
+      installed: false,
+    };
+    snap.catalog.models = [installedModel, missingModel];
+    const photo = makePhoto({ repair_rev: 2, remove_rev: 3 });
+    const input = buildStartInput(snap.settings, {
+      mediaIds: [photo.id],
+      task: 'upscale',
+      batchMode: false,
+    });
+    const suggestion: SuggestionPick = {
+      planId: 'plan-42',
+      mediaId: photo.id,
+      change: {
+        fix: 'noise',
+        model_id: 'inst_m',
+        strength: 0.5,
+        fixes: [{ fix: 'noise', model_id: 'inst_m', strength: 0.5 }],
+      },
+    };
+
+    const sync = patchSyncPlanFor({
+      installed: '10',
+      seenPick: '',
+      patchBPick: null,
+      suggestionPick: suggestion,
+      catalog: snap.catalog,
+      patchInput: input,
+      patchMedia: photo,
+      patchRegion: region,
+      patchFrame: -1,
+      patchPlan: [{ name: '×2' }],
+      patchStageLimit: null,
+      patchDragReady: { a: false, b: true },
+    });
+
+    expect(sync.pickKey).toBe('alt:plan-42');
+    expect(sync.a.request).toEqual({
+      mediaId: photo.id,
+      slot: 'a',
+      region,
+      frameIndex: -1,
+      input,
+      repairRev: 2,
+      removeRev: 3,
+      stageLimit: null,
+    });
+    expect(sync.a.installed).toBe('10');
+    expect(sync.a.renewed).toBe(false);
+    expect(sync.a.dragReady).toBe(false);
+    expect(sync.b.request).toEqual({
+      mediaId: photo.id,
+      slot: 'b',
+      region,
+      frameIndex: -1,
+      input,
+      alternative: 'plan-42',
+      repairRev: 2,
+      removeRev: 3,
+      stageLimit: null,
+    });
+    expect(sync.b.installed).toBe('10|1');
+    expect(sync.b.renewed).toBe(true);
+    expect(sync.b.dragReady).toBe(true);
+
+    // Same seenPick -> renewed is false; missing suggestion model -> bInstalled is '0'.
+    const second = patchSyncPlanFor({
+      installed: '10',
+      seenPick: 'alt:plan-42',
+      patchBPick: null,
+      suggestionPick: {
+        ...suggestion,
+        change: { fix: 'noise', model_id: 'miss_m', strength: 0.5 },
+      },
+      catalog: snap.catalog,
+      patchInput: input,
+      patchMedia: photo,
+      patchRegion: region,
+      patchFrame: -1,
+      patchPlan: [],
+      patchStageLimit: 1,
+      patchDragReady: { a: false, b: false },
+    });
+    expect(second.a.request).toBeNull();
+    expect(second.b.installed).toBe('10|0');
+    expect(second.b.renewed).toBe(false);
+  });
+
+  it('resolves slot stages, B candidates, autopilot follow-up, compare models/plans and row labels', () => {
+    const snap = demoSnapshot();
+    const currentModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'curr_m',
+      name: 'Current 4x Photo — role',
+      display_name: undefined,
+    };
+    const candidateModel: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'cand_m',
+      name: 'Candidate 4x Photo — role',
+      display_name: undefined,
+    };
+    const photoBundle: CatalogVideoModel = {
+      ...(snap.catalog.photo_models?.[0] ?? snap.catalog.video_models[0]),
+      model_id: 'bundle_m',
+      name: 'Kandinsky Photo — photo bundle',
+    };
+    snap.catalog.models = [currentModel, candidateModel];
+    snap.catalog.photo_models = [photoBundle];
+
+    const stages: PlanStage[] = [
+      makeStage({ kind: 'restore', role: 'fix', fix: 'noise', model: currentModel }),
+      makeStage({ kind: 'upscale', role: 'primary', photoModel: photoBundle }),
+    ];
+    expect(patchSlotStageFor(stages, 'noise')).toBe(stages[0]);
+    expect(patchSlotStageFor(stages, 'upscale')).toBe(stages[1]);
+    expect(patchSlotStageFor(stages, 'blur')).toBeUndefined();
+
+    const modelPick: PatchReplace = { slot: 'b', fix: 'noise', model_id: 'cand_m' };
+    const bundlePick: PatchReplace = { slot: 'b', fix: 'upscale', model_id: 'bundle_m' };
+    expect(patchBModelFor(snap.catalog, modelPick)).toBe(candidateModel);
+    expect(patchBBundleFor(snap.catalog, modelPick)).toBeUndefined();
+    expect(patchBBundleFor(snap.catalog, bundlePick)).toBe(photoBundle);
+    expect(patchBNameFor(candidateModel, undefined)).toBe('Candidate ×4 Photo');
+    expect(patchBNameFor(undefined, photoBundle)).toBe('Kandinsky Photo');
+    expect(patchBNameFor(undefined, undefined)).toBe('');
+
+    const modelCompare = patchCompareFor({
+      patchBPick: modelPick,
+      patchBModel: candidateModel,
+      patchBBundle: undefined,
+      patchBName: 'Candidate ×4 Photo',
+      getSlotStage: (fix) => patchSlotStageFor(stages, fix),
+      suggestionPick: null,
+      patchPlan: [{ name: 'Noise' }],
+      patchAnswerB: null,
+      suggestionModelName: '',
+      snapshot: snap,
+    });
+    expect(modelCompare).toEqual({
+      kind: 'model',
+      label: 'Noise model',
+      aName: 'Current ×4 Photo',
+      bName: 'Candidate ×4 Photo',
+      fix: 'noise',
+      modelId: 'cand_m',
+    });
+
+    const bundleCompare = patchCompareFor({
+      patchBPick: bundlePick,
+      patchBModel: undefined,
+      patchBBundle: photoBundle,
+      patchBName: 'Kandinsky Photo',
+      getSlotStage: (fix) => patchSlotStageFor(stages, fix),
+      suggestionPick: null,
+      patchPlan: [{ name: '×2' }],
+      patchAnswerB: null,
+      suggestionModelName: '',
+      snapshot: snap,
+    });
+    expect(bundleCompare).toEqual({
+      kind: 'model',
+      label: 'Upscaler',
+      aName: 'Kandinsky Photo',
+      bName: 'Kandinsky Photo',
+      fix: 'upscale',
+      modelId: 'bundle_m',
+    });
+
+    const suggestion: SuggestionPick = {
+      planId: 'old-plan',
+      mediaId: 'photo-1',
+      change: { fix: 'noise', model_id: 'cand_m', strength: 0.5 },
+    };
+    const autopilot: AutopilotPlan = {
+      media_id: 'photo-1',
+      plan_id: 'new-plan',
+      state: 'suggest',
+      change: { fix: '', model_id: '', strength: 0, upscaler_model_id: 'unknown_id' },
+      alternatives: [],
+      findings: [],
+      reasons: [],
+      regions: [],
+      rejected: [],
+      explain: [],
+    } as unknown as AutopilotPlan;
+
+    const updated = followAutopilotSuggestionPick(suggestion, autopilot);
+    expect(updated).toEqual({
+      planId: 'new-plan',
+      mediaId: 'photo-1',
+      change: { fix: '', model_id: '', strength: 0, upscaler_model_id: 'unknown_id' },
+    });
+    // Keeps original object reference when plan_id already matches or is in alternatives.
+    expect(followAutopilotSuggestionPick(updated, autopilot)).toBe(updated);
+    expect(
+      followAutopilotSuggestionPick(suggestion, {
+        ...autopilot,
+        alternatives: [{ plan_id: 'old-plan', label: 'Alt', change: {} } as never],
+      }),
+    ).toBe(suggestion);
+
+    expect(suggestionModelNameFor(snap, suggestion)).toBe('Candidate ×4 Photo');
+    expect(suggestionModelNameFor(snap, updated)).toBe('unknown_id');
+    expect(suggestionModelNameFor(snap, null)).toBe('');
+
+    const planCompare = patchCompareFor({
+      patchBPick: null,
+      patchBModel: undefined,
+      patchBBundle: undefined,
+      patchBName: '',
+      getSlotStage: () => undefined,
+      suggestionPick: suggestion,
+      patchPlan: [{ name: '×2', key: 'upscale', modelId: 'curr_m' }],
+      patchAnswerB: null,
+      suggestionModelName: 'Candidate ×4 Photo',
+      snapshot: snap,
+    });
+    expect(planCompare).toMatchObject({
+      kind: 'plan',
+      label: 'Plan',
+      groupLabel: 'Compare plans',
+      aName: 'As set',
+      bName: 'Suggested',
+    });
+
+    expect(patchRowLabel('lowlight')).toBe('Low light');
+    expect(patchRowLabel('upscale')).toBe('Upscaler');
+    expect(patchRowLabel('noise')).toBe('Noise');
+    expect(patchRowLabel('unknown_row')).toBe('');
   });
 });
