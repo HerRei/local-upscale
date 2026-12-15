@@ -135,6 +135,13 @@
     videoModelsForJob,
     videoUnavailableSummary,
   } from './lib/videoEngines';
+  import {
+    dropOwnSettingsTitle,
+    isMixedMedia,
+    scopeHelpText,
+    scopeLabel,
+    showScopeSwitch,
+  } from './lib/ownSettings';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
 
   export let view: EnhancePanelView;
@@ -142,6 +149,11 @@
   export let editPrompt: string;
   let promptField: HTMLTextAreaElement | undefined;
   let examplesOpen = false;
+  $: scopeSwitchShown = showScopeSwitch(settings.task, snapshot.media, selectedMedia);
+  $: scopeLabels = scopeLabel(selectedMedia?.kind, isMixedMedia(snapshot.media));
+  $: hasOwnSettings = Boolean(selectedMedia?.own_settings);
+  $: scopeTip = scopeHelpText(scopeLabels);
+  $: dropOwnTitle = hasOwnSettings ? dropOwnSettingsTitle(scopeLabels) : undefined;
   $: promptExamples = examplesFor(editModel?.family, hasEditRefs && editRefModelLimit > 0);
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
@@ -181,6 +193,7 @@
 
   const {
     setTask,
+    setMediaScope,
     updateSettings,
     openRecipeEditor,
     openRecipesLibrary,
@@ -1416,6 +1429,36 @@
             >
           </div>
         </div>
+        {#if scopeSwitchShown}
+          <div class="panel-row scope-row">
+            <div class="panel-key">
+              <span class="panel-label" id="scope-label">Applies to</span><HelpTip
+                label="Applies to"
+                text={scopeTip}
+              />
+            </div>
+            <div class="seg-inline scope-switch" role="radiogroup" aria-labelledby="scope-label">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!hasOwnSettings}
+                tabindex={!hasOwnSettings ? 0 : -1}
+                class:active={!hasOwnSettings}
+                title={dropOwnTitle}
+                on:keydown={radioGroupKeydown}
+                on:click={() => setMediaScope?.('all')}>{scopeLabels.all}</button
+              ><button
+                type="button"
+                role="radio"
+                aria-checked={hasOwnSettings}
+                tabindex={hasOwnSettings ? 0 : -1}
+                class:active={hasOwnSettings}
+                on:keydown={radioGroupKeydown}
+                on:click={() => setMediaScope?.('one')}>{scopeLabels.one}</button
+              >
+            </div>
+          </div>
+        {/if}
         {#if settings.task}
           <div
             class="recipe-bar"

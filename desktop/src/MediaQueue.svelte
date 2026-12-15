@@ -568,7 +568,14 @@
               {#if media.kind === 'video'}<b><Icon name="play" size={12} /></b>{/if}
             </div>
             <div class="media-copy">
-              <strong><FileName name={media.name} /></strong>
+              <strong class:has-own-settings={Boolean(media.own_settings)}
+                >{#if media.own_settings}<span
+                    class="pick-mark own-settings-mark"
+                    role="img"
+                    aria-label="Has its own settings"
+                    title="Has its own settings"
+                  ></span>{/if}<FileName name={media.name} /></strong
+              >
               <span
                 >{media.probe_status === 'pending'
                   ? 'Preparing preview…'

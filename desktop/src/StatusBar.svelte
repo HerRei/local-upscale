@@ -184,6 +184,7 @@
       };
     }
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
+    if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
       return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
     if (view.folderScanNote)

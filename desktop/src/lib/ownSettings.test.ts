@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { demoSnapshot } from './demo';
+import { effectiveSettings, enhancePart, scopeLabel, showScopeSwitch } from './ownSettings';
+import type { EnhanceSettings, MediaItem } from './types';
+
+function makePhoto(id: string, own?: EnhanceSettings | null): MediaItem {
+  return {
+    id,
+    path: `/photos/${id}.jpg`,
+    name: `${id}.jpg`,
+    kind: 'image',
+    width: 4032,
+    height: 3024,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: false,
+    own_settings: own,
+  };
+}
+
+describe('ownSettings', () => {
+  it('a photo with its own settings reads them, another reads the shared ones', () => {
+    const shared = {
+      ...demoSnapshot().settings,
+      quality: 'quick' as const,
+      content: 'photo' as const,
+      output_scale: 4,
+      fixes: ['noise' as const],
+      fix_stages: [{ fix: 'noise' as const, model_id: 'denoise_realplksr_1x' }],
+      step_stages: [{ step: 'sharpen', params: { strength: 0.5 } }],
+      selected_model_id: 'localsr_quick_x4_v1',
+      output_directory: '/shared/out',
+      output_format: 'png' as const,
+      device_id: 'mps',
+      tile_size: 256,
+    };
+    const own: EnhanceSettings = {
+      quality: 'best',
+      content: 'illustration',
+      fixes: ['blur'],
+      preset_pins: { 'upscale/illustration/best': 'localsr_illustration_s_x4_v1' },
+      selected_model_id: 'localsr_illustration_s_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'blur', model_id: 'nafnet_gopro_width64' }],
+      step_stages: [{ step: 'lowlight', params: { strength: 0.6 } }],
+      primary_params: { creativity: 0.4 },
+      output_scale: 2,
+      target_size: { kind: 'long_edge', pixels: 2400 },
+    };
+    const withOwn = makePhoto('market', own);
+    const withoutOwn = makePhoto('bridge', null);
+
+    const effOwn = effectiveSettings(shared, withOwn);
+    expect(effOwn.quality).toBe('best');
+    expect(effOwn.content).toBe('illustration');
+    expect(effOwn.output_scale).toBe(2);
+    expect(effOwn.fixes).toEqual(['blur']);
+    expect(effOwn.fix_stages).toEqual(own.fix_stages);
+    expect(effOwn.step_stages).toEqual(own.step_stages);
+    expect(effOwn.selected_model_id).toBe('localsr_illustration_s_x4_v1');
+    expect(effOwn.primary_params).toEqual({ creativity: 0.4 });
+    expect(effOwn.target_size).toEqual({ kind: 'long_edge', pixels: 2400 });
+    // Shared output and hardware settings stay shared.
+    expect(effOwn.output_directory).toBe('/shared/out');
+    expect(effOwn.output_format).toBe('png');
+    expect(effOwn.device_id).toBe('mps');
+    expect(effOwn.tile_size).toBe(256);
+
+    const effShared = effectiveSettings(shared, withoutOwn);
+    expect(effShared).toBe(shared);
+  });
+
+  it('enhancePart leaves out output and hardware', () => {
+    const shared = {
+      ...demoSnapshot().settings,
+      task: 'upscale' as const,
+      quality: 'best' as const,
+      content: 'film' as const,
+      output_scale: 2,
+      fixes: ['noise' as const],
+      fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+      step_stages: [{ step: 'grain', params: { strength: 0.3 } }],
+      preset_pins: { 'upscale/film/best': 'hat_s_x4' },
+      selected_model_id: 'hat_s_x4',
+      selected_video_model_id: 'frame_by_frame',
+      primary_params: { creativity: 0.5 },
+      target_size: { kind: 'width' as const, pixels: 1920 },
+      output_directory: '/Users/test/Desktop',
+      output_format: 'jpg' as const,
+      jpeg_quality: 92,
+      device_id: 'mps',
+      tile_size: 512,
+      halo: 32,
+      precision: 'fp16',
+      safe_memory: true,
+      low_priority: true,
+    };
+
+    const part = enhancePart(shared);
+    expect(part).toEqual({
+      quality: 'best',
+      content: 'film',
+      fixes: ['noise'],
+      preset_pins: { 'upscale/film/best': 'hat_s_x4' },
+      selected_model_id: 'hat_s_x4',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }],
+      step_stages: [{ step: 'grain', params: { strength: 0.3 } }],
+      primary_params: { creativity: 0.5 },
+      output_scale: 2,
+      target_size: { kind: 'width', pixels: 1920 },
+    });
+    const record = part as unknown as Record<string, unknown>;
+    expect(record.output_directory).toBeUndefined();
+    expect(record.output_format).toBeUndefined();
+    expect(record.jpeg_quality).toBeUndefined();
+    expect(record.device_id).toBeUndefined();
+    expect(record.tile_size).toBeUndefined();
+    expect(record.halo).toBeUndefined();
+    expect(record.precision).toBeUndefined();
+    expect(record.safe_memory).toBeUndefined();
+    expect(record.low_priority).toBeUndefined();
+    expect(record.task).toBeUndefined();
+  });
+
+  it('scopeLabel names photos, videos, and mixed lists', () => {
+    expect(scopeLabel('image', false)).toMatchObject({ all: 'All photos', one: 'This photo' });
+    expect(scopeLabel('video', false)).toMatchObject({ all: 'All videos', one: 'This video' });
+    expect(scopeLabel('image', true)).toMatchObject({ all: 'All files', one: 'This file' });
+    expect(scopeLabel('video', true)).toMatchObject({ all: 'All files', one: 'This file' });
+  });
+
+  it('showScopeSwitch shows only in Upscale & restore with 2+ items of the open kind', () => {
+    const p1 = makePhoto('p1');
+    const p2 = makePhoto('p2');
+    const v1: MediaItem = { ...makePhoto('v1'), kind: 'video', name: 'clip.mp4' };
+
+    expect(showScopeSwitch('upscale', [p1], p1)).toBe(false);
+    expect(showScopeSwitch('upscale', [p1, v1], p1)).toBe(false);
+    expect(showScopeSwitch('upscale', [p1, p2], p1)).toBe(true);
+    expect(showScopeSwitch('denoise', [p1, p2], p1)).toBe(true);
+    expect(showScopeSwitch('edit', [p1, p2], p1)).toBe(false);
+    expect(showScopeSwitch('video', [v1, { ...v1, id: 'v2' }], v1)).toBe(true);
+  });
+});

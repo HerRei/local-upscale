@@ -15,7 +15,29 @@
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
-  import { isShortcutBlockedTarget, radioGroupKeydown, tabFromKey } from './lib/keyboard';
+  import {
+    hasOpenModalDialog,
+    isShortcutBlockedTarget,
+    isTextFieldTarget,
+    radioGroupKeydown,
+    tabFromKey,
+    undoRedoFromKey,
+  } from './lib/keyboard';
+  import {
+    effectiveSettings,
+    enhancePart,
+    hasEnhanceKeys,
+    sharedAgainStatus,
+    splitEnhancePatch,
+  } from './lib/ownSettings';
+  import {
+    createHistory,
+    pruneMedia,
+    push as pushSettingsHistory,
+    redo as redoSettingsHistory,
+    undo as undoSettingsHistory,
+    type SettingsHistory,
+  } from './lib/settingsHistory';
   import {
     buildRecipe,
     picksOfRecipe,
@@ -305,6 +327,7 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
+    EnhanceSettings,
     FixKind,
     IntegrationStatus,
     JobRecord,
@@ -564,6 +587,24 @@
   }
 
   function appShortcutKeyDown(event: KeyboardEvent): void {
+    const undoRedo = undoRedoFromKey(event, systemPlatform());
+    if (undoRedo) {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        settingsLocked ||
+        paintingRepair ||
+        !settings.task ||
+        settings.task === 'edit' ||
+        isTextFieldTarget(event.target) ||
+        hasOpenModalDialog()
+      ) {
+        return;
+      }
+      const applied = undoRedo === 'undo' ? undoPanel() : redoPanel();
+      if (applied) event.preventDefault();
+      return;
+    }
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
       return;
     }
@@ -1149,8 +1190,13 @@
    * defaults. A new default in Settings ends the session choice for that setting. */
   let sessionChoice: Partial<Pick<UiSettings, 'device_id' | 'neural_engine' | 'low_priority'>> = {};
   const sessionKeys = ['device_id', 'neural_engine', 'low_priority'] as const;
+  $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
-  $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
+  $: sharedSettings = withListedDevice(
+    { ...snapshot.settings, ...sessionChoice },
+    snapshot.capabilities,
+  );
+  $: settings = effectiveSettings(sharedSettings, selectedMedia);
   // Editing bundle, device and capacity checks.
   $: editModels = available(snapshot.edit.models);
   $: editingDevice = editDevice(snapshot.capabilities, settings);
@@ -1252,7 +1298,6 @@
       (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
       editInstructionReady &&
       (!editModel?.terms_acceptance_required || termsAccepted[editModel.model_id]));
-  $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: videoTask = effectiveVideoTask(settings);
   $: restoring = isRestoreTask(settings);
   // Kandinsky ImageSR (Labs), a photo bundle chosen in Upscale: its stage, and why it cannot
@@ -2032,6 +2077,20 @@
   }
   let addNote = '';
   let addNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  let panelNote = '';
+  let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  function notePanelStatus(text: string): void {
+    panelNote = text;
+    clearTimeout(panelNoteTimer);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+  }
+  let settingsHistory: SettingsHistory = createHistory();
+  $: if (
+    snapshot.runtime.active_job_id &&
+    (settingsHistory.past.length > 0 || settingsHistory.future.length > 0)
+  ) {
+    settingsHistory = createHistory();
+  }
   /** Ctrl+R / ⌘R during a run: add the open file, or name why not for four seconds. */
   async function addFromKeyboard(): Promise<void> {
     if (canAddOpen) {
@@ -3483,6 +3542,7 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
+      if (panelNoteTimer) clearTimeout(panelNoteTimer);
       clearRunThresholdTimers();
       for (const timer of savingTimers.values()) clearTimeout(timer);
       savingTimers.clear();
@@ -3519,11 +3579,13 @@
    *  host's settings from before it, so it keeps the window's settings; the next refresh
    *  brings the saved ones. */
   let settingsWrites = 0;
+  let mediaSettingsWrites = 0;
 
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
+    const mediaWritesBefore = mediaSettingsWrites;
     try {
       // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
       // them, never change them in place.
@@ -3531,6 +3593,12 @@
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
+      if (mediaSettingsWrites !== mediaWritesBefore) {
+        const ownById = new Map(snapshot.media.map((item) => [item.id, item.own_settings]));
+        latest.media = latest.media.map((item) =>
+          ownById.has(item.id) ? { ...item, own_settings: ownById.get(item.id) } : item,
+        );
+      }
       // An answer from before a click must not take its highlight back.
       if (selecting && order <= selecting.before)
         latest.media = withSelected(latest.media, selecting.id);
@@ -3983,21 +4051,35 @@
     }
     if (!task || snapshot.settings.selected_model_id) return;
     if (isRestoreTask(snapshot.settings)) return;
-    resolveRecipe({ quality: snapshot.settings.quality || 'quick' }, { keepVideoEngine: true });
+    resolveRecipe(
+      { quality: snapshot.settings.quality || 'quick' },
+      { keepVideoEngine: true, recordHistory: false },
+    );
+  }
+
+  /** Synchronously reads the effective settings for the currently selected item. */
+  function currentEffectiveSettings(): UiSettings {
+    const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+    return effectiveSettings({ ...snapshot.settings, ...sessionChoice }, open);
   }
 
   /**
-   * Resolve the plan for the active recipe from the catalog. Reads
-   * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
-   * can chain it after a task or content change within the same tick.
+   * Resolve the plan for the active recipe from the catalog. Reads the
+   * synchronously updated effective settings so callers can chain it after a
+   * task or content change within the same tick.
    */
   function resolveRecipe(
     patch: Partial<
       Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task' | 'task'>
     >,
-    options: { keepVideoEngine?: boolean; keepScale?: boolean; preserveSize?: boolean } = {},
+    options: {
+      keepVideoEngine?: boolean;
+      keepScale?: boolean;
+      preserveSize?: boolean;
+      recordHistory?: boolean;
+    } = {},
   ): void {
-    const current = { ...snapshot.settings, ...patch };
+    const current = { ...currentEffectiveSettings(), ...patch };
     const task = current.task;
     if (!task || task === 'edit') return;
     const quality = qualitySlot(current.quality);
@@ -4119,7 +4201,7 @@
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
     }
-    updateSettings(patchSettings);
+    applyEnhance(patchSettings, { recordHistory: options.recordHistory });
     termsAccepted = {};
   }
 
@@ -4140,12 +4222,12 @@
       if (guessed === 'astro' && settings.task === 'upscale') {
         resolveRecipe(
           { content: guessed, quality: activeQuality, task: 'denoise' },
-          { keepScale: true, keepVideoEngine: true },
+          { keepScale: true, keepVideoEngine: true, recordHistory: false },
         );
       } else {
         resolveRecipe(
           { content: guessed, quality: activeQuality },
-          { keepScale: true, keepVideoEngine: true },
+          { keepScale: true, keepVideoEngine: true, recordHistory: false },
         );
       }
     }
@@ -4298,7 +4380,7 @@
     const model = available(snapshot.catalog.models).find(
       (entry) => entry.model_id === final.model_id,
     );
-    updateSettings({
+    applyEnhance({
       fix_stages,
       fixes: fix_stages.map((selection) => selection.fix),
       ...(restoring && final.fix !== settings.fix_stages.at(-1)?.fix
@@ -4366,7 +4448,7 @@
       const fix_stages = settings.fix_stages.map((selection) =>
         selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
       );
-      updateSettings({
+      applyEnhance({
         fix_stages,
         ...(restoring && fix_stages.at(-1)?.fix === fix
           ? { selected_model_id: model.model_id, output_scale: 1, halo: model.recommended_halo }
@@ -4403,8 +4485,8 @@
       ...settings.preset_pins,
       [presetSlot(settings.task, settings.content, quality)]: model.model_id,
     };
-    updateSettings({ preset_pins });
-    resolveRecipe({ quality });
+    applyEnhance({ preset_pins });
+    resolveRecipe({ quality }, { recordHistory: false });
     libraryOpen = false;
   }
 
@@ -4453,6 +4535,7 @@
     startingJob = true;
     try {
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await api.startModelTrials(media.id, modelIds, trialBase);
       keepBenchmarkModelsUsed(modelIds);
       unpinResults([media.id]);
@@ -4477,7 +4560,7 @@
     const fix_stages = settings.fix_stages.map((selection) =>
       selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
     );
-    updateSettings({
+    applyEnhance({
       preset_pins,
       fix_stages,
       ...(restoring && fix_stages.at(-1)?.fix === fix
@@ -4493,7 +4576,7 @@
 
   function forgetFixModel(fix: Exclude<FixKind, 'faces'>): void {
     const slot = fixSlot(fix, fixQuality(activeQuality));
-    updateSettings({
+    applyEnhance({
       fix_stages: settings.fix_stages.map((selection) =>
         selection.fix === fix ? { ...selection, model_id: '' } : selection,
       ),
@@ -4502,9 +4585,12 @@
       ),
     });
     // In Restore the model is the fix itself, so the default replaces a hand-picked one too.
-    resolveRecipe({
-      quality: restoring ? fixQuality(activeQuality) : activeQuality,
-    });
+    resolveRecipe(
+      {
+        quality: restoring ? fixQuality(activeQuality) : activeQuality,
+      },
+      { recordHistory: false },
+    );
     libraryOpen = false;
   }
 
@@ -4664,8 +4750,104 @@
     await api.saveSettings(snapshot.settings);
   }
 
-  function updateSettings(patch: Partial<UiSettings>): void {
+  interface SettingsUpdateOptions {
+    label?: string;
+    recordHistory?: boolean;
+  }
+
+  function persistMediaSettings(mediaId: string, next: EnhanceSettings | null): void {
+    snapshot = {
+      ...snapshot,
+      media: snapshot.media.map((item) =>
+        item.id === mediaId ? { ...item, own_settings: next } : item,
+      ),
+    };
+    mediaSettingsWrites += 1;
+    if (api.isTauri()) {
+      const saved = api
+        .setMediaSettings(mediaId, next)
+        .catch((error) => showModal('Could not save settings', String(error)));
+      pendingSettingsSaves.add(saved);
+      void saved.then(() => pendingSettingsSaves.delete(saved));
+    }
+  }
+
+  /**
+   * Routes any Enhance panel change to the open item's own settings when it has them
+   * (`set_media_settings`), or to the shared settings (`updateSettings`) otherwise (W-24).
+   */
+  function applyEnhance(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
     if (settingsLocked) return;
+    const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+    if (open?.own_settings && snapshot.settings.task !== 'edit' && hasEnhanceKeys(patch)) {
+      const { enhance } = splitEnhancePatch(patch);
+      const before = enhancePart(effectiveSettings(snapshot.settings, open));
+      const nextOwn = enhancePart({ ...effectiveSettings(snapshot.settings, open), ...enhance });
+      if (options.recordHistory !== false && !booting) {
+        settingsHistory = pushSettingsHistory(settingsHistory, before, nextOwn, {
+          scope: { kind: 'item', mediaId: open.id },
+          label: options.label,
+        });
+      }
+      persistMediaSettings(open.id, nextOwn);
+      return;
+    }
+    updateSettings(patch, options);
+  }
+
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  function setMediaScope(scope: 'all' | 'one'): void {
+    if (settingsLocked || !selectedMedia || !settings.task || settings.task === 'edit') return;
+    if (scope === 'one') {
+      if (selectedMedia.own_settings) return;
+      persistMediaSettings(selectedMedia.id, enhancePart(snapshot.settings));
+      return;
+    }
+    if (!selectedMedia.own_settings) return;
+    settingsHistory = pruneMedia(settingsHistory, selectedMedia.id);
+    persistMediaSettings(selectedMedia.id, null);
+    notePanelStatus(sharedAgainStatus(selectedMedia.name));
+  }
+
+  function stepPanelHistory(direction: 'undo' | 'redo'): boolean {
+    let history = settingsHistory;
+    while (true) {
+      const result =
+        direction === 'undo' ? undoSettingsHistory(history) : redoSettingsHistory(history);
+      if (!result) {
+        settingsHistory = history;
+        return false;
+      }
+      history = result.history;
+      if (result.scope.kind === 'item') {
+        const mediaId = result.scope.mediaId;
+        const target = snapshot.media.find((item) => item.id === mediaId);
+        if (!target) continue;
+        settingsHistory = history;
+        persistMediaSettings(target.id, result.settings);
+      } else {
+        settingsHistory = history;
+        updateSettings(result.settings, { recordHistory: false });
+      }
+      notePanelStatus(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${result.label}`);
+      return true;
+    }
+  }
+
+  function undoPanel(): boolean {
+    return stepPanelHistory('undo');
+  }
+
+  function redoPanel(): boolean {
+    return stepPanelHistory('redo');
+  }
+
+  function updateSettings(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
+    if (settingsLocked) return;
+    const beforeEnhance =
+      options.recordHistory !== false && !booting && hasEnhanceKeys(patch)
+        ? enhancePart(snapshot.settings)
+        : null;
     const next = { ...snapshot.settings, ...patch };
     // Apply the model/output contract for selectors, saved recipes and launch presets.
     if (
@@ -4684,6 +4866,12 @@
     }
     snapshot = { ...snapshot, settings: next };
     settingsWrites += 1;
+    if (beforeEnhance) {
+      settingsHistory = pushSettingsHistory(settingsHistory, beforeEnhance, enhancePart(next), {
+        scope: { kind: 'shared' },
+        label: options.label,
+      });
+    }
     if (api.isTauri()) {
       const saved = api
         .saveSettings(snapshot.settings)
@@ -4797,34 +4985,49 @@
   }
 
   function setSize(scale: 1 | 2 | 3 | 4): void {
-    // A factor replaces a size asked for by its pixels; the scale itself stays as it was.
-    if (settings.target_size) updateSettings({ target_size: null });
+    const clearTarget = settings.target_size ? { target_size: null } : {};
     if (usingTemporalVideo && keepsSteps(selectedVideoModel)) {
-      if (settings.output_scale !== scale || settings.video_target_resolution) {
-        updateSettings({ output_scale: scale, video_target_resolution: 0 });
+      if (
+        settings.output_scale !== scale ||
+        settings.video_target_resolution ||
+        settings.target_size
+      ) {
+        applyEnhance({ ...clearTarget, output_scale: scale, video_target_resolution: 0 });
       }
       return;
     }
     if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
       // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
-      if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
+      if (settings.output_scale !== scale || settings.target_size) {
+        applyEnhance({ ...clearTarget, output_scale: scale });
+      }
       return;
     }
     if (scale === 1) {
+      if (selectedMedia?.own_settings && settings.task !== 'edit' && !restoring) {
+        if (settings.output_scale !== 1 || settings.target_size) {
+          applyEnhance({ ...clearTarget, output_scale: 1 });
+        }
+        return;
+      }
       if (restoring) return;
+      if (settings.target_size) applyEnhance({ target_size: null });
       const remembered = activeQuality === 'custom' ? settings.selected_model_id : '';
       setTask(settings.task === 'video' ? 'video' : 'denoise', 'denoise');
       upscalerBeforeSameSize = remembered;
       return;
     }
     if (restoring) {
+      if (settings.target_size) applyEnhance({ target_size: null });
       setTask(settings.task === 'video' ? 'video' : 'upscale', 'upscale', {
         scale,
         modelId: upscalerBeforeSameSize,
       });
       return;
     }
-    if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
+    if (settings.output_scale !== scale || settings.target_size) {
+      applyEnhance({ ...clearTarget, output_scale: scale });
+    }
   }
 
   function setTask(
@@ -4928,11 +5131,19 @@
 
   let scanMediaId: string | undefined;
   $: if (!booting && selectedMedia?.id) {
-    if (scanMediaId && scanMediaId !== selectedMedia.id && scanChoice(settings) !== 'auto') {
+    if (
+      scanMediaId &&
+      scanMediaId !== selectedMedia.id &&
+      !selectedMedia.own_settings &&
+      scanChoice(settings) !== 'auto'
+    ) {
       if (!settingsLocked) {
-        updateSettings({
-          step_stages: withStepStage(settings.step_stages, SCAN_STEP, null),
-        });
+        updateSettings(
+          {
+            step_stages: withStepStage(settings.step_stages, SCAN_STEP, null),
+          },
+          { recordHistory: false },
+        );
         scanMediaId = selectedMedia.id;
       }
     } else if (!settingsLocked || !scanMediaId) {
@@ -5356,7 +5567,7 @@
     if (!models.some((model) => model.path === path)) {
       models.push({ path, name: defaultCustomModelName(path) });
     }
-    updateSettings({
+    applyEnhance({
       selected_model_id: '__custom__',
       ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
         ? { selected_video_model_id: 'frame_by_frame' }
@@ -5417,7 +5628,7 @@
         ? settings.output_scale
         : scales[0]
       : Math.min(4, Math.max(2, settings.output_scale));
-    updateSettings({
+    applyEnhance({
       selected_video_model_id: model.model_id,
       quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
       output_scale: nextScale,
@@ -5438,7 +5649,7 @@
       presetKind,
       presetDevice,
     );
-    updateSettings({
+    applyEnhance({
       selected_model_id: model.model_id,
       task: 'upscale',
       quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
@@ -5462,7 +5673,7 @@
           presetDevice,
         );
         if (!bundle) return;
-        updateSettings({
+        applyEnhance({
           video_task: 'upscale',
           selected_video_model_id: bundle.model_id,
           quality: targetQuality,
@@ -5477,7 +5688,7 @@
         presetDevice,
       );
       if (!bundle) return;
-      updateSettings({
+      applyEnhance({
         selected_model_id: bundle.model_id,
         task: 'upscale',
         quality: targetQuality,
@@ -5503,7 +5714,7 @@
         (entry): entry is Exclude<FixKind, 'faces'> => entry !== 'faces',
       );
       if (fix) {
-        updateSettings({
+        applyEnhance({
           selected_model_id: modelId,
           ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
             ? { selected_video_model_id: 'frame_by_frame' }
@@ -5519,7 +5730,7 @@
         return;
       }
     }
-    updateSettings({
+    applyEnhance({
       selected_model_id: modelId,
       ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
         ? { selected_video_model_id: 'frame_by_frame' }
@@ -5570,7 +5781,7 @@
         presetDevice,
       );
       if (bundle) {
-        updateSettings({
+        applyEnhance({
           quality: kind,
           selected_video_model_id: bundle.model_id,
         });
@@ -5602,7 +5813,7 @@
             )?.model_id ?? '',
         };
       });
-      updateSettings({
+      applyEnhance({
         quality: kind,
         ...(bundle ? { selected_model_id: bundle.model_id } : {}),
         fix_stages,
@@ -6743,10 +6954,13 @@
       releaseOptimistic();
       return false;
     }
+    const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
     const input = makeStartInput(
       ids,
       settings.task,
-      mediaIds ? ids.length > 1 : settings.batch_mode,
+      batchMode,
+      null,
+      batchMode || ids.length > 1 ? sharedSettings : settings,
     );
     if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
@@ -6764,6 +6978,7 @@
     const key = currentKey;
     try {
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await settleSettingsForDestination();
       if (pressedAt === undefined) await api.startJobs(input);
       else await api.startJobs(input, pressedAt);
@@ -6851,6 +7066,7 @@
     try {
       await savePaints();
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await settleSettingsForDestination();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
@@ -7226,10 +7442,13 @@
     const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = picksOfRecipe({ applied: { ...settings, ...patch }, snapshot, presetDevice });
-    updateSettings({
-      ...patch,
-      recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
-    });
+    applyEnhance(
+      {
+        ...patch,
+        recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
+      },
+      { label: 'Recipe' },
+    );
     termsAccepted = {};
     if (recipe.task === 'edit' && !settingsLocked) setEditPrompt(recipe.edit_prompt ?? '');
   }
@@ -7267,10 +7486,13 @@
     const patch = workflowSettings(workflow, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = NO_PICKS;
-    updateSettings({
-      ...patch,
-      recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
-    });
+    applyEnhance(
+      {
+        ...patch,
+        recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
+      },
+      { label: 'Recipe' },
+    );
     termsAccepted = {};
   }
 
@@ -8031,7 +8253,8 @@
 
   const enhanceActions: EnhancePanelActions = {
     setTask,
-    updateSettings,
+    setMediaScope,
+    updateSettings: (patch) => applyEnhance(patch),
     openRecipeEditor,
     openRecipesLibrary,
     applyPreset,
@@ -8048,9 +8271,17 @@
     useSuggestion: async (planId, offers) => {
       usingSuggestion = true;
       patchCompareEnded = '';
+      const before = enhancePart(snapshot.settings);
       try {
         if (offers?.length) await api.useSuggestion(planId, offers);
         else await api.useSuggestion(planId);
+        if (api.isTauri()) await refresh();
+        settingsHistory = pushSettingsHistory(
+          settingsHistory,
+          before,
+          enhancePart(snapshot.settings),
+          { scope: { kind: 'shared' } },
+        );
       } catch (error) {
         if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
@@ -8058,7 +8289,17 @@
         usingSuggestion = false;
       }
     },
-    undoSuggestion: api.undoSuggestion,
+    undoSuggestion: async () => {
+      const before = enhancePart(snapshot.settings);
+      await api.undoSuggestion();
+      if (api.isTauri()) await refresh();
+      settingsHistory = pushSettingsHistory(
+        settingsHistory,
+        before,
+        enhancePart(snapshot.settings),
+        { scope: { kind: 'shared' } },
+      );
+    },
     suggestionCost: api.suggestionCost,
     previewSuggestion: (plan, offers) => void previewSuggestion(plan, offers),
     dismissSuggestion: () => {
@@ -8259,6 +8500,7 @@
     folderScanNote,
     resumedQueueNote,
     addNote,
+    panelNote,
     skippedUnreadableNote,
     allBlockedNote,
     savedCopyNote,
@@ -8536,7 +8778,7 @@
           }}
           catalogModels={snapshot.catalog.models}
           stepSettings={settings}
-          updateStepSettings={updateSettings}
+          updateStepSettings={applyEnhance}
           {settingsLocked}
           {activeDevice}
           {removeMethod}

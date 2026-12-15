@@ -423,6 +423,8 @@ export interface EnhancePanelActions {
     nextVideoTask?: 'upscale' | 'denoise',
     enlarge?: { scale: number; modelId: string },
   ) => void;
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  setMediaScope?: (scope: 'all' | 'one') => void;
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
