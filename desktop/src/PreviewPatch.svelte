@@ -65,6 +65,8 @@
   export let picked: string | null = null;
   /** `M` is held: the patch shows the original. */
   export let holdingOriginal = false;
+  /** Pointer is over the viewer canvas or patch frame: M-hint only shows on pointer-over. */
+  export let pointerOver = false;
   /** Space is held for canvas panning: let pointer events pass through the square. */
   export let spacePanning = false;
   /** Size shown on the download button, such as `30 MB`; empty when not known. */
@@ -113,7 +115,8 @@
   let lastShownPct = 0;
   let holdMHintVisible = false;
   let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
-  let wasEndResultReady = false;
+  let holdMHintClaimedHere = false;
+  let localPointerOver = false;
   let clock: ReturnType<typeof setInterval> | undefined;
   /** The pill's width, so it stays inside the canvas when the square is near an edge. */
   let pillWidth = 184;
@@ -194,17 +197,20 @@
     pictureHere &&
     missingIndex < 0 &&
     finalDoneIndex >= 0;
-  $: if (endResultReady && !wasEndResultReady) {
-    wasEndResultReady = true;
-    if (claimHoldMHint()) {
+  $: patchPointerOver = pointerOver || localPointerOver;
+  $: if (endResultReady && patchPointerOver && !holdingOriginal) {
+    if (!holdMHintClaimedHere && claimHoldMHint()) {
+      holdMHintClaimedHere = true;
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
       holdMHintTimer = setTimeout(() => {
         holdMHintVisible = false;
       }, 4000);
     }
-  } else if (!endResultReady && wasEndResultReady) {
-    wasEndResultReady = false;
+  } else if (!endResultReady) {
+    holdMHintClaimedHere = false;
+    dismissHint();
+  } else if (!patchPointerOver || holdingOriginal) {
     dismissHint();
   }
   $: pickedOriginal = picked === 'original';
@@ -678,6 +684,7 @@
 {#if showFrame && !loadingPhoto}
   <div class="patch-layer">
     <div class="patch-stage" style={stageStyle}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="patch-frame"
         class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
@@ -691,6 +698,8 @@
           image,
         )}
         data-testid="patch-frame"
+        on:pointerenter={() => (localPointerOver = true)}
+        on:pointerleave={() => (localPointerOver = false)}
       >
         {#if picture?.url}<img src={picture.url} alt="" decoding="async" draggable="false" />{/if}
       </div>

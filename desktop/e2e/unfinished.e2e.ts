@@ -471,7 +471,7 @@ test.describe('unfinished results @visual', () => {
     await expect(pane.locator('.unfinished-tiles')).toBeVisible();
     await settle(page);
     await expect(page).toHaveScreenshot('unfinished-photo.png');
-    await pane.getByRole('radio', { name: 'Enhanced' }).click();
+    await pane.getByRole('radio', { name: 'Result' }).click();
     await pane.locator('.unfinished-chip').click();
     await settle(page);
     await expect(page).toHaveScreenshot('unfinished-photo-tiles.png');

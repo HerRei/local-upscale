@@ -183,7 +183,7 @@ for (const appearance of ['dark', 'light'] as const) {
     await page.locator('.preview-pane .canvas-well').hover();
     await expect(page.locator('.preview-pane .zoom-hud')).toHaveCSS('opacity', '1');
     expect(
-      await contrastOnPage(page.locator('.preview-pane .zoom-hud span')),
+      await contrastOnPage(page.locator('.preview-pane .zoom-readout').first()),
     ).toBeGreaterThanOrEqual(7);
 
     await showPane(page, 'enhance');

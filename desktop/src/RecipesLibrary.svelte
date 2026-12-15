@@ -653,6 +653,7 @@
                   { example: workflowCard.example, borrowed: false },
                   snapshot.catalog.models,
                 )}
+                modelLabel={selectedWorkflow.name}
                 openSource={openExampleSource}
               />
             {/key}

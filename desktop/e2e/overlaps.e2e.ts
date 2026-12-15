@@ -15,10 +15,16 @@ async function boxes(page: Page) {
     [];
   const parts: [string, Locator][] = [
     ['zoom HUD', page.locator('.zoom-hud')],
-    ['compare label 1', page.locator('.original-chip').first()],
-    ['compare label 2', page.locator('.original-chip').last()],
-    ['original label', page.locator('.divider-labels span').first()],
-    ['result label', page.locator('.divider-labels span').last()],
+    ['compare label 1', page.locator('.compare-pane .divider-labels > span').first()],
+    ['compare label 2', page.locator('.compare-pane .divider-labels > span').last()],
+    [
+      'original label',
+      page.locator('.preview-pane:not(.compare-pane) .divider-labels > span').first(),
+    ],
+    [
+      'result label',
+      page.locator('.preview-pane:not(.compare-pane) .divider-labels > span').last(),
+    ],
     ['note chip', page.locator('.comparison-note')],
     ['update notice', page.locator('.update-notice')],
   ];

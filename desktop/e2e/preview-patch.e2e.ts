@@ -561,8 +561,7 @@ test.describe('preview patch, lifecycle', () => {
   test('closing puts the view back', async ({ page }) => {
     await openApp(page, { ...patchScenario, photoSize: { width: 6000, height: 4000 } });
     await showPane(page, 'preview');
-    const hud = page.getByRole('group', { name: 'Preview zoom' });
-    const zoomText = () => hud.locator('span').textContent();
+    const zoomText = () => page.locator('.preview-pane .zoom-readout').first().textContent();
     await page.locator('.canvas-well').hover();
     expect(await zoomText()).toBe('100%');
     const fitted = await box(page.locator('.image-stage .source-image').first());
@@ -755,10 +754,10 @@ test.describe('preview patch, lifecycle', () => {
       } else {
         await expect(frame(page)).not.toHaveClass(/dashed/);
       }
-      const hud = page.getByRole('group', { name: 'Preview zoom' });
+      const readout = page.locator('.preview-pane .zoom-readout').first();
       await page.locator('.canvas-well').hover();
       await expect
-        .poll(async () => parseInt((await hud.locator('span').textContent()) ?? '0'))
+        .poll(async () => parseInt((await readout.textContent()) ?? '0'))
         .toBeGreaterThan(500);
       await page.mouse.move(0, 0);
       const width = await lineWidth(page);

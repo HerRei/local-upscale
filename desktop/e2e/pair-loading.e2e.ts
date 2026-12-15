@@ -24,7 +24,7 @@ test.describe('showing a result from the Outputs list', () => {
     if (shots) await page.screenshot({ path: `${shots}/loading-${info.project.name}.png` });
     const views = page.getByRole('radiogroup', { name: 'Comparison view' });
     await expect(views).toBeVisible({ timeout: 5000 });
-    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Enhanced']);
+    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
     await expect(page.getByText('Loading SPAN ×4…')).toHaveCount(0);
     if (shots) await page.screenshot({ path: `${shots}/result-${info.project.name}.png` });
   });

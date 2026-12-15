@@ -2599,6 +2599,7 @@
             <ModelExample
               example={choice.example}
               caption={exampleCaption(choice, models)}
+              modelLabel={choice.maker ?? subject.label}
               partner={choice.borrowed ? undefined : examplePartner(subject, examplePool)}
               openSource={openExampleSource}
             />

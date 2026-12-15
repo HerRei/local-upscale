@@ -12,6 +12,8 @@
    */
   import { clipUnderCrop, cropStyle, regionHasAlpha } from './lib/compareRegions';
   import type { ComparisonSide } from './lib/results';
+  import CornerLabels from './CornerLabels.svelte';
+  import SplitHandle from './SplitHandle.svelte';
 
   export let stageStyle: string;
   /** Two sides and a divider; false for a single result in its own framing. */
@@ -23,7 +25,7 @@
   export let showing: ComparisonSide;
   /** A saved result under the divider; undefined when the reference is the Original. */
   export let reference: ComparisonSide | undefined = undefined;
-  export let showingAlt = 'Enhanced result';
+  export let showingAlt = 'Result';
   export let divider: { x: number; top: number; bottom: number; handleY: number; percent: number };
   export let dividerDown: (event: PointerEvent) => void;
   export let dividerMove: (event: PointerEvent) => void;
@@ -33,10 +35,10 @@
   export let cropFailed: () => void = () => {};
 
   $: referenceLabel = reference?.label ?? 'Original';
-  $: showingLabel = showing.label || 'enhanced';
+  $: showingLabel = showing.label || 'Result';
   $: chip = peeking
     ? view === 'enhanced' && !reference
-      ? 'Enhanced'
+      ? showingLabel
       : 'Original'
     : split && view === 'original'
       ? referenceLabel
@@ -146,33 +148,22 @@
   {/if}
 </div>
 {#if split}
-  <div
-    class="compare-line"
-    class:held={view !== 'split' || peeking}
-    role="slider"
-    tabindex={view === 'split' && !peeking ? 0 : -1}
-    aria-hidden={view !== 'split' || peeking}
-    aria-label="Before and after comparison"
-    aria-valuemin="0"
-    aria-valuemax="100"
-    aria-valuenow={divider.percent}
-    aria-valuetext={`${divider.percent}% ${referenceLabel}, ${100 - divider.percent}% ${showingLabel}`}
-    style={`left:${divider.x}px;top:${divider.top}px;height:${divider.bottom - divider.top}px;--handle-top:${divider.handleY - divider.top}px`}
-    on:pointerdown|stopPropagation={dividerDown}
-    on:pointermove|stopPropagation={dividerMove}
-    on:pointerup|stopPropagation={dividerUp}
-    on:pointercancel|stopPropagation={dividerUp}
-    on:keydown={dividerKey}
-  >
-    <span aria-hidden="true">↔</span>
-  </div>
+  <SplitHandle
+    x={divider.x}
+    top={divider.top}
+    bottom={divider.bottom}
+    handleY={divider.handleY}
+    percent={divider.percent}
+    hidden={view !== 'split' || peeking}
+    ariaLabel="Before and after comparison"
+    ariaValuetext={`${divider.percent}% ${referenceLabel}, ${100 - divider.percent}% ${showingLabel}`}
+    onPointerDown={dividerDown}
+    onPointerMove={dividerMove}
+    onPointerUp={dividerUp}
+    onKeyDown={dividerKey}
+  />
   {#if sideLabels}
-    <div class="divider-labels">
-      <span role="status" title={referenceLabel}>{referenceLabel}</span><span
-        role="status"
-        title={showing.label}>{showing.label}</span
-      >
-    </div>
+    <CornerLabels left={referenceLabel} right={showing.label} />
   {/if}
 {/if}
-{#if chip}<span class="original-chip" role="status">{chip}</span>{/if}
+{#if chip}<CornerLabels single={chip} />{/if}

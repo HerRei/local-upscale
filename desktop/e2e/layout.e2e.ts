@@ -141,7 +141,7 @@ test.describe('pane headers', () => {
     expect(row.height).toBe(52);
     const previewTabLeft = (await textEdges(tabs.getByRole('tab', { name: 'Preview' }))).left;
     expect(Math.round(previewTabLeft - row.x)).toBe(16);
-    const previewLastWordRight = (await textEdges(header.getByRole('radio', { name: 'Enhanced' })))
+    const previewLastWordRight = (await textEdges(header.getByRole('button', { name: '1:1' })))
       .right;
     expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
 
@@ -164,7 +164,7 @@ test.describe('pane headers', () => {
     const firstSlotBox = await box(page.locator('.compare-slots .compare-slot').first());
     expect(Math.round(firstSlotBox.x - compareRow.x)).toBe(16);
     const compareLastWordRight = (
-      await textEdges(compareHeader.getByRole('radio', { name: 'Boxes' }))
+      await textEdges(compareHeader.getByRole('button', { name: 'Fit' }))
     ).right;
     expect(Math.round(compareRow.x + compareRow.width - compareLastWordRight)).toBe(16);
 
@@ -905,14 +905,16 @@ test.describe('hold M and hint (spec A)', () => {
       'title',
       'Show only the original · hold M for the result',
     );
-    await expect(views.getByRole('radio', { name: 'Enhanced' })).toHaveAttribute(
+    await expect(views.getByRole('radio', { name: 'Result' })).toHaveAttribute(
       'title',
       'Show only the result · hold M for the original',
     );
 
     const hint = page.locator('.hold-m-hint');
-    await expect(hint).toHaveText('Hold M for the original');
+    await expect(hint).toHaveCount(0);
     const canvas = page.getByRole('application', { name: 'Media comparison canvas' });
+    await canvas.hover();
+    await expect(hint).toHaveText('Hold M for the original');
     const cBox = await box(canvas);
     await page.mouse.click(cBox.x + cBox.width * 0.5, cBox.y + cBox.height * 0.5);
     await expect(hint).toHaveCount(0);
@@ -921,7 +923,7 @@ test.describe('hold M and hint (spec A)', () => {
     await views.getByRole('radio', { name: 'Original' }).click();
     await expect(page.locator('.original-chip')).toHaveText('Original');
     await page.keyboard.down('m');
-    await expect(page.locator('.original-chip')).toHaveText('Enhanced');
+    await expect(page.locator('.original-chip')).toHaveText('SPAN ×4 · 4× output');
     await page.keyboard.up('m');
     await expect(page.locator('.original-chip')).toHaveText('Original');
   });
@@ -941,6 +943,8 @@ test.describe('hold M and hint (spec A)', () => {
     const toggle = page.getByRole('switch', { name: 'Toggle enhanced preview' });
     await expect(toggle).toBeEnabled({ timeout: 10_000 });
     const pill = page.locator('.patch-hold-m-hint');
+    await expect(pill).toHaveCount(0);
+    await page.locator('.preview-pane .canvas-well').hover();
     await expect(pill).toHaveText('Hold M for the original');
     await expect(page.locator('.patch-layer')).not.toContainText('Space');
 
