@@ -1,5 +1,6 @@
 """Discrete GPU admission for Kandinsky I2I, shared by the supervisor and loader."""
 
+import sys
 from dataclasses import dataclass
 
 GIB = 1024**3
@@ -30,15 +31,24 @@ class BackendMargin:
 
 
 # Per-backend overheads above the peak live tensor stage:
-# - cuda: observed 1.20-1.49x reserved/allocated on T4 + CUDA context (0.12-0.30 GiB) and
-#   cuBLAS/cuDNN conv & GEMM workspaces.
+# - cuda: calibrated from Kaggle Tesla T4 (sm_75, BF16, 1024 px, 20 steps, t4-src1024-caps.jsonl)
+#   reserved peaks (stream_banded 3.254 GiB -> 4.29 GiB, stream_tiled 2.217 GiB -> 2.82 GiB),
+#   covering >= 1.15x reserved + 0.25 GiB CUDA context/cuBLAS/cuDNN workspace margin.
 # - rocm: HIP + MIOpen + AOTriton flash workspace (1.0-2.2 GiB reserved-but-unused on RX 9060 XT).
 # - mps: Metal command/shader buffers above torch.mps.current_allocated_memory().
 BACKEND_MARGINS: dict[str, BackendMargin] = {
-    "cuda": BackendMargin(allocator_factor=1.30, workspace_bytes=int(1.50 * GIB)),
+    "cuda": BackendMargin(allocator_factor=1.35, workspace_bytes=int(0.90 * GIB)),
     "rocm": BackendMargin(allocator_factor=1.30, workspace_bytes=int(1.60 * GIB)),
     "mps": BackendMargin(allocator_factor=1.35, workspace_bytes=int(1.55 * GIB)),
 }
+
+
+def default_discrete_backend() -> str:
+    """Return ``rocm`` when a ROCm PyTorch build is loaded, else ``cuda``."""
+    torch_mod = sys.modules.get("torch")
+    if getattr(getattr(torch_mod, "version", None), "hip", None):
+        return "rocm"
+    return "cuda"
 
 
 @dataclass(frozen=True)
@@ -55,7 +65,11 @@ class I2IMemoryPlan:
 
     def need_bytes(self, edge: int, *, backend: str = "cuda") -> int:
         if not self.block_slots:
-            # RX 9060 XT phase 1 and 1024 px reserved-memory peaks, with area scaling.
+            if backend == "cuda":
+                # Kaggle T4 1024 px resident reserved peak (11.227 GiB) * 1.15 + 0.25 GiB = 13.16 GiB,
+                # rounded to 13.20 GiB with area scaling above the 8.13 GiB resident weights.
+                return int(max(10.5, 8.13 + 5.07 * (edge / 1024) ** 2) * GIB)
+            # RX 9060 XT phase 1 and 1024 px reserved-memory peaks (14.90 GiB), with area scaling.
             return int(max(12.0, 8.13 + 6.77 * (edge / 1024) ** 2) * GIB)
         margin = BACKEND_MARGINS.get(backend, BACKEND_MARGINS["cuda"])
         peak_live = max(stage_live_bytes(self, edge).values())
@@ -110,7 +124,7 @@ def stage_live_bytes(plan: I2IMemoryPlan, edge: int) -> dict[str, int]:
         mid_sdpa = MATH_SDPA_BYTES_PER_ELEMENT * lat_toks**2
         up3_unbanded = (256 * 2 + 256 * 4 + 256 * 2 + 128 * 2 + 128 * 2) * tile * tile
         vae = VAE_WEIGHTS_BYTES + max(mid_sdpa, up3_unbanded) + int(0.10 * GIB)
-    elif plan.vae_band_rows and edge > 512:
+    elif plan.vae_band_rows and edge >= 512:
         lat_toks = (edge // 8) ** 2
         mid_sdpa = MATH_SDPA_BYTES_PER_ELEMENT * min(VAE_MID_ATTENTION_CHUNK, lat_toks) * lat_toks
         up3_banded = (256 + 128 + 128) * 2 * edge * edge + 3 * 4 * 256 * (
@@ -130,12 +144,15 @@ def plan_ladder() -> tuple[I2IMemoryPlan, ...]:
     return (
         I2IMemoryPlan("resident"),
         I2IMemoryPlan("stream_banded", block_slots=2, attention_queries=256, vae_band_rows=64),
+        # Keeps plan key "stream_tiled" for CLI/caller compatibility, but uses 32-row horizontal
+        # VAE bands with whole-image GroupNorm and chunked mid-block attention instead of 512 px
+        # square tiles (which shifted conditioning latents per tile and dropped PSNR to 23.8 dB).
         I2IMemoryPlan(
             "stream_tiled",
             block_slots=1,
             attention_queries=256,
-            vae_band_rows=64,
-            vae_tile_edge=512,
+            vae_band_rows=32,
+            vae_tile_edge=0,
             tight_text=True,
         ),
     )

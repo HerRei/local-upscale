@@ -565,6 +565,8 @@ def _preprocess_vae_image(image: Image.Image, width: int, height: int) -> torch.
 
 
 def _postprocess_vae_image(tensor: torch.Tensor) -> Image.Image:
+    if not torch.isfinite(tensor).all():
+        raise ValueError("Kandinsky I2I decoded non-finite output pixels.")
     pixels = (tensor[0].detach().float().cpu().clamp(-1.0, 1.0) + 1.0) * 0.5
     arr = np.rint(pixels.permute(1, 2, 0).numpy() * 255.0).clip(0, 255).astype(np.uint8)
     return Image.fromarray(arr, mode="RGB")
@@ -698,7 +700,7 @@ def run_two_phase_edit(
     tight_text = bool(selected_plan and selected_plan.tight_text)
     vae_tile_edge = selected_plan.vae_tile_for(edge) if selected_plan else 0
     vae_band_rows = (
-        selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge > 512 else 0
+        selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge >= 512 else 0
     )
 
     # Resolve ROCm flash attention via lane 56's rule before touching env so user values win.

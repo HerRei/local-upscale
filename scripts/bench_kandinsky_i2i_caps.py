@@ -200,14 +200,25 @@ def _configure_cap(device: torch.device, cap: float | None) -> int:
     return min(free, int(cap * GIB)) if cap is not None else free
 
 
+def _validate_output_image(rgb: np.ndarray, label: str = "Output") -> None:
+    """Reject non-finite or constant images (such as all-black FP16 overflow outputs)."""
+    if rgb.size == 0 or not np.isfinite(rgb).all():
+        raise ValueError(f"{label} image contains non-finite values.")
+    if bool(np.all(rgb == rgb[0, 0])):
+        sample = tuple(int(v) for v in rgb[0, 0])
+        raise ValueError(f"{label} image is constant ({sample}); refusing to report a valid run.")
+
+
 def _pixel_metrics(output: Path, reference: Path | None) -> tuple[str, float | str | None]:
     with Image.open(output) as image:
         rgb = np.asarray(image.convert("RGB"))
+    _validate_output_image(rgb, "Output")
     digest = hashlib.sha256(rgb.tobytes()).hexdigest()
     if reference is None:
         return digest, None
     with Image.open(reference) as image:
         target = np.asarray(image.convert("RGB"))
+    _validate_output_image(target, "Reference")
     if target.shape != rgb.shape:
         raise ValueError(f"Reference has shape {target.shape}, expected {rgb.shape}.")
     mse = np.mean(np.square(rgb.astype(np.float32) - target))

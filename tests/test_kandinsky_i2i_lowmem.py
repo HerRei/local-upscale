@@ -14,7 +14,12 @@ def _entry():
 
 @pytest.mark.parametrize(
     ("total", "free", "expected"),
-    [(16, 15, "resident"), (8, 7.2, "stream_banded"), (4, 3.5, "stream_tiled")],
+    [
+        (16, 15, "resident"),
+        (8, 7.2, "stream_banded"),
+        (4, 3.5, "stream_tiled"),
+        (4, 3.0, "stream_tiled"),
+    ],
 )
 def test_discrete_admission_picks_fastest_plan(total, free, expected):
     memory = EditMemory(16 * GIB, 12 * GIB, gpu_total=total * GIB, gpu_free=int(free * GIB))
@@ -25,8 +30,8 @@ def test_discrete_admission_picks_fastest_plan(total, free, expected):
 
 
 def test_insufficient_vram_reports_available_and_required():
-    memory = EditMemory(16 * GIB, 12 * GIB, gpu_total=4 * GIB, gpu_free=3 * GIB)
-    with pytest.raises(MemoryError, match=r"3\.0[0-9]* GiB.*3\.[0-9]+ GiB"):
+    memory = EditMemory(16 * GIB, 12 * GIB, gpu_total=4 * GIB, gpu_free=int(2.5 * GIB))
+    with pytest.raises(MemoryError, match=r"2\.50 GiB.*2\.[0-9]+ GiB"):
         plan_edit(_entry(), memory, 1024)
 
 
@@ -314,8 +319,143 @@ def test_backend_memory_estimator_accounts_for_stages_and_margins(backend):
     assert choose_plan(int(6.0 * GIB), 1024, backend=backend).name == "stream_banded"
     assert choose_plan(int(4.0 * GIB), 1024, backend=backend).name == "stream_tiled"
     assert choose_plan(int(3.5 * GIB), 1024, backend=backend).name == "stream_tiled"
-    with pytest.raises(MemoryError, match=r"3\.00 GiB"):
-        choose_plan(int(3.0 * GIB), 1024, backend=backend)
+    if backend == "cuda":
+        assert choose_plan(int(3.0 * GIB), 1024, backend=backend).name == "stream_tiled"
+        with pytest.raises(MemoryError, match=r"2\.50 GiB"):
+            choose_plan(int(2.5 * GIB), 1024, backend=backend)
+    else:
+        with pytest.raises(MemoryError, match=r"3\.00 GiB"):
+            choose_plan(int(3.0 * GIB), 1024, backend=backend)
+
+
+def test_cuda_recalibration_admits_3gib_and_covers_measured_t4_peaks():
+    from localsr.core.kandinsky_i2i_memory import choose_plan, plan_ladder
+
+    # Measured Kaggle Tesla T4 (sm_75, BF16, 1024 px, 20 steps, t4-src1024-caps.jsonl) reserved peaks:
+    t4_reserved_gib = {
+        "resident": 11.2265625,
+        "stream_banded": 3.25390625,
+        "stream_tiled": 2.216796875,
+    }
+    plans = {plan.name: plan for plan in plan_ladder()}
+
+    res_need = plans["resident"].need_bytes(1024, backend="cuda")
+    banded_need = plans["stream_banded"].need_bytes(1024, backend="cuda")
+    tiled_need = plans["stream_tiled"].need_bytes(1024, backend="cuda")
+
+    # Safety margin above measured T4 reserved peaks (+15% + 0.25 GiB CUDA context headroom).
+    assert res_need >= int((t4_reserved_gib["resident"] * 1.15 + 0.25) * GIB)
+    assert banded_need >= int((t4_reserved_gib["stream_banded"] * 1.15 + 0.25) * GIB)
+    assert tiled_need >= int((t4_reserved_gib["stream_tiled"] * 1.15 + 0.25) * GIB)
+
+    # Not overly conservative: 16 GB CUDA cards take resident, 6-8 GB take banded, 3-4 GB take tiled.
+    assert res_need <= int(13.5 * GIB)
+    assert banded_need <= int(4.5 * GIB)
+    assert tiled_need <= int(3.0 * GIB)
+
+    # ROCm retains RX 9060 XT resident peak (14.90 GiB) and conservative HIP/MIOpen workspace.
+    assert plans["resident"].need_bytes(1024, backend="rocm") > res_need
+    assert plans["stream_tiled"].need_bytes(1024, backend="rocm") > int(3.0 * GIB)
+
+    # Exact boundary checks around each CUDA transition.
+    assert choose_plan(res_need, 1024, backend="cuda").name == "resident"
+    assert choose_plan(res_need - 1, 1024, backend="cuda").name == "stream_banded"
+    assert choose_plan(banded_need, 1024, backend="cuda").name == "stream_banded"
+    assert choose_plan(banded_need - 1, 1024, backend="cuda").name == "stream_tiled"
+    assert choose_plan(int(3.0 * GIB), 1024, backend="cuda").name == "stream_tiled"
+    assert choose_plan(tiled_need, 1024, backend="cuda").name == "stream_tiled"
+    with pytest.raises(MemoryError, match=r"needs 2\.[0-9]+ GiB"):
+        choose_plan(tiled_need - 1, 1024, backend="cuda")
+
+
+def test_default_discrete_backend_tracks_rocm_vs_cuda(monkeypatch):
+    import sys
+    import types
+
+    from localsr.core.kandinsky_i2i_memory import default_discrete_backend
+
+    fake_cuda = types.SimpleNamespace(version=types.SimpleNamespace(hip=None))
+    monkeypatch.setitem(sys.modules, "torch", fake_cuda)
+    assert default_discrete_backend() == "cuda"
+
+    fake_rocm = types.SimpleNamespace(version=types.SimpleNamespace(hip="7.2.0"))
+    monkeypatch.setitem(sys.modules, "torch", fake_rocm)
+    assert default_discrete_backend() == "rocm"
+
+
+def test_stream_tiled_uses_whole_image_banded_vae_without_tile_drift():
+    import torch
+    from diffusers.models import AutoencoderKL
+
+    from localsr.core.kandinsky_i2i_memory import plan_ladder
+    from localsr.image_models.kandinsky_i2i.engine import VAE_CONFIG, _chunk_vae_mid_attention
+    from localsr.image_models.kandinsky_sr.lowmem import use_banded_vae
+
+    tiled_plan = next(plan for plan in plan_ladder() if plan.name == "stream_tiled")
+    assert tiled_plan.vae_tile_for(1024) == 0
+    assert tiled_plan.vae_band_rows == 32
+
+    torch.manual_seed(132)
+    cfg = {
+        **VAE_CONFIG,
+        "block_out_channels": [16, 32, 32, 32],
+        "latent_channels": 4,
+        "norm_num_groups": 8,
+        "layers_per_block": 1,
+    }
+    whole = AutoencoderKL(**cfg).eval()
+    banded = AutoencoderKL(**cfg).eval()
+    banded.load_state_dict(whole.state_dict())
+    use_banded_vae(banded, tiled_plan.vae_band_rows)
+    _chunk_vae_mid_attention(banded, 256)
+
+    y = torch.linspace(-1.0, 1.0, 256).view(1, 1, 256, 1)
+    x = torch.linspace(-1.0, 1.0, 256).view(1, 1, 1, 256)
+    img = torch.cat([0.8 * x - 0.5 * y, -0.4 * x + 0.6 * y, 0.5 * (x * y)], dim=1).clamp(-1, 1)
+    with torch.no_grad():
+        ref_z = whole.encode(img).latent_dist.mean
+        ref_out = whole.decode(ref_z).sample
+        got_z = banded.encode(img).latent_dist.mean
+        got_out = banded.decode(got_z).sample
+    torch.testing.assert_close(got_z, ref_z, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(got_out, ref_out, rtol=1e-4, atol=1e-4)
+
+
+def test_bench_rejects_constant_and_non_finite_outputs(tmp_path):
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    from localsr.image_models.kandinsky_i2i.engine import _postprocess_vae_image
+    from scripts.bench_kandinsky_i2i_caps import _pixel_metrics
+
+    black = tmp_path / "black.png"
+    solid = tmp_path / "solid.png"
+    gradient = tmp_path / "gradient.png"
+    Image.new("RGB", (64, 64), (0, 0, 0)).save(black)
+    Image.new("RGB", (64, 64), (42, 42, 42)).save(solid)
+    grid = np.indices((64, 64), dtype=np.uint8)
+    Image.fromarray(np.stack((grid[0] * 4, grid[1] * 4, (grid[0] + grid[1]) * 2), axis=-1)).save(
+        gradient
+    )
+
+    with pytest.raises(ValueError, match=r"constant"):
+        _pixel_metrics(black, black)
+    with pytest.raises(ValueError, match=r"constant"):
+        _pixel_metrics(solid, None)
+    with pytest.raises(ValueError, match=r"constant"):
+        _pixel_metrics(gradient, black)
+
+    digest, psnr = _pixel_metrics(gradient, gradient)
+    assert len(digest) == 64
+    assert psnr == "inf"
+
+    nan_tensor = torch.full((1, 3, 8, 8), float("nan"))
+    inf_tensor = torch.full((1, 3, 8, 8), float("inf"))
+    with pytest.raises(ValueError, match=r"non-finite"):
+        _postprocess_vae_image(nan_tensor)
+    with pytest.raises(ValueError, match=r"non-finite"):
+        _postprocess_vae_image(inf_tensor)
 
 
 def test_chunked_vae_mid_attention_matches_unchunked():
