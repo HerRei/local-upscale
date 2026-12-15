@@ -2162,7 +2162,7 @@ struct StderrTail {
 
 impl StderrTail {
     fn push(&mut self, raw: &str) {
-        if raw.trim().is_empty() {
+        if raw.trim().is_empty() || is_ignorable_engine_stderr_line(raw) {
             return;
         }
         let line: String = raw
@@ -2205,6 +2205,12 @@ impl StderrTail {
     }
 }
 
+/// Known benign stderr noise from bundled libraries (torch's bundled libdrm_amdgpu.so
+/// prints this when /opt/amdgpu/share/libdrm/amdgpu.ids does not exist on the host).
+fn is_ignorable_engine_stderr_line(text: &str) -> bool {
+    text.trim() == "(null): No such file or directory"
+}
+
 /// Whether an engine stderr line reports an error: a Python traceback, its exception, or a
 /// thread that stopped on one. The crop trace keeps these (#230).
 fn is_engine_error_line(text: &str) -> bool {
@@ -2233,6 +2239,10 @@ fn drain_engine_stderr<R: std::io::Read>(
             }
         }
         let text = String::from_utf8_lossy(&line);
+        if is_ignorable_engine_stderr_line(&text) {
+            line.shrink_to(MAX_STDERR_TAIL_BYTES);
+            continue;
+        }
         if !text.trim().is_empty() {
             if let Ok(mut guard) = tail.lock() {
                 guard.push(&text);

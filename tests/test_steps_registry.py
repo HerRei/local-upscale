@@ -53,6 +53,7 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
     assert LIMITS.max_fix_stages == 4
     assert LIMITS.max_fix_chips == 4
     assert LIMITS.max_face_stages == 0
+    assert "face_restore" not in STEPS_BY_ID
     assert LIMITS.max_recipe_stages == 5
     assert LIMITS.max_image_pipeline_stages == 5
     assert LIMITS.max_upscale_prefix_stages == 4

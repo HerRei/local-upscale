@@ -658,6 +658,12 @@ def test_video_chain_byte_and_callback_identity(
         stage_cb=lambda stage, *counts: trace.append(["stage", stage, *counts]),
         synthesizer=synthesizer,
     )
+    decoded_frames = list(
+        decode_timed_frames(
+            str(result.output_path),
+            hdr_mode="preserve" if config.hdr_mode == "preserve" else "reject",
+        )
+    )
     decoded_hashes = [
         [
             frame.index,
@@ -666,14 +672,37 @@ def test_video_chain_byte_and_callback_identity(
             str(frame.time_base),
             _hash_array(frame.rgb),
         ]
-        for frame in decode_timed_frames(
-            str(result.output_path),
-            hdr_mode="preserve" if config.hdr_mode == "preserve" else "reject",
-        )
+        for frame in decoded_frames
     ]
 
     assert result.frames_processed == expected["frames_processed"]
-    assert decoded_hashes == expected["decoded_hashes"]
+    from localsr.core import vimage_resize
+
+    vimage_resize_active = (
+        case_name == "output_scale_differs" and vimage_resize.is_vimage_available()
+    )
+    if vimage_resize_active:
+        assert [row[:4] for row in decoded_hashes] == [
+            row[:4] for row in expected["decoded_hashes"]
+        ]
+        # Re-run under Pillow fallback to verify >= 50 dB PSNR parity on decoded frames.
+        ref_dir = tmp_path / "pil_ref"
+        ref_dir.mkdir()
+        ref_engine = _DeterministicTraceEngine(_FakeClock())
+        ref_config, ref_synth = _case_config(case_name, ref_dir)
+        with monkeypatch.context() as mp:
+            mp.setattr(vimage_resize.sys, "platform", "linux")
+            ref_result = run_video_job(
+                ref_config, ref_engine, threading.Event(), synthesizer=ref_synth
+            )  # type: ignore[arg-type]
+        ref_frames = list(decode_timed_frames(str(ref_result.output_path), hdr_mode="reject"))
+        for actual_f, ref_f in zip(decoded_frames, ref_frames, strict=True):
+            diff = ref_f.rgb.astype(np.float64) - actual_f.rgb.astype(np.float64)
+            mse = float(np.mean(diff * diff))
+            psnr = float("inf") if mse == 0.0 else float(10.0 * np.log10((255.0 * 255.0) / mse))
+            assert psnr >= 50.0
+    else:
+        assert decoded_hashes == expected["decoded_hashes"]
     if case_name in {"hdr_preserve", "output_scale_differs"}:
         # When resize/HDR-anchor runs on its own stage overlapping the next frame's
         # inference, frame i's post-resize callbacks (enhanced_frame, frame_completed,
@@ -690,6 +719,8 @@ def test_video_chain_byte_and_callback_identity(
                     if kind == "tile_progress"
                     else ev[:3]
                     if kind == "progress"
+                    else ev[:3]
+                    if vimage_resize_active and kind in {"enhanced_frame", "frame_completed"}
                     else ev
                 )
                 (down if kind in downstream_kinds else up).append(norm)
@@ -960,32 +991,15 @@ def test_video_job_refuses_a_step_that_brings_its_own_model(tmp_path: Path, monk
 
 
 def _wrap_pil_resize(monkeypatch, hook):
-    """Wrap PIL.Image.fromarray(...).resize so tests can observe/control resize calls."""
+    """Wrap the 8-bit video resize call so tests can observe/control resize calls."""
     from localsr.core import video_chain
 
-    real_fromarray = video_chain.Image.fromarray
+    real_resize = video_chain.resize_rgb_chw_to_hwc
 
-    class _WrappedImage:
-        def __init__(self, image):
-            self._image = image
+    def wrapped_resize(planes, size):
+        return hook(lambda: real_resize(planes, size))
 
-        def resize(self, size, resample=None, **kwargs):
-            return hook(lambda: self._image.resize(size, resample, **kwargs))
-
-        def __getattr__(self, name):
-            return getattr(self._image, name)
-
-    class _FakeImageMod:
-        Resampling = video_chain.Image.Resampling
-
-        @staticmethod
-        def fromarray(*args, **kwargs):
-            return _WrappedImage(real_fromarray(*args, **kwargs))
-
-        def __getattr__(self, name):
-            return getattr(video_chain.Image, name)
-
-    monkeypatch.setattr(video_chain, "Image", _FakeImageMod())
+    monkeypatch.setattr(video_chain, "resize_rgb_chw_to_hwc", wrapped_resize)
 
 
 def _resize_threads() -> list[threading.Thread]:
@@ -1050,19 +1064,26 @@ def test_resize_stage_overlaps_next_frame_inference_and_is_byte_identical_8bit(
     assert result.frames_processed == 6
     assert [idx for idx, _ in enhanced] == list(range(6))
 
-    # Compute exact serial reference frame-by-frame without threading.
+    # Compute exact serial reference frame-by-frame without threading, plus Pillow PSNR parity.
+    from localsr.core.vimage_resize import resize_rgb_chw_to_hwc
+
     ref_engine = _DeterministicTraceEngine(_FakeClock())
     ref_engine.load_model("upscale4x.pth", "cpu", "fp32", _make_info(4))
     for frame in decode_timed_frames(str(source)):
         t = torch.from_numpy(frame.rgb.astype(np.float32) / 255.0).permute(2, 0, 1)
         out_chw = ref_engine.process_frame(t, _make_info(4), 16, 2, threading.Event(), None)
-        expected = np.array(
+        expected = resize_rgb_chw_to_hwc(out_chw, (64, 48))
+        np.testing.assert_array_equal(enhanced[frame.index][1], expected)
+        pil_expected = np.array(
             PilImage.fromarray(uint8_chw_to_rgb_hwc(out_chw)).resize(
                 (64, 48), PilImage.Resampling.LANCZOS
             ),
             dtype=np.uint8,
         )
-        np.testing.assert_array_equal(enhanced[frame.index][1], expected)
+        diff = pil_expected.astype(np.float64) - enhanced[frame.index][1].astype(np.float64)
+        mse = float(np.mean(diff * diff))
+        psnr = float("inf") if mse == 0.0 else float(10.0 * np.log10((255.0 * 255.0) / mse))
+        assert psnr >= 50.0
     assert not _resize_threads()
 
 

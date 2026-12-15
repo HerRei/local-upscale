@@ -140,6 +140,16 @@ describe('hardware routes', () => {
       text: "Runs on the CPU. The NPU (Intel AI Boost) can run models once the intel-driver-compiler-npu package from Intel's NPU driver is installed.",
       downloads: false,
     });
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'fedora' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
+      downloads: false,
+    });
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'ubuntu' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) can run models once the intel-driver-compiler-npu package from Intel's NPU driver is installed.",
+      downloads: false,
+    });
     expect(cpuHint(capabilities, 'windows')?.text).toBe(
       'Runs on the CPU. The NPU (Intel AI Boost) can run models once the current Intel NPU driver is installed.',
     );

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 import av
 import numpy as np
 import torch
-from PIL import Image
 
 from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
@@ -32,6 +31,7 @@ from .video_io import (
     rgb8,
     uint8_chw_to_rgb_hwc,
 )
+from .vimage_resize import resize_rgb_chw_to_hwc
 
 if TYPE_CHECKING:
     from .eta import RemainingTime
@@ -719,14 +719,10 @@ def _resize_and_anchor_frame(item: StreamFrame, ctx: VideoChainContext) -> Strea
             out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
     else:
         assert out_chw is not None
-        out_rgb = uint8_chw_to_rgb_hwc(out_chw)
         if ctx.output_scale != ctx.native_scale:
-            out_rgb = np.array(
-                Image.fromarray(out_rgb).resize(
-                    (ctx.output_width, ctx.output_height), Image.Resampling.LANCZOS
-                ),
-                dtype=np.uint8,
-            )
+            out_rgb = resize_rgb_chw_to_hwc(out_chw, (ctx.output_width, ctx.output_height))
+        else:
+            out_rgb = uint8_chw_to_rgb_hwc(out_chw)
     return replace(item.with_pixels(out_rgb), source_rgb=None, out_chw=None)
 
 
