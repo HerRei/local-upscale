@@ -1405,7 +1405,8 @@ test.describe('preview square U4 and 1024 px pill', () => {
             const frameEl = document.querySelector('[data-testid="patch-frame"]');
             const outlineEl = document.querySelector('.patch-frame-outline');
             if (frameEl && outlineEl) {
-              requestAnimationFrame(() => resolve(performance.now() - clickedAt));
+              // Sample after this frame renders without waiting for a second display interval.
+              setTimeout(() => resolve(performance.now() - clickedAt), 0);
             } else {
               requestAnimationFrame(waitPaint);
             }
