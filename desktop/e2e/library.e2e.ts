@@ -953,7 +953,7 @@ test.describe('Library wording W-03', () => {
     const heavyLibrary = page.getByRole('dialog', { name: 'Model library' });
     await heavyLibrary.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
     const heavyDetail = heavyLibrary.getByLabel('Model details');
-    const dlBtn = heavyDetail.getByRole('button', { name: 'Download 166 MB' });
+    const dlBtn = heavyDetail.getByRole('button', { name: 'Download 166 MB', exact: true });
     await expect(dlBtn).toBeEnabled();
     await expect(dlBtn).toHaveAttribute(
       'title',
