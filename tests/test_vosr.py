@@ -25,7 +25,8 @@ def test_catalog_pins_all_three_licensed_components():
     assert model.name.endswith(" — Labs")
     assert model.detail is ModelDetail.GENERATIVE and model.scales == (2, 4)
     assert model.gpu_only and model.min_vram_gb == 4 and model.min_unified_memory_gb == 16
-    assert model.peak_vram_bytes <= 5 * GIB
+    assert model.peak_vram_bytes == int(4.9 * GIB)
+    assert model.peak_memory_bytes == 8 * GIB
     assert {f.role: (f.size_bytes, f.sha256) for f in model.files} == FILES
     assert all(f"/resolve/{REVISION}/" in f.download_url for f in model.files)
     assert {part.part: part.license_name for part in model.licenses} == dict.fromkeys(
@@ -41,17 +42,30 @@ def test_worker_advertises_vosr():
     assert "image_vosr" in _engine_features()
 
 
-def test_admission_chooses_resident_or_offload_and_names_refusals():
-    from localsr.core.vosr_sr import DEFAULT_VAE_TILE, VAE_TILE, VosrRefused, choose_plan
+@pytest.mark.parametrize(
+    ("free", "name", "tile", "need"),
+    [
+        (16, "resident", 512, 6),
+        (7.2, "resident", 512, 6),
+        (6, "resident", 512, 6),
+        (4, "staged", 512, 4),
+        (3.5, "streamed", 512, 3.25),
+        (3, "compact", 256, 2.9),
+    ],
+)
+def test_admission_chooses_fastest_fitting_plan(free, name, tile, need):
+    from localsr.core.vosr_sr import choose_plan
 
-    assert DEFAULT_VAE_TILE == VAE_TILE == 512
-    resident = choose_plan("cuda:0", 6 * GIB, 10 * GIB)
-    assert not resident.offload and resident.vae_tile == 512
-    offload = choose_plan("cuda:0", 4 * GIB, 10 * GIB)
-    assert offload.offload and offload.vae_tile == 512
+    plan = choose_plan("cuda:0", int(free * GIB), 10 * GIB)
+    assert (plan.name, plan.vae_tile, plan.need_bytes) == (name, tile, int(need * GIB))
+
+
+def test_admission_names_refusals():
+    from localsr.core.vosr_sr import VosrRefused, choose_plan
+
     mps_plan = choose_plan("mps", 10 * GIB, 10 * GIB, total_ram=16 * GIB)
     assert not mps_plan.offload and mps_plan.vae_tile == 512
-    with pytest.raises(VosrRefused, match="free graphics memory"):
+    with pytest.raises(VosrRefused, match=r"at least 2\.90 GiB of free graphics memory.*2\.00 GiB"):
         choose_plan("cuda:0", 2 * GIB, 10 * GIB)
     with pytest.raises(VosrRefused, match="available system memory"):
         choose_plan("cuda:0", 4 * GIB, 7 * GIB)
@@ -60,7 +74,29 @@ def test_admission_chooses_resident_or_offload_and_names_refusals():
     with pytest.raises(VosrRefused, match="at least 16 GB of memory"):
         choose_plan("mps", 5 * GIB, 5 * GIB, total_ram=8 * GIB)
     with pytest.raises(VosrRefused, match="free graphics memory"):
-        choose_plan("mps", 3 * GIB, 10 * GIB, total_ram=16 * GIB)
+        choose_plan("mps", int(2.5 * GIB), 10 * GIB, total_ram=16 * GIB)
+
+
+def test_admission_accounts_for_output_and_preserves_requested_whole_vae():
+    from localsr.core.vosr_sr import VosrRefused, choose_plan
+
+    assert (
+        choose_plan("cuda:0", int(3.5 * GIB), 12 * GIB, output_shape=(4096, 4096)).name
+        == "streamed"
+    )
+    with pytest.raises(VosrRefused, match=r"needs at least .* GiB.*free graphics memory"):
+        choose_plan("cuda:0", 3 * GIB, 12 * GIB, output_shape=(8192, 8192))
+    with pytest.raises(VosrRefused, match=r"needs at least .* GiB.*free graphics memory"):
+        choose_plan("cuda:0", int(3.5 * GIB), 12 * GIB, vae_tile=0)
+
+
+def test_mps_admission_accounts_for_shared_host_and_device_memory():
+    from localsr.core.vosr_sr import choose_plan
+
+    plan = choose_plan(
+        "mps", int(3.5 * GIB), int(6.5 * GIB), total_ram=16 * GIB, output_shape=(512, 512)
+    )
+    assert plan.name == "streamed" and plan.vae_tile == 512
 
 
 def test_dit_tile_size_is_capped():
@@ -114,7 +150,7 @@ def test_gaussian_tiles_match_upstream_latent_blend():
     assert torch.equal(tiled_map(plan, 1, whole.shape, whole.device, prediction), expected / count)
 
 
-def tiny_vosr(vae_tile: int = 32):
+def tiny_vosr(vae_tile: int = 32, **settings):
     import torch
 
     from localsr.image_models.vosr.dino import DinoVisionTransformer
@@ -124,7 +160,7 @@ def tiny_vosr(vae_tile: int = 32):
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(18)
-        dit = LightningDiT(dim=16, heads=2, depth=1, vision_dim=16, channels=2, train_side=2)
+        dit = LightningDiT(dim=16, heads=2, depth=3, vision_dim=16, channels=2, train_side=2)
         dino = DinoVisionTransformer(img_size=28, embed_dim=16, depth=1, num_heads=2)
         vae = QwenVAE(base=4, channels=2, blocks=1)
     return Vosr(
@@ -137,6 +173,7 @@ def tiny_vosr(vae_tile: int = 32):
         vision_size=28,
         mean=(0, 0),
         std=(1, 1),
+        **settings,
     ).eval()
 
 
@@ -166,6 +203,33 @@ def test_tiny_pipeline_is_deterministic_with_vae_mode_pinned(photo):
         digests.append(sha256(pixels.numpy().tobytes()).hexdigest())
         assert ("Decoding the photo", 0, 15) in state
     assert digests[0] == digests[1]
+
+
+@pytest.mark.parametrize("settings", [{"offload": True}, {"stream_blocks": True}])
+def test_stage_and_block_offload_preserve_tiny_output(photo, settings):
+    import torch
+
+    baseline, baseline_grid = tiny_vosr().run(photo, 2)
+    pipeline = tiny_vosr(**settings)
+    for _ in range(2):
+        streamed, grid = pipeline.run(photo, 2)
+        assert grid == baseline_grid
+        assert torch.equal(streamed, baseline)
+
+
+def test_chunked_attention_keeps_all_keys_and_query_rows():
+    import torch
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.nn.functional import scaled_dot_product_attention
+
+    from localsr.image_models.vosr.attention import query_chunked_attention
+
+    rng = torch.Generator().manual_seed(13)
+    q, k, v = (torch.randn(1, 2, size, 8, generator=rng) for size in (16, 24, 24))
+    with sdpa_kernel(SDPBackend.MATH):
+        expected = scaled_dot_product_attention(q, k, v)
+        chunked = query_chunked_attention(q, k, v, rows=4)
+    torch.testing.assert_close(chunked, expected, rtol=0, atol=0)
 
 
 def test_cancel_during_dit(photo):

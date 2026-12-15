@@ -93,6 +93,7 @@ class Attention(nn.Module):
         self.q_norm = RMSNorm(dim // heads)
         self.k_norm = RMSNorm(dim // heads)
         self.proj = nn.Linear(dim, dim)
+        self.attend = F.scaled_dot_product_attention
 
     def forward(self, x: torch.Tensor, rope) -> torch.Tensor:
         batch, length, dim = x.shape
@@ -102,7 +103,7 @@ class Attention(nn.Module):
             .permute(2, 0, 3, 1, 4)
             .unbind(0)
         )
-        x = F.scaled_dot_product_attention(rope(self.q_norm(q)), rope(self.k_norm(k)), v)
+        x = self.attend(rope(self.q_norm(q)), rope(self.k_norm(k)), v)
         return self.proj(x.transpose(1, 2).reshape(batch, length, dim))
 
 
@@ -116,12 +117,13 @@ class CrossAttention(nn.Module):
         self.q_norm = RMSNorm(dim // heads)
         self.k_norm = RMSNorm(dim // heads)
         self.proj = nn.Linear(dim, dim)
+        self.attend = F.scaled_dot_product_attention
 
     def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         q = self.q_linear(x).unflatten(-1, (self.heads, -1)).transpose(1, 2)
         k = self.k_linear(cond).unflatten(-1, (self.heads, -1)).transpose(1, 2)
         v = self.v_linear(cond).unflatten(-1, (self.heads, -1)).transpose(1, 2)
-        x = F.scaled_dot_product_attention(self.q_norm(q), self.k_norm(k), v)
+        x = self.attend(self.q_norm(q), self.k_norm(k), v)
         return self.proj(x.transpose(1, 2).flatten(-2))
 
 

@@ -6,7 +6,8 @@ Adapted from the Apache-2.0 VOSR reference inference by cswry/VOSR.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
 from threading import Event
 
@@ -16,14 +17,19 @@ from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from localsr.image_models.kandinsky_sr.engine import _release_cached
+from localsr.image_models.kandinsky_sr.lowmem import StreamedBlocks
 
+from .attention import query_chunked_attention
+from .dino import Attention as DinoAttention
 from .dino import DinoVisionTransformer
-from .dit import LightningDiT
+from .dit import Attention as DiTAttention
+from .dit import CrossAttention, LightningDiT
 from .tiling import AE_FACTOR, DIT_TILE, Grid, latent_tiles, tiled_map
 from .vae import QwenVAE
 from .weights import load_encoder, load_safetensors
 
 DEFAULT_SEED = 42
+MATH_QUERY_ROWS = 256
 LATENT_MEAN = (
     -0.7571,
     -0.7089,
@@ -62,6 +68,7 @@ LATENT_STD = (
 )
 
 Step = Callable[[str, int, int], None]
+StageProfile = Callable[[str], AbstractContextManager[None]]
 
 
 def check_cancel(cancel_event: Event | None) -> None:
@@ -106,6 +113,7 @@ class Vosr(nn.Module):
         *,
         vae_tile: int,
         offload: bool = False,
+        stream_blocks: bool = False,
         math_sdpa: bool = False,
         vision_size: int = 448,
         mean: tuple[float, ...] = LATENT_MEAN,
@@ -118,16 +126,38 @@ class Vosr(nn.Module):
         self.device = device
         self.dtype = dtype
         self.vae_tile = vae_tile
-        self.offload = offload
+        self.offload = offload or stream_blocks
+        self.stream_blocks = stream_blocks
+        self.host_block_bytes = 0
         self.math_sdpa = math_sdpa
         self.vision_size = vision_size
         self.mean = mean
         self.std = std
+        if stream_blocks:
+            self._stream_dit_blocks()
+
+    def _stream_dit_blocks(self) -> None:
+        blocks = self.dit.blocks
+        self.host_block_bytes = sum(
+            tensor.numel() * tensor.element_size() for tensor in blocks.state_dict().values()
+        )
+        if self.math_sdpa:
+            attention = partial(query_chunked_attention, rows=MATH_QUERY_ROWS)
+            for model in (self.dit, self.encoder):
+                for module in model.modules():
+                    if isinstance(module, (DinoAttention, DiTAttention, CrossAttention)):
+                        module.attend = attention
+        for child in self.dit.children():
+            if child is not blocks:
+                child.to(device=self.device)
+        self.dit.blocks = StreamedBlocks(blocks, self.device)
 
     @contextmanager
     def _stage(self, module: nn.Module, *, math: bool, mixed: bool) -> Iterator[None]:
+        streamed = self.stream_blocks and module is self.dit
+        visiting = self.offload and not streamed
         try:
-            if self.offload:
+            if visiting:
                 module.to(device=self.device)
             kernel = (
                 sdpa_kernel(SDPBackend.MATH)
@@ -140,11 +170,19 @@ class Vosr(nn.Module):
                     device_type=self.device.type,
                     dtype=self.dtype,
                     enabled=mixed and self.dtype != torch.float32,
+                    cache_enabled=not streamed,
                 ),
             ):
                 yield
+        except BaseException:
+            if streamed and self.device.type == "cuda":
+                # A failing block can leave the next copy queued on the side
+                # stream. Drain it before the worker can evict the pipeline.
+                with suppress(RuntimeError):
+                    torch.cuda.synchronize(self.device)
+            raise
         finally:
-            if self.offload:
+            if visiting:
                 module.to(device="cpu")
                 _release_cached(self.device)
 
@@ -164,6 +202,7 @@ class Vosr(nn.Module):
         seed: int = DEFAULT_SEED,
         cancel_event: Event | None = None,
         on_step: Step | None = None,
+        profile: StageProfile | None = None,
     ) -> tuple[torch.Tensor, Grid]:
         if factor not in (2, 4):
             raise ValueError("VOSR 2.0 enlarges photos at 2× or 4×.")
@@ -172,7 +211,8 @@ class Vosr(nn.Module):
         height, width = (edge * factor for edge in image.shape[-2:])
         source = F.interpolate(image, (height, width), mode="bicubic", antialias=True).clamp_(0, 1)
         ph, pw = output_shape(*image.shape[-2:], factor)
-        lq = _pad(source, ph, pw).to(device=self.device).mul(2).sub_(1)
+        input_device = source.device if self.offload else self.device
+        lq = _pad(source, ph, pw).to(device=input_device).mul(2).sub_(1)
 
         lh, lw = ph // AE_FACTOR, pw // AE_FACTOR
         mean = _rgb_stats(self.mean, self.device)
@@ -191,13 +231,16 @@ class Vosr(nn.Module):
                 top * AE_FACTOR : top * AE_FACTOR + edge,
                 left * AE_FACTOR : left * AE_FACTOR + edge,
             ]
-            return (self.vae.encode(crop) - mean) * inverse_std
+            return (self.vae.encode(crop.to(self.device)) - mean) * inverse_std
 
-        with self._stage(self.vae, math=True, mixed=False):
+        with (
+            profile("vae_encode") if profile else nullcontext(),
+            self._stage(self.vae, math=True, mixed=False),
+        ):
             if vae_grid is not None and vae_grid.count > 1:
                 latent = tiled_map(vae_grid, 1, (1, len(self.mean), lh, lw), self.device, encode)
             else:
-                latent = (self.vae.encode(lq) - mean) * inverse_std
+                latent = (self.vae.encode(lq.to(self.device)) - mean) * inverse_std
         _release_cached(self.device)
 
         noise_device = self.device if self.device.type == "cuda" else torch.device("cpu")
@@ -209,19 +252,22 @@ class Vosr(nn.Module):
         def crop_at(top: int, left: int):
             return (..., slice(top, top + grid.edge), slice(left, left + grid.edge))
 
-        # Offload each model once per image, transferring the feature tokens to host RAM
-        # between the DINOv2 and DiT stages. Resident inference uses one feature tile at a time.
+        # The staged plans keep the padded RGB photo and DINO features on the
+        # host. Resident inference uses one feature tile at a time.
         features: dict[tuple[int, int], torch.Tensor] = {}
 
         def vision(top: int, left: int) -> torch.Tensor:
             edge = grid.edge * AE_FACTOR
             y, x = top * AE_FACTOR, left * AE_FACTOR
-            return self._vision_features(lq[:, :, y : y + edge, x : x + edge])
+            return self._vision_features(lq[:, :, y : y + edge, x : x + edge].to(self.device))
 
         if self.offload:
             if on_step:
                 on_step("Reading visual features", 0, grid.count)
-            with self._stage(self.encoder, math=self.math_sdpa, mixed=True):
+            with (
+                profile("dino") if profile else nullcontext(),
+                self._stage(self.encoder, math=self.math_sdpa, mixed=True),
+            ):
                 for top in grid.tops:
                     for left in grid.lefts:
                         check_cancel(cancel_event)
@@ -234,23 +280,29 @@ class Vosr(nn.Module):
             nonlocal completed
             check_cancel(cancel_event)
             if self.offload:
-                condition = features.pop((top, left)).to(device=self.device, dtype=self.dtype)
+                condition = features.pop((top, left)).to(device=self.device)
             else:
-                condition = vision(top, left)
+                with profile("dino") if profile else nullcontext():
+                    condition = vision(top, left)
             crop = crop_at(top, left)
-            values = self.dit(torch.cat((latent[crop], noise[crop]), dim=1), condition).float()
+            with profile("dit") if profile and not self.offload else nullcontext():
+                values = self.dit(torch.cat((latent[crop], noise[crop]), dim=1), condition).float()
             completed += 1
             if on_step:
                 on_step("Upscaling with VOSR", completed, grid.count)
             return values
 
-        with self._stage(self.dit, math=self.math_sdpa, mixed=True):
+        with (
+            profile("dit") if profile and self.offload else nullcontext(),
+            self._stage(self.dit, math=self.math_sdpa, mixed=True),
+        ):
             # The one-step flow moves from t=1 to t=0.
             velocity = tiled_map(grid, 1, latent.shape, self.device, predict)
         if not self.offload:
             del lq
         noise.sub_(velocity)
         del velocity
+        latent = None
         check_cancel(cancel_event)
         _release_cached(self.device)
 
@@ -264,7 +316,10 @@ class Vosr(nn.Module):
                 noise[:, :, top : top + vae_grid.edge, left : left + vae_grid.edge]
             ).cpu()
 
-        with self._stage(self.vae, math=True, mixed=False):
+        with (
+            profile("vae_decode") if profile else nullcontext(),
+            self._stage(self.vae, math=True, mixed=False),
+        ):
             if vae_grid is not None and vae_grid.count > 1:
                 decoded = tiled_map(vae_grid, AE_FACTOR, (1, 3, ph, pw), source.device, decode)
             else:
@@ -282,9 +337,10 @@ def load_bundle(
     vae_tile: int,
     offload: bool,
     math_sdpa: bool,
+    stream_blocks: bool = False,
     cancel_event: Event | None = None,
 ) -> Vosr:
-    store_on = torch.device("cpu") if offload else device
+    store_on = torch.device("cpu") if offload or stream_blocks else device
     with torch.device("meta"):
         dit = LightningDiT()
         encoder = DinoVisionTransformer()
@@ -302,6 +358,7 @@ def load_bundle(
             dtype,
             vae_tile=vae_tile,
             offload=offload,
+            stream_blocks=stream_blocks,
             math_sdpa=math_sdpa,
         )
         .requires_grad_(False)
