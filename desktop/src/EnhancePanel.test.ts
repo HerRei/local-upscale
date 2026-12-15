@@ -675,4 +675,72 @@ describe('EnhancePanel', () => {
       ),
     ).toBeTruthy();
   });
+
+  it('Upscale the result stores then_upscale and its size', async () => {
+    const user = userEvent.setup();
+    const { view } = makeView(
+      {},
+      { task: 'edit', edit_model_id: 'flux2_klein_4b_q4_0', then_upscale: false, then_scale: 2 },
+    );
+    const actions = makeActions();
+    const { rerender } = render(EnhancePanel, {
+      props: {
+        view,
+        actions,
+        editPrompt: 'Remove the cable on the left',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    const promptSection = screen.getByRole('region', { name: 'Edit prompt' });
+    expect(within(promptSection).getByText('After')).toBeTruthy();
+    await user.click(within(promptSection).getByRole('button', { name: 'About After' }));
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'Each edited photo is upscaled straight after its edit, with the settings of the Upscale & restore task and the size chosen here. The edit itself is saved too.',
+    );
+
+    const tick = within(promptSection).getByRole('checkbox', {
+      name: 'Upscale the result',
+    }) as HTMLInputElement;
+    const scale = within(promptSection).getByRole('combobox', {
+      name: 'Upscale size after edit',
+    }) as HTMLSelectElement;
+    expect(tick.checked).toBe(false);
+    expect(scale.value).toBe('2');
+    expect(Array.from(scale.options).map((o) => o.textContent)).toEqual(['2×', '3×', '4×']);
+
+    await user.click(tick);
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({
+      then_upscale: true,
+      then_scale: 2,
+    });
+
+    await rerender({
+      view: { ...view, settings: { ...view.settings, then_upscale: true, then_scale: 2 } },
+      actions,
+      editPrompt: 'Remove the cable on the left',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    });
+
+    await user.selectOptions(scale, '3');
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({ then_scale: 3 });
+
+    await rerender({
+      view: { ...view, settings: { ...view.settings, then_upscale: true, then_scale: 3 } },
+      actions,
+      editPrompt: 'Remove the cable on the left',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    });
+    await user.click(tick);
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({
+      then_upscale: false,
+      then_scale: 3,
+    });
+  });
 });

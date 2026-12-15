@@ -705,3 +705,76 @@ describe('F2 bar, lists & empties (B-2, D-5, D-6, H-2)', () => {
     expect(container.querySelector('.media-pane button.button')).toBeNull();
   });
 });
+
+describe('W-13 chained upscale rows', () => {
+  const rowTexts = (container: HTMLElement, n: number) =>
+    [...row(container, n).querySelectorAll('.queue-state')].map((el) => el.textContent);
+
+  it('a chained upscale names its edit', () => {
+    const runningJobs: JobRecord[] = [
+      job(2, {
+        id: 'u2',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e2',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(2, {
+        id: 'e2',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'u1',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+        status: 'queued',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'e1',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'running',
+        progress: 38,
+        created_at: 2000,
+      }),
+    ];
+    const running = render(MediaQueue, props(runningJobs, 2));
+    expect(rowTexts(running.container, 1)).toEqual([
+      'Edit · 38% · "Remove the cable"',
+      'Waiting · 1 of 3 · Upscale 2× · after the edit',
+    ]);
+    expect(rowTexts(running.container, 2)).toEqual([
+      'Waiting · 2 of 3 · Edit "Remove the cable"',
+      'Waiting · 3 of 3 · Upscale 2× · after the edit',
+    ]);
+    running.unmount();
+
+    const failedJobs: JobRecord[] = [
+      job(1, {
+        id: 'u1',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+        status: 'failed',
+        error: 'Not started: the edit failed.',
+        created_at: 2000,
+      }),
+      job(1, {
+        id: 'e1',
+        kind: 'edit',
+        label: 'Remove the cable',
+        status: 'failed',
+        error: 'Editing ran out of memory.',
+        created_at: 2000,
+      }),
+    ];
+    const failed = render(MediaQueue, props(failedJobs, 1));
+    expect(rowTexts(failed.container, 1)).toContain('Not started: the edit failed.');
+  });
+});

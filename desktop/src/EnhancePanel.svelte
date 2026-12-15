@@ -323,6 +323,8 @@
     editMaskPainting,
     editMaskBounds,
     editSeveral,
+    editBatchCount,
+    editPaintedCount,
     editReferences,
     editDropCount,
     editDropping,
@@ -799,6 +801,8 @@
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: thenUpscale = Boolean(settings.then_upscale);
+  $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
   $: canSave =
     Boolean(settings.task) &&
     (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
@@ -1663,6 +1667,8 @@
               limit={editRefModelLimit}
               photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
               several={Boolean(editSeveral)}
+              batchCount={editBatchCount ?? 0}
+              paintedCount={editPaintedCount ?? 0}
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
@@ -1731,6 +1737,47 @@
                 />
               </div>
             {/if}
+            <div class="panel-row edit-after-row">
+              <div class="panel-key">
+                <span class="panel-label">After</span><HelpTip
+                  label="After"
+                  text="Each edited photo is upscaled straight after its edit, with the settings of the Upscale & restore task and the size chosen here. The edit itself is saved too."
+                />
+              </div>
+              <div class="edit-after-control">
+                <label
+                  class="fix-check edit-after-check"
+                  class:disabled={settingsLocked}
+                  title={settingsLocked ? lockReason : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={thenUpscale}
+                    disabled={settingsLocked}
+                    on:change={(event) =>
+                      updateSettings({
+                        then_upscale: event.currentTarget.checked,
+                        then_scale: thenScale,
+                      })}
+                  /><span>Upscale the result</span>
+                </label>
+                <select
+                  class="edit-after-scale"
+                  aria-label="Upscale size after edit"
+                  value={String(thenScale)}
+                  disabled={settingsLocked}
+                  title={settingsLocked ? lockReason : undefined}
+                  on:change={(event) =>
+                    updateSettings({
+                      then_scale: Number(event.currentTarget.value),
+                    })}
+                >
+                  <option value="2">2×</option>
+                  <option value="3">3×</option>
+                  <option value="4">4×</option>
+                </select>
+              </div>
+            </div>
           </section>
         {/if}
 
@@ -3160,6 +3207,43 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .edit-after-row {
+    grid-template-columns: 68px minmax(0, 1fr);
+    margin-top: var(--space-3);
+  }
+  .edit-after-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .edit-after-check {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 0;
+    gap: var(--space-3);
+    color: var(--text);
+    font-size: var(--text-md);
+  }
+  .edit-after-check input[type='checkbox'] {
+    margin: 0;
+  }
+  .edit-after-check input[type='checkbox']:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .edit-after-check input[type='checkbox']:checked::before {
+    background: var(--on-accent);
+  }
+  .edit-after-scale {
+    width: auto;
+    flex: none;
+    min-height: calc(26px * var(--ui-scale));
+    padding: 0 var(--space-7) 0 var(--space-4);
+    font-size: var(--text-md);
+    font-variant-numeric: tabular-nums;
   }
   :global(.edit-prompts-btn) {
     display: inline-flex;
