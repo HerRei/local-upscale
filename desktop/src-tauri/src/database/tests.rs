@@ -1915,6 +1915,33 @@ fn a_file_keeps_its_own_settings_until_they_are_dropped_or_the_file_goes() {
 }
 
 #[test]
+fn a_clips_scan_choice_comes_from_its_own_deinterlace_step() {
+    let (_directory, db) = database_with(&[]);
+    db.insert_media("tape", "/tmp/tape.mp4", "Tape", "video")
+        .unwrap();
+    db.insert_media("other", "/tmp/other.mp4", "Other", "video")
+        .unwrap();
+    let own = serde_json::from_value(serde_json::json!({
+        "step_stages": [{"step": "deinterlace", "params": {"mode": "field", "parity": "tff"}}]
+    }))
+    .unwrap();
+    assert!(db.set_own_settings("tape", Some(&own)).unwrap());
+
+    let listed = db.list_media().unwrap();
+    assert_eq!(listed[0].scan.as_deref(), Some("field:tff"));
+    assert!(listed[1].scan.is_none());
+    let saved = db.get_media("tape").unwrap().unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap()["scan"], "field:tff");
+
+    assert!(db.set_own_settings("tape", None).unwrap());
+    let automatic = db.get_media("tape").unwrap().unwrap();
+    assert!(serde_json::to_value(automatic)
+        .unwrap()
+        .get("scan")
+        .is_none());
+}
+
+#[test]
 fn own_settings_that_no_longer_read_leave_the_file_on_the_shared_ones() {
     let (_directory, db) = database_with(&["a"]);
     db.connection

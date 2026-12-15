@@ -184,6 +184,9 @@ pub struct CatalogVideoModel {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+    /// This video model replaces only the upscale step and keeps the other video steps (C7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps_steps: Option<bool>,
     /// Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scales: Vec<u32>,
@@ -325,6 +328,9 @@ pub struct MediaItem {
     /// Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_generative: Option<RemoveGenerativeLimit>,
+    /// This clip's stored Scan choice. No choice means Automatic (C15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
     /// Low-resolution playback copy status for an image sequence (C16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<SequenceProxyStatus>,
@@ -2938,6 +2944,16 @@ mod tests {
         assert_eq!(result.completed_at_unix, 5555);
         assert_eq!(result.device_history.len(), 2);
         assert_eq!(result.device_history[0].completed_at_unix, 5555);
+    }
+
+    #[test]
+    fn a_video_catalog_can_declare_that_its_upscaler_keeps_other_steps() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let mut entry = serde_json::to_value(&catalog.video_models[0]).unwrap();
+        assert!(entry.get("keeps_steps").is_none());
+        entry["keeps_steps"] = serde_json::json!(true);
+        let model: CatalogVideoModel = serde_json::from_value(entry).unwrap();
+        assert_eq!(serde_json::to_value(model).unwrap()["keeps_steps"], true);
     }
 
     #[test]
