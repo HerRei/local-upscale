@@ -1230,6 +1230,13 @@ select:focus-visible {
   display: grid;
   grid-template-columns: 276px minmax(380px, 1fr) var(--inspector-width);
 }
+.workspace.photo-focus {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace.photo-focus .media-pane,
+.workspace.photo-focus .enhance-pane {
+  display: none !important;
+}
 .pane {
   min-width: 0;
   min-height: 0;
@@ -1771,6 +1778,23 @@ select:focus-visible {
 .viewer-zoom-header button.active {
   background: var(--raised);
   color: var(--text);
+}
+.photo-focus-restore {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: var(--control-h-compact);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-none);
+  white-space: nowrap;
+}
+.photo-focus-restore:hover:not(:disabled) {
+  background: var(--hover);
 }
 @container viewer (max-width: 559px) {
   .viewer-zoom-header {
@@ -5219,6 +5243,12 @@ select {
   }
   .workspace {
     grid-template-columns: 276px minmax(380px, 1fr);
+  }
+  .workspace.compare-media-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace.compare-media-hidden .media-pane {
+    display: none;
   }
   .enhance-pane {
     position: absolute;

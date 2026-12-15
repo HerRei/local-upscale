@@ -4790,4 +4790,60 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
       expect(sweep?.style.clipPath ?? '').toBe('');
     });
   });
+
+  it('hides Original | Split | Result on a video until it has a result or finished section preview (W-22 #9)', async () => {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/orig.mp4',
+      enhanced_url: 'asset://localhost/stale-enh.mp4',
+      playback_note: '',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const clip: MediaItem = {
+      id: 'v-no-out',
+      path: '/fixture/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      frame_count: 240,
+      duration_seconds: 10,
+      preview_data_url: 'data:image/jpeg;base64,first',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: 'data:image/png;base64,stale',
+      completedVideoOutput: '',
+      videoFps: 24,
+    });
+    await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
+    // Without a completed video result or finished section preview, the switch must stay hidden.
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+
+    // Once the video has a completed result, Original | Split | Result appears.
+    await view.rerender({
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/out.mp4',
+      videoFps: 24,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy(),
+    );
+    expect(
+      [
+        ...screen
+          .getByRole('radiogroup', { name: 'Comparison view' })
+          .querySelectorAll('[role="radio"]'),
+      ].map((button) => button.textContent?.trim()),
+    ).toEqual(['Original', 'Split', 'Result']);
+  });
 });

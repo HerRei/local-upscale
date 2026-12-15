@@ -1074,3 +1074,120 @@ test.describe('smallest text', () => {
     expect(px).toBeGreaterThanOrEqual(10);
   });
 });
+
+test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header', () => {
+  test('Media hides the list only while Compare is open', async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 760 });
+    await openApp(page, { ...withOutputs, worker: 'ready' });
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+
+    await expect(page.locator('.media-pane')).toBeVisible();
+    await page
+      .getByRole('tablist', { name: 'Media' })
+      .getByRole('tab', { name: /^Outputs/ })
+      .click();
+    for (const label of ['Original', 'SPAN ×4', 'HAT-S ×4']) {
+      await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
+    }
+    // Below 1100 px with 3 slots, opening Compare starts with Media hidden.
+    await page.getByRole('button', { name: 'Compare these 3' }).click();
+    const mediaToggle = page.locator('.compare-pane').getByRole('button', { name: 'Media' });
+    await expect(mediaToggle).toBeVisible();
+    await expect(mediaToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.media-pane')).toBeHidden();
+
+    // L toggles the media list back into view.
+    await page.keyboard.press('l');
+    await expect(mediaToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.media-pane')).toBeVisible();
+
+    // Clicking Media hides it again, and leaving Compare brings it back.
+    await mediaToggle.click();
+    await expect(mediaToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.media-pane')).toBeHidden();
+
+    await page
+      .getByRole('tablist', { name: 'Main pane' })
+      .getByRole('tab', { name: 'Preview' })
+      .click();
+    await expect(page.locator('.media-pane')).toBeVisible();
+
+    // Above 1280 px, the Media toggle is not shown in Compare.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page
+      .getByRole('tablist', { name: 'Main pane' })
+      .getByRole('tab', { name: 'Compare' })
+      .click();
+    await expect(page.locator('.compare-pane').getByRole('button', { name: 'Media' })).toHaveCount(
+      0,
+    );
+    await expect(page.locator('.media-pane')).toBeVisible();
+  });
+
+  test('F hides both side columns so the viewer fills the window, and Show panels or F restores them', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page, { ...withOutputs, worker: 'ready', finished: true });
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+
+    const beforeMain = await box(page.locator('.main-area'));
+    await expect(page.locator('.media-pane')).toBeVisible();
+    await expect(page.locator('.enhance-pane')).toBeVisible();
+
+    await page.keyboard.press('f');
+    await expect(page.locator('.media-pane')).toBeHidden();
+    await expect(page.locator('.enhance-pane')).toBeHidden();
+    const focusedMain = await box(page.locator('.main-area'));
+    expect(focusedMain.width).toBeGreaterThan(beforeMain.width + 400);
+
+    const restoreBtn = page.getByRole('button', { name: 'Show panels' });
+    await expect(restoreBtn).toBeVisible();
+    await restoreBtn.click();
+    await expect(page.locator('.media-pane')).toBeVisible();
+    await expect(page.locator('.enhance-pane')).toBeVisible();
+  });
+
+  test('picks survive switching to Preview tab and view switch changes view in one click', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page, { ...withOutputs, worker: 'ready', finished: true, pairs: true });
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+
+    await page
+      .getByRole('tablist', { name: 'Media' })
+      .getByRole('tab', { name: /^Outputs/ })
+      .click();
+    for (const label of ['Original', 'SPAN ×4']) {
+      await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
+    }
+    const mainTabs = page.getByRole('tablist', { name: 'Main pane' });
+    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
+    await mainTabs.getByRole('tab', { name: 'Compare' }).click();
+    await expect(page.locator('.compare-pane')).toBeVisible();
+
+    // Return to Preview: picks remain checked and one-click view switch works.
+    await mainTabs.getByRole('tab', { name: 'Preview' }).click();
+    await expect(page.locator('.preview-pane')).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: 'Original, Alpine lake 1.jpg' })).toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'SPAN ×4, Alpine lake 1.jpg' })).toBeChecked();
+    await expect(mainTabs.getByRole('tab', { name: 'Compare' })).toBeEnabled();
+
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(views).toBeVisible();
+    await views.getByRole('radio', { name: 'Original' }).click();
+    await expect(views.getByRole('radio', { name: 'Original' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await views.getByRole('radio', { name: 'Result' }).click();
+    await expect(views.getByRole('radio', { name: 'Result' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+  });
+});
