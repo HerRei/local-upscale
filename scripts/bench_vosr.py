@@ -35,6 +35,8 @@ def measure(args: argparse.Namespace) -> dict:
     from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
     from localsr.image_models.vosr.engine import load_bundle
 
+    with Image.open(args.image) as original:
+        photo = to_tensor(original.convert("RGB"))
     device = torch.device(args.device)
     dtype, math_sdpa = configure_device(device)
     if args.precision is not None:
@@ -45,13 +47,19 @@ def measure(args: argparse.Namespace) -> dict:
         free, _ = memory_reading(str(device))
         if args.budget_gib is not None and free is not None:
             free = min(free, int(args.budget_gib * GIB))
-        plan = choose_plan(str(device), free, psutil.virtual_memory().available, vae_tile=vae_tile)
+        plan = choose_plan(
+            str(device),
+            free,
+            psutil.virtual_memory().available,
+            vae_tile=vae_tile,
+            output_shape=(photo.shape[-2] * args.scale, photo.shape[-1] * args.scale),
+        )
     elif device.type in ("mps", "cpu"):
         if device.type == "mps" and args.budget_gib is not None:
             torch.mps.set_per_process_memory_fraction(
                 min(1.0, args.budget_gib * GIB / torch.mps.recommended_max_memory())
             )
-        plan = Plan(False, vae_tile, 0)
+        plan = Plan("resident", vae_tile, 0)
     else:
         raise ValueError("Choose a CUDA, ROCm, MPS or CPU benchmark device.")
 
@@ -77,12 +85,16 @@ def measure(args: argparse.Namespace) -> dict:
         paths = {f.role: args.bundle / f.filename for f in PHOTO_CATALOG_BY_ID[MODEL_ID].files}
         begin = time.perf_counter()
         pipeline = load_bundle(
-            paths, device, dtype, vae_tile=vae_tile, offload=plan.offload, math_sdpa=math_sdpa
+            paths,
+            device,
+            dtype,
+            vae_tile=plan.vae_tile,
+            offload=plan.offload,
+            stream_blocks=plan.stream_blocks,
+            math_sdpa=math_sdpa,
         )
         sync()
         load_seconds = time.perf_counter() - begin
-        with Image.open(args.image) as original:
-            photo = to_tensor(original.convert("RGB"))
         begin = time.perf_counter()
         pixels, grid = pipeline.run(photo, args.scale)
         sync()
@@ -123,7 +135,7 @@ def measure(args: argparse.Namespace) -> dict:
         "device": str(device),
         "factor": args.scale,
         "precision": str(dtype).removeprefix("torch."),
-        "plan": asdict(plan),
+        "plan": asdict(plan) | {"offload": plan.offload, "stream_blocks": plan.stream_blocks},
         "load_seconds": load_seconds,
         "seconds": seconds,
         "tiles": grid.count,
