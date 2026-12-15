@@ -62,6 +62,9 @@ pub struct Estimate {
     pub parts: Vec<EstimatePart>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_job: bool,
+    /// True when this marginal estimate is known to add 0 extra seconds (distinct from `None` = unknown).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zero_extra: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +80,15 @@ pub struct Improve {
     pub seconds: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<crate::speed_probe::Block>,
+}
+
+/// Result of comparing a proposed estimate against a baseline, explicitly separating
+/// positive added time, known zero extra time, and an unavailable/unknown estimate.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MarginalEstimate {
+    Added(Estimate),
+    Zero(Estimate),
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -203,7 +215,7 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
     };
     let work = |id: &str, stage: &str, unit, units, factor| {
         let model = catalog_model(catalog, id);
-        let tile = integer(data, "tile_size", 256);
+        let tile = integer(data, "tile_size", 256).clamp(64, 1024);
         let halo = integer(data, "halo", 0).max(model.map_or(0, |m| m.recommended_halo));
         Work {
             model_id: id.into(),
@@ -399,6 +411,7 @@ impl Estimate {
             measured_at: part.measured_at,
             parts: vec![part],
             whole_job: false,
+            zero_extra: false,
             device_name,
             class_name,
             improve: None,
@@ -430,14 +443,50 @@ impl Estimate {
         Some(result)
     }
 
-    pub(crate) fn added_after(mut self, before: Option<Self>) -> Option<Self> {
-        let Some(mut before) = before else {
-            return Some(self);
-        };
-        self.seconds -= before.seconds;
-        if !self.seconds.is_finite() || self.seconds <= 0.0 {
-            return None;
+    pub(crate) fn marginal_after(mut self, before: Option<Self>) -> MarginalEstimate {
+        if !self.seconds.is_finite() || !self.low.is_finite() || !self.high.is_finite() {
+            return MarginalEstimate::Unknown;
         }
+        let Some(mut before) = before else {
+            if self.seconds <= 0.0 {
+                self.seconds = 0.0;
+                self.low = 0.0;
+                self.high = 0.0;
+                self.whole_job = false;
+                self.zero_extra = true;
+                self.parts.clear();
+                return MarginalEstimate::Zero(self);
+            }
+            return MarginalEstimate::Added(self);
+        };
+        if !before.seconds.is_finite() || !before.low.is_finite() || !before.high.is_finite() {
+            return MarginalEstimate::Unknown;
+        }
+        let delta = self.seconds - before.seconds;
+        if !delta.is_finite() {
+            return MarginalEstimate::Unknown;
+        }
+        if delta <= 0.0 {
+            if let Some((weakest, class_name)) = self
+                .parts
+                .iter()
+                .map(|part| (part, &self.class_name))
+                .chain(before.parts.iter().map(|part| (part, &before.class_name)))
+                .max_by_key(|(part, _)| (part_rank(part), std::cmp::Reverse(part.measured_at)))
+            {
+                self.source = weakest.source;
+                self.measured_at = weakest.measured_at;
+                self.class_name = class_name.clone();
+            }
+            self.seconds = 0.0;
+            self.low = 0.0;
+            self.high = 0.0;
+            self.whole_job = false;
+            self.zero_extra = true;
+            self.parts.clear();
+            return MarginalEstimate::Zero(self);
+        }
+        self.seconds = delta;
         // The range of an identical stage cancels along with its point estimate.
         let mut common_spread = 0.0;
         self.parts.retain(|part| {
@@ -453,9 +502,10 @@ impl Estimate {
         self.low = (self.low - before.high + common_spread).clamp(0.0, self.seconds);
         self.high = (self.high - before.low - common_spread).max(self.seconds);
         if !self.low.is_finite() || !self.high.is_finite() {
-            return None;
+            return MarginalEstimate::Unknown;
         }
         self.whole_job = false;
+        self.zero_extra = false;
         if let Some((weakest, class_name)) = self
             .parts
             .iter()
@@ -467,7 +517,14 @@ impl Estimate {
             self.measured_at = weakest.measured_at;
             self.class_name = class_name.clone();
         }
-        Some(self)
+        MarginalEstimate::Added(self)
+    }
+
+    pub(crate) fn added_after(self, before: Option<Self>) -> Option<Self> {
+        match self.marginal_after(before) {
+            MarginalEstimate::Added(estimate) | MarginalEstimate::Zero(estimate) => Some(estimate),
+            MarginalEstimate::Unknown => None,
+        }
     }
 
     fn add_overhead(&mut self, seconds: f64) {
@@ -892,10 +949,43 @@ impl<'a> Estimator<'a> {
         {
             return whole;
         }
+        let save = (request["type"] == "job_request").then(|| {
+            let target = photo_target(data, media);
+            let scale = f64::from(integer(data, "output_scale", 1).max(1));
+            let out_mp = target.map_or_else(
+                || mp(media.width, media.height) * scale * scale,
+                |plan| mp(plan.width, plan.height),
+            );
+            photo_save_overhead(
+                text(data, "output_format", "png"),
+                integer(data, "output_bit_depth", 8) as u8,
+                out_mp,
+            )
+        });
         let safe = data["safe_memory"] == true;
+        self.stage_job_estimate(
+            works,
+            data,
+            save,
+            safe && request["type"] == "job_request",
+            loaded,
+        )
+    }
+
+    /// Shared stage-level job estimate helper used by both whole-job Start (`job`) and
+    /// open-photo library per-model estimates (`model_times_for`) so their calculations align.
+    fn stage_job_estimate(
+        &self,
+        works: Vec<Work>,
+        request_data: &Value,
+        save_seconds: Option<f64>,
+        safe_memory_overhead: bool,
+        loaded: &mut HashSet<(String, String, String, bool)>,
+    ) -> Option<Estimate> {
+        let safe = request_data["safe_memory"] == true || safe_memory_overhead;
         let mut parts = Vec::new();
         for work in works {
-            let (mut estimate, load) = self.model(&work, data);
+            let (mut estimate, load) = self.model(&work, request_data);
             if let Some(seconds) = load {
                 if safe
                     || loaded.insert((
@@ -910,28 +1000,8 @@ impl<'a> Estimator<'a> {
             }
             parts.push(estimate);
         }
-        let save = (request["type"] == "job_request").then(|| {
-            let target = photo_target(data, media);
-            let scale = f64::from(integer(data, "output_scale", 1).max(1));
-            let out_mp = target.map_or_else(
-                || mp(media.width, media.height) * scale * scale,
-                |plan| mp(plan.width, plan.height),
-            );
-            let key = format!(
-                "{}{}",
-                text(data, "output_format", "png"),
-                integer(data, "output_bit_depth", 8)
-            );
-            // The saved request does not say whether the source has alpha or a strip writer is used.
-            classes()
-                .save_rates
-                .get(&key)
-                .copied()
-                .unwrap_or(classes().default_save_rate)
-                * out_mp
-        });
         let mut result = Estimate::sum(parts).or_else(|| {
-            save.filter(|s| *s > 0.0).map(|seconds| {
+            save_seconds.filter(|s| *s > 0.0).map(|seconds| {
                 Estimate::from_part(
                     EstimatePart {
                         model_id: String::new(),
@@ -952,13 +1022,24 @@ impl<'a> Estimator<'a> {
             })
         })?;
         if result.parts[0].stage != "save" {
-            result.add_overhead(save.unwrap_or_default());
+            result.add_overhead(save_seconds.unwrap_or_default());
         }
-        if safe && request["type"] == "job_request" {
+        if safe_memory_overhead {
             result.add_overhead(classes().safe_memory_seconds);
         }
         Some(result)
     }
+}
+
+/// Estimated save overhead in seconds for an output image of `out_mp` megapixels.
+fn photo_save_overhead(output_format: &str, bit_depth: u8, out_mp: f64) -> f64 {
+    let key = format!("{output_format}{bit_depth}");
+    classes()
+        .save_rates
+        .get(&key)
+        .copied()
+        .unwrap_or(classes().default_save_rate)
+        * out_mp
 }
 
 pub(crate) fn probe_duration(work: &Work) -> f64 {
@@ -1152,13 +1233,45 @@ pub(crate) fn model_times_for(
             photo.as_ref(),
             neural_override,
         );
-        let (mut estimate, _) = estimator.model(&work, &Value::Null);
+        let estimate = if let Some(media) = photo
+            .as_ref()
+            .filter(|m| m.kind == "image" && m.width > 0 && m.height > 0)
+            .filter(|_| matches!(work.unit, "out_mp" | "run" | "tile1024"))
+        {
+            let out_mp = mp(media.width, media.height) * f64::from(work.factor).powi(2);
+            let bit_depth = crate::job_plan::resolve_photo_bit_depth(
+                &settings.output_format,
+                Some(settings.photo_bit_depth.as_str()),
+                settings.output_bit_depth,
+                media.bits,
+            );
+            let save = Some(photo_save_overhead(
+                &settings.output_format,
+                bit_depth,
+                out_mp,
+            ));
+            let mut loaded = HashSet::new();
+            estimator
+                .stage_job_estimate(
+                    vec![work.clone()],
+                    &Value::Null,
+                    save,
+                    settings.safe_memory,
+                    &mut loaded,
+                )
+                .unwrap_or_else(|| estimator.model(&work, &Value::Null).0)
+        } else {
+            estimator.model(&work, &Value::Null).0
+        };
+        let mut estimate = estimate;
         improve_for(&mut estimate, &catalog, vec![work], blocked);
         times.push(ModelTime {
             model_id: id.into(),
             estimate: Some(estimate),
         });
     }
+    // Edit models use the non-photo `"edit"` unit, which `speed_probe::is_probeable_unit`
+    // excludes until engine-side edit probing exists, so no Improve offer is attached here.
     for edit in crate::editing::catalog_in(&state.model_root())?
         .into_iter()
         .filter(|m| !m.is_coming_soon() && m.kind.is_none())

@@ -936,6 +936,9 @@ pub async fn choose_edit_references(
 ) -> AppResult<()> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(());
+    };
     let extensions = photo_dialog_extensions();
     let dialog = app
         .dialog()
@@ -1155,6 +1158,319 @@ fn scan_media_folder_details(state: &AppState, path: &str) -> AppResult<FolderSc
         output_directory: (mode == OutputLocation::Folder && !queue_running)
             .then(|| directory.join("LocalSR Results")),
     })
+}
+
+const FOLDER_SEQUENCE_MIN_FRAMES: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum AddFolderReply {
+    Question {
+        question: &'static str,
+        count: usize,
+        first: String,
+        last: String,
+        folder: String,
+    },
+    Added(AddFolderAdded),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AddFolderAdded {
+    pub media_ids: Vec<String>,
+    pub mode: String,
+    pub results_left_out: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_directory: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DetectedSequence {
+    pub count: usize,
+    pub first: String,
+    pub last: String,
+    pub first_frame_path: PathBuf,
+    pub single_numbered_group: bool,
+}
+
+fn numbered_sequence_key(path: &Path) -> Option<((String, String), u64, String)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "tif" | "tiff") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let digit_start = stem
+        .bytes()
+        .rposition(|b| !b.is_ascii_digit())
+        .map_or(0, |idx| idx + 1);
+    if digit_start >= stem.len() {
+        return None;
+    }
+    let prefix = stem[..digit_start].to_owned();
+    let digits = &stem[digit_start..];
+    let number: u64 = digits.parse().ok()?;
+    let name = path.file_name()?.to_str()?.to_owned();
+    Some(((prefix, ext), number, name))
+}
+
+fn read_png_dimensions(header: &[u8]) -> Option<(u32, u32)> {
+    if header.len() < 24 || &header[0..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+    let h = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn read_tiff_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).ok()?;
+    let little = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read_u16 = |b: &[u8]| -> u16 {
+        if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let read_u32 = |b: &[u8]| -> u32 {
+        if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    let magic = read_u16(&header[2..4]);
+    if magic != 42 {
+        return None;
+    }
+    let ifd_offset = u64::from(read_u32(&header[4..8]));
+    file.seek(SeekFrom::Start(ifd_offset)).ok()?;
+    let mut count_buf = [0u8; 2];
+    file.read_exact(&mut count_buf).ok()?;
+    let entry_count = usize::from(read_u16(&count_buf)).min(256);
+    let mut width = None;
+    let mut height = None;
+    let mut entry = [0u8; 12];
+    for _ in 0..entry_count {
+        file.read_exact(&mut entry).ok()?;
+        let tag = read_u16(&entry[0..2]);
+        let field_type = read_u16(&entry[2..4]);
+        let value = match field_type {
+            3 => u32::from(read_u16(&entry[8..10])),
+            4 => read_u32(&entry[8..12]),
+            _ => continue,
+        };
+        match tag {
+            256 => width = Some(value),
+            257 => height = Some(value),
+            _ => {}
+        }
+        if let (Some(w), Some(h)) = (width, height) {
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+    }
+    None
+}
+
+fn image_frame_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if ext == "png" {
+        let mut file = fs::File::open(path).ok()?;
+        let mut header = [0u8; 24];
+        file.read_exact(&mut header).ok()?;
+        read_png_dimensions(&header)
+    } else if matches!(ext.as_str(), "tif" | "tiff") {
+        read_tiff_dimensions(path)
+    } else {
+        None
+    }
+}
+
+/// Detect >= 8 consecutive same-size numbered PNG/TIFF frames in `directory` (C17 / W-21).
+pub(crate) fn detect_folder_sequence(directory: &Path) -> Option<DetectedSequence> {
+    type SequenceFrames = Vec<(u64, String, PathBuf)>;
+    let mut groups: std::collections::BTreeMap<(String, String), SequenceFrames> =
+        std::collections::BTreeMap::new();
+    for entry in fs::read_dir(directory).ok()? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if let Some((group, number, name)) = numbered_sequence_key(&path) {
+            groups.entry(group).or_default().push((number, name, path));
+        }
+    }
+    let total_groups = groups.len();
+    let mut best: Option<DetectedSequence> = None;
+    for (_, mut frames) in groups {
+        if frames.len() < FOLDER_SEQUENCE_MIN_FRAMES {
+            continue;
+        }
+        frames.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let consecutive = frames.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1);
+        if !consecutive {
+            continue;
+        }
+        let Some(first_dims) = image_frame_dimensions(&frames[0].2) else {
+            continue;
+        };
+        let same_size = frames
+            .iter()
+            .skip(1)
+            .all(|(_, _, path)| image_frame_dimensions(path) == Some(first_dims));
+        if !same_size {
+            continue;
+        }
+        let candidate = DetectedSequence {
+            count: frames.len(),
+            first: frames[0].1.clone(),
+            last: frames[frames.len() - 1].1.clone(),
+            first_frame_path: frames[0].2.clone(),
+            single_numbered_group: total_groups == 1,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|prev| candidate.count > prev.count)
+        {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+pub(crate) fn add_folder_checked(
+    state: &AppState,
+    folder: &str,
+    replace: bool,
+) -> AppResult<(AddFolderReply, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    state.grants.check_media_folder(Path::new(folder))?;
+    let directory = canonical_directory(folder)?;
+    let folder_frames = lock(&state.settings)?.folder_frames.clone();
+    if folder_frames != "photos" {
+        if let Some(seq) = detect_folder_sequence(&directory) {
+            if folder_frames == "ask" {
+                return Ok((
+                    AddFolderReply::Question {
+                        question: "sequence",
+                        count: seq.count,
+                        first: seq.first,
+                        last: seq.last,
+                        folder: directory.to_string_lossy().into_owned(),
+                    },
+                    Vec::new(),
+                ));
+            }
+            let (added, to_probe) =
+                add_folder_as_checked(state, folder, "sequence", false, replace)?;
+            return Ok((AddFolderReply::Added(added), to_probe));
+        }
+    }
+    let (added, to_probe) = add_folder_as_checked(state, folder, "photos", false, replace)?;
+    Ok((AddFolderReply::Added(added), to_probe))
+}
+
+pub(crate) fn add_folder_as_checked(
+    state: &AppState,
+    folder: &str,
+    mode: &str,
+    remember: bool,
+    replace: bool,
+) -> AppResult<(AddFolderAdded, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    if !matches!(mode, "sequence" | "photos") {
+        return Err(AppError::Validation(
+            "Folder mode must be 'sequence' or 'photos'.".into(),
+        ));
+    }
+    state.grants.check_media_folder(Path::new(folder))?;
+    let directory = canonical_directory(folder)?;
+    if remember {
+        apply_preference(state, "folder_frames", &Value::String(mode.to_owned()))?;
+    }
+    if mode == "sequence" {
+        let target = match detect_folder_sequence(&directory) {
+            Some(seq) if !seq.single_numbered_group => seq.first_frame_path,
+            _ => directory,
+        };
+        let (id, encoded) = insert_image_sequence_for_folder(state, &target)?;
+        return Ok((
+            AddFolderAdded {
+                media_ids: vec![id],
+                mode: "sequence".into(),
+                results_left_out: 0,
+                output_directory: None,
+            },
+            vec![encoded],
+        ));
+    }
+    let scan = scan_media_folder_details(state, folder)?;
+    let (to_probe, media_ids) = add_media_with_ids(state, scan.paths, replace, false)?;
+    Ok((
+        AddFolderAdded {
+            media_ids,
+            mode: "photos".into(),
+            results_left_out: scan.results_left_out,
+            output_directory: scan
+                .output_directory
+                .map(|path| path.to_string_lossy().into_owned()),
+        },
+        to_probe,
+    ))
+}
+
+/// Add a granted folder, returning `{ question: 'sequence', count, first, last, folder }` when
+/// >= 8 consecutive same-size numbered frames are found and `folder_frames == 'ask'` (C17).
+#[tauri::command]
+pub fn add_folder(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    folder: String,
+    replace: Option<bool>,
+) -> AppResult<AddFolderReply> {
+    let _scheduler = lock(&state.scheduler)?;
+    let (reply, to_probe) = add_folder_checked(&state, &folder, replace.unwrap_or(false))?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    if matches!(reply, AddFolderReply::Added(_)) {
+        emit_state_changed(&app);
+    }
+    Ok(reply)
+}
+
+/// Add a granted folder explicitly as `'sequence'` or `'photos'`, optionally saving the choice (C17).
+#[tauri::command]
+pub fn add_folder_as(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    folder: String,
+    mode: String,
+    remember: bool,
+    replace: Option<bool>,
+) -> AppResult<AddFolderAdded> {
+    let _scheduler = lock(&state.scheduler)?;
+    let (added, to_probe) =
+        add_folder_as_checked(&state, &folder, &mode, remember, replace.unwrap_or(false))?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(added)
 }
 
 #[tauri::command]
@@ -2516,6 +2832,8 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.viewer_background = current.viewer_background.clone();
     incoming.accent = current.accent.clone();
     incoming.interface_scale = current.interface_scale;
+    incoming.interface_font = current.interface_font.clone();
+    incoming.folder_frames = current.folder_frames.clone();
     incoming.check_updates_at_launch = current.check_updates_at_launch;
     incoming.anonymous_update_count = current.anonymous_update_count;
     incoming.privacy_choice_made = current.privacy_choice_made;
@@ -2617,6 +2935,15 @@ pub fn uninstall_linux_menu(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
     Ok(())
 }
 
+/// Map an appearance value to native OS window chrome (`black` and `christmas` use dark chrome, K-3).
+pub(crate) fn native_window_theme(appearance: &str) -> Option<tauri::Theme> {
+    match appearance {
+        "light" => Some(tauri::Theme::Light),
+        "dark" | "black" | "christmas" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
 /// Set one app-wide preference. It may change while jobs run: it does not touch them.
 #[tauri::command]
 pub fn set_preference(
@@ -2626,6 +2953,13 @@ pub fn set_preference(
     value: Value,
 ) -> AppResult<()> {
     apply_preference(&state, &name, &value)?;
+    if name == "appearance" {
+        if let Some(appearance) = value.as_str() {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_theme(native_window_theme(appearance));
+            }
+        }
+    }
     if name == "show_in_menu_bar" && value.as_bool() == Some(false) {
         let _scheduler = lock(&state.scheduler)?;
         worker::dispatch_next_locked(&state, &app)?;
@@ -2662,7 +2996,7 @@ pub(crate) fn set_privacy_choice(
 fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()> {
     if !matches!(
         choices.appearance.as_str(),
-        "dark" | "light" | "system" | "christmas"
+        "dark" | "black" | "light" | "system" | "christmas"
     ) {
         return Err(AppError::Validation("unknown appearance".into()));
     }
@@ -2760,9 +3094,23 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "appearance" => {
                 let appearance = value
                     .as_str()
-                    .filter(|s| matches!(*s, "dark" | "light" | "system" | "christmas"))
+                    .filter(|s| matches!(*s, "dark" | "black" | "light" | "system" | "christmas"))
                     .ok_or_else(|| AppError::Validation("unknown appearance".into()))?;
                 settings.appearance = appearance.into();
+            }
+            "interface_font" => {
+                let font = value
+                    .as_str()
+                    .filter(|s| matches!(*s, "plex" | "legible"))
+                    .ok_or_else(|| AppError::Validation("unknown interface font".into()))?;
+                settings.interface_font = font.into();
+            }
+            "folder_frames" => {
+                let mode = value
+                    .as_str()
+                    .filter(|s| matches!(*s, "ask" | "sequence" | "photos"))
+                    .ok_or_else(|| AppError::Validation("unknown folder frames setting".into()))?;
+                settings.folder_frames = mode.into();
             }
             "contrast" => {
                 let contrast = value
@@ -2789,10 +3137,10 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 let scale = value
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
-                    .filter(|n| matches!(*n, 100 | 110 | 125))
+                    .filter(|n| matches!(*n, 100 | 110 | 125 | 150))
                     .ok_or_else(|| {
                         AppError::Validation(
-                            "interface scale must be 100, 110, or 125 percent".into(),
+                            "interface scale must be 100, 110, 125, or 150 percent".into(),
                         )
                     })?;
                 settings.interface_scale = scale;
@@ -6620,8 +6968,7 @@ pub fn open_leaderboard_page(url: String) -> AppResult<()> {
             "That is not the address of the public leaderboard.".into(),
         ));
     }
-    open::that_detached(&url)
-        .map_err(|error| AppError::Config(format!("could not open the leaderboard: {error}")))
+    open_detached_coded(&url, &url, "could not open the leaderboard")
 }
 
 /// Whether this build has a leaderboard address; nothing is sent to find out.
@@ -7144,7 +7491,7 @@ fn video_comparison_sources(
         );
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(AppError::Validation(
-                "Playback conversion cancelled.".into(),
+                crate::video_preview::PLAYBACK_CANCELLED_MESSAGE.into(),
             ));
         }
         match combined_result {
@@ -7249,7 +7596,10 @@ fn video_comparison_sources(
                 });
             }
             Err(error) => {
-                if error.to_string().contains("cancelled") {
+                let text = error.to_string();
+                if text.contains("cancelled")
+                    || text == crate::video_preview::PLAYBACK_CANCELLED_MESSAGE
+                {
                     return Err(error);
                 }
                 eprintln!(
@@ -7292,7 +7642,7 @@ fn video_comparison_sources(
     let enhanced = enhanced.map(&mut playback).transpose()?;
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(AppError::Validation(
-            "Playback conversion cancelled.".into(),
+            crate::video_preview::PLAYBACK_CANCELLED_MESSAGE.into(),
         ));
     }
     if let Some(recorded) = enhanced_recorded.as_deref() {
@@ -7389,7 +7739,7 @@ fn compare_video_sources(
     )?;
     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(AppError::Validation(
-            "Playback conversion cancelled.".into(),
+            crate::video_preview::PLAYBACK_CANCELLED_MESSAGE.into(),
         ));
     }
     let scope = app.asset_protocol_scope();
@@ -7780,6 +8130,52 @@ fn import_verified_catalog_file(
     result
 }
 
+fn is_no_handler_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if matches!(error.raw_os_error(), Some(31 | 1155)) {
+        return true;
+    }
+    let lower = error.to_string().to_ascii_lowercase();
+    lower.contains("launcher \"")
+        || lower.contains("no application")
+        || lower.contains("no handler")
+        || lower.contains("no default")
+        || lower.contains("not supported")
+        || lower.contains("no program")
+        || lower.contains("no association")
+        || lower.contains("gio")
+        || lower.contains("xdg-open")
+}
+
+/// Map an opener failure to `{ code: 'no_handler', path_or_url }` when no file manager or browser
+/// is configured, keeping other errors as plain messages (C21 / W-27).
+pub(crate) fn open_target_error(
+    error: &std::io::Error,
+    path_or_url: &str,
+    fallback_prefix: &str,
+) -> AppError {
+    if is_no_handler_error(error) {
+        AppError::Coded(json!({
+            "code": "no_handler",
+            "path_or_url": path_or_url,
+        }))
+    } else {
+        AppError::Config(format!("{fallback_prefix}: {error}"))
+    }
+}
+
+fn open_detached_coded(
+    target: impl AsRef<std::ffi::OsStr>,
+    path_or_url: &str,
+    fallback_prefix: &str,
+) -> AppResult<()> {
+    open::that_detached(target)
+        .map_err(|error| open_target_error(&error, path_or_url, fallback_prefix))
+}
+
 #[tauri::command]
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
@@ -7788,8 +8184,8 @@ pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<(
             "this file type is not opened from LocalSR; use Reveal instead".into(),
         ));
     }
-    open::that_detached(authorized)
-        .map_err(|error| AppError::Config(format!("could not open the output: {error}")))
+    let display = authorized.to_string_lossy().into_owned();
+    open_detached_coded(&authorized, &display, "could not open the output")
 }
 
 #[tauri::command]
@@ -7802,8 +8198,8 @@ pub(crate) fn reveal_result_path(state: &AppState, path: &str) -> AppResult<()> 
     let parent = authorized
         .parent()
         .ok_or_else(|| AppError::Validation("output directory is unavailable".into()))?;
-    open::that_detached(parent)
-        .map_err(|error| AppError::Config(format!("could not reveal the output: {error}")))
+    let display = parent.to_string_lossy().into_owned();
+    open_detached_coded(parent, &display, "could not reveal the output")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -8093,6 +8489,9 @@ pub async fn save_result_as(
 ) -> AppResult<Option<SavedCopy>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let state_arc = state.inner().clone();
     let source =
         tauri::async_runtime::spawn_blocking(move || authorize_result_for_copy(&state_arc, &path))
@@ -8157,16 +8556,16 @@ pub(crate) fn reveal_saved_copy_target(state: &AppState) -> AppResult<PathBuf> {
 #[tauri::command]
 pub fn reveal_saved_copy(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let parent = reveal_saved_copy_target(&state)?;
-    open::that_detached(parent)
-        .map_err(|error| AppError::Config(format!("could not show the saved copy: {error}")))
+    let display = parent.to_string_lossy().into_owned();
+    open_detached_coded(&parent, &display, "could not show the saved copy")
 }
 
 #[tauri::command]
 pub fn open_output_directory(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let requested = lock(&state.settings)?.output_directory.clone();
     let directory = prepare_output_directory(&state, &requested)?;
-    open::that_detached(directory)
-        .map_err(|error| AppError::Config(format!("could not open the output folder: {error}")))
+    let display = directory.to_string_lossy().into_owned();
+    open_detached_coded(&directory, &display, "could not open the output folder")
 }
 
 #[tauri::command]
@@ -8203,6 +8602,9 @@ pub async fn choose_external_ffmpeg(
     state: State<'_, Arc<AppState>>,
     current: String,
 ) -> AppResult<Option<String>> {
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let title = "Select the FFmpeg program installed on this computer";
     let picked = pick_program(app, title, &current).await?;
     if let Some(path) = &picked {
@@ -8218,6 +8620,9 @@ pub async fn choose_edit_runtime(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> AppResult<Option<String>> {
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let picked = pick_program(app, "Choose the sd-cli image editing runtime", "").await?;
     if let Some(path) = &picked {
         state.edit_programs.grant(path);
@@ -8240,6 +8645,9 @@ pub async fn choose_media_files(
 ) -> AppResult<Vec<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(Vec::new());
+    };
     let mut extensions = MEDIA_DIALOG_EXTENSIONS.to_vec();
     if engine_features(&state)?
         .iter()
@@ -8278,6 +8686,9 @@ pub async fn choose_media_folder(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> AppResult<Option<String>> {
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let picked = pick_folder(app, "Add media folder", "").await?;
     if let Some(folder) = &picked {
         state.grants.grant_media_folder(folder);
@@ -8297,6 +8708,9 @@ pub async fn import_image_sequence(
 ) -> AppResult<()> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(());
+    };
     let picked = if first_frame {
         let dialog = app
             .dialog()
@@ -8325,6 +8739,18 @@ pub async fn import_image_sequence(
 }
 
 fn insert_image_sequence(state: &AppState, path: &Path) -> AppResult<String> {
+    insert_image_sequence_inner(state, path, true).map(|(_, encoded)| encoded)
+}
+
+fn insert_image_sequence_for_folder(state: &AppState, path: &Path) -> AppResult<(String, String)> {
+    insert_image_sequence_inner(state, path, false)
+}
+
+fn insert_image_sequence_inner(
+    state: &AppState,
+    path: &Path,
+    require_idle: bool,
+) -> AppResult<(String, String)> {
     crate::updates::ensure_not_installing(state)?;
     let source = path.canonicalize()?;
     let is_folder = source.is_dir();
@@ -8349,17 +8775,18 @@ fn insert_image_sequence(state: &AppState, path: &Path) -> AppResult<String> {
         .and_then(|name| name.to_str())
         .unwrap_or("Image sequence");
     let database = lock(&state.database)?;
-    if database.has_inflight_jobs()? {
+    if require_idle && database.has_inflight_jobs()? {
         return Err(AppError::Validation(
             "Wait for the current queue to finish or cancel it before changing media.".into(),
         ));
     }
+    let id = Uuid::new_v4().to_string();
     let folder = crate::grants::beside_parent(&source, !is_folder).and_then(Path::to_str);
-    database.insert_image_sequence(&Uuid::new_v4().to_string(), encoded, name, None, folder)?;
+    database.insert_image_sequence(&id, encoded, name, None, folder)?;
     // The dedicated import authorizes reading this sequence. It does not grant
     // the window access to arbitrary siblings of a selected first frame.
     state.grants.grant_media_file(&source);
-    Ok(encoded.to_owned())
+    Ok((id, encoded.to_owned()))
 }
 
 #[tauri::command]
@@ -8407,6 +8834,9 @@ pub async fn choose_output_directory(
     current: String,
     for_start: Option<bool>,
 ) -> AppResult<Option<String>> {
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let title = if for_start == Some(true) {
         "Choose where to save"
     } else {
@@ -8659,6 +9089,9 @@ pub async fn choose_model_directory(
     state: State<'_, Arc<AppState>>,
     current: String,
 ) -> AppResult<Option<String>> {
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let hint = if current.trim().is_empty() {
         state.model_root().to_string_lossy().into_owned()
     } else {
@@ -8697,6 +9130,9 @@ pub async fn choose_custom_model(
 ) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let dialog = app
         .dialog()
         .file()
@@ -9226,6 +9662,9 @@ pub async fn choose_edit_model_file(
 ) -> AppResult<Option<EditModelFilePick>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let title = match role.as_str() {
         "diffusion" => "Choose diffusion model",
         "text_encoder" => "Choose text encoder",
@@ -9328,6 +9767,9 @@ pub async fn choose_benchmark_export(
 ) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let mut dialog = app
         .dialog()
         .file()
@@ -9431,8 +9873,11 @@ pub(crate) const USER_GUIDE_URL: &str = "https://localsr.com/guide/";
 
 #[tauri::command]
 pub fn open_user_guide() -> AppResult<()> {
-    open::that_detached(USER_GUIDE_URL)
-        .map_err(|error| AppError::Config(format!("could not open the user guide: {error}")))
+    open_detached_coded(
+        USER_GUIDE_URL,
+        USER_GUIDE_URL,
+        "could not open the user guide",
+    )
 }
 
 /// The editions that use a GPU this one cannot (CUDA, DirectML, ROCm) are on this page;
@@ -9450,8 +9895,8 @@ pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str 
 
 #[tauri::command]
 pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
-    open::that_detached(download_page_for(&state.paths))
-        .map_err(|error| AppError::Config(format!("could not open the download page: {error}")))
+    let url = download_page_for(&state.paths);
+    open_detached_coded(url, url, "could not open the download page")
 }
 
 /// Show a portable copy's data folder in the system's file manager. Not locked while a job
@@ -9462,32 +9907,37 @@ pub fn reveal_data_folder(state: State<'_, Arc<AppState>>) -> AppResult<()> {
         .paths
         .portable_data()
         .ok_or_else(|| AppError::Validation("This copy of LocalSR is not portable.".into()))?;
-    open::that_detached(data)
-        .map_err(|error| AppError::Config(format!("could not show the data folder: {error}")))
+    let display = data.to_string_lossy().into_owned();
+    open_detached_coded(data, &display, "could not show the data folder")
 }
 
 pub(crate) const CUSTOM_MODEL_TUTORIAL_URL: &str = "https://localsr.com/help/#custom-model";
 
 #[tauri::command]
 pub fn open_custom_model_tutorial() -> AppResult<()> {
-    open::that_detached(CUSTOM_MODEL_TUTORIAL_URL)
-        .map_err(|error| AppError::Config(format!("could not open the tutorial: {error}")))
+    open_detached_coded(
+        CUSTOM_MODEL_TUTORIAL_URL,
+        CUSTOM_MODEL_TUTORIAL_URL,
+        "could not open the tutorial",
+    )
 }
 
 pub(crate) const PRIVACY_PAGE_URL: &str = "https://localsr.com/privacy/";
 
 #[tauri::command]
 pub fn open_privacy_page() -> AppResult<()> {
-    open::that_detached(PRIVACY_PAGE_URL)
-        .map_err(|error| AppError::Config(format!("could not open the privacy page: {error}")))
+    open_detached_coded(
+        PRIVACY_PAGE_URL,
+        PRIVACY_PAGE_URL,
+        "could not open the privacy page",
+    )
 }
 
 /// FFmpeg stays the user's own action: LocalSR never downloads or bundles it.
 #[tauri::command]
 pub fn open_ffmpeg_download_page() -> AppResult<()> {
-    open::that_detached("https://ffmpeg.org/download.html").map_err(|error| {
-        AppError::Config(format!("could not open the FFmpeg download page: {error}"))
-    })
+    const URL: &str = "https://ffmpeg.org/download.html";
+    open_detached_coded(URL, URL, "could not open the FFmpeg download page")
 }
 
 /// Whether something other than the user's selected FFmpeg can handle H.264/HEVC:
@@ -10024,10 +10474,19 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     ) {
         return Err(AppError::Validation("unknown preview patch setting".into()));
     }
-    if !matches!(settings.interface_scale, 100 | 110 | 125) {
+    if !matches!(settings.interface_scale, 100 | 110 | 125 | 150) {
         return Err(AppError::Validation(
-            "interface scale must be 100, 110, or 125 percent".into(),
+            "interface scale must be 100, 110, 125, or 150 percent".into(),
         ));
+    }
+    if !matches!(settings.interface_font.as_str(), "plex" | "legible") {
+        return Err(AppError::Validation("unknown interface font".into()));
+    }
+    if !matches!(
+        settings.folder_frames.as_str(),
+        "ask" | "sequence" | "photos"
+    ) {
+        return Err(AppError::Validation("unknown folder frames setting".into()));
     }
     if !settings.task.is_empty()
         && !matches!(

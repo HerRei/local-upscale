@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
 };
@@ -103,6 +103,15 @@ impl Default for WorkerControl {
     }
 }
 
+/// RAII guard that releases `AppState::file_dialog_open` when the native file picker closes.
+pub(crate) struct FileDialogGuard<'a>(&'a AtomicBool);
+
+impl Drop for FileDialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct AppState {
     pub video_preview: crate::video_preview::VideoPreviewControl,
     pub updates: crate::updates::UpdateControl,
@@ -185,6 +194,10 @@ pub struct AppState {
     pub text_detect: crate::found_marks::FoundBook,
     /// The date-stamp and text searches waiting for the engine (stamps_find.rs, C13).
     pub stamps_find: crate::found_marks::FoundBook,
+    /// Low-resolution playback proxy state for image sequences (sequence_proxy.rs, C16).
+    pub sequence_proxies: Mutex<crate::sequence_proxy::SequenceProxyBook>,
+    /// Guards native file/folder pickers against concurrent duplicate GTK dialogs (080-list.md:79).
+    pub file_dialog_open: AtomicBool,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
@@ -358,6 +371,8 @@ impl AppState {
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),
             stamps_find: crate::found_marks::FoundBook::default(),
+            sequence_proxies: Mutex::new(crate::sequence_proxy::SequenceProxyBook::default()),
+            file_dialog_open: AtomicBool::new(false),
             output_fallback,
             last_saved_copy: Mutex::new(None),
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
@@ -377,6 +392,15 @@ impl AppState {
             .lock()
             .map(|mut notices| std::mem::take(&mut *notices))
             .unwrap_or_default()
+    }
+
+    /// Acquires the single-dialog guard for native file/folder pickers so rapid clicks on Linux
+    /// (GTK) cannot stack duplicate modal dialogs (080-list.md:79).
+    pub(crate) fn try_acquire_file_dialog(&self) -> Option<FileDialogGuard<'_>> {
+        self.file_dialog_open
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| FileDialogGuard(&self.file_dialog_open))
     }
 
     pub(crate) fn edit_reference_preview_urls(&self) -> Vec<String> {
@@ -425,11 +449,13 @@ impl AppState {
             .collect();
         {
             let reasons = lock(&self.skip_reasons)?;
+            let proxies = lock(&self.sequence_proxies)?;
             let mut latest = HashMap::new();
             for job in &jobs {
                 latest.entry(&job.media_id).or_insert(job);
             }
             for item in &mut media {
+                item.proxy = proxies.status_for(&item.id);
                 item.skip_reason = reasons.get(&item.id).cloned().or_else(|| {
                     let job = latest.get(&item.id)?;
                     if !matches!(job.status.as_str(), "cancelled" | "failed") {
@@ -573,6 +599,15 @@ impl AppState {
             linux_menu_available,
             engines,
             portable: self.paths.portable_copy.as_ref().map(|copy| copy.info()),
+            about: Some(crate::types::AboutInfo {
+                version: APP_VERSION.into(),
+                licence_line: crate::native_menu::ABOUT_LICENCE_LINE.into(),
+                portable_line: self
+                    .paths
+                    .is_portable_copy()
+                    .then(crate::portable_copy::about_line),
+            }),
+            build: Some(crate::types::BuildInfo::current()),
         })
     }
 

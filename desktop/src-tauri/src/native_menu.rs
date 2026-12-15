@@ -41,8 +41,17 @@ fn workflow_name(id: &str) -> Option<&'static str> {
 
 pub const EVENT_NAME: &str = "native-menu-action";
 const REPORT_PROBLEM_ID: &str = "help.report-problem";
+pub const ABOUT_ID: &str = "open_about";
 pub const SETTINGS_ID: &str = "app.settings";
 pub const SETTINGS_ACCELERATOR: &str = "CmdOrCtrl+,";
+
+/// The licence and FFmpeg notice shared by macOS's About panel and the Windows/Linux About dialog (C21).
+pub(crate) const ABOUT_LICENCE_LINE: &str =
+    "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
+     LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 \
+     with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. \
+     Corresponding source and third-party notices are published with each \
+     download.";
 
 /// The update entry in menu order: macOS shows it in the LocalSR menu, Windows and
 /// Linux at the end of Help.
@@ -209,7 +218,14 @@ fn presets_items(recipes: &[Recipe], pins: &[String]) -> Vec<LayoutEntry> {
 }
 
 fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
-    #[cfg_attr(target_os = "macos", allow(unused_mut))]
+    menu_layout_for_platform(recipes, pins, cfg!(target_os = "macos"))
+}
+
+fn menu_layout_for_platform(
+    recipes: &[Recipe],
+    pins: &[String],
+    macos: bool,
+) -> Vec<SubmenuLayout> {
     let mut file_items = vec![
         entry("file.add-media", "Add Media…", Some("CmdOrCtrl+O")),
         entry("file.add-folder", "Add Folder…", Some("CmdOrCtrl+Shift+O")),
@@ -242,8 +258,7 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
         // is the per-image action in the window.
         entry("file.cancel", "Cancel Queue", Some("CmdOrCtrl+.")),
     ];
-    #[cfg(not(target_os = "macos"))]
-    {
+    if !macos {
         file_items.push(LayoutEntry::Separator);
         file_items.push(entry(SETTINGS_ID, "Settings…", Some(SETTINGS_ACCELERATOR)));
     }
@@ -285,7 +300,6 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
         ),
     ];
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut window_items = vec![
         LayoutEntry::Minimize,
         LayoutEntry::Maximize,
@@ -293,27 +307,26 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
         LayoutEntry::CloseWindow,
     ];
     // Closing the window only hides it on macOS, so the menu needs a way back to it.
-    #[cfg(target_os = "macos")]
-    {
+    if macos {
         window_items.push(LayoutEntry::Separator);
         window_items.push(entry("window.main", "LocalSR", None));
     }
 
-    #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut help_items = vec![
         entry("help.guide", "LocalSR User Guide", None),
         entry(REPORT_PROBLEM_ID, "Report a problem…", None),
         entry("help.github", "LocalSR on GitHub", None),
     ];
-    #[cfg(not(target_os = "macos"))]
-    {
+    if !macos {
         help_items.push(LayoutEntry::Separator);
         help_items.push(entry(update_items()[0], "Check for Updates…", None));
+        help_items.push(LayoutEntry::Separator);
+        help_items.push(entry(ABOUT_ID, "About LocalSR", None));
     }
 
-    vec![
-        #[cfg(target_os = "macos")]
-        SubmenuLayout {
+    let mut submenus = Vec::with_capacity(6);
+    if macos {
+        submenus.push(SubmenuLayout {
             title: "LocalSR",
             items: vec![
                 LayoutEntry::About,
@@ -330,7 +343,9 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
                 LayoutEntry::Separator,
                 LayoutEntry::Quit,
             ],
-        },
+        });
+    }
+    submenus.extend([
         SubmenuLayout {
             title: "File",
             items: file_items,
@@ -351,20 +366,19 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
             title: "Help",
             items: help_items,
         },
-    ]
+    ]);
+    submenus
 }
 
 /// The About panel's credits (macOS), with the portable copy's line first in one.
 fn about_credits(portable_copy: bool) -> String {
-    let notice = "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
-                  LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 \
-                  with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. \
-                  Corresponding source and third-party notices are published with each \
-                  download.";
     if portable_copy {
-        format!("{}\n\n{notice}", crate::portable_copy::about_line())
+        format!(
+            "{}\n\n{ABOUT_LICENCE_LINE}",
+            crate::portable_copy::about_line()
+        )
     } else {
-        notice.into()
+        ABOUT_LICENCE_LINE.into()
     }
 }
 
@@ -830,5 +844,32 @@ mod tests {
         // muda 0.20 reads "Left"/"Right" as the arrow keys (accelerator/mod.rs).
         assert_eq!(super::PREVIOUS_RESULT_ACCELERATOR, "CmdOrCtrl+Alt+Left");
         assert_eq!(super::NEXT_RESULT_ACCELERATOR, "CmdOrCtrl+Alt+Right");
+    }
+
+    #[test]
+    fn help_ends_with_about_localsr_on_windows_and_linux() {
+        let win_linux = menu_layout_for_platform(&[], &[], false);
+        let help = win_linux.iter().find(|s| s.title == "Help").unwrap();
+        let tail = &help.items[help.items.len() - 4..];
+        assert_eq!(
+            tail,
+            &[
+                LayoutEntry::Separator,
+                entry("app.updates", "Check for Updates…", None),
+                LayoutEntry::Separator,
+                entry(ABOUT_ID, "About LocalSR", None),
+            ]
+        );
+        assert_eq!(ABOUT_ID, "open_about");
+
+        let mac = menu_layout_for_platform(&[], &[], true);
+        let mac_help = mac.iter().find(|s| s.title == "Help").unwrap();
+        assert!(
+            !mac_help
+                .items
+                .iter()
+                .any(|item| matches!(item, LayoutEntry::Item { id, .. } if id == ABOUT_ID)),
+            "macOS keeps its native About panel in the LocalSR app menu"
+        );
     }
 }

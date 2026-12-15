@@ -1106,6 +1106,16 @@ pub fn resolve_plan(
     stages
 }
 
+/// Total missing download bytes across a planned stage list (including step detectors such as
+/// the 3.8 MB face detector and 4.7 MB text detector attached via `attach_step_downloads`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn total_download_bytes(stages: &[PlanStage]) -> u64 {
+    stages
+        .iter()
+        .filter(|stage| !stage.installed)
+        .fold(0u64, |acc, stage| acc.saturating_add(stage.size_bytes))
+}
+
 /// Pure `StartBatchInput` builder matching `startInput.ts::buildStartInput`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn build_start_input(

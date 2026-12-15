@@ -383,6 +383,7 @@ const OUTPUT_FORMAT_070: &str = "output_format_070";
 const VIDEO_CONTAINER_070: &str = "video_container_070";
 const VIDEO_CODEC_070: &str = "video_codec_070";
 const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
+const INTERFACE_SCALE_080: &str = "interface_scale_080";
 
 fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
     let mac = cfg!(target_os = "macos");
@@ -426,6 +427,12 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
             holder.insert(VIDEO_CODEC_070.into(), codec.into());
             holder.insert("video_container".into(), "mp4".into());
             holder.insert("video_codec".into(), "auto".into());
+        }
+    }
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        if ui.get("interface_scale").and_then(Value::as_u64) == Some(150) {
+            ui.insert(INTERFACE_SCALE_080.into(), 150u64.into());
+            ui.insert("interface_scale".into(), 125u64.into());
         }
     }
     if let Some(custom) = value
@@ -483,6 +490,11 @@ fn read_v070_format_and_edit_shims(value: &mut Value) {
                 holder.insert("video_container".into(), container.into());
                 holder.insert("video_codec".into(), codec.into());
             }
+        }
+    }
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        if ui.remove(INTERFACE_SCALE_080).and_then(|v| v.as_u64()) == Some(150) {
+            ui.insert("interface_scale".into(), 150u64.into());
         }
     }
     if let Some(custom) = value

@@ -270,6 +270,8 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         error: String::new(),
         selected: true,
     }
@@ -778,7 +780,7 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert!(apply_preference(&state, "viewer_background", &serde_json::json!("blue")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!("red")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!(true)).is_err());
-    assert!(apply_preference(&state, "interface_scale", &serde_json::json!(150)).is_err());
+    assert!(apply_preference(&state, "interface_scale", &serde_json::json!(200)).is_err());
     assert!(apply_preference(&state, "interface_scale", &serde_json::json!("125")).is_err());
     let still_saved = crate::settings::load(&state.paths).0;
     assert_eq!(still_saved.contrast, "high");
@@ -2345,6 +2347,8 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2524,6 +2528,8 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2845,6 +2851,8 @@ fn video_media() -> crate::types::MediaItem {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3712,6 +3720,8 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -4094,6 +4104,8 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
@@ -7001,6 +7013,8 @@ fn photo_media() -> crate::types::MediaItem {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7480,6 +7494,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -8138,6 +8154,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         raw_cfa: None,
         fits: None,
         remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: true,

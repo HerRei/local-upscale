@@ -24,7 +24,7 @@ const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, f
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
     image_sequence, sequence_fps, repair_found, beside_folder, \
     source_format, bits, raw_cfa, fits_json, \
-    COALESCE((SELECT largest_share FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0.0), thumbnail_data_url";
+    COALESCE((SELECT largest_share FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0.0), thumbnail_data_url, probe_error_code";
 
 /// A job that is not a video section: only a section sends a frame range
 /// (`results::is_section_request`). For queries that pick a photo's newest result.
@@ -295,6 +295,8 @@ impl Database {
             ("bits", "INTEGER"),
             ("raw_cfa", "TEXT"),
             ("fits_json", "TEXT"),
+            // Coded probe failure (C20: 'no_video', 'video_as_image', ...).
+            ("probe_error_code", "TEXT"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -1164,7 +1166,7 @@ impl Database {
             params![path, width, height],
         )?;
         transaction.execute(
-            "UPDATE media SET kind=?2, width=?3, height=?4, frame_count=?5, fps=?6, duration_seconds=?7, preview_data_url=?8, hdr_format=?9, audio_warning=?10, has_audio=?11, field_order=?12, probe_status='ready', error='' WHERE path=?1",
+            "UPDATE media SET kind=?2, width=?3, height=?4, frame_count=?5, fps=?6, duration_seconds=?7, preview_data_url=?8, hdr_format=?9, audio_warning=?10, has_audio=?11, field_order=?12, probe_status='ready', error='', probe_error_code=NULL WHERE path=?1",
             params![
                 path,
                 kind,
@@ -1236,16 +1238,25 @@ impl Database {
 
     pub fn start_media_probe(&self, path: &str) -> AppResult<()> {
         self.connection.execute(
-            "UPDATE media SET probe_status='pending', error='' WHERE path=?1",
+            "UPDATE media SET probe_status='pending', error='', probe_error_code=NULL WHERE path=?1",
             [path],
         )?;
         Ok(())
     }
 
     pub fn fail_media_probe(&self, path: &str, error: &str) -> AppResult<()> {
+        self.fail_media_probe_with_code(path, error, None)
+    }
+
+    pub fn fail_media_probe_with_code(
+        &self,
+        path: &str,
+        error: &str,
+        code: Option<&str>,
+    ) -> AppResult<()> {
         self.connection.execute(
-            "UPDATE media SET probe_status='failed', error=?2 WHERE path=?1",
-            params![path, error],
+            "UPDATE media SET probe_status='failed', error=?2, probe_error_code=?3 WHERE path=?1",
+            params![path, error, code],
         )?;
         Ok(())
     }
@@ -2934,6 +2945,8 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,
+        proxy: None,
+        probe_error_code: row.get(31)?,
     })
 }
 
