@@ -1,14 +1,21 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import HelpTip from './HelpTip.svelte';
-  import { groupedHardware, optionLabel } from './lib/hardwareRoutes';
+  import {
+    cpuFasterNote,
+    groupedHardware,
+    hardwareHelpText,
+    optionLabel,
+  } from './lib/hardwareRoutes';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
+  import { detectPlatform } from './lib/platform';
   import { editingDevices, editDevice } from './lib/editing';
-  import type { CapabilityInfo, CatalogModel, UiSettings } from './lib/types';
+  import type { AppSnapshot, CapabilityInfo, CatalogModel, UiSettings } from './lib/types';
 
   export let settings: UiSettings;
   export let selectedModel: CatalogModel | undefined;
   export let capabilities: CapabilityInfo;
+  export let build: AppSnapshot['build'] = undefined;
   export let usingTemporalVideo: boolean;
   /** The chosen model works in tiles of its own (Kandinsky ImageSR), as a video model does. */
   export let ownTiles = false;
@@ -22,13 +29,16 @@
   export let refreshCapabilities: () => Promise<boolean>;
   export let disabled = false;
 
+  const platform = detectPlatform();
+  let devicePickedManually = false;
+
   // ONNX Runtime GPU routes always run FP32, whatever the saved precision says.
   $: onnxGpu =
     settings.device_id.startsWith('directml:') || settings.device_id.startsWith('openvino:');
   $: npuSelected = capabilities.devices.some(
     (device) => device.id === settings.device_id && device.type === 'npu',
   );
-  // An Intel NPU computes in FP16 whatever the saved precision says; a model it does not
+  // An NPU computes in FP16 whatever the saved precision says; a model it does not
   // run goes to the CPU, which runs FP32.
   $: npuRunning =
     npuSelected &&
@@ -65,6 +75,9 @@
   $: hardwareDiffers = Boolean(defaults) && hardwareValueFor(defaults!) !== hardwareValue;
   $: priorityDiffers =
     Boolean(defaults) && Boolean(defaults!.low_priority) !== Boolean(settings.low_priority);
+  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, build);
+  $: cpuFaster =
+    devicePickedManually || hardwareDiffers ? '' : cpuFasterNote(capabilities, hardwareValue);
 
   let refreshing = false;
   let refreshed = false;
@@ -91,21 +104,20 @@
 <div class="run-settings" class:locked={disabled}>
   <div class="field-row" class:stacked={hardwareStacked}>
     <span class="label-with-tip"
-      ><label for="device">Hardware</label><HelpTip
-        label="Hardware"
-        text="Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it."
-      /></span
+      ><label for="device">Hardware</label><HelpTip label="Hardware" text={hardwareHelpTip} /></span
     ><select
       id="device"
       {disabled}
-      title={optionLabel(hardwareGroups, hardwareValue) || undefined}
+      title={cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
       value={hardwareValue}
-      on:change={(event) =>
+      on:change={(event) => {
+        devicePickedManually = true;
         updateSettings(
           settings.task === 'edit' || ownEngine
             ? { device_id: event.currentTarget.value }
             : hardwarePatch(event.currentTarget.value, selectedModel?.architecture),
-        )}
+        );
+      }}
       >{#each hardwareGroups as group}{#if group.options.length > 1}<optgroup label={group.name}
             >{#each group.options as option}<option value={option.id}>{option.label}</option
               >{/each}</optgroup
@@ -177,7 +189,7 @@
       <div>
         <label for="precision">Precision</label><HelpTip
           label="Precision"
-          text="Auto picks FP16 on Apple GPUs for verified models and FP32 elsewhere. FP16 is faster and lighter where supported. Keep FP32 on CPU, DirectML, and OpenVINO, and Intel NPUs run FP16."
+          text="Auto picks FP16 on Apple GPUs for verified models and FP32 elsewhere. FP16 is faster and lighter where supported. Keep FP32 on CPU, DirectML, and OpenVINO; NPUs run FP16."
         /><select
           id="precision"
           disabled={disabled ||
@@ -202,7 +214,7 @@
         /> Safe memory mode</label
       ><HelpTip
         label="Safe memory mode"
-        text="Takes a smaller share of GPU memory and clears cache after every tile, which is a bit slower and helps when the computer stalls or runs out of memory."
+        text="Takes a smaller share of GPU memory and clears cache when memory is tight, which can be noticeably slower on some GPUs and helps when the computer stalls or runs out of memory."
       />
     </div>{/if}
   <slot />

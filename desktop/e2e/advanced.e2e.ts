@@ -178,6 +178,45 @@ test.describe('Settings: hardware', () => {
     await expect.poll(async () => (await lastSaved(page)).device_id).toBe('openvino:GPU');
     await expect(page.locator('#settings-device')).toHaveValue('openvino:GPU');
   });
+
+  test('a Snapdragon PC labels the NPU without its route and lists its models in the note', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...upscale,
+      devices: 'arm_qnn',
+      npuArchitectures: ['SPAN', 'PULSE', 'ESRGAN', 'NAFNet'],
+    });
+    await openPlanSheet(page);
+    expect(await optionTexts(page, '#device')).toEqual(['Snapdragon X Elite (CPU)', 'Hexagon NPU']);
+    await expect(page.locator('#precision')).toHaveValue('fp16');
+    await emit(page, 'native-menu-action', 'app.settings');
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    await dialog.getByRole('tab', { name: 'Performance' }).click();
+    await expect(dialog.locator('#settings-device')).toHaveValue('qnn:0');
+    await expect(dialog.locator('.settings-note')).toHaveText(
+      "The NPU runs SPAN, PULSE, Real-ESRGAN and NAFNet models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.",
+    );
+  });
+
+  test('a slower GPU explains the automatic CPU pick until the user picks a device', async ({
+    page,
+  }) => {
+    const note = 'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.';
+    await openApp(page, {
+      ...windows,
+      settings: { ...windows.settings, device_id: 'cpu' },
+      deviceChoice: { device_id: 'cpu', code: 'cpu_faster', slower_name: 'GT 1030' },
+    });
+    await openPlanSheet(page);
+    await expect(page.locator('#device')).toHaveAttribute('title', note);
+    await emit(page, 'native-menu-action', 'app.settings');
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    await dialog.getByRole('tab', { name: 'Performance' }).click();
+    await expect(dialog.locator('.settings-note')).toHaveText(note);
+    await dialog.locator('#settings-device').selectOption('directml:0');
+    await expect(dialog.locator('.settings-note')).not.toContainText(note);
+  });
 });
 
 test.describe('Advanced settings: frame interpolation', () => {
