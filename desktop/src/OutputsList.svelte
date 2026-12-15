@@ -406,8 +406,12 @@
     opacity: 0.45;
     cursor: default;
   }
-  /* With Compare offered it takes the free width and Clear only its own; the count line spans
+  /* Keep the two-column foot layout; MediaQueue's .media-actions uses three columns for More.
+     With Compare offered it takes the free width and Clear only its own; the count line spans
      both columns. Labels stay on one line. */
+  .compare-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .compare-bar.comparing {
     grid-template-columns: minmax(0, 1fr) auto;
   }
