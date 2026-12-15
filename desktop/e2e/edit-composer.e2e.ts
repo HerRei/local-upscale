@@ -213,7 +213,11 @@ test.describe('Edit composer and mask', () => {
     await expect(refBtn).toBeEnabled();
 
     // Switching to Mage-Flow (limit 0) marks the attached tile over, disables Start, and offers Remove them.
-    await page.getByRole('button', { name: 'Change the edit model' }).click();
+    await page.getByRole('button', { name: /^Edit model,/ }).click();
+    await page
+      .getByRole('group', { name: 'Edit model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     const sheet = page.getByRole('dialog', { name: 'Model library' });
     await sheet.getByRole('button', { name: /^Mage-Flow/ }).click();
     await sheet.getByRole('button', { name: 'Use for this job' }).click();
