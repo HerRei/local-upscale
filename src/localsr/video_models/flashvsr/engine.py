@@ -18,13 +18,16 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image
 
 from localsr.core.hardware import _mps_memory, _system_memory
 from localsr.core.output_writer import default_work_directory
+
+if TYPE_CHECKING:
+    import torch
 
 OUTPUT_SCALE = 4
 SPATIAL_MULTIPLE = 128
@@ -704,9 +707,13 @@ class FlashVSREngine:
         bundle_dir: str,
         device: str = "mps",
         precision: str = "bf16",
+        *,
+        cuda_dtype: torch.dtype | None = None,
     ) -> None:
-        del precision  # FlashVSR v1.1 runs in bfloat16 on both MLX/Metal and PyTorch/ROCm.
+        del precision  # The engine selects its own precision for standard jobs.
         resolved_device, backend_kind = _resolve_device_and_backend(device)
+        if cuda_dtype is not None and backend_kind != "cuda":
+            raise ValueError("The FlashVSR CUDA dtype override requires NVIDIA CUDA.")
         self.bundle_dir = Path(bundle_dir)
         self.device = resolved_device
         self._backend = backend_kind
@@ -745,10 +752,13 @@ class FlashVSREngine:
 
             from .torch_flashvsr.pipeline import FlashVSRTinyPipeline as TorchFlashVSRTinyPipeline
 
+            self._torch_dtype = torch.bfloat16 if cuda_dtype is None else cuda_dtype
+            if self._torch_dtype not in (torch.float16, torch.bfloat16):
+                raise ValueError("FlashVSR's CUDA dtype override supports FP16 and BF16.")
             self.pipeline = TorchFlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
                 device=self.device,
-                dtype=torch.bfloat16,
+                dtype=self._torch_dtype,
             )
 
     def release(self) -> None:
@@ -824,7 +834,7 @@ class FlashVSREngine:
         elif backend in ("rocm", "cuda"):
             import torch
 
-            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch.bfloat16)
+            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=self._torch_dtype)
             del lq_np
         else:
             import mlx.core as mx

@@ -1,0 +1,648 @@
+"""Run a manifest from a source checkout or tarball on an NVIDIA GPU."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from dataclasses import asdict, replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+import localsr  # noqa: E402
+
+from .metrics import time_reduction  # noqa: E402
+from .plan import Case, Manifest, Trial, _case, load_manifest  # noqa: E402
+from .weights import bundle_dir, files_for, install  # noqa: E402
+
+
+def _json(path: Path, data) -> None:
+    staging = path.with_suffix(".tmp")
+    staging.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    staging.replace(path)
+
+
+def _append(path: Path, data) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, allow_nan=False) + "\n")
+
+
+def _version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _query(command):
+    if shutil.which(command[0]) is None:
+        return None
+    try:
+        return subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def environment(device_name: str, manifest: Manifest) -> dict:
+    import torch
+
+    from localsr.core.cuda_policy import cuda_policy
+    from localsr.core.triton_compile import (
+        find_c_compiler,
+        probe_triton_capability,
+        run_triton_smoke_test,
+    )
+
+    device = torch.device(device_name)
+    if device.type != "cuda" or not torch.cuda.is_available() or torch.version.hip:
+        raise RuntimeError("The measurement runner requires an NVIDIA CUDA device")
+    torch.cuda.set_device(device)
+    cc = torch.cuda.get_device_capability(device)
+    if cc != manifest.capability:
+        raise RuntimeError(f"The manifest requires {manifest.capability} but this GPU reports {cc}")
+    props = torch.cuda.get_device_properties(device)
+    try:
+        torch.empty(1, device=device).fill_(1)
+        torch.cuda.synchronize(device)
+    except RuntimeError as error:
+        hint = " Use a PyTorch CUDA 12.6 wheel for Pascal/Volta." if cc < (7, 5) else ""
+        raise RuntimeError(
+            f"The installed PyTorch wheel could not execute CUDA.{hint} {error}"
+        ) from error
+    triton_importable = importlib.util.find_spec("triton") is not None
+    triton_cap = probe_triton_capability("cuda", device.index)
+    if triton_importable:
+        smoke_ok, smoke_sec, smoke_err = run_triton_smoke_test(device)
+    else:
+        smoke_ok, smoke_sec, smoke_err = False, 0.0, "triton not importable"
+    return {
+        "gpu": props.name,
+        "capability": cc,
+        "torch_arch_list": torch.cuda.get_arch_list(),
+        "total_vram_bytes": props.total_memory,
+        "multiprocessors": props.multi_processor_count,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "nvidia_smi": _query(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,driver_version,pci.bus_id,memory.total,pstate",
+                "--format=csv",
+            ]
+        ),
+        "torch": str(torch.__version__),
+        "cuda": torch.version.cuda,
+        "cudnn": torch.backends.cudnn.version(),
+        "triton_importable": triton_importable,
+        "triton": _version("triton") or _version("triton-windows"),
+        "c_compiler": find_c_compiler(),
+        "triton_capability": asdict(triton_cap),
+        "triton_compile_smoke": {
+            "ok": smoke_ok,
+            "seconds": smoke_sec,
+            "error": smoke_err,
+        },
+        "onnxruntime": _version("onnxruntime-gpu") or _version("onnxruntime"),
+        "tensorrt": _version("tensorrt"),
+        "optional_packages": {
+            "sageattention": _version("sageattention"),
+            "sageattn3": _version("sageattn3"),
+            "torchao": _version("torchao"),
+            "torchcodec": _version("torchcodec"),
+            "PyNvVideoCodec": _version("PyNvVideoCodec"),
+        },
+        "ffmpeg": _query(["ffmpeg", "-version"]),
+        "platform": platform.platform(),
+        "python": sys.version,
+        "localsr": str(localsr.__file__),
+        "dispatch_candidates": asdict(cuda_policy(cc)),
+        "reference_peak_tflops": manifest.peak_tflops,
+        "reference_peak_dram_gb_s": manifest.peak_dram_gb_s,
+        "allocator_environment": {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            in {
+                "PYTORCH_ALLOC_CONF",
+                "PYTORCH_CUDA_ALLOC_CONF",
+                "PYTORCH_NO_CUDA_MEMORY_CACHING",
+            }
+        },
+    }
+
+
+def dry_run(manifest: Manifest, budget: float) -> None:
+    from localsr.core.cuda_policy import cuda_policy
+
+    seen = {}
+    policy = cuda_policy(manifest.capability)
+    print(
+        f"FP16 arithmetic class: {policy.fp16_arithmetic} | "
+        f"CUDA wheel floor: {policy.wheel_cuda_min} | "
+        f"Triton 3.7 eligible: {policy.triton_supported}"
+    )
+    print(f"Candidate tile buckets: {policy.tile_buckets}")
+    print(f"sm_{manifest.capability[0]}{manifest.capability[1]} | LocalSR {localsr.__file__}")
+    for case in manifest.cases:
+        print(
+            f"{case.name} · {case.engine} · {case.model or 'probe'} · "
+            f"{'×'.join(map(str, case.shape))} · {case.estimate / 60:.1f} min"
+        )
+        for trial in case.trials:
+            print(f"  {trial.name} {json.dumps(trial.options, sort_keys=True)}")
+        for file in files_for(case.engine, case.model):
+            seen.setdefault(file.sha256, file)
+    for file in seen.values():
+        print(f"  {file.size_bytes:>12,d} B  {file.sha256}  {file.download_url}")
+    print(
+        f"Weights: {len(seen)} distinct artifacts, {sum(f.size_bytes for f in seen.values()) / 1e9:.2f} GB"
+    )
+    print(
+        f"Estimated total: {manifest.minutes:.1f} min including {manifest.weight_minutes:g} min for weights"
+    )
+    if manifest.minutes > budget:
+        print(f"Budget: {budget:g} min. Lower-priority work can remain deferred.")
+
+
+def _spawn(
+    args,
+    case,
+    trial,
+    scratch,
+    time_limit,
+    *,
+    triton_smoke_ok: bool = True,
+    compile_cache_env: dict[str, str] | None = None,
+):
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(SRC), env.get("PYTHONPATH"))))
+    if compile_cache_env:
+        env.update(compile_cache_env)
+    else:
+        env["TORCHINDUCTOR_FX_GRAPH_CACHE"] = "1"
+        env["TORCHINDUCTOR_CACHE_DIR"] = str(args.cache / "inductor")
+        env["TRITON_CACHE_DIR"] = str(args.cache / "triton")
+    env["CUDA_CACHE_PATH"] = str(args.cache / "cuda-driver")
+    env["LOCALSR_CUDA_KIT_TRITON_SMOKE"] = "1" if triton_smoke_ok else "0"
+    allocator = trial.options.get("allocator", "default")
+    if allocator != "default":
+        for key in (
+            "PYTORCH_ALLOC_CONF",
+            "PYTORCH_CUDA_ALLOC_CONF",
+            "PYTORCH_NO_CUDA_MEMORY_CACHING",
+        ):
+            env.pop(key, None)
+        if allocator == "expandable_segments":
+            env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+        else:
+            env["PYTORCH_NO_CUDA_MEMORY_CACHING"] = "1"
+    command = [
+        sys.executable,
+        "-m",
+        "scripts.cuda_kit.run",
+        "--manifest",
+        str(args.manifest),
+        "--out",
+        str(args.out),
+        "--cache",
+        str(args.cache),
+        "--device",
+        args.device,
+        "--worker",
+        case.name,
+        trial.name,
+        str(scratch),
+        str(time_limit),
+    ]
+    if args.confirm_from:
+        command.extend(
+            ("--confirm-from", str(args.confirm_from), "--budget-min", str(args.budget_min))
+        )
+    logs = args.out / "logs" / f"{case.name}.{trial.name}.log"
+    with logs.open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name == "posix",
+        )
+        try:
+            process.wait(timeout=time_limit)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+            process.wait()
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            measured = scratch / "result.json"
+            if measured.is_file():
+                result = json.loads(measured.read_text(encoding="utf-8"))
+                result["profile"] = {"error": "Profiling exceeded the allocated time"}
+                return result
+            return {"status": "budget_timeout", "log": str(logs)}
+    path = scratch / "result.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {"status": "error", "reason": f"Worker exit {process.returncode}", "log": str(logs)}
+
+
+def _worker(args, manifest):
+    case_name, name, scratch_name, seconds = args.worker
+    case = next(case for case in manifest.cases if case.name == case_name)
+    scratch = Path(scratch_name)
+    trial = next((trial for trial in case.trials if trial.name == name), None)
+    path = scratch / "result.json"
+    try:
+        if name == "weights":
+            from filelock import FileLock
+
+            args.cache.mkdir(parents=True, exist_ok=True)
+            started = time.monotonic()
+            with FileLock(args.cache / ".weights.lock", timeout=float(seconds)):
+                install(
+                    args.cache,
+                    case.engine,
+                    case.model,
+                    float(seconds) - (time.monotonic() - started),
+                )
+            result = {"status": "ok"}
+        else:
+            from .engines import Unavailable
+            from .worker import run_trial
+
+            if name == "baseline-anchor":
+                trial = Trial(name, case.trials[0].options)
+                case = replace(case, profile_seconds=0)
+            try:
+                bundle = bundle_dir(args.cache, case.engine, case.model)
+                result, table = run_trial(
+                    case,
+                    trial,
+                    bundle,
+                    args.device,
+                    scratch,
+                    args.cache,
+                    persist=lambda data: _json(path, data),
+                )
+                result["status"] = "ok"
+                if table:
+                    (scratch / "operators.txt").write_text(table, encoding="utf-8")
+            except Unavailable as error:
+                result = {"status": "unavailable", "reason": str(error)}
+    except Exception as error:
+        traceback.print_exc()
+        result = {"status": "error", "reason": f"{type(error).__name__}: {error}"}
+    _json(path, result)
+
+
+def _passes(case: Case, record: dict, baseline: dict) -> bool:
+    reference_hash = baseline["samples"][0]["output_sha256"]
+    for sample in record["samples"]:
+        if not sample["finite"] or not sample["shape_matches_baseline"]:
+            return False
+        if sample["output_sha256"] == reference_hash:
+            continue
+        psnr = sample["psnr_db"]
+        if (
+            case.min_psnr is None
+            or psnr is None
+            or (psnr != "inf" and psnr < case.min_psnr)
+            or sample["normalized_max_abs_error"] > case.max_error
+        ):
+            return False
+    return True
+
+
+def _seconds(record):
+    return [sample["seconds"] for sample in record["samples"]]
+
+
+def _record(out, case, trial, result, published_peaks=None):
+    if result["status"] == "ok" and "samples" in result:
+        throughput_peak = (published_peaks or {}).get(trial.options.get("precision", "auto"))
+        for sample in result["samples"]:
+            flops_s = sample.get("rates", {}).get("flops_per_second")
+            if throughput_peak and flops_s is not None:
+                sample["dense_peak_fraction"] = flops_s / (throughput_peak * 1e12)
+            _append(
+                out / "samples.jsonl",
+                {
+                    "case": case.name,
+                    "engine": case.engine,
+                    "model": case.model,
+                    "shape": case.shape,
+                    "variant": trial.name,
+                    "options": trial.options,
+                    **sample,
+                    "profile_counts": (result.get("profile") or {}).get("totals"),
+                },
+            )
+    _append(
+        out / "trials.jsonl",
+        {
+            "case": case.name,
+            "engine": case.engine,
+            "model": case.model,
+            "shape": case.shape,
+            "variant": trial.name,
+            "options": trial.options,
+            **{key: value for key, value in result.items() if key != "samples"},
+        },
+    )
+    print(f"{case.name}/{trial.name}: {result['status']}", result.get("reason", ""), flush=True)
+
+
+def _compare(args, case, records, workspace):
+    baseline = records.get("baseline")
+    if not baseline or baseline["status"] != "ok" or not _passes(case, baseline, baseline):
+        return
+    initial = _seconds(baseline)
+    anchor = records.get("baseline-anchor", {})
+    anchor_ok = anchor.get("status") == "ok" and _passes(case, anchor, baseline)
+    final = _seconds(anchor) if anchor_ok else None
+    drift = time_reduction(initial, final) if final else None
+    best = None
+    for trial in case.trials[1:]:
+        candidate = records.get(trial.name, {})
+        if candidate.get("status") != "ok":
+            continue
+        quality_pass = _passes(case, candidate, baseline)
+        candidate_times = _seconds(candidate)
+        speed = time_reduction(initial, candidate_times)
+        confirmation = time_reduction(final, candidate_times) if final else None
+        win = bool(
+            quality_pass
+            and confirmation
+            and all(
+                estimate["ci95_pct"]
+                and estimate["ci95_pct"][0] > 0
+                and estimate["estimate_pct"] >= 0.1
+                for estimate in (speed, confirmation)
+            )
+        )
+        candidate_peak = max(
+            candidate["setup_peak_bytes"]["reserved"],
+            *(x["peak_reserved_bytes"] for x in candidate["samples"]),
+        )
+        baseline_peak = max(
+            baseline["setup_peak_bytes"]["reserved"],
+            *(x["peak_reserved_bytes"] for x in baseline["samples"]),
+        )
+        _append(
+            args.out / "comparisons.jsonl",
+            {
+                "case": case.name,
+                "variant": trial.name,
+                "initial_baseline": speed,
+                "anchor_baseline": confirmation,
+                "baseline_drift": drift,
+                "quality_pass": quality_pass,
+                "win_against_both_baselines": win,
+                "peak_reserved_delta_bytes": candidate_peak - baseline_peak,
+            },
+        )
+        own_vram = case.engine == "ort" or "nv" in trial.options.get("codec", "")
+        if win and not own_vram and candidate_peak <= baseline_peak and case.model is not None:
+            _append(
+                args.out / "confirmable.jsonl",
+                {
+                    "gain_pct": min(speed["estimate_pct"], confirmation["estimate_pct"]),
+                    "case": {
+                        "name": case.name,
+                        "engine": case.engine,
+                        "model": case.model,
+                        "shape": case.shape,
+                        "estimate_seconds": case.estimate_seconds,
+                        "warmup": case.warmup,
+                        "repeats": case.repeats,
+                        "profile_seconds": case.profile_seconds,
+                        "min_psnr": case.min_psnr,
+                        "max_error": case.max_error,
+                        "baseline": case.trials[0].options,
+                        "variants": {trial.name: trial.options},
+                    },
+                },
+            )
+        if quality_pass and (best is None or speed["estimate_pct"] > best[0]):
+            best = speed["estimate_pct"], trial.name
+    profiles = [("baseline", "baseline")]
+    if best:
+        profiles.append(("best", best[1]))
+    for label, name in profiles:
+        table = workspace / name / "operators.txt"
+        if table.is_file():
+            shutil.copyfile(table, args.out / "profiles" / f"{case.name}.{label}.{name}.txt")
+
+
+def _run(args, manifest):
+    deadline = time.monotonic() + args.budget_min * 60
+    args.out.mkdir(parents=True, exist_ok=True)
+    environment_path = args.out / "environment.json"
+    if environment_path.exists():
+        raise ValueError("Choose a fresh output directory for each round")
+    info = environment(args.device, manifest)
+    _json(environment_path, info)
+    print(
+        f"{info['gpu']} · sm_{''.join(map(str, info['capability']))} · {info['localsr']}",
+        flush=True,
+    )
+    from localsr.core.triton_compile import compile_cache_key, configure_compile_caches
+
+    for folder in ("inductor", "triton", "cuda-driver"):
+        (args.cache / folder).mkdir(parents=True, exist_ok=True)
+    for folder in ("profiles", "logs"):
+        (args.out / folder).mkdir(exist_ok=True)
+    cache_key = compile_cache_key(
+        torch_version=str(info.get("torch", "unknown")),
+        triton_version=info.get("triton"),
+        backend="cuda",
+        arch=f"sm_{''.join(map(str, info['capability']))}",
+    )
+    compile_cache_env = configure_compile_caches(args.cache / "compile", cache_key, env={})
+    download_allowance = manifest.weight_minutes * 60
+    pending = 0
+    errors = 0
+    installed = set()
+
+    triton_smoke_ok = bool((info.get("triton_compile_smoke") or {}).get("ok", False))
+
+    def launch(case, trial, workspace, estimate):
+        scratch = workspace / trial.name
+        scratch.mkdir()
+        left = deadline - time.monotonic()
+        if left < estimate:
+            result = {
+                "status": "deferred",
+                "reason": f"{left:.0f}s remain; entry estimates {estimate:.0f}s",
+            }
+        else:
+            # Reserve the estimated cost of later entries from a runaway variant.
+            result = _spawn(
+                args,
+                case,
+                trial,
+                scratch,
+                min(left, max(estimate * 2, estimate + 30)),
+                triton_smoke_ok=triton_smoke_ok,
+                compile_cache_env=compile_cache_env,
+            )
+        _record(args.out, case, trial, result, manifest.peak_tflops)
+        return result
+
+    with tempfile.TemporaryDirectory(prefix=".work-", dir=args.out) as path:
+        for case in manifest.cases:
+            workspace = Path(path) / case.name
+            workspace.mkdir()
+            files = files_for(case.engine, case.model)
+            model_key = (case.engine, case.model)
+            if not files or model_key in installed:
+                weights = {"status": "ok"}
+            elif deadline - time.monotonic() >= case.estimate_seconds:
+                start = time.monotonic()
+                estimate = min(download_allowance, max(10, sum(f.size_bytes for f in files) / 30e6))
+                weights = launch(case, Trial("weights", {}), workspace, max(10, estimate))
+                download_allowance = max(0.0, download_allowance - (time.monotonic() - start))
+                if weights["status"] == "ok":
+                    installed.add(model_key)
+            else:
+                weights = {"status": "deferred"}
+            records = {}
+            for trial in case.trials:
+                estimate = case.estimate_seconds + case.profile_seconds
+                if weights["status"] == "ok":
+                    records[trial.name] = launch(case, trial, workspace, estimate)
+                else:
+                    records[trial.name] = {
+                        "status": "deferred",
+                        "reason": "Weights were not installed",
+                    }
+                    _record(args.out, case, trial, records[trial.name])
+            if records["baseline"]["status"] == "ok" and any(
+                records[t.name]["status"] == "ok" for t in case.trials[1:]
+            ):
+                trial = Trial("baseline-anchor", case.trials[0].options)
+                records[trial.name] = launch(case, trial, workspace, case.estimate_seconds)
+            _compare(args, case, records, workspace)
+            shutil.rmtree(workspace)
+            statuses = [entry["status"] for entry in (*records.values(), weights)]
+            errors += statuses.count("error")
+            pending += statuses.count("deferred") + statuses.count("budget_timeout")
+    _json(args.out / "summary.json", {"errors": errors, "deferred_or_timed_out": pending})
+    return 1 if errors else 0
+
+
+def _confirmation_plan(manifest, comparisons, budget):
+    if manifest.capability != (12, 0):
+        raise ValueError("--confirm-from is reserved for the Blackwell follow-up")
+    rows = [
+        json.loads(line)
+        for line in comparisons.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    selected = []
+    names = set()
+    weight_minutes = manifest.weight_minutes
+    for row in sorted(rows, key=lambda row: row["gain_pct"], reverse=True):
+        raw = row["case"]
+        if raw["name"] in names:
+            continue
+        case = _case(raw | {"name": f"confirm-{raw['name']}"})
+        byte_count = sum(file.size_bytes for file in files_for(case.engine, case.model))
+        extra = byte_count / 30e6 / 60
+        total = manifest.minutes + sum(item.estimate for item in selected) / 60
+        if total + case.estimate / 60 + (weight_minutes - manifest.weight_minutes) + extra > min(
+            90, budget
+        ):
+            continue
+        selected.append(case)
+        names.add(raw["name"])
+        weight_minutes += extra
+        if len(selected) == 2:
+            break
+    return replace(manifest, cases=(*manifest.cases, *selected), weight_minutes=weight_minutes)
+
+
+def _only_cases(manifest, names):
+    requested = set(names)
+    cases = tuple(case for case in manifest.cases if case.name in requested)
+    absent = requested - {case.name for case in cases}
+    if absent:
+        raise ValueError(f"Unknown manifest cases: {', '.join(sorted(absent))}")
+
+    def bytes_for(cases):
+        artifacts = {
+            file.sha256: file.size_bytes
+            for case in cases
+            for file in files_for(case.engine, case.model)
+        }
+        return sum(artifacts.values())
+
+    total = bytes_for(manifest.cases)
+    minutes = manifest.weight_minutes * bytes_for(cases) / total if total else 0
+    return replace(manifest, cases=cases, weight_minutes=minutes)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--budget-min", type=float, default=90)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--only", nargs="+", metavar="CASE", help="run a subset of named cases")
+    parser.add_argument("--confirm-from", type=Path, help="cheap round's confirmable.jsonl")
+    parser.add_argument("--worker", nargs=4, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if not Path(localsr.__file__).resolve().is_relative_to(SRC):
+        parser.error(f"Expected the source tarball's LocalSR, imported {localsr.__file__} instead")
+    if not 0 < args.budget_min < float("inf"):
+        parser.error("--budget-min must be finite and positive")
+    args.manifest = args.manifest.resolve()
+    manifest = load_manifest(args.manifest)
+    if args.confirm_from:
+        args.confirm_from = args.confirm_from.resolve()
+        manifest = _confirmation_plan(manifest, args.confirm_from, args.budget_min)
+    if args.only:
+        manifest = _only_cases(manifest, args.only)
+    if args.dry_run:
+        dry_run(manifest, args.budget_min)
+        return 0
+    if args.out is None:
+        parser.error("--out is required for a measurement")
+    args.out = args.out.resolve()
+    args.cache = (args.cache or args.out.parent / "cuda-kit-cache").resolve()
+    if args.worker:
+        _worker(args, manifest)
+        return 0
+    return _run(args, manifest)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -685,6 +685,31 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
         assert mps_engine.device == "mps"
 
 
+def test_explicit_cuda_dtype_reaches_weights_and_tile_upload(monkeypatch, tmp_path):
+    from localsr.video_models.flashvsr import engine as flash
+    from localsr.video_models.flashvsr.torch_flashvsr.pipeline import FlashVSRTinyPipeline
+
+    staging = "mps" if torch.backends.mps.is_available() else "cpu"
+    monkeypatch.setattr(flash, "_resolve_device_and_backend", lambda _: (staging, "cuda"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    seen = {}
+
+    def preload(_cls, _bundle, *, device, dtype):
+        seen["weights"] = dtype
+
+        def infer(*, LQ_video, **_options):
+            seen["input"] = LQ_video.dtype
+            return LQ_video.squeeze(0)
+
+        return infer
+
+    monkeypatch.setattr(FlashVSRTinyPipeline, "from_pretrained", classmethod(preload))
+    engine = flash.FlashVSREngine(str(tmp_path), "cuda:0", cuda_dtype=torch.float16)
+    tile = SimpleNamespace(width=128, height=128)
+    engine._run_tile(np.zeros((1, 128, 128, 3), np.uint8), 1, 1, tile, 153, lambda *_: None)
+    assert seen == {"weights": torch.float16, "input": torch.float16}
+
+
 def test_cuda_and_rocm_tile_planner_and_budget_from_mem_get_info(monkeypatch):
     from localsr.video_models.flashvsr.engine import (
         DISCRETE_BUDGET_FRACTION,

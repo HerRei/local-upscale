@@ -749,6 +749,24 @@ def test_a_gguf_of_another_model_is_refused(tmp_path):
         kp.load_gguf_transformer(path, torch.device("cpu"), torch.float32)
 
 
+def test_no_global_module_hook_when_cancellation_is_absent(monkeypatch):
+    models, _ = _tiny_models()
+    if torch.backends.mps.is_available():
+        models.device = torch.device("mps")
+        for module in (models.vae, models.transformer, *models.upscalers.values()):
+            module.to(models.device)
+    plan = plans.KVSRPlan("test", window=9, overlap=4, vae_segment=4, attention_chunk=128)
+    engine = KandinskyVSREngine.from_models(models, plan)
+
+    def unexpected_registration(_hook):
+        pytest.fail("An uncancellable job registered a global forward hook.")
+
+    monkeypatch.setattr(
+        torch.nn.modules.module, "register_module_forward_pre_hook", unexpected_registration
+    )
+    assert len(engine.process_frames(_frames(5, 64, 48), resolution=96)) == 5
+
+
 def test_cancel_stops_inside_a_window():
     engine = _tiny_engine()
     cancel = threading.Event()
