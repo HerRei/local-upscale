@@ -81,7 +81,7 @@ export function photoModelPlanNote(plan: PhotoPlanEntry | null | undefined): str
   if (plan.uses_host_ram) parts.push('Uses RAM as well as GPU memory · slower');
   else if (plan.runs_in_parts) parts.push('Runs in parts · slower');
   if (plan.may_change_seams) parts.push('Fine details may change where sections meet.');
-  return parts.join(' ');
+  return parts.join(' · ');
 }
 
 function unavailableFromPlan(
@@ -218,8 +218,14 @@ export function photoModelUnavailable(
     if (/^cuda(?::\d+)?$/.test(deviceId)) {
       const gpu = capabilities.devices.find((device) => device.id === deviceId);
       const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
+      if (model.min_vram_gb > 0 && memory > 0 && memory < model.min_vram_gb) {
+        return {
+          reason: `${name} needs ${model.min_vram_gb} GB of GPU memory. This GPU has ${memory} GB.`,
+          tag: `Needs ${model.min_vram_gb} GB GPU`,
+        };
+      }
       const gpuFree = gpu?.free_memory ?? 0;
-      const needsOffload = gpuFree > 0 ? gpuFree < 6 * GIB : memory > 0 && memory < 6;
+      const needsOffload = gpuFree > 0 ? gpuFree < 6 * GIB : memory > 0 && memory <= 6;
       if (needsOffload) {
         if (installed > 0 && installed <= 8) {
           return {

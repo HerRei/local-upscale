@@ -664,21 +664,9 @@ def _preview_entry(
 
 def _vosr_host_need_bytes(vosr_sr: Any, kind: str, output_shape: tuple[int, int]) -> int:
     pixels = max(1, int(output_shape[0])) * max(1, int(output_shape[1]))
-    mps_ram = getattr(vosr_sr, "MPS_OFFLOAD_RAM", None)
-    accounted = getattr(vosr_sr, "ACCOUNTED_PIXELS", 4096**2)
-    if kind == "mps" and mps_ram is not None:
-        return int(mps_ram) + 80 * pixels
-    return int(vosr_sr.OFFLOAD_RAM) + 80 * max(0, pixels - int(accounted))
-
-
-def _vosr_min_gpu_need(vosr_sr: Any, kind: str, output_shape: tuple[int, int]) -> int:
-    ladder_fn = getattr(vosr_sr, "plan_ladder", None)
-    if callable(ladder_fn):
-        ladder = ladder_fn(output_shape=output_shape)
-        return int(ladder[-1].need_bytes)
     if kind == "mps":
-        return int(5.0 * GIB)
-    return int(vosr_sr.OFFLOAD_HEADROOM)
+        return int(vosr_sr.MPS_OFFLOAD_RAM) + 80 * pixels
+    return int(vosr_sr.OFFLOAD_RAM) + 80 * max(0, pixels - int(vosr_sr.ACCOUNTED_PIXELS))
 
 
 def _preview_vosr_model(
@@ -691,18 +679,26 @@ def _preview_vosr_model(
     total_ram: int,
     output_shape: tuple[int, int],
 ) -> dict[str, Any]:
-    import inspect
-
     from localsr.core import vosr_sr
 
-    kwargs: dict[str, Any] = {"total_ram": total_ram}
-    if "output_shape" in inspect.signature(vosr_sr.choose_plan).parameters:
-        kwargs["output_shape"] = output_shape
     host_need = _vosr_host_need_bytes(vosr_sr, kind, output_shape)
     try:
-        plan = vosr_sr.choose_plan(device, budget, host_free, **kwargs)
+        plan = vosr_sr.choose_plan(
+            device, budget, host_free, total_ram=total_ram, output_shape=output_shape
+        )
     except vosr_sr.VosrRefused:
-        min_gpu = _vosr_min_gpu_need(vosr_sr, kind, output_shape)
+        min_gpu = int(vosr_sr.plan_ladder(output_shape=output_shape)[-1].need_bytes)
+        if budget < min_gpu:
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_mac" if kind == "mps" else "busy_gpu",
+                pool="unified" if kind == "mps" else "gpu",
+                required_bytes=min_gpu,
+                available_bytes=budget,
+                host_available_bytes=host_free,
+            )
         if kind == "mps":
             return _preview_entry(
                 model.model_id,
@@ -710,19 +706,9 @@ def _preview_vosr_model(
                 execution_unit=kind,
                 reason_code="busy_mac",
                 pool="unified",
-                required_bytes=min_gpu,
-                available_bytes=budget,
-                host_available_bytes=host_free,
-            )
-        if budget < min_gpu:
-            return _preview_entry(
-                model.model_id,
-                admitted=False,
-                execution_unit=kind,
-                reason_code="busy_gpu",
-                pool="gpu",
-                required_bytes=min_gpu,
-                available_bytes=budget,
+                required_bytes=host_need,
+                available_bytes=host_free,
+                host_required_bytes=host_need,
                 host_available_bytes=host_free,
             )
         return _preview_entry(
@@ -736,16 +722,14 @@ def _preview_vosr_model(
             host_required_bytes=host_need,
             host_available_bytes=host_free,
         )
-    plan_name = str(getattr(plan, "name", "offload" if plan.offload else "resident"))
-    stream_blocks = bool(getattr(plan, "stream_blocks", False))
     uses_host_ram = bool(kind == "cuda" and plan.offload)
-    runs_in_parts = bool(stream_blocks or plan.offload)
-    may_change_seams = bool(plan.vae_tile and plan.vae_tile < 512)
+    runs_in_parts = bool(plan.stream_blocks or plan.offload)
+    may_change_seams = bool(plan.vae_tile and plan.vae_tile < vosr_sr.DEFAULT_VAE_TILE)
     return _preview_entry(
         model.model_id,
         admitted=True,
         execution_unit=kind,
-        plan=plan_name,
+        plan=plan.name,
         runs_in_parts=runs_in_parts,
         uses_host_ram=uses_host_ram,
         may_change_seams=may_change_seams,
@@ -862,6 +846,7 @@ def preview_photo_plans(
             continue
 
         held_dev, held_host = _cached_photo_held(engine, model, device)
+        host_free_now = max(0, resolved_ram_free + held_host)
         if device_free is _UNSET:
             if held_dev not in cached_reading:
                 cached_reading[held_dev] = memory_reading(device, held_bytes=held_dev)
@@ -870,6 +855,8 @@ def preview_photo_plans(
             budget = None
         else:
             budget = max(0, int(device_free) + held_dev)
+            if kind == "mps":
+                budget = min(budget, host_free_now)
 
         if budget is None:
             results.append(
@@ -882,7 +869,6 @@ def preview_photo_plans(
             )
             continue
 
-        host_free_now = max(0, resolved_ram_free + held_host)
         if is_vosr:
             results.append(
                 _preview_vosr_model(

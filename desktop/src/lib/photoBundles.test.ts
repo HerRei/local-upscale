@@ -232,6 +232,12 @@ describe('VOSR 2.0', () => {
     // 6 GB card with 5.4 GiB free VRAM also needs offload, so 8 GB RAM blocks.
     expect(photoModelUnavailable(vosr, { features }, pc8, 'cuda:1')?.tag).toBe('Needs 8 GB RAM');
 
+    // 3 GB + 8 GB RAM reports installed GPU minimum first (consistent with worker preview).
+    const gpu3 = { ...device('cuda:2', 3), free_memory: Math.floor(2.5 * GIB) };
+    expect(
+      photoModelUnavailable(vosr, { features }, { ...pc8, devices: [gpu3] }, 'cuda:2')?.tag,
+    ).toBe('Needs 4 GB GPU');
+
     // 4 GB + 16 GB RAM (11.2 GiB free) admits offload.
     expect(photoModelUnavailable(vosr, { features }, pc16, 'cuda:0')).toBeUndefined();
 
@@ -368,7 +374,9 @@ describe('VOSR 2.0', () => {
         host_required_bytes: 7.5 * GIB,
         host_available_bytes: 11.2 * GIB,
       }),
-    ).toBe('Uses RAM as well as GPU memory · slower Fine details may change where sections meet.');
+    ).toBe(
+      'Uses RAM as well as GPU memory · slower · Fine details may change where sections meet.',
+    );
     expect(
       photoModelPlanNote({
         model_id: q8.model_id,

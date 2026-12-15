@@ -379,22 +379,102 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     assert entries_4_16["kandinsky_imagesr_2_q8"]["runs_in_parts"] is True
     assert entries_4_16["kandinsky_imagesr_2_q8"]["uses_host_ram"] is True
     assert entries_4_16["vosr_2"]["admitted"] is True
+    assert entries_4_16["vosr_2"]["plan"] == "streamed"
     assert entries_4_16["vosr_2"]["uses_host_ram"] is True
+    assert entries_4_16["vosr_2"]["may_change_seams"] is False
 
-    # Busy 16 GB Mac: 6 GiB free admits Q8 mapped whole_vae; 4 GiB free blocks with busy_mac.
+    # 6 GB GPU (5.4 GiB free) + 16 GB RAM -> VOSR staged; 4 GB GPU at 3.0 GiB free -> VOSR compact (seams note).
+    entries_6_16 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=6 * GIB,
+            device_free=int(5.4 * GIB),
+        )
+    }
+    assert entries_6_16["vosr_2"]["admitted"] is True
+    assert entries_6_16["vosr_2"]["plan"] == "staged"
+    assert entries_6_16["vosr_2"]["uses_host_ram"] is True
+    assert entries_6_16["vosr_2"]["may_change_seams"] is False
+
+    entries_compact = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=16 * GIB,
+            ram_free=int(11.2 * GIB),
+            device_total=4 * GIB,
+            device_free=int(3.0 * GIB),
+        )
+    }
+    assert entries_compact["vosr_2"]["admitted"] is True
+    assert entries_compact["vosr_2"]["plan"] == "compact"
+    assert entries_compact["vosr_2"]["may_change_seams"] is True
+
+    # 8 GB GPU (7.2 GiB free) + 8 GB RAM (5.6 GiB free): VOSR resident passes without offload RAM charge,
+    # while streamed Q8 blocks on host RAM.
+    entries_8_8 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=8 * GIB,
+            ram_free=int(5.6 * GIB),
+            device_total=8 * GIB,
+            device_free=int(7.2 * GIB),
+        )
+    }
+    assert entries_8_8["vosr_2"]["admitted"] is True
+    assert entries_8_8["vosr_2"]["plan"] == "resident"
+    assert entries_8_8["vosr_2"]["uses_host_ram"] is False
+    assert entries_8_8["kandinsky_imagesr_2_q8"]["admitted"] is False
+    assert entries_8_8["kandinsky_imagesr_2_q8"]["reason_code"] == "host_shortage"
+
+    # 3 GB GPU + 8 GB RAM: installed GPU minimum (4 GB) is reported before host RAM.
+    entries_3_8 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            total_ram=8 * GIB,
+            ram_free=int(5.6 * GIB),
+            device_total=3 * GIB,
+            device_free=int(2.5 * GIB),
+        )
+    }
+    assert entries_3_8["vosr_2"]["reason_code"] == "installed_gpu_too_small"
+    assert entries_3_8["kandinsky_imagesr_2_q8"]["reason_code"] == "installed_gpu_too_small"
+
+    # Busy 16 GB Mac: 6 GiB free admits Q8 mapped whole_vae (and VOSR resident); 5 GiB free blocks VOSR with
+    # required > available (host offload need, not 2.9 GiB); 4 GiB free blocks Q8 with busy_mac.
     entries_mac_6 = {
         row["model_id"]: row
         for row in kandinsky_sr.preview_photo_plans(
             "mps",
             total_ram=16 * GIB,
             ram_free=6 * GIB,
-            device_free=6 * GIB,
+            device_free=int(11.84 * GIB),
         )
     }
     assert entries_mac_6["kandinsky_imagesr_2_q8"]["admitted"] is True
     assert entries_mac_6["kandinsky_imagesr_2_q8"]["plan"] == str(MAPPED_WHOLE_VAE)
     assert entries_mac_6["kandinsky_imagesr_2_q8"]["runs_in_parts"] is True
     assert entries_mac_6["kandinsky_imagesr_2_q8"]["uses_host_ram"] is False
+    assert entries_mac_6["vosr_2"]["admitted"] is True
+    assert entries_mac_6["vosr_2"]["plan"] == "resident"
+
+    entries_mac_5 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "mps",
+            total_ram=16 * GIB,
+            ram_free=5 * GIB,
+            device_free=int(11.84 * GIB),
+        )
+    }
+    assert entries_mac_5["vosr_2"]["admitted"] is False
+    assert entries_mac_5["vosr_2"]["reason_code"] == "busy_mac"
+    assert entries_mac_5["vosr_2"]["required_bytes"] > entries_mac_5["vosr_2"]["available_bytes"]
 
     entries_mac_4 = {
         row["model_id"]: row
