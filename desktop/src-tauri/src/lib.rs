@@ -583,6 +583,7 @@ fn build_application(
                 commands::remove_queued,
                 commands::open_edit_link,
                 commands::start_edit,
+                commands::preview_edit_memory,
                 commands::choose_edit_references,
                 commands::add_edit_references,
                 commands::remove_edit_references,

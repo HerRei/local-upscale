@@ -307,6 +307,10 @@ export interface EnhancePanelView {
   editingDevice: DeviceInfo | undefined;
   editSupported: boolean;
   editBlockReason: string;
+  editPlanNote?: string;
+  editAlternativeText?: string;
+  editPreviews?: import('./editing').EditMemoryPreview[];
+  editMemoryPreview?: import('./editing').EditMemoryPreview | null;
   preservingHdr: boolean;
   hdrPreservationAvailable: boolean;
   hdrModelCompatible: boolean;
@@ -466,6 +470,9 @@ export interface EnhancePanelActions {
   ) => Promise<void>;
   retryPlan: () => void;
   chooseEditRuntime: () => Promise<void>;
+  checkEditMemory?: () => void;
+  useEditAlternative?: () => void;
+  useRecommendedEdit?: () => void;
   retryOnCpu: () => Promise<void>;
   chooseModelFolder: () => Promise<void>;
   resetModelFolder: () => Promise<void>;

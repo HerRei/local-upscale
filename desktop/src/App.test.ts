@@ -1,3 +1,4 @@
+import editMemoryCases from '../../tests/fixtures/edit_memory_cases.json';
 // @vitest-environment jsdom
 
 import { emptyUpdateStatus, updateDialogOpen, updateState } from './lib/updates';
@@ -247,6 +248,15 @@ const api = vi.hoisted(() => ({
     async (_mediaIds: string[], _input: StartBatchInput): Promise<number | null> => null,
   ),
   estimateEdit: vi.fn(async (_input: StartEditInput): Promise<number | null> => null),
+  previewEditMemory:
+    vi.fn<
+      (
+        device: string,
+        candidates: import('./lib/editing').EditPreviewCandidate[],
+        runtimePath: string,
+      ) => Promise<import('./lib/editing').EditMemoryPreviewReply>
+    >(),
+
   modelTimes: vi.fn(async () => []),
   improveEstimate: vi.fn(async () => 'speed-probe-test'),
   cancelImproveEstimate: vi.fn(async () => undefined),
@@ -857,6 +867,82 @@ describe('Update switches', () => {
 });
 
 describe('Edit task', () => {
+  it('keeps the prompt and an explicit size when live memory drops below that size', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.settings.edit_model_id = 'qwen_edit_2511_q6_k';
+    snapshot.settings.edit_speed = 'full';
+    snapshot.settings.edit_max_dimension = 768;
+    snapshot.capabilities.system_ram_available = 24 * 1024 ** 3;
+    snapshot.engine!.features.push('edit_memory_preview');
+    const refused: import('./lib/editing').EditMemoryPreview = {
+      model_id: 'qwen_edit_2511_q6_k',
+      device: 'mps',
+      plan: null,
+      automatic: true,
+      reason: 'host_memory',
+      message: '768 px needs more free memory. Use 512 px.',
+      required_bytes: 26 * 1024 ** 3,
+      available_ram: 24 * 1024 ** 3,
+      available_gpu: 0,
+      missing_bytes: 0,
+      ceiling: 768,
+      smaller_size: 512,
+      sizes: [512],
+    };
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: [
+        candidates[0]?.max_dimension === 512
+          ? {
+              ...refused,
+              reason: '',
+              message: '',
+              smaller_size: null,
+              plan: {
+                max_dimension: 512,
+                required_ram: 20 * 1024 ** 3,
+                reserve_ram: 4 * 1024 ** 3,
+                gpu_budget: 20 * 1024 ** 3,
+                text_encoder: 'cpu',
+                vae: 'cpu',
+                offload: true,
+              },
+            }
+          : refused,
+      ],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    const prompt = screen.getByLabelText('What to change');
+    await user.type(prompt, 'Keep the framing.');
+    await waitFor(() =>
+      expect(screen.getByText(/768 px needs more free memory. Use 512 px./)).toBeTruthy(),
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect((prompt as HTMLTextAreaElement).value).toBe('Keep the framing.');
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_max_dimension: 512 }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Use 512 px' }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        max_dimension: 512,
+        model_id: 'qwen_edit_2511_q6_k',
+        prompt: 'Keep the framing.',
+      }),
+    );
+  });
+
   it('sits beside Upscale & restore, takes a prompt and sends one editing job', async () => {
     // 36 GB: the Qwen editor fits within the share of memory a default may use.
     const user = await mountWith(editSnapshot(36));
@@ -940,16 +1026,57 @@ describe('Edit task', () => {
     );
   });
 
-  it('says plainly when no bundle fits this computer', async () => {
-    const user = await mountWith(editSnapshot(8));
+  it('leaves the editor unselected on an 8 GB Mac', async () => {
+    const snapshot = editSnapshot(8);
+    snapshot.engine!.features.push('edit_memory_preview');
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'Mac 8')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ')).toContain(
-      'FLUX.2 klein 4B · Q4_0 needs 16 GB of unified memory and this Mac has 8 GB of unified memory. No listed model fits this computer yet.',
+      'Edit needs 16 GB of memory on this Mac. Use Fix.',
     );
-    expect(
-      (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_model_id: 'flux2_klein_4b_q4_0' }),
+    );
+  });
+
+  it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'dml:0')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: 'cpu',
+        model_id: 'mage_flow_edit_turbo_q6_k',
+        max_dimension: 512,
+      }),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'cpu' }),
+    );
   });
 
   it('allows small edit models on a 4 GB GPU and lets over-minimum models run with a warning when enabled', async () => {

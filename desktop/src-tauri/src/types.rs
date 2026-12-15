@@ -945,7 +945,7 @@ fn default_true() -> bool {
 }
 
 fn default_edit_dimension() -> u32 {
-    crate::steps::registry().param_default_u32("edit", "max_dimension")
+    0
 }
 
 fn default_edit_steps() -> u32 {

@@ -222,6 +222,9 @@
     runDownload,
     retryPlan,
     chooseEditRuntime,
+    checkEditMemory,
+    useEditAlternative,
+    useRecommendedEdit,
     retryOnCpu,
     chooseModelFolder,
     resetModelFolder,
@@ -265,6 +268,10 @@
     editingDevice,
     editSupported,
     editBlockReason,
+    editPlanNote,
+    editAlternativeText,
+    editPreviews,
+    editMemoryPreview,
     preservingHdr,
     hdrPreservationAvailable,
     hdrModelCompatible,
@@ -526,23 +533,26 @@
     editExpertState,
     editSpeed === 'lightning' ? editAddon : undefined,
   );
-  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
-  $: editSysState = editModel
-    ? editSystemMemoryState(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSizeShown,
-        editExpertState,
-        editSpeed === 'lightning' ? editAddon : undefined,
-        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
-      )
-    : undefined;
+  $: editSizeShown =
+    editMemoryPreview?.plan?.max_dimension ??
+    editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
+  $: editSysState =
+    editModel && editMemoryPreview === undefined
+      ? editSystemMemoryState(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSizeShown,
+          editExpertState,
+          editSpeed === 'lightning' ? editAddon : undefined,
+          runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+        )
+      : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
   $: editNote =
     settings.task === 'edit'
       ? editStartNote({
-          blockReason: editBlockReason,
+          blockReason: editBlockReason || editPlanNote || '',
           canChooseRuntime: !editRuntime && Boolean(editingDevice) && editSupported,
           model: editModel,
           capabilities: snapshot.capabilities,
@@ -975,13 +985,17 @@
       settings.content,
     )?.model_id;
   }
+  let editPickerOpen = false;
+  $: if (editPickerOpen && checkEditMemory) checkEditMemory();
   function chooseEditModel(modelId: string): void {
     if (settingsLocked) return;
     const model = snapshot.edit.models.find((candidate) => candidate.model_id === modelId);
     if (
       !model ||
       isComingSoon(model) ||
-      editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy'
+      (editPreviews
+        ? !editPreviews.some((entry) => entry.model_id === modelId && entry.plan)
+        : editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy')
     ) {
       return;
     }
@@ -1062,14 +1076,13 @@
       : available(upscalerModels).length;
   $: editPickerOptions = editModelPickerOptions(
     snapshot.edit.models,
-    settings.edit_model_id === '__custom__'
-      ? '__custom__'
-      : (editModel?.model_id ?? settings.edit_model_id ?? ''),
+    settings.edit_model_id === '__custom__' ? '__custom__' : (editModel?.model_id ?? ''),
     snapshot.capabilities,
     editingDevice,
     settings.edit_model_id === '__custom__' && snapshot.edit.custom_model
       ? { id: '__custom__', name: snapshot.edit.custom_model.name, line: 'Your own file' }
       : undefined,
+    editPreviews,
   );
   $: editModelCount = available(snapshot.edit.models).length;
   $: upscalerTitle = upscalerPick
@@ -2618,7 +2631,9 @@
             >
               {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
-                  ? editFamilyLabel(stage.editModel.family)
+                  ? stage.editModel.cpu_only && editPreviews
+                    ? 'Mage-Flow · CPU · slower'
+                    : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(
                         (model) => model.path === settings.custom_model_path,
@@ -2645,6 +2660,7 @@
                     <div class="upscale-model-control">
                       <Popover
                         label="Edit model options"
+                        bind:open={editPickerOpen}
                         width={308}
                         triggerClass="fix-value edit-model-trigger"
                         triggerLabel={`Edit model, ${name}`}
@@ -2756,7 +2772,14 @@
         {#if settings.task === 'edit'}
           <AdvancedSettings
             {settings}
-            {editModel}
+            editModel={editModel ??
+              (editMemoryPreview?.model_id
+                ? snapshot.edit.models.find(
+                    (model) => model.model_id === editMemoryPreview?.model_id,
+                  )
+                : undefined)}
+            {editMemoryPreview}
+            {editingDevice}
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
@@ -2880,6 +2903,24 @@
               disabled={settingsLocked}
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
+          {#if editAlternativeText && useEditAlternative && !editMemoryPreview?.smaller_size}
+            <button class="link-button" type="button" on:click={useEditAlternative}
+              >{editAlternativeText}</button
+            >
+          {:else if editMemoryPreview?.smaller_size && useEditAlternative}
+            <button class="link-button" type="button" on:click={useEditAlternative}
+              >Use {editMemoryPreview.smaller_size} px</button
+            >
+          {/if}
+          {#if editBlockReason && editPreviews && checkEditMemory && !editBlockReason.startsWith('Checking') && !runBusy}
+            <button class="link-button" type="button" on:click={checkEditMemory}>Check again</button
+            >
+          {/if}
+          {#if editBlockReason && editPreviews && settings.edit_model_id && useRecommendedEdit}
+            <button class="link-button" type="button" on:click={useRecommendedEdit}
+              >Use recommended</button
+            >
+          {/if}
         </p>
       {/if}{#if editMaskSofter}
         <p class="inline-warning" role="status">

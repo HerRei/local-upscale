@@ -543,6 +543,8 @@ pub struct EditJobRequest {
     pub edit_allow_any_size: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub edit_allow_over_minimum: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_exact_size: bool,
     /// Left out when full, so engines without the `edit_lightning` feature take the request.
     #[serde(default, skip_serializing_if = "EditSpeed::is_full")]
     pub speed: EditSpeed,

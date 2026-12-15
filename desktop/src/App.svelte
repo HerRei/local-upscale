@@ -114,6 +114,13 @@
     editDimensions,
     editExpert,
     editFitFor,
+    editGpuDevice,
+    editPreviewChoice,
+    editPreviewFit,
+    editRunsOnCpu,
+    EDIT_PREVIEW_FEATURE,
+    type EditMemoryPreview,
+    type EditPreviewCandidate,
     editModelFits,
     editModelOverMinimum,
     editRunsQuick,
@@ -1133,27 +1140,188 @@
   const sessionKeys = ['device_id', 'neural_engine', 'low_priority'] as const;
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
   $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
-  // Editing bundle, device and capacity checks.
+  // The worker owns live edit admission. Keep a blocked preference available for review.
+  let editPreviews: EditMemoryPreview[] = [];
+  let editCheckState: 'checking' | 'ready' | 'unknown' = 'checking';
+  let editCheckedKey = '';
+  let editCheckGeneration = 0;
+  const emptyEditPreviews: EditMemoryPreview[] = [];
   $: editModels = available(snapshot.edit.models);
-  $: editingDevice = editDevice(snapshot.capabilities, settings);
-  $: editModel =
+  $: editFeatures = snapshot.engine?.features ?? [];
+  $: hasEditPreview = editFeatures.includes(EDIT_PREVIEW_FEATURE);
+  $: editPreferredModel =
     settings.edit_model_id === '__custom__'
       ? (snapshot.edit.custom_model ?? undefined)
       : editModels.find((model) => model.model_id === settings.edit_model_id);
-  // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
-  $: editAddon = editSpeedAddon(editModel, snapshot.edit.addons, snapshot.engine?.features ?? []);
-  $: editSpeedNow = editSpeed(settings, editModel, editAddon);
-  // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
-  $: editFit = editModel
-    ? editFitFor(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSpeedNow === 'lightning',
-        editExpertState,
-        editSpeedNow === 'lightning' ? editAddon : undefined,
+  $: selectedEditAdapter = snapshot.capabilities.devices.find(
+    (device) => device.id === settings.device_id,
+  );
+  $: editProbeDevice =
+    selectedEditAdapter?.is_integrated && selectedEditAdapter.id.startsWith('cuda:')
+      ? snapshot.capabilities.devices.find((device) => device.id === 'cpu')
+      : (selectedEditAdapter ??
+        editDevice(snapshot.capabilities, settings) ??
+        snapshot.capabilities.devices.find((device) => device.id === 'cpu'));
+  $: editCandidates = makeEditCandidates(
+    editModels,
+    snapshot.edit.custom_model,
+    editRuntime,
+    settings,
+    editProbeDevice && !editGpuDevice(editProbeDevice) && editProbeDevice.id !== 'cpu'
+      ? undefined
+      : editProbeDevice,
+    snapshot.edit.addons,
+    editFeatures,
+    snapshot.edit.references?.length ?? 0,
+  );
+  $: editRequestKey = editProbeDevice
+    ? JSON.stringify([
+        editProbeDevice.id,
+        editCandidates,
+        settings.edit_model_id,
+        settings.edit_steps,
+        editRuntime,
+      ])
+    : '';
+  $: editMemoryBusy = Boolean(
+    snapshot.runtime.active_job_id ||
+    snapshot.runtime.active_batch_job_ids?.length ||
+    snapshot.jobs.some((job) => job.status === 'starting'),
+  );
+  $: if (
+    hasEditPreview &&
+    !editMemoryBusy &&
+    (settings.task === 'edit' || libraryOpen) &&
+    editRequestKey
+  ) {
+    void refreshEditMemory(editRequestKey);
+  }
+  $: visibleEditPreviews = hasEditPreview
+    ? editCheckedKey === editRequestKey
+      ? editPreviews
+      : emptyEditPreviews
+    : undefined;
+  $: activeEditPreview = editPreviewChoice(visibleEditPreviews ?? [], settings.edit_model_id ?? '');
+  $: preferredEditPreview = visibleEditPreviews?.find(
+    (result) => result.model_id === settings.edit_model_id,
+  );
+  $: nextEditPreview = editPreviewChoice(visibleEditPreviews ?? [], '');
+  $: editModel = !hasEditPreview
+    ? editPreferredModel
+    : activeEditPreview?.model_id === '__custom__'
+      ? editPreferredModel
+      : editModels.find((model) => model.model_id === activeEditPreview?.model_id);
+  $: editingDevice = hasEditPreview
+    ? (snapshot.capabilities.devices.find((device) => device.id === activeEditPreview?.device) ??
+      editProbeDevice)
+    : editDevice(snapshot.capabilities, settings);
+
+  function makeEditCandidates(
+    models: EditModel[],
+    custom: EditModel | null | undefined,
+    runtime: string,
+    current: UiSettings,
+    device: DeviceInfo | undefined,
+    addons: EditModel[] | undefined,
+    features: string[],
+    references: number,
+  ): EditPreviewCandidate[] {
+    return [...models, ...(custom?.installed ? [custom] : [])]
+      .filter(
+        (model) =>
+          (runtime || model.runtime === 'kandinsky5_i2i') &&
+          (model.max_references ?? 0) >= references,
       )
-    : 'unknown';
+      .map((model) => {
+        const expert = editExpert(current, model, device, features);
+        return {
+          model_id: model.model_id,
+          max_dimension: current.edit_max_dimension,
+          speed: editRunsQuick(current, model, addons, features) ? 'lightning' : 'full',
+          edit_text_encoder: expert.textEncoder,
+          edit_vae: expert.vae,
+          edit_vram_limit_mb: expert.vramLimitMb,
+          edit_allow_any_size: expert.allowAnySize && current.edit_max_dimension > 0,
+          edit_allow_over_minimum:
+            expert.allowOverMinimum && model.model_id === current.edit_model_id,
+        };
+      });
+  }
+
+  async function refreshEditMemory(key = editRequestKey): Promise<EditMemoryPreview[] | undefined> {
+    if (!key || !hasEditPreview) return undefined;
+    if (snapshot.runtime.active_job_id || snapshot.runtime.active_batch_job_ids?.length) {
+      return editCheckedKey === key ? editPreviews : undefined;
+    }
+    const generation = ++editCheckGeneration;
+    const [device, candidates] = JSON.parse(key) as [string, EditPreviewCandidate[]];
+    editCheckState = 'checking';
+    try {
+      const reply = await api.previewEditMemory(device, candidates, editRuntime);
+      if (generation !== editCheckGeneration || key !== editRequestKey || reply.device !== device)
+        return undefined;
+      if (reply.busy) {
+        editCheckState = editCheckedKey === key ? 'ready' : 'checking';
+        return editCheckedKey === key ? editPreviews : undefined;
+      }
+      editPreviews = reply.results;
+      editCheckedKey = key;
+      editCheckState = reply.results.length || !candidates.length ? 'ready' : 'unknown';
+      return editPreviews;
+    } catch {
+      if (generation !== editCheckGeneration || key !== editRequestKey) return undefined;
+      editPreviews = [];
+      editCheckedKey = key;
+      editCheckState = 'unknown';
+      return undefined;
+    }
+  }
+
+  $: editSizeAlternative =
+    preferredEditPreview?.smaller_size ??
+    (!editPreferredModel && settings.edit_max_dimension
+      ? visibleEditPreviews?.find((entry) => entry.automatic && entry.smaller_size)?.smaller_size
+      : undefined);
+  $: editAlternativeModel =
+    editPreferredModel && !preferredEditPreview?.plan && !editSizeAlternative
+      ? editModels.find((model) => model.model_id === nextEditPreview?.model_id)
+      : undefined;
+  $: editAlternativeText = editSizeAlternative
+    ? `Use ${editSizeAlternative} px`
+    : editAlternativeModel && nextEditPreview?.plan
+      ? `Use ${editAlternativeModel.name} at ${nextEditPreview.plan.max_dimension} px`
+      : '';
+  function useEditAlternative(): void {
+    if (editSizeAlternative) {
+      updateSettings({ edit_max_dimension: editSizeAlternative });
+    } else if (editAlternativeModel) {
+      useEditModel(editAlternativeModel);
+    }
+  }
+  function useRecommendedEdit(): void {
+    updateSettings({ edit_model_id: '', edit_max_dimension: 0, edit_steps: 0 });
+  }
+  // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
+  $: editQualityModel = editModel ?? editPreferredModel;
+  $: editAddon = editSpeedAddon(
+    editQualityModel,
+    snapshot.edit.addons,
+    snapshot.engine?.features ?? [],
+  );
+  $: editSpeedNow = editSpeed(settings, editQualityModel, editAddon);
+  // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
+  $: editFit = hasEditPreview
+    ? editPreviewFit(activeEditPreview ?? preferredEditPreview ?? null)
+    : editModel
+      ? editFitFor(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSpeedNow === 'lightning',
+          editExpertState,
+          editSpeedNow === 'lightning' ? editAddon : undefined,
+        )
+      : 'unknown';
   $: editExpertState = editExpert(
     settings,
     editModel,
@@ -1173,37 +1341,130 @@
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
   );
-  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState);
-  $: editSysState = editModel
-    ? editSystemMemoryState(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSizeShown,
-        editExpertState,
-        editSpeedNow === 'lightning' ? editAddon : undefined,
-        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
-      )
-    : undefined;
+  $: editSizeShown =
+    activeEditPreview?.plan?.max_dimension ??
+    (hasEditPreview && settings.edit_max_dimension
+      ? settings.edit_max_dimension
+      : editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState));
+  $: editSysState =
+    editModel && !hasEditPreview
+      ? editSystemMemoryState(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSizeShown,
+          editExpertState,
+          editSpeedNow === 'lightning' ? editAddon : undefined,
+          runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+        )
+      : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
   $: editSupported = snapshot.engine?.features.includes(stepFeature('edit')) === true;
   $: editBlockReason =
     settings.task !== 'edit'
       ? ''
-      : !editingDevice
-        ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
-        : !editSupported
-          ? 'This engine cannot edit yet. Update LocalSR.'
-          : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
-            ? 'The editing runtime is missing from this build.'
-            : !editModel
-              ? 'Choose an editing model.'
-              : settings.edit_model_id === '__custom__' && !editModel.installed
-                ? 'Choose your custom edit model files again under Change….'
-                : (editFit === 'too_heavy' && !editOverMinimum) ||
-                    (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
-                  ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
-                  : '';
+      : hasEditPreview
+        ? liveEditBlockReason(
+            editSupported,
+            editRuntime,
+            editCheckState,
+            editRequestKey,
+            editMemoryBusy,
+            activeEditPreview,
+            preferredEditPreview,
+            visibleEditPreviews,
+            editPreferredModel,
+            editAlternativeText,
+            snapshot.capabilities.system_ram_total,
+          )
+        : !editingDevice
+          ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
+          : !editSupported
+            ? 'This engine cannot edit yet. Update LocalSR.'
+            : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
+              ? 'The editing runtime is missing from this build.'
+              : !editModel
+                ? 'Choose an editing model.'
+                : settings.edit_model_id === '__custom__' && !editModel.installed
+                  ? 'Choose your custom edit model files again under Change….'
+                  : (editFit === 'too_heavy' && !editOverMinimum) ||
+                      (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
+                    ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
+                    : '';
+  function liveEditBlockReason(
+    supported: boolean,
+    runtime: string,
+    status: typeof editCheckState,
+    requestKey: string,
+    busy: boolean,
+    active: EditMemoryPreview | undefined,
+    preferred: EditMemoryPreview | undefined,
+    previews: EditMemoryPreview[] | undefined,
+    model: EditModel | undefined,
+    alternative: string,
+    totalRam: number,
+  ): string {
+    if (!supported || (!runtime && model?.runtime !== 'kandinsky5_i2i'))
+      return 'Editing isn’t available in this build. Use Fix.';
+    if (model?.model_id === '__custom__' && !model.installed)
+      return 'Choose your custom edit model files again under Change….';
+    if (busy) return active ? '' : 'Checks memory when this job starts';
+    if (!requestKey) return 'Can’t check memory. Use Fix.';
+    if (status === 'checking' || editCheckedKey !== requestKey) return 'Checking memory…';
+    if (active) return '';
+    if (
+      status === 'unknown' ||
+      (previews?.length && previews.every((entry) => entry.reason === 'unknown_memory'))
+    )
+      return 'Can’t check memory. Use Fix.';
+    if (
+      !previews?.length &&
+      model &&
+      (model.max_references ?? 0) < (snapshot.edit.references?.length ?? 0)
+    )
+      return 'Choose an editor that supports these references, or remove the extra references.';
+    const first =
+      preferred ??
+      previews?.find((entry) => entry.automatic && entry.smaller_size) ??
+      previews?.find((entry) => entry.reason === 'host_memory') ??
+      previews?.find((entry) => entry.reason === 'mac_minimum') ??
+      previews?.[0];
+    if (alternative && first?.smaller_size) return first.message;
+    if (alternative && model) return `${model.name} won’t fit right now. ${first?.message ?? ''}`;
+    if (first?.reason === 'runtime') return first.message;
+    if (first?.reason === 'mac_minimum') {
+      const minimum = previews
+        ?.filter((entry) => entry.reason === 'mac_minimum')
+        .reduce((floor, entry) => Math.min(floor, entry.required_bytes), Infinity);
+      if (minimum && Number.isFinite(minimum))
+        return `Edit needs ${minimum / 1024 ** 3} GB of memory on this Mac. Use Fix.`;
+    }
+    if (
+      first?.reason === 'host_memory' &&
+      !first.available_gpu &&
+      first.device === 'cpu' &&
+      first.required_bytes > totalRam
+    )
+      return first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ' Use Fix.');
+    return [first?.message, 'Close other apps and check again, or use Fix.']
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  $: editPlanNote =
+    hasEditPreview && activeEditPreview?.plan
+      ? runBusy
+        ? 'Checks memory when this job starts'
+        : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
+          ? `Using ${editSizeShown} px to fit the memory available.`
+          : editRunsOnCpu(editModel)
+            ? 'This edit runs on the CPU and may take a few minutes.'
+            : activeEditPreview.device.startsWith('cuda') &&
+                activeEditPreview.plan.offload &&
+                editModel?.quantization === 'Q2_K'
+              ? 'Uses RAM as well as GPU memory · slower'
+              : ''
+      : '';
   function editBlockMemoryMessage(
     model: EditModel,
     device: DeviceInfo,
@@ -1814,7 +2075,7 @@
         editModel.model_id,
         editSpeedNow ?? 'full',
         editStepsFor(settings, editModel, editSpeedNow, editAddon),
-        editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+        editSizeShown,
         settings.edit_seed,
       ])
     : '';
@@ -2414,7 +2675,7 @@
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState))).join(' × ')} · edited`
+      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)).join(' × ')} · edited`
       : restoring
         ? `${selectedMedia.width} × ${selectedMedia.height} · original size`
         : sizeTarget &&
@@ -2482,12 +2743,18 @@
     ? queueSelection.some((media) => media.kind === 'image' && isRawName(media.path))
     : Boolean(selectedMedia?.kind === 'image' && isRawName(selectedMedia.path));
   $: planSettings =
-    !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
+    hasEditPreview && settings.task === 'edit'
       ? {
           ...settings,
-          step_stages: settings.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+          edit_model_id: editModel?.model_id ?? '',
+          edit_max_dimension: editSizeShown,
         }
-      : settings;
+      : !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
+        ? {
+            ...settings,
+            step_stages: settings.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+          }
+        : settings;
   $: if (!booting) {
     planClient.request(snapshot, planSettings, {
       has_audio: audioHasSource,
@@ -2536,7 +2803,7 @@
   const editSeconds = editEstimate.seconds;
   const editAnswer = editEstimate.estimate;
   $: editWanted =
-    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
+    (void [editSpeedNow, editAddon, editSizeShown, editExpertState, editRuntime, editReferences],
     !booting) &&
     settings.task === 'edit' &&
     $planState.status === 'ready' &&
@@ -2622,6 +2889,15 @@
       return;
     }
     if (!flushTargetSizeDraft()) return;
+    if (hasEditPreview && settings.task === 'edit') {
+      const results = await refreshEditMemory();
+      const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
+      if (
+        checked?.model_id !== editModel?.model_id ||
+        checked?.plan?.max_dimension !== editSizeShown
+      )
+        return;
+    }
     const chosen = await pickStartFolder();
     if (chosen === null) return;
     startAfterFolder = chosen;
@@ -3638,6 +3914,7 @@
 
   /** Keep a valid bundle chosen: the saved one, or the largest that fits this computer. */
   function ensureEditModel(): void {
+    if (!snapshot.engine || snapshot.engine.features.includes(EDIT_PREVIEW_FEATURE)) return;
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
     const availableEdits = available(snapshot.edit.models);
@@ -4260,6 +4537,18 @@
     if (settled.status === 'error') return;
     await tick();
     if (!canPrepare) return;
+    if (hasEditPreview && settings.task === 'edit') {
+      const wanted = startIntent();
+      const results = await refreshEditMemory();
+      const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
+      if (
+        !checked?.plan ||
+        wanted !== startIntent() ||
+        checked.model_id !== editModel?.model_id ||
+        checked.plan.max_dimension !== editSizeShown
+      )
+        return;
+    }
     const chosen = await pickStartFolder();
     if (chosen === null) return;
     const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
@@ -4288,6 +4577,15 @@
       settings.task,
       settings.batch_mode,
       queueSelection.map((media) => media.id).sort(),
+      ...(hasEditPreview && settings.task === 'edit'
+        ? [
+            editModel?.model_id,
+            editSizeShown,
+            editSpeedNow,
+            editPrompt,
+            editReferences.map((reference) => reference.id),
+          ]
+        : []),
     ]);
   }
 
@@ -4403,6 +4701,17 @@
         .catch((error) => showModal('Could not change the priority', String(error)));
     }
     sessionChoice = next;
+    if (
+      hasEditPreview &&
+      settings.task === 'edit' &&
+      editModel &&
+      !settings.edit_model_id &&
+      (rest.edit_allow_over_minimum === true ||
+        (rest.edit_text_encoder && rest.edit_text_encoder !== 'auto') ||
+        (rest.edit_vae && rest.edit_vae !== 'auto'))
+    ) {
+      rest.edit_model_id = editModel.model_id;
+    }
     if (Object.keys(rest).length) updateSettings(rest);
   }
 
@@ -5294,11 +5603,26 @@
     resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
-  function runDownload(
+  async function runDownload(
     target: CatalogModel | CatalogVideoModel | EditModel | undefined = currentDownloadTarget,
     accepted?: boolean,
     options?: { fromLibrary?: boolean },
   ): Promise<void> {
+    if (
+      hasEditPreview &&
+      target &&
+      editModels.some((model) => model.model_id === target.model_id)
+    ) {
+      const results = await refreshEditMemory();
+      const result = results?.find((entry) => entry.model_id === target.model_id);
+      if (!result?.plan) {
+        showModal(
+          'Could not check the edit download',
+          result?.message || 'Can’t check memory. Use Fix.',
+        );
+        return;
+      }
+    }
     return modelDownloads.runDownload(target, accepted, options);
   }
 
@@ -6349,7 +6673,7 @@
       prompt: promptText.trim(),
       runtime_path: editRuntime,
       device: deviceId,
-      max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+      max_dimension: editSizeShown,
       steps: editStepsFor(settings, model, editSpeedNow, editAddon),
       speed: editSpeedNow ?? 'full',
       seed: settings.edit_seed,
@@ -6377,6 +6701,13 @@
     chosenFolder?: string,
   ): Promise<boolean> {
     if (!editModel || !editingDevice || !ids.length) return false;
+    const modelId = editModel.model_id;
+    const agreedSize = editSizeShown;
+    if (hasEditPreview) {
+      const refreshed = await refreshEditMemory();
+      const checked = editPreviewChoice(refreshed ?? [], settings.edit_model_id ?? '');
+      if (checked?.model_id !== modelId || checked.plan?.max_dimension !== agreedSize) return false;
+    }
     modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
@@ -6649,7 +6980,10 @@
     return buildRecipe({
       id,
       name,
-      settings,
+      settings:
+        hasEditPreview && settings.task === 'edit' && editModel
+          ? { ...settings, edit_model_id: editModel.model_id, edit_max_dimension: editSizeShown }
+          : settings,
       catalog: snapshot.catalog,
       videoTask,
       restoring,
@@ -7602,6 +7936,16 @@
     },
     runDownload,
     retryPlan: () => planClient.retry(),
+    useEditAlternative,
+    useRecommendedEdit,
+    checkEditMemory: () => {
+      if (editRequestKey) void refreshEditMemory();
+      else
+        void api
+          .refreshCapabilities()
+          .then(refresh)
+          .catch(() => undefined);
+    },
     chooseEditRuntime,
     retryOnCpu,
     chooseModelFolder,
@@ -7648,6 +7992,12 @@
     editingDevice,
     editSupported,
     editBlockReason,
+    editPlanNote,
+    editAlternativeText,
+    editPreviews: visibleEditPreviews,
+    editMemoryPreview: hasEditPreview
+      ? (activeEditPreview ?? preferredEditPreview ?? null)
+      : undefined,
     preservingHdr,
     hdrPreservationAvailable,
     hdrModelCompatible,
@@ -8199,6 +8549,8 @@
     usePhotoForJob={usePhotoModelForJob}
     rememberFix={rememberFixModel}
     forgetFix={forgetFixModel}
+    editPreviews={visibleEditPreviews}
+    activeEditModel={editModel}
     {useEditModel}
     setEditSpeed={(speed) => updateSettings({ edit_speed: speed })}
     pin={pinPreset}

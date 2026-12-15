@@ -15,7 +15,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +25,13 @@ from PIL import Image, ImageCms, ImageOps
 from localsr.core.child_processes import native_environment, stop_process_tree, track
 from localsr.core.disk_space import edit_bytes, encoded_bound, format_size, require_room
 from localsr.core.edit_memory import (
+    ALLOWED_EDIT_DIMENSIONS,
     GIB,
     PLACEMENT_CHOICES,
+    EditAdmissionError,
     EditMemory,
     EditPlan,
+    edit_ceiling,
     is_kandinsky_i2i,
     mapped_size,
     minimum_unified_memory_gb,
@@ -275,6 +278,170 @@ def lighter_alternative(model: dict) -> dict | None:
     )
 
 
+def _edit_plan_options(data: dict) -> dict:
+    return {
+        "text_encoder": str(data.get("edit_text_encoder", "auto")),
+        "vae": str(data.get("edit_vae", "auto")),
+        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
+        "exact_size": bool(data.get("edit_exact_size", False)),
+        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
+        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
+    }
+
+
+def edit_device_supports(device: str, model: dict) -> bool:
+    return (
+        device in {"mps", "cuda"}
+        or re.fullmatch(r"cuda:[0-9]+", device) is not None
+        or (device == "cpu" and runs_on_cpu(model))
+    )
+
+
+def _preview_preference(model: dict, addon: dict | None, memory: EditMemory) -> tuple:
+    family = model["family"]
+    qwen = family == "qwen-image-edit-2511"
+    flux = family == "flux2-klein-4b"
+    if memory.unified:
+        peak = model.get("peak_unified_quick_bytes") if addon else None
+        comfortable = (
+            model.get("quantization") != "Q2_K"
+            and (peak or model.get("peak_unified_bytes", float("inf"))) <= memory.total_ram * 0.35
+        )
+        return (not comfortable, not qwen, not flux, -mapped_size(model))
+    discrete = not runs_on_cpu(model)
+    qwen_first = memory.gpu_total + 256 * 1024**2 >= 10 * GIB
+    return (not discrete, not (qwen if qwen_first else flux), not qwen, -mapped_size(model))
+
+
+def preview_edits(
+    device: str,
+    candidates: list[dict],
+    *,
+    sampler=read_edit_memory,
+    runtime_path: str | None = None,
+) -> list[dict]:
+    """Describe live plans using catalog and file metadata, before opening any weights."""
+    catalog = {model["model_id"]: model for model in edit_catalog()}
+    readings: dict[str, EditMemory | None] = {}
+    runtime = None
+    if runtime_path:
+        try:
+            runtime = check_runtime(runtime_path)
+        except (ValueError, OSError, RuntimeError):
+            pass
+    lightning_available = False
+    if runtime is not None:
+        try:
+            require_lora_support(runtime)
+        except (ValueError, OSError):
+            pass
+        else:
+            lightning_available = True
+    results = []
+    for candidate in candidates:
+        model_id = candidate["model_id"]
+        model = (
+            custom_edit_model(candidate)
+            if model_id == CUSTOM_EDIT_MODEL_ID
+            else catalog.get(model_id)
+        )
+        if model is None:
+            continue
+        route = "cpu" if runs_on_cpu(model) else device
+        result = {
+            "model_id": model_id,
+            "device": route,
+            "plan": None,
+            "smaller_size": None,
+            "ceiling": 512,
+            "sizes": [],
+            "reason": "",
+            "message": "",
+            "required_bytes": 0,
+            "available_ram": 0,
+            "available_gpu": 0,
+            "missing_bytes": candidate.get("missing_bytes", 0),
+        }
+        preference = (True, True, True, 0)
+        needs_native = not is_kandinsky_i2i(model)
+        lightning = candidate.get("speed") == "lightning"
+        if (
+            runtime_path is not None
+            and needs_native
+            and (runtime is None or (lightning and not lightning_available))
+        ):
+            result.update(
+                reason="runtime",
+                message=(
+                    "Quick editing isn’t available with this runtime. Choose Best."
+                    if runtime is not None and lightning
+                    else "Editing isn’t available in this build. Use Fix."
+                ),
+            )
+        elif not edit_device_supports(route, model):
+            result.update(
+                reason="unsupported_device", message="This model needs an Apple or NVIDIA/AMD GPU."
+            )
+        else:
+            if route not in readings:
+                try:
+                    readings[route] = sampler(route)
+                except (OSError, RuntimeError, ValueError):
+                    readings[route] = None
+            memory = readings[route]
+            if memory is None:
+                result.update(reason="unknown_memory", message="Can’t check memory. Use Fix.")
+            else:
+                addon = speed_addon(model["family"], "lightning") if lightning else None
+                planned = with_addon(model, addon) if addon else model
+                options = _edit_plan_options(candidate)
+                preference = _preview_preference(model, addon, readings.get(device) or memory)
+                ceiling = edit_ceiling(planned, memory)
+                explicit = candidate.get("max_dimension") or 0
+                result.update(
+                    ceiling=ceiling, available_ram=memory.free_ram, available_gpu=memory.gpu_free
+                )
+                try:
+                    plan = plan_edit(
+                        planned,
+                        memory,
+                        explicit or ceiling,
+                        **{**options, "exact_size": bool(explicit)},
+                    )
+                except (MemoryError, ValueError) as error:
+                    result.update(message=str(error), reason="placement")
+                    if isinstance(error, EditAdmissionError):
+                        result.update(reason=error.reason, required_bytes=error.required_bytes)
+                else:
+                    result.update(
+                        plan=asdict(plan), required_bytes=plan.required_ram + plan.reserve_ram
+                    )
+                for size in ALLOWED_EDIT_DIMENSIONS:
+                    try:
+                        plan_edit(planned, memory, size, **{**options, "exact_size": True})
+                    except (MemoryError, ValueError):
+                        continue
+                    result["sizes"].append(size)
+                if explicit and result["plan"] is None:
+                    smaller = next((size for size in result["sizes"] if size < explicit), None)
+                    if smaller is not None:
+                        result.update(smaller_size=smaller)
+                        advice = f"{explicit} px needs more free memory. Use {smaller} px."
+                        result["message"] = f"{advice} {result['message']}"
+        if (
+            model.get("alternative_to")
+            or model.get("terms_acceptance_required")
+            or model.get("support_tier") == "labs"
+            or model_id == CUSTOM_EDIT_MODEL_ID
+        ):
+            preference = (True, True, True, float("inf"))
+            result["automatic"] = False
+        else:
+            result["automatic"] = True
+        results.append((preference, result))
+    return [result for _, result in sorted(results, key=lambda item: item[0])]
+
+
 def plan_or_suggest_alternative(
     model: dict,
     addon: dict | None,
@@ -288,13 +455,7 @@ def plan_or_suggest_alternative(
     now, with the same speed add-on, placement and size, the refusal says so and whether that
     size is already downloaded; the model library's other sizes are not suggested. Nothing
     changes for a model without an alternative or when the alternative would fail as well."""
-    settings = {
-        "text_encoder": str(data.get("edit_text_encoder", "auto")),
-        "vae": str(data.get("edit_vae", "auto")),
-        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
-        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
-        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
-    }
+    settings = _edit_plan_options(data)
     dimension = data.get("max_dimension", 512)
     try:
         return plan_edit(
@@ -394,6 +555,10 @@ def validate_request(data: dict) -> dict:
         model = next((m for m in edit_catalog() if m["model_id"] == data.get("model_id")), None)
     if model is None:
         raise ValueError("Unknown editing model.")
+    if not edit_device_supports(str(data.get("device", "mps")), model):
+        raise ValueError(
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix."
+        )
     prompt = data.get("prompt", "")
     if (
         not isinstance(prompt, str)
@@ -433,6 +598,8 @@ def validate_request(data: dict) -> dict:
         or 0 < vram_limit < 1024
     ):
         raise ValueError("edit_vram_limit_mb must be 0 or at least 1024 MiB.")
+    if not isinstance(data.get("edit_exact_size", False), bool):
+        raise ValueError("edit_exact_size must be true or false.")
     if not isinstance(data.get("edit_allow_any_size", False), bool):
         raise ValueError("edit_allow_any_size must be true or false.")
     if not isinstance(data.get("edit_allow_over_minimum", False), bool):
@@ -1023,6 +1190,82 @@ def _open_oriented_srgb(
         return image
 
 
+class EditPlanChanged(MemoryError):
+    """An agreed edit cannot load with the memory now available."""
+
+
+def _admit_edit_load(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> EditPlan:
+    try:
+        if not data.get("edit_exact_size"):
+            return plan_or_suggest_alternative(
+                model, addon, memory, data, bundle_dir=data.get("bundle_dir")
+            )
+        return plan_edit(
+            with_addon(model, addon) if addon else model,
+            memory,
+            data.get("max_dimension", 512),
+            **_edit_plan_options(data),
+        )
+    except MemoryError as error:
+        if not data.get("edit_exact_size"):
+            raise
+        message = str(error)
+        if not message.endswith("Use Fix."):
+            message = f"{message} {_edit_load_alternative(model, addon, memory, data)}"
+        raise EditPlanChanged(message) from error
+
+
+def _edit_load_alternative(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> str:
+    dimension = data.get("max_dimension", 512)
+    planned = with_addon(model, addon) if addon else model
+    options = _edit_plan_options(data)
+    for limit in ALLOWED_EDIT_DIMENSIONS:
+        if limit < dimension:
+            try:
+                plan_edit(planned, memory, limit, **options)
+            except (MemoryError, ValueError):
+                continue
+            return f"{dimension} px needs more free memory. Use {limit} px."
+    # Review a replacement before attempting any new bundle. Match the saved size, references
+    # and speed preference. A CPU choice has its own free-memory pool and no GPU placement.
+    listed = [
+        item
+        for item in edit_catalog()
+        if item["model_id"] != model["model_id"]
+        and model_max_references(item) >= len(data.get("reference_paths") or [])
+        and is_kandinsky_i2i(item) == is_kandinsky_i2i(model)
+    ]
+    device = str(data.get("device", "mps"))
+    results = preview_edits(
+        device,
+        [
+            {
+                "model_id": item["model_id"],
+                "max_dimension": dimension,
+                "speed": "lightning" if addon and item["family"] == model["family"] else "full",
+            }
+            for item in listed
+        ],
+        sampler=lambda route: (
+            memory if route == device else replace(memory, gpu_total=0, gpu_free=0)
+        ),
+    )
+    lighter = lighter_alternative(model)
+    suggestion = next(
+        (
+            result
+            for result in results
+            if result["plan"]
+            and (result["automatic"] or (lighter and result["model_id"] == lighter["model_id"]))
+        ),
+        None,
+    )
+    if suggestion is not None:
+        alternative = next(item for item in listed if item["model_id"] == suggestion["model_id"])
+        return f"Use {alternative['name']} at {suggestion['plan']['max_dimension']} px."
+    return "Close other apps and check again, or use Fix."
+
+
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
     started = time.monotonic()
     model = validate_request(data)
@@ -1061,9 +1304,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 message=f"Ignoring edit_vram_limit_mb={edit_vram_limit_mb} MiB on unified memory.",
             )
         )
-    plan = plan_or_suggest_alternative(
-        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
-    )
+    plan = _admit_edit_load(model, addon, initial, data)
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
     require_output_name(data["output_path"])
@@ -1124,9 +1365,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
     initial = sampler(device)
-    plan = plan_or_suggest_alternative(
-        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
-    )
+    plan = _admit_edit_load(model, addon, initial, data)
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")

@@ -62,6 +62,7 @@ from localsr.protocol.messages import (
     CapabilitiesInfo,
     DiagnosisFailed,
     DustFindFailed,
+    EditMemoryPreview,
     EngineInfo,
     EngineStatus,
     FindStampsFailed,
@@ -314,6 +315,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # FITS 2D/3D astro photos: read, display auto-stretch, and 32-bit float FITS output.
         FITS_FEATURE,
         "edit_placement",
+        "edit_memory_preview",
         "edit_expert",
         # `speed` and `lightning_lora_path` on an edit_job_request.
         "edit_lightning",
@@ -1160,6 +1162,16 @@ class WorkerServer:
         if request_type == "diagnose_request":
             self._submit_diagnosis(data)
             return
+        if request_type == "edit_memory_preview_request" and isinstance(data, dict):
+            with self.state_lock:
+                active = self.active_job_id is not None
+            if active:
+                send_message(
+                    EditMemoryPreview(
+                        str(data.get("request_id", "")), str(data.get("device", "")), [], busy=True
+                    )
+                )
+                return
         if request_type == "preview_request":
             self.result_previews.submit(data)
             return
@@ -1576,6 +1588,26 @@ class WorkerServer:
                 elif req_type == "preview_request":
                     self.result_previews.submit(data)
 
+                elif req_type == "edit_memory_preview_request":
+                    from localsr.core.image_edit import preview_edits
+
+                    request_id = str(data.get("request_id", ""))
+                    device = str(data.get("device", ""))
+                    try:
+                        results = preview_edits(
+                            device,
+                            data["candidates"],
+                            runtime_path=str(data.get("runtime_path") or ""),
+                        )
+                    except (OSError, ValueError, TypeError, KeyError) as error:
+                        send_message(
+                            LogMessage(
+                                level="warning", message=f"Could not check edit memory: {error}"
+                            )
+                        )
+                        results = []
+                    send_message(EditMemoryPreview(request_id, device, results))
+
                 elif req_type == "model_speeds_request":
                     self._answer_model_speeds(data)
 
@@ -1632,6 +1664,8 @@ class WorkerServer:
                         continue
                     job_id = str(data.get("job_id") or "")
                     self._activate_job(job_id)
+                    from localsr.core.image_edit import EditPlanChanged, run_edit_job
+
                     try:
                         # Restoration caches and native Qwen weights must never coexist.
                         _release_adapter(self._model_adapter, clear_metadata=True)
@@ -1643,10 +1677,14 @@ class WorkerServer:
                             torch.cuda.empty_cache()
                         elif torch.backends.mps.is_available():
                             torch.mps.empty_cache()
-                        from localsr.core.image_edit import run_edit_job
-
                         send_message(JobStarted(job_id=job_id))
                         run_edit_job(data, self.cancel_event, send_message)
+                    except EditPlanChanged as error:
+                        send_message(
+                            JobFailed(
+                                job_id=job_id, error_message=str(error), edit_plan_changed=True
+                            )
+                        )
                     except InterruptedError:
                         send_message(JobCancelled(job_id=job_id))
                     except Exception as error:  # Process boundary keeps the queue alive.

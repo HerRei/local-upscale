@@ -115,7 +115,7 @@ def test_the_suggestion_appears_exactly_in_the_gap_between_the_two_sizes():
     with pytest.raises(MemoryError, match="Small size"):
         suggest(mac(low))
     # Too little even for Small: the plain refusal, without a suggestion.
-    with pytest.raises(MemoryError, match="currently available") as plain:
+    with pytest.raises(MemoryError, match="GB is free now") as plain:
         suggest(mac(low - 1))
     assert "Small" not in str(plain.value)
 
@@ -149,7 +149,7 @@ def test_quick_counts_the_speed_add_on_of_both_sizes():
     assert low < high
     with pytest.raises(MemoryError, match="Small size"):
         suggest(mac(high - 1), quick=True)
-    with pytest.raises(MemoryError, match="currently available") as plain:
+    with pytest.raises(MemoryError, match="GB is free now") as plain:
         suggest(mac(low - 1), quick=True)
     assert "Small" not in str(plain.value)
     assert suggest(mac(high), quick=True).required_ram > suggest(mac(low), quick=False).required_ram
@@ -176,7 +176,7 @@ def test_a_card_that_is_too_busy_for_q2_k_is_too_busy_for_small_too():
     # Beside a dedicated GPU admission does not depend on the transformer's size once the card
     # holds the tier, so there is no gap there: the plain refusal stands.
     card = EditMemory(32 * GIB, 24 * GIB, gpu_total=8 * GIB, gpu_free=3 * GIB)
-    with pytest.raises(MemoryError, match="Too little VRAM") as plain:
+    with pytest.raises(MemoryError, match="GB free GPU memory") as plain:
         suggest(card)
     assert "Small" not in str(plain.value)
 

@@ -10,10 +10,11 @@
   import {
     DEREFLECT_FAMILY,
     dereflectModels,
+    dereflectDevice,
     dereflectSizeFit,
     dereflectSizeName,
   } from './lib/dereflect';
-  import { EDIT_FIT_LABELS, editDevice, editFamilyLabel, editVariantName } from './lib/editing';
+  import { EDIT_FIT_LABELS, editFamilyLabel, editVariantName } from './lib/editing';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import { mayBeUnstable } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
@@ -121,7 +122,7 @@
     const fit = dereflectSizeFit(
       model,
       snapshot.capabilities,
-      editDevice(snapshot.capabilities, settings),
+      dereflectDevice(snapshot.capabilities, settings.device_id),
     );
     return [
       dereflectSizeName(model, reflectionSizes),
