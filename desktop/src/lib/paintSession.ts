@@ -151,11 +151,12 @@ export function createPaintSession({
   }
 
   function removeFillBlocked(method: RemoveMethod): string {
-    const { snapshot, removeGan, removeGenerativeInstalled } = read();
+    const { snapshot, selectedImage, removeGan, removeGenerativeInstalled } = read();
     return fillBlock(method, {
       features: snapshot.engine?.features ?? [],
       ganModel: removeGan,
       generativeInstalled: removeGenerativeInstalled,
+      generativeTooLarge: selectedImage?.remove_generative,
     });
   }
 

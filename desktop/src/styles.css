@@ -8062,6 +8062,18 @@ label.setting-label {
   padding: 7px 11px var(--space-3);
   border-radius: var(--radius);
 }
+.patch-status-pill.notice {
+  max-width: min(320px, calc(100% - 24px));
+}
+.patch-status-pill.loading.with-notice {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  width: auto;
+  min-width: 148px;
+  max-width: min(320px, calc(100% - 24px));
+  padding: 7px 11px var(--space-3);
+}
 .patch-progress-meta {
   display: flex;
   align-items: center;
@@ -8139,6 +8151,15 @@ label.setting-label {
   padding: 0 7px;
   border-radius: var(--radius);
   font-size: var(--text-sm);
+}
+.patch-back-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  flex: 0 0 auto;
 }
 .patch-back-btn:hover {
   background: var(--hover);

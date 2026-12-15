@@ -545,10 +545,10 @@ test.describe('preview patch, lifecycle', () => {
       await openApp(page, { ...patchScenario, photoSize });
       await turnOn(page);
       await expectWholeFrameInView(page);
-      // One source pixel per screen pixel, or less when the canvas is short.
+      // Opening never zooms in; the square stays inside the canvas.
       const square = await box(frame(page));
       expect(square.width).toBeLessThanOrEqual(384 + 1);
-      expect(square.width).toBeGreaterThan(200);
+      expect(square.width).toBeGreaterThan(20);
       // Re-opening brings the square back into view after the canvas was zoomed.
       await page.locator('.canvas-well').hover();
       await page.mouse.wheel(0, 300);
@@ -567,7 +567,11 @@ test.describe('preview patch, lifecycle', () => {
     const fitted = await box(page.locator('.image-stage .source-image').first());
     await previewButton(page).click();
     await expect(frame(page)).toBeVisible();
-    // Opened at 1:1: far above Fit.
+    // Opening never zooms in (stays at 100 % Fit).
+    await page.locator('.canvas-well').hover();
+    expect(await zoomText()).toBe('100%');
+    // Zooming to 1:1 while open goes far above Fit, and closing restores the Fit view.
+    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
     await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
     await squareControls(page).getByRole('button', { name: 'Close preview' }).click();
     await expect(squareControls(page)).toHaveCount(0);
@@ -580,6 +584,8 @@ test.describe('preview patch, lifecycle', () => {
     await expect(previewButton(page)).toBeFocused();
     await previewButton(page).click();
     await expect(frame(page)).toBeVisible();
+    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
+    await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
     await page.keyboard.press('Escape');
     await expect(squareControls(page)).toHaveCount(0);
     await expect.poll(zoomText).toBe('100%');
@@ -634,6 +640,8 @@ test.describe('preview patch, lifecycle', () => {
     await openApp(page, patchScenario);
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
+    // Zoom in to 1:1 so the photo has room to pan (opening stays at Fit).
+    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
     const photo = page.locator('.image-stage .source-image').first();
     const start = await box(photo);
     const from = await pointOnPhoto(page, 0.5, 0.55);
@@ -743,6 +751,9 @@ test.describe('preview patch, lifecycle', () => {
         photoSize: { width: 6000, height: 4000 },
         settings: { ...patchScenario.settings, ...settings },
       });
+      await showPane(page, 'preview');
+      // Zoom to 1:1 first (>= 240 px square): opening keeps 1:1 and scrolls the square into view.
+      await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
       await turnOn(page);
       await expect(frame(page)).toBeVisible();
       if (name === 'dashed') {
@@ -1372,5 +1383,72 @@ test.describe('preview patch, Remove objects', () => {
     await expect(update).toHaveCount(0);
     await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page)).not.toHaveClass(/dashed/);
+  });
+});
+
+test.describe('preview square U4 and 1024 px pill', () => {
+  test('opening the square never zooms in and paints the source crop in under 100 ms', async ({
+    page,
+  }) => {
+    await openApp(page, { ...patchScenario, patch: { delayMs: 1200 } });
+    await showPane(page, 'preview');
+    const zoomText = () => page.locator('.preview-pane .zoom-readout').first().textContent();
+    await page.locator('.canvas-well').hover();
+    expect(await zoomText()).toBe('100%');
+
+    // Measure browser click-to-paint latency from clicking Preview until the framed source crop paints.
+    const paintPromise = previewButton(page).evaluate(
+      (btn) =>
+        new Promise<number>((resolve) => {
+          let clickedAt = 0;
+          const waitPaint = () => {
+            const frameEl = document.querySelector('[data-testid="patch-frame"]');
+            const outlineEl = document.querySelector('.patch-frame-outline');
+            if (frameEl && outlineEl) {
+              requestAnimationFrame(() => resolve(performance.now() - clickedAt));
+            } else {
+              requestAnimationFrame(waitPaint);
+            }
+          };
+          btn.addEventListener(
+            'click',
+            () => {
+              clickedAt = performance.now();
+              requestAnimationFrame(waitPaint);
+            },
+            { once: true, capture: true },
+          );
+        }),
+    );
+    await previewButton(page).click();
+    const paintMs = await paintPromise;
+    await expect(frame(page)).toBeVisible();
+    await expect(page.locator('.patch-frame-outline')).toBeVisible();
+
+    // Source crop paints first well under 100 ms, before the delayed 1200 ms host result.
+    expect(paintMs).toBeLessThan(100);
+    await expect(frame(page).locator('img')).toHaveCount(0);
+    // Opening the square never zooms in (stays at 100 %, never jumps to 226 %).
+    await page.locator('.canvas-well').hover();
+    expect(await zoomText()).toBe('100%');
+  });
+
+  test('@visual preview-pill-1024', async ({ page }) => {
+    test.skip(!test.info().project.name.endsWith('-1024'), '1024 px pill visual');
+    await openApp(page, patchScenario);
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await expandTray(fix(page, 'Noise'));
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: 'See it on this photo' })
+      .click();
+    const controls = squareControls(page);
+    await expect(controls).toBeVisible();
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => document.fonts.ready);
+    await expect(controls).toHaveScreenshot('preview-pill-1024.png');
   });
 });

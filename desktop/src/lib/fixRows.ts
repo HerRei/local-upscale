@@ -7,6 +7,7 @@ import type {
   CatalogModel,
   DeviceInfo,
   ModelDownloadStatus,
+  RemoveGenerativeLimit,
   StepStageSelection,
   UiSettings,
 } from './types';
@@ -386,6 +387,25 @@ export function removeMethodOf(
 
 export const REMOVE_MODEL_FEATURE = `${REMOVE_FEATURE}_model`;
 export const REMOVE_GENERATIVE_FEATURE = `${REMOVE_FEATURE}_generative`;
+/** Default maximum connected painted share for Generative fill (matches `repair_mask.rs`). */
+export const REMOVE_GENERATIVE_LIMIT = 0.15;
+
+/** Whole-number percentage for the painted share, rounded up. */
+export function generativeSharePercent(share: number): number {
+  return Math.ceil(share * 100 - 1e-9);
+}
+
+/** Whole-number percentage for the Generative limit, rounded down. */
+export function generativeLimitPercent(limit: number): number {
+  return Math.floor(limit * 100 + 1e-9);
+}
+
+/** Tooltip and Start block title when one painted object exceeds the Generative fill limit. */
+export function generativeTooLargeTitle(over: RemoveGenerativeLimit): string {
+  const share = generativeSharePercent(over.share);
+  const limit = generativeLimitPercent(over.limit);
+  return `One painted object covers ${share} % of the photo. Generative fills up to ${limit} %; above that it tends to invent something new. Paint less, or use MI-GAN.`;
+}
 
 /** Why a fill method cannot be chosen, or ''. */
 export function fillBlock(
@@ -396,6 +416,8 @@ export function fillBlock(
     ganModel: CatalogModel | undefined;
     /** A generative fill model of the library is installed. */
     generativeInstalled: boolean;
+    /** Set when the open photo's largest painted object exceeds the Generative limit (C12). */
+    generativeTooLarge?: RemoveGenerativeLimit | null;
   },
 ): string {
   if (method === 'gan') {
@@ -406,7 +428,8 @@ export function fillBlock(
   if (method === 'generative') {
     if (!context.features.includes(REMOVE_GENERATIVE_FEATURE))
       return 'Not available in this engine.';
-    return context.generativeInstalled ? '' : 'Needs a fill model from the library.';
+    if (!context.generativeInstalled) return 'Needs a fill model from the library.';
+    return context.generativeTooLarge ? generativeTooLargeTitle(context.generativeTooLarge) : '';
   }
   return '';
 }

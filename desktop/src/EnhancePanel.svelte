@@ -181,6 +181,7 @@
     showCropGuide,
     paintRepair,
     paintRemove,
+    useRemoveMiGan = () => {},
     paintText,
     paintArea,
     clearArea,
@@ -279,6 +280,7 @@
     hasNothingToRun,
     nothingToRunReason,
     temporalUnavailableReason,
+    removeGenerativeNote = '',
     chosenPhotoModel,
     photoModelReason,
     fixPlanSupported,
@@ -2654,6 +2656,15 @@
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
       {:else if unpaintedNote}
         <p class="inline-warning" role="status">{unpaintedNote}</p>
+      {/if}{#if removeGenerativeNote}
+        <p class="inline-warning" role="status">
+          {removeGenerativeNote}{' '}<button
+            class="link-button"
+            type="button"
+            disabled={settingsLocked}
+            on:click={useRemoveMiGan}>Use MI-GAN</button
+          >
+        </p>
       {/if}{#if multiFrameNote}
         <p class="inline-warning" role="status">{multiFrameNote}</p>
       {/if}{#if formatWarning}

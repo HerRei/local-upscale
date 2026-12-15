@@ -10682,6 +10682,63 @@ describe('Concurrent model downloads in the Model Library', () => {
       ),
     );
   });
+
+  it('a download error does not follow to another photo', async () => {
+    const snapshot = readySnapshot([image('photo-a', true), image('photo-b', false)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = false;
+
+    const hostSnapshot = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      for (const item of hostSnapshot.media) item.selected = item.id === id;
+      return undefined;
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(hostSnapshot));
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    emitWorker({
+      type: 'download-failed',
+      data: {
+        model_id: 'localsr_quick_x4_v1',
+        error_message: 'LocalSR Photo S: download checksum mismatch',
+        reason: 'damaged',
+        downloaded_bytes: 0,
+        total_bytes: 2_479_984,
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
+
+    // Selecting another photo hides the download error line.
+    await user.click(screen.getByRole('button', { name: /^photo-b\.png/ }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toContain(
+        'Download failed',
+      ),
+    );
+
+    // Returning to photo-a shows it again while the model is still needed.
+    await user.click(screen.getByRole('button', { name: /^photo-a\.png/ }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
+
+    // Switching away from the failed model hides the error line on photo-a too.
+    await user.click(screen.getByRole('radio', { name: 'Best' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toContain(
+        'Download failed',
+      ),
+    );
+  });
 });
 
 describe('video Same size, Fix, and Output resolution', () => {
@@ -21210,6 +21267,92 @@ describe('Remove objects', () => {
     };
     // Centred on (500, 400): x = round((500 - 192)/16)*16 = 304, y = round((400 - 192)/16)*16 = 208.
     expect(req.region).toEqual({ x: 304, y: 208, width: 384, height: 384 });
+  });
+
+  it('a stored Generative with too much paint blocks Start and offers MI-GAN', async () => {
+    const snapshot = objectsSnapshot(
+      {
+        remove_marks: 1,
+        remove_rev: 1,
+        remove_generative: { share: 0.231, limit: 0.159 },
+      },
+      [...FEATURES, 'image_remove_objects_model', 'image_remove_objects_generative'],
+    );
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'generative' } }];
+    snapshot.edit.step_models = [
+      ...(snapshot.edit.step_models ?? []),
+      {
+        ...snapshot.edit.step_models![0],
+        model_id: 'remove_gen_fill',
+        task: 'remove',
+        installed: true,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    const expectedTitle =
+      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+
+    const note = within(foot()).getByText(
+      /Remove objects: the painted area is too large for Generative\./,
+    );
+    expect(note).toBeTruthy();
+    const useMigan = within(foot()).getByRole('button', { name: 'Use MI-GAN' });
+    expect(useMigan.classList.contains('link-button')).toBe(true);
+
+    const start = document.querySelector<HTMLButtonElement>(
+      '.status-actions button.primary.start',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe(expectedTitle);
+
+    await user.click(useMigan);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'remove', params: { remove_method: 'gan' } }],
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        within(foot()).queryByText(/the painted area is too large for Generative\./),
+      ).toBeNull(),
+    );
+    expect(start.disabled).toBe(false);
+  });
+
+  it('in a batch the Generative size-limit note names the first affected photo', async () => {
+    const first = { ...image('first', true), remove_marks: 1, remove_rev: 1 };
+    const second = {
+      ...image('second', false),
+      remove_marks: 1,
+      remove_rev: 1,
+      remove_generative: { share: 0.21, limit: 0.15 },
+    };
+    const snapshot = readySnapshot([first, second]);
+    snapshot.engine!.features.push(
+      ...FEATURES,
+      'image_remove_objects_model',
+      'image_remove_objects_generative',
+    );
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+      step_stages: [{ step: 'remove', params: { remove_method: 'generative' } }],
+    });
+    await mountWith(snapshot);
+    expect(
+      within(foot()).getByText(/second\.png: the painted area is too large for Generative\./),
+    ).toBeTruthy();
+    const onlyOne = screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+    const all = screen.getByRole('button', { name: 'Upscale all 2' }) as HTMLButtonElement;
+    expect(onlyOne.disabled).toBe(false);
+    expect(all.disabled).toBe(true);
+    expect(all.title).toBe(
+      'One painted object covers 21 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.',
+    );
   });
 });
 

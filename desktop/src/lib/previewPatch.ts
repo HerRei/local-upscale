@@ -1,7 +1,7 @@
 import { DEREFLECT_FAMILY } from './dereflect';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
-import { panBounds, zoomLimits, type Point, type Size } from './viewport';
+import { panBounds, type Point, type Size } from './viewport';
 import type { PatchRegion, PatchState, PatchStep, StartBatchInput, UiSettings } from './types';
 
 /** The patch is this many source pixels on a side, or the picture's shorter side when smaller. */
@@ -27,29 +27,6 @@ function snapAxis(value: number, side: number, extent: number): number {
   return Math.max(0, Math.min(snapped, Math.floor(room / SNAP) * SNAP));
 }
 
-/** Screen pixels kept free around the square when the preview opens: the bar and some air. */
-const OPENING_MARGIN = 120;
-
-/**
- * The viewer's zoom for opening the preview: one source pixel per screen pixel, or lower when the
- * canvas's unobstructed height or width is smaller than the square, so the whole square is in view.
- * The viewer's zoom is relative to Fit (1 is Fit), so it comes from the fitted size: a 6000 px
- * photo fitted to 768 px is 7.8 at 1:1. It never goes above the viewer's own limits.
- */
-export function openingZoom(
-  image: Size,
-  fitted: Size,
-  canvas: Size,
-  square: number,
-  topInset = 0,
-): number {
-  const limits = zoomLimits(image, fitted);
-  const verticalMargin = Math.max(OPENING_MARGIN, topInset + 32);
-  const room = Math.max(1, Math.min(canvas.width - OPENING_MARGIN, canvas.height - verticalMargin));
-  const roomZoom = (room * image.width) / (Math.max(1, square) * Math.max(1, fitted.width));
-  return Math.max(limits.min, Math.min(limits.max, limits.actual, roomZoom));
-}
-
 export interface PatchPanBounds {
   x: number;
   minY: number;
@@ -57,25 +34,30 @@ export interface PatchPanBounds {
 }
 
 /**
- * Pan limits while the preview bar sits at the top of the canvas: the sides and bottom stay
- * clamped to the canvas, while the top edge can pan down to `topInset` so a square near the
- * top of the photo is not hidden behind the bar.
+ * Pan limits while the preview square sits over the canvas: the sides and bottom keep `margin`
+ * px of breathing room when zoomed in, while the top edge can pan down to `topInset` so a square
+ * near the top of the photo keeps its pill inside the viewer.
  */
 export function patchPanBounds(
   canvas: Size,
   fitted: Size,
   zoom: number,
   topInset = 0,
+  margin = 0,
 ): PatchPanBounds {
   const base = panBounds(canvas, fitted, zoom);
-  if (!(topInset > 0)) {
-    return { x: base.x, minY: -base.y, maxY: base.y };
-  }
+  const scaledWidth = Math.max(1, fitted.width) * zoom;
   const scaledHeight = Math.max(1, fitted.height) * zoom;
+  const halfExcessX = (scaledWidth - Math.max(1, canvas.width)) / 2;
   const halfExcessY = (scaledHeight - Math.max(1, canvas.height)) / 2;
+  const x = margin > 0 ? Math.max(0, halfExcessX + margin) : base.x;
+  const minY = margin > 0 ? -Math.max(0, halfExcessY + margin) : -base.y;
+  if (!(topInset > 0)) {
+    return { x, minY, maxY: -minY };
+  }
   return {
-    x: base.x,
-    minY: -base.y,
+    x,
+    minY,
     maxY: Math.max(topInset / 2, halfExcessY + topInset),
   };
 }
@@ -85,35 +67,6 @@ export function clampPatchPan(point: Point, bounds: PatchPanBounds): Point {
     x: Math.max(-bounds.x, Math.min(bounds.x, point.x)),
     y: Math.max(bounds.minY, Math.min(bounds.maxY, point.y)),
   };
-}
-
-/** Pan that centres `region` in the area below `topInset`, held to `patchPanBounds`. */
-export function patchCentrePan(
-  region: PatchRegion,
-  image: Size,
-  fitted: Size,
-  zoom: number,
-  canvas: Size,
-  topInset = 0,
-): Point {
-  const offsetX = ((region.x + region.width / 2) / Math.max(1, image.width) - 0.5) * fitted.width;
-  const offsetY =
-    ((region.y + region.height / 2) / Math.max(1, image.height) - 0.5) * fitted.height;
-  return clampPatchPan(
-    { x: -offsetX * zoom, y: -offsetY * zoom + topInset / 2 },
-    patchPanBounds(canvas, fitted, zoom, topInset),
-  );
-}
-
-/**
- * The zoom at which one pixel of an upscaled result is one screen pixel: the 1:1 zoom of the
- * source times the step's scale, held to the viewer's ceiling. Null for a step that is not
- * larger than the source, which 1:1 already shows.
- */
-export function resultZoom(image: Size, fitted: Size, scale: number): number | null {
-  if (!(scale > 1)) return null;
-  const limits = zoomLimits(image, fitted);
-  return Math.min(limits.max, limits.actual * scale);
 }
 
 export interface ScreenRect {
@@ -142,13 +95,6 @@ export function frameOnScreen(
     right: left + (region.width / image.width) * width,
     bottom: top + (region.height / image.height) * height,
   };
-}
-
-/** The canvas lies wholly inside the square: no edge of its frame is in view. */
-export function viewInsideFrame(frame: ScreenRect, canvas: Size): boolean {
-  return (
-    frame.left < 0 && frame.top < 0 && frame.right > canvas.width && frame.bottom > canvas.height
-  );
 }
 
 /** Positions snap to 16 px and stay inside the picture. */
@@ -313,21 +259,6 @@ export function patchPlanEntries(
   }));
 }
 
-export interface PatchChip {
-  /** `original`, or the step's key. */
-  id: string;
-  /** Index into the state's steps; -1 for Original. */
-  index: number;
-  label: string;
-  state: 'original' | PatchStep['state'];
-  disabled: boolean;
-  title: string;
-}
-
-function seconds(value: number): string {
-  return value < 10 ? value.toFixed(1) : String(Math.round(value));
-}
-
 /** What the running slot text reads while a step runs, with window count above 1. */
 export function runningText(
   step: Pick<PatchStep, 'done' | 'total'> | null | undefined,
@@ -336,45 +267,6 @@ export function runningText(
 ): string {
   const count = step?.total && step.total > 1 ? ` ${step.done ?? 0}/${step.total}` : '';
   return `${name}${count} · ${elapsedSeconds} s`;
-}
-
-/**
- * `Original` and one chip per plan step. The state fills in what the host reports; a step the
- * host has not reported yet is waiting.
- */
-export function patchChips(
-  state: PatchState | null | undefined,
-  plan: PatchPlanEntry[],
-): PatchChip[] {
-  const chips: PatchChip[] = [
-    { id: 'original', index: -1, label: 'Original', state: 'original', disabled: false, title: '' },
-  ];
-  const steps = matchedSteps(state, plan);
-  plan.forEach((entry, index) => {
-    const step = steps[index];
-    const id = patchStepKey(step) || `step-${index}`;
-    const stepState = step.state;
-    let label = entry.name;
-    let title = '';
-    if (stepState === 'missing') {
-      label = `↓ ${entry.name}`;
-      title = `${entry.modelName ?? entry.name} is not downloaded.`;
-    } else if (stepState === 'skipped') {
-      title = step.note;
-    } else if (stepState === 'done') {
-      if (step.note) title = step.note;
-      else if (step.seconds) title = `After ${entry.name} · ${seconds(step.seconds)} s`;
-    }
-    chips.push({
-      id,
-      index,
-      label,
-      state: stepState,
-      disabled: stepState === 'skipped',
-      title,
-    });
-  });
-  return chips;
 }
 
 /**

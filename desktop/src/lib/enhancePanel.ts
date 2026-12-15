@@ -308,6 +308,8 @@ export interface EnhancePanelView {
   hasNothingToRun: boolean;
   nothingToRunReason: string;
   temporalUnavailableReason: string;
+  /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
+  removeGenerativeNote?: string;
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;
@@ -401,6 +403,8 @@ export interface EnhancePanelActions {
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   paintRemove: () => void;
+  /** Switches Remove objects fill method to MI-GAN from the foot note (W-15). */
+  useRemoveMiGan?: () => void;
   paintText: () => void;
   /** Opens painting the area of a step (named as its row is) on the open photo. */
   paintArea: (step: string, label: string) => void;

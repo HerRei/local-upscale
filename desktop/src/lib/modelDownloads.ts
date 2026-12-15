@@ -16,8 +16,43 @@ interface PreparationState {
   preparingPendingIds: string[];
 }
 
+export interface RememberedFailureScope {
+  /** The photo that was open when the failure happened ('' when none was open). */
+  mediaId: string;
+  /** True when the download was started directly from the Model library. */
+  fromLibrary: boolean;
+}
+
+/**
+ * Download failures that belong to the open photo and are still relevant (W-18 #4).
+ * Plan/preview/check failures show only while that photo is open and the model is still needed;
+ * library failures show while that photo is open until cleared or completed.
+ */
+export function visibleDownloadFailures(input: {
+  ids: readonly string[];
+  failures: Record<string, DownloadFailure>;
+  scopes: Record<string, RememberedFailureScope>;
+  selectedMediaId: string;
+  neededModelIds: ReadonlySet<string>;
+}): DownloadFailure[] {
+  const result: DownloadFailure[] = [];
+  for (const id of input.ids) {
+    const failure = input.failures[id];
+    if (!failure) continue;
+    const scope = input.scopes[id];
+    if (scope) {
+      if (scope.mediaId !== input.selectedMediaId) continue;
+      if (!scope.fromLibrary && !input.neededModelIds.has(id)) continue;
+    }
+    result.push(failure);
+  }
+  return result;
+}
+
 interface ModelDownloadsOptions {
   getSnapshot: () => AppSnapshot;
+  getSelectedMediaId?: () => string;
+  getNeededModelIds?: () => ReadonlySet<string>;
   getDownloadMap: () => ReadonlyMap<string, ModelDownloadStatus>;
   getActiveDownloads: () => ModelDownloadStatus[];
   getActiveDownload: () => string;
@@ -50,6 +85,8 @@ function parseFailureReason(raw: unknown): DownloadFailure['reason'] {
 
 export function createModelDownloads({
   getSnapshot,
+  getSelectedMediaId = () => '',
+  getNeededModelIds,
   getDownloadMap,
   getActiveDownloads,
   getActiveDownload,
@@ -64,11 +101,13 @@ export function createModelDownloads({
   const downloadErrors = writable<Record<string, string>>({});
   const downloadFailures = writable<Record<string, DownloadFailure>>({});
   const rememberedFailureIds = writable<string[]>([]);
+  const rememberedFailureScopes = writable<Record<string, RememberedFailureScope>>({});
   const cancellingDownloads = writable(false);
   /** What an interrupted or cancelled download kept per model id, until it completes. */
   const keptDownloadBytes = writable<Record<string, number>>({});
   const downloadAcceptedTerms = writable<Record<string, boolean>>({});
   const cancelledDownloads = new Set<string>();
+  const libraryDownloads = new Set<string>();
   const inflightDownloads = new Map<string, Promise<void>>();
   const downloadWaiters = new Map<string, Array<() => void>>();
   const downloadRun = new DownloadRun();
@@ -100,18 +139,37 @@ export function createModelDownloads({
     clearDownloadError(modelId);
     const ids = get(rememberedFailureIds);
     if (ids.includes(modelId)) rememberedFailureIds.set(ids.filter((id) => id !== modelId));
+    rememberedFailureScopes.update((scopes) => {
+      if (!(modelId in scopes)) return scopes;
+      const next = { ...scopes };
+      delete next[modelId];
+      return next;
+    });
   }
 
   function clearRememberedFailures(): void {
     rememberedFailureIds.set([]);
+    rememberedFailureScopes.set({});
   }
 
-  function rememberFailure(modelId: string): void {
+  function rememberFailure(modelId: string, fromLibrary = false): void {
     const ids = get(rememberedFailureIds);
     if (!ids.includes(modelId)) rememberedFailureIds.set([...ids, modelId]);
+    const mediaId = getSelectedMediaId();
+    const notPlanScoped =
+      fromLibrary ||
+      libraryDownloads.has(modelId) ||
+      (getNeededModelIds !== undefined && !getNeededModelIds().has(modelId));
+    rememberedFailureScopes.update((scopes) => ({
+      ...scopes,
+      [modelId]: {
+        mediaId,
+        fromLibrary: notPlanScoped,
+      },
+    }));
   }
 
-  function recordDownloadFailure(modelId: string, error: unknown): void {
+  function recordDownloadFailure(modelId: string, error: unknown, fromLibrary = false): void {
     const message = errorMessageText(error);
     const failures = get(downloadFailures);
     if (!(modelId in failures)) {
@@ -128,7 +186,7 @@ export function createModelDownloads({
         },
       });
     }
-    rememberFailure(modelId);
+    rememberFailure(modelId, fromLibrary);
   }
 
   function settleDownloadWaiters(modelId: string): void {
@@ -319,8 +377,13 @@ export function createModelDownloads({
     cancellingDownloads.set(false);
   }
 
-  async function runDownload(target: StageTarget | undefined, accepted?: boolean): Promise<void> {
+  async function runDownload(
+    target: StageTarget | undefined,
+    accepted?: boolean,
+    options?: { fromLibrary?: boolean },
+  ): Promise<void> {
     if (!target) return;
+    const fromLibrary = Boolean(options?.fromLibrary);
     const existing = inflightDownloads.get(target.model_id);
     if (existing) {
       try {
@@ -347,6 +410,8 @@ export function createModelDownloads({
       clearRememberedFailures();
     }
     cancelledDownloads.delete(target.model_id);
+    if (fromLibrary) libraryDownloads.add(target.model_id);
+    else libraryDownloads.delete(target.model_id);
     let requestPromise: Promise<void> | undefined;
     try {
       if (!target.automated_download_allowed) {
@@ -376,8 +441,9 @@ export function createModelDownloads({
         showModal('Import failed', message);
         return;
       }
-      recordDownloadFailure(target.model_id, error);
+      recordDownloadFailure(target.model_id, error, fromLibrary);
     } finally {
+      libraryDownloads.delete(target.model_id);
       forgetInflightDownload(target.model_id, requestPromise);
     }
   }
@@ -404,9 +470,11 @@ export function createModelDownloads({
         }
         if (id) cancelledDownloads.delete(id);
       } else if (message.type === 'download-completed' && id) {
+        libraryDownloads.delete(id);
         downloadRun.completed(id);
         settleDownloadWaiters(id);
       } else if (message.type === 'download-cancelled' && id) {
+        libraryDownloads.delete(id);
         cancelledDownloads.delete(id);
         clearStartAfterDownload(id);
         downloadRun.dropped(id);
@@ -440,7 +508,8 @@ export function createModelDownloads({
             message: errorMessage,
           },
         }));
-        rememberFailure(id);
+        rememberFailure(id, libraryDownloads.has(id));
+        libraryDownloads.delete(id);
       }
     }
   }
@@ -449,6 +518,7 @@ export function createModelDownloads({
     downloadErrors,
     downloadFailures,
     rememberedFailureIds,
+    rememberedFailureScopes,
     cancellingDownloads,
     keptDownloadBytes,
     downloadAcceptedTerms,
