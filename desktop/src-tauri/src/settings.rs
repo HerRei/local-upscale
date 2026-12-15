@@ -2129,4 +2129,63 @@ mod recipe_list_tests {
             assert!(reject_engine_folder(&link.join("nested"), "model folder", &roots).is_err());
         }
     }
+
+    #[test]
+    fn loading_old_recipe_and_settings_keeps_stored_blur_jpeg_noise_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let payload = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "task": "upscale",
+                "selected_model_id": "realplksr_nomoswebphoto_x4",
+                "output_scale": 4,
+                "fixes": ["blur", "jpeg", "noise"],
+                "fix_stages": [
+                    {"fix": "blur", "model_id": "nafnet_gopro_deblur"},
+                    {"fix": "jpeg", "model_id": "fbcnn_color"},
+                    {"fix": "noise", "model_id": "scunet_color_real_psnr"}
+                ]
+            },
+            "recipes": [
+                {
+                    "id": "old-order",
+                    "name": "Old order",
+                    "task": "upscale",
+                    "model_id": "realplksr_nomoswebphoto_x4",
+                    "output_scale": 4,
+                    "tile_size": 256,
+                    "halo": 32,
+                    "precision": "fp16",
+                    "safe_memory": false,
+                    "fixes": ["blur", "jpeg", "noise"],
+                    "stages": [
+                        {"kind": "restore", "model_id": "nafnet_gopro_deblur", "fix": "blur"},
+                        {"kind": "deblock", "model_id": "fbcnn_color", "fix": "jpeg"},
+                        {"kind": "restore", "model_id": "scunet_color_real_psnr", "fix": "noise"},
+                        {"kind": "upscale", "model_id": "realplksr_nomoswebphoto_x4"}
+                    ]
+                }
+            ]
+        });
+        write(&paths, payload);
+
+        let (loaded_ui, loaded_recipes) = load(&paths);
+        let ui_order: Vec<&str> = loaded_ui
+            .fix_stages
+            .iter()
+            .map(|stage| stage.fix.as_str())
+            .collect();
+        assert_eq!(ui_order, ["blur", "jpeg", "noise"]);
+        assert_eq!(loaded_recipes.len(), 1);
+        let recipe_order: Vec<Option<&str>> = loaded_recipes[0]
+            .stages
+            .iter()
+            .map(|stage| stage.fix.as_deref())
+            .collect();
+        assert_eq!(
+            recipe_order,
+            [Some("blur"), Some("jpeg"), Some("noise"), None]
+        );
+    }
 }

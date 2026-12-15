@@ -1116,7 +1116,7 @@ fn default_download_phase() -> String {
 pub struct JobStep {
     /// The request stage's kind: `restore`, `deblock`, `upscale`, `face_restore`, a step's.
     pub kind: String,
-    /// `blur`, `jpeg`, `noise`, `colour`, or empty for a stage that fixes nothing.
+    /// `jpeg`, `noise`, `blur`, `colour`, or empty for a stage that fixes nothing.
     pub fix: String,
     pub model_id: String,
     /// `waiting`, `running`, `done` or `skipped`.
@@ -1362,7 +1362,7 @@ pub struct AutopilotChange {
     /// Preset upscaler model chosen for `(quality, content, output_scale)` when `output_scale > 1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaler_model_id: Option<String>,
-    /// Fix stages to tick or update (`blur`, `jpeg`, `noise`), in pipeline order.
+    /// Fix stages to tick or update (`jpeg`, `noise`, `blur`), in pipeline order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<AutopilotFixChange>,
     /// Step stages to enable (`faces`, `lowlight`, `dehalo`, `text`, `deinterlace`, `stabilise`).

@@ -9758,7 +9758,7 @@ fn validate_fix_selections(stages: &[crate::types::FixStageSelection]) -> AppRes
         })
     {
         return Err(AppError::Validation(
-            "choose up to four different fixes: blur, JPEG, noise or colour".into(),
+            "choose up to four different fixes: JPEG, noise, blur or colour".into(),
         ));
     }
     for stage in stages {

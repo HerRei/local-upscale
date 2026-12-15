@@ -47,7 +47,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | `audio` | `audio_denoise` (10) |
 | `geometry` | `deinterlace` (10), `stabilise` (20) |
 | `cleanup` | `raw_denoise` (1), `remove` (2), `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6), `temporal_denoise` (7, video) |
-| `restore` | `blur` (10), `jpeg` (20), `noise` (30), `colour` (40) |
+| `restore` | `jpeg` (10), `noise` (20), `blur` (30), `colour` (40) |
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | none (`face_restore` was removed; the host keeps `settings.rs` `drop_the_old_faces_step` to clean old saved settings) |
 | `temporal` | `deflicker` (10), `interpolate` (20) |
@@ -58,10 +58,10 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 
 The Fix list shows the steps that have a Fix row, in the same order (`fixRowOrder`, pinned in `desktop/src/lib/fixRows.test.ts`):
 
-- A photo: Dust & scratches (`repair`), Reflections (`dereflect`), Low light (`lowlight`), Blur, JPEG artifacts, Noise, Colour.
-- A video: Stabilise, Temporal denoise, Blur, Compression (`jpeg`), Noise, Colour, De-flicker.
+- A photo: Dust & scratches (`repair`), Reflections (`dereflect`), Low light (`lowlight`), JPEG artifacts, Noise, Blur, Colour.
+- A video: Stabilise, Temporal denoise, Compression (`jpeg`), Noise, Blur, Colour, De-flicker.
 
-Some of these rows appear only when the engine lists the step's `required_feature`. `remove_background` and `deinterlace` have no Fix row. `DEFAULT_FIX_ORDER` lists the fix kinds by `order`: `blur`, `jpeg`, `noise`, `colour`. `fix_chip_order` is a second number on the same steps (`noise` 1, `blur` 2, `jpeg` 3, `colour` 4), exported to `steps.json` for the Fix chips.
+Some of these rows appear only when the engine lists the step's `required_feature`. `remove_background` and `deinterlace` have no Fix row. `DEFAULT_FIX_ORDER` lists the fix kinds by `order`: `jpeg`, `noise`, `blur`, `colour`. `fix_chip_order` is a second number on the same steps (`noise` 1, `blur` 2, `jpeg` 3, `colour` 4), exported to `steps.json` for the Fix chips.
 
 ## Adding a New Step
 

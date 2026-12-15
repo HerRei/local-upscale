@@ -2981,7 +2981,7 @@ function hostScript(scenario: Scenario): void {
           ) {
             throw 'The photo or the settings changed.';
           }
-          const FIX_ORDER = ['blur', 'jpeg', 'noise', 'colour'];
+          const FIX_ORDER = ['jpeg', 'noise', 'blur', 'colour'];
           const next = structuredClone(effectiveInput);
           const stages: Json[] = (next.fix_stages ??= []);
           const change = selectedAlternative?.change ?? altPlan.change;

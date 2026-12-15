@@ -6696,10 +6696,10 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          fixes: ['blur', 'jpeg'],
+          fixes: ['jpeg', 'blur'],
           fix_stages: [
-            { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' },
             { fix: 'jpeg', model_id: 'fbcnn_color' },
+            { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' },
           ],
         }),
       ),
@@ -6942,16 +6942,16 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    // Blur enters before noise; the chosen denoiser remains primary.
+    // Blur enters after noise and becomes the new last fix (primary).
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          fixes: ['blur', 'noise'],
-          selected_model_id: 'scunet_color_real_psnr',
+          fixes: ['noise', 'blur'],
+          selected_model_id: 'nafnet_reds_deblur',
           fix_stages: [
-            { fix: 'blur', model_id: 'nafnet_reds_deblur' },
             { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+            { fix: 'blur', model_id: 'nafnet_reds_deblur' },
           ],
         }),
       ),
@@ -6959,7 +6959,7 @@ describe('LocalSR desktop interface', () => {
     await openAdvancedSettings(user);
     expect(
       within(screen.getByRole('list', { name: 'Stages' })).getByText(
-        'Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.',
+        'Can add artifacts to sharp pictures and line art.',
       ),
     ).toBeTruthy();
   });
@@ -7384,15 +7384,15 @@ describe('Several fixes in one pass', () => {
       true,
     );
     await openAdvancedSettings(user);
-    expect(labels()).toEqual(['Blur', 'JPEG', 'Noise', 'Upscale 4×']);
+    expect(labels()).toEqual(['JPEG', 'Noise', 'Blur', 'Upscale 4×']);
     const move = (name: string) => screen.getByRole('button', { name });
     // Each fix offers only the moves it can make.
-    expect(screen.queryByRole('button', { name: 'Move the blur fix earlier' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Move the noise fix later' })).toBeNull();
-    expect(move('Move the JPEG fix earlier')).toBeTruthy();
-    expect(move('Move the JPEG fix later')).toBeTruthy();
-    const jpegRow = rows()[1];
-    const end = jpegRow.querySelector('.plan-end')!;
+    expect(screen.queryByRole('button', { name: 'Move the JPEG fix earlier' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Move the blur fix later' })).toBeNull();
+    expect(move('Move the noise fix earlier')).toBeTruthy();
+    expect(move('Move the noise fix later')).toBeTruthy();
+    const noiseRow = rows()[1];
+    const end = noiseRow.querySelector('.plan-end')!;
     expect([...end.querySelectorAll('button')].map((button) => button.textContent)).toEqual([
       '↑',
       '↓',
@@ -7402,21 +7402,21 @@ describe('Several fixes in one pass', () => {
       [...rows()[2].querySelectorAll('.plan-end button')].map((button) => button.textContent),
     ).toEqual(['↑']);
     expect(document.querySelector('.move-gap')).toBeNull();
-    expect(move('Move the JPEG fix earlier').getAttribute('title')).toBe('Move earlier');
-    expect(move('Move the JPEG fix later').getAttribute('title')).toBe('Move later');
-    expect(jpegRow.querySelector('.name')?.getAttribute('title')).toBe('FBCNN Color');
-    expect(rows()[0].querySelector('.plan-note')?.textContent).toMatch(/^Can add artifacts/);
+    expect(move('Move the noise fix earlier').getAttribute('title')).toBe('Move earlier');
+    expect(move('Move the noise fix later').getAttribute('title')).toBe('Move later');
+    expect(rows()[0].querySelector('.name')?.getAttribute('title')).toBe('FBCNN Color');
+    expect(rows()[2].querySelector('.plan-note')?.textContent).toMatch(/^Can add artifacts/);
     expect(screen.queryByText('Move earlier')).toBeNull();
 
-    await user.click(move('Move the noise fix earlier'));
-    expect(labels()).toEqual(['Blur', 'Noise', 'JPEG', 'Upscale 4×']);
+    await user.click(move('Move the blur fix earlier'));
+    expect(labels()).toEqual(['JPEG', 'Blur', 'Noise', 'Upscale 4×']);
     // The keyboard stays on the fix that moved.
-    expect(document.activeElement).toBe(move('Move the noise fix earlier'));
+    expect(document.activeElement).toBe(move('Move the blur fix earlier'));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'realplksr_nomoswebphoto_x4',
-        fixes: ['blur', 'noise', 'jpeg'],
-        fix_stages: [blur, { fix: 'noise', model_id: 'scunet_color_real_psnr' }, jpeg],
+        fixes: ['jpeg', 'blur', 'noise'],
+        fix_stages: [jpeg, blur, { fix: 'noise', model_id: 'scunet_color_real_psnr' }],
       }),
     );
 
@@ -7431,13 +7431,13 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'realplksr_nomoswebphoto_x4',
-        fix_stages: [blur, { fix: 'noise', model_id: 'nafnet_sidd_width64' }, jpeg],
+        fix_stages: [jpeg, blur, { fix: 'noise', model_id: 'nafnet_sidd_width64' }],
         preset_pins: { 'fix/noise/best': 'nafnet_sidd_width64' },
       }),
     );
     await openAdvancedSettings(user);
-    expect(within(rows()[1]).getByText(/Your pick/)).toBeTruthy();
-    expect(within(rows()[2]).queryByText(/Your pick/)).toBeNull();
+    expect(within(rows()[2]).getByText(/Your pick/)).toBeTruthy();
+    expect(within(rows()[1]).queryByText(/Your pick/)).toBeNull();
     await openFixOptions(user, 'JPEG artifacts');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
     library = screen.getByRole('dialog', { name: 'Model library' });
@@ -7450,15 +7450,15 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        fixes: ['noise', 'jpeg'],
-        fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }, jpeg],
+        fixes: ['jpeg', 'noise'],
+        fix_stages: [jpeg, { fix: 'noise', model_id: 'nafnet_sidd_width64' }],
       }),
     );
     // A fix moved to the top keeps the keyboard on its way back down.
     await openAdvancedSettings(user);
-    await user.click(move('Move the JPEG fix earlier'));
-    expect(labels()).toEqual(['JPEG', 'Noise', 'Upscale 4×']);
-    expect(document.activeElement).toBe(move('Move the JPEG fix later'));
+    await user.click(move('Move the noise fix earlier'));
+    expect(labels()).toEqual(['Noise', 'JPEG', 'Upscale 4×']);
+    expect(document.activeElement).toBe(move('Move the noise fix later'));
   });
 
   it('moves a fix without choosing anything again', async () => {
@@ -7670,7 +7670,7 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await openAdvancedSettings(user);
-    await user.click(screen.getByRole('button', { name: 'Move the noise fix earlier' }));
+    await user.click(screen.getByRole('button', { name: 'Move the blur fix earlier' }));
     api.saveRecipe.mockImplementationOnce(async (recipe: Recipe) => {
       snapshot.recipes = [recipe];
       snapshot.settings = structuredClone(lastSaved());
@@ -7682,17 +7682,17 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
     const recipe = api.saveRecipe.mock.calls[0][0];
-    expect(recipe.fixes).toEqual(['noise', 'blur']);
+    expect(recipe.fixes).toEqual(['blur', 'noise']);
     expect(recipe.stages).toEqual([
-      { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
       { kind: 'restore', model_id: 'nafnet_reds_deblur', fix: 'blur' },
+      { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
       { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
     const saved = await screen.findByRole('button', { name: /^Two fixes/ });
     expect(saved.getAttribute('aria-pressed')).toBe('true');
 
     await openAdvancedSettings(user);
-    await user.click(screen.getByRole('button', { name: 'Move the blur fix earlier' }));
+    await user.click(screen.getByRole('button', { name: 'Move the noise fix earlier' }));
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /^Two fixes/ }).getAttribute('aria-pressed')).toBe(
@@ -7702,8 +7702,8 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('button', { name: /^Two fixes/ }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        fixes: ['noise', 'blur'],
-        fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }, blur],
+        fixes: ['blur', 'noise'],
+        fix_stages: [blur, { fix: 'noise', model_id: 'scunet_color_real_psnr' }],
       }),
     );
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
@@ -10840,7 +10840,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     const sameSizeFixes = Array.from(cleanUpGroup().querySelectorAll('.fix-name')).map((el) =>
       el.textContent?.trim(),
     );
-    expect(sameSizeFixes).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    expect(sameSizeFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Clean up' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
       'Tick what is wrong with the photo so each fix runs at the original size before enlarging. Click a ticked row to change its model, strength, or painted area, and reorder fixes under Advanced settings.',
@@ -10851,7 +10851,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     const upscaleFixes = Array.from(cleanUpGroup().querySelectorAll('.fix-name')).map((el) =>
       el.textContent?.trim(),
     );
-    expect(upscaleFixes).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    expect(upscaleFixes).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Size' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
       'Same keeps the pixel size and runs only your ticked tools. 2× to 4× enlarges after clean-up, where the model runs at its native 4× scale and resizes smaller choices down. Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.',
@@ -13877,10 +13877,10 @@ describe('Enhance panel foot', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     const foot = document.querySelector('.panel-foot') as HTMLElement;
-    await waitFor(() => expect(green2PlanLine()).toBe('Blur → Noise → Upscale 4×'));
+    await waitFor(() => expect(green2PlanLine()).toBe('Noise → Blur → Upscale 4×'));
     const planEl = foot.querySelector('.foot-plan') as HTMLElement;
     expect(planEl.getAttribute('aria-label')).toBe(
-      'Advanced settings: Plan: Blur, Noise, Upscale 4×',
+      'Advanced settings: Plan: Noise, Blur, Upscale 4×',
     );
     expect(
       planEl.querySelector('.foot-advanced-value')?.textContent?.replace(/\s+/g, ' ').trim(),
@@ -14511,16 +14511,16 @@ describe('Plan sheet', () => {
     expect(within(sheet).getByRole('combobox', { name: 'Upscale model' })).toBeTruthy();
     expect(within(stages).getAllByRole('listitem')).toHaveLength(3);
 
-    await user.click(within(sheet).getByRole('button', { name: 'Move the blur fix later' }));
+    await user.click(within(sheet).getByRole('button', { name: 'Move the noise fix later' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ fixes: ['noise', 'blur'] }),
+        expect.objectContaining({ fixes: ['blur', 'noise'] }),
       ),
     );
     const fixLabels = Array.from(cleanUpGroup().querySelectorAll('.fix-name')).map((el) =>
       el.textContent?.trim(),
     );
-    expect(fixLabels).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    expect(fixLabels).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
 
     // This run controls live inside the sheet.
     for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
@@ -14667,7 +14667,7 @@ describe('Fix list', () => {
     const boxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
     expect(
       boxes.map((box) => box.closest('.fix-row')?.querySelector('.fix-name')?.textContent),
-    ).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    ).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     expect(boxes.every((box) => !box.checked)).toBe(true);
     expect(within(group).queryByRole('checkbox', { name: 'Faces' })).toBeNull();
 
@@ -14687,15 +14687,15 @@ describe('Fix list', () => {
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           fix_stages: [
-            expect.objectContaining({ fix: 'blur' }),
             expect.objectContaining({ fix: 'noise' }),
+            expect.objectContaining({ fix: 'blur' }),
           ],
         }),
       ),
     );
     expect(
       Array.from(group.querySelectorAll('.fix-name')).map((el) => el.textContent?.trim()),
-    ).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    ).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
   });
 
   it('names the model without its download size on a ticked row whose model is missing', async () => {
