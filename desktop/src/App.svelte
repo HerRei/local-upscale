@@ -5244,18 +5244,21 @@
     // Every press, also on the pressed segment, forgets the picks.
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
     // In Video AI mode, Quick picks FlashVSR v1.1 and Best picks hardware-sized SeedVR2.
+    // When no temporal video model fits this hardware, fall through to frame-by-frame.
     if (usingTemporalVideo) {
       const bundle = chooseVideoBundleForPreset(
         availableVideoBundlesForDevice(),
         kind,
         presetDevice,
       );
-      updateSettings({
-        quality: kind,
-        ...(bundle ? { selected_video_model_id: bundle.model_id } : {}),
-      });
-      termsAccepted = {};
-      return;
+      if (bundle) {
+        updateSettings({
+          quality: kind,
+          selected_video_model_id: bundle.model_id,
+        });
+        termsAccepted = {};
+        return;
+      }
     }
     // In Redraw · AI (Kandinsky) mode, keep Kandinsky (Q8 vs BF16 by hardware) and update all fix models.
     if (chosenPhotoModel) {

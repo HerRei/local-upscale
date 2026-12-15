@@ -12,6 +12,7 @@ import {
 } from './hardwarePreset';
 import { choosePresetModel, type PlanStage } from './plan';
 import type { CapabilityInfo, CatalogModel, CatalogVideoModel, DeviceInfo } from './types';
+import { videoModelUnavailable } from './videoEngines';
 
 const GIB = 1024 ** 3;
 
@@ -475,6 +476,45 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
       'seedvr2_3b_q4',
     );
+  });
+
+  it('never picks FP8 on a 32 GB Mac Best preset and returns undefined when all video models are filtered out', () => {
+    const snapshot = demoSnapshot();
+    const mac32Reported: DeviceInfo = {
+      id: 'mps',
+      type: 'mps',
+      name: 'Apple M2 Max',
+      // Metal working set on a 32 GB Mac (~0.74 * 32 GiB = 23.7 GiB -> igpu_large, >= 16 and < 30).
+      total_memory: 24 * GIB,
+      free_memory: 20 * GIB,
+      supports_fp16: true,
+      is_integrated: true,
+      neural_engine: true,
+      recommended_tile_sizes: [512],
+    };
+    const macEngine = { video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'] };
+    const mac32Caps = { devices: [mac32Reported, CPU], system_ram_total: 32 * GIB };
+    const mac32Bundles = snapshot.catalog.video_models.filter(
+      (model) => !videoModelUnavailable(model, macEngine, mac32Caps, 'mps'),
+    );
+    const mac32Best = chooseVideoBundleForPreset(mac32Bundles, 'best', mac32Reported);
+    expect(mac32Best).toBeDefined();
+    expect(mac32Best?.model_id).not.toBe('seedvr2_3b_fp8');
+    // Even if passed unfiltered catalog video models directly, Best on a 32 GB Mac must not pick FP8.
+    const mac32DirectBest = chooseVideoBundleForPreset(
+      snapshot.catalog.video_models,
+      'best',
+      mac32Reported,
+    );
+    expect(mac32DirectBest?.model_id).not.toBe('seedvr2_3b_fp8');
+
+    const cuda4Caps = { devices: [DGPU_4GB, CPU], system_ram_total: 16 * GIB };
+    const cuda4Bundles = snapshot.catalog.video_models.filter(
+      (model) => !videoModelUnavailable(model, macEngine, cuda4Caps, 'cuda:0'),
+    );
+    expect(cuda4Bundles).toEqual([]);
+    expect(chooseVideoBundleForPreset(cuda4Bundles, 'quick', DGPU_4GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset(cuda4Bundles, 'best', DGPU_4GB)).toBeUndefined();
   });
 
   it('skips coming-soon upscalers, fixes, photo bundles, and video bundles', () => {

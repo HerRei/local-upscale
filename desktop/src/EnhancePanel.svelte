@@ -132,6 +132,7 @@
     takesTuning,
     videoModelShortName,
     videoModelsForJob,
+    videoUnavailableSummary,
   } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
 
@@ -893,7 +894,7 @@
   );
   $: videoAiUnavailableReason =
     videoBundleList.length > 0 && !preferredVideoBundle
-      ? (videoAvailable[videoBundleList[0].model_id]?.reason ?? 'Not available on this device.')
+      ? videoUnavailableSummary(videoBundleList, videoAvailable, settings.device_id)
       : '';
   $: methodOffered =
     settings.task === 'video' ? videoBundleList.length > 0 : photoBundleList.length > 0;
