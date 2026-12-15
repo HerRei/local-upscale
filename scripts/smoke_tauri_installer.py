@@ -1047,7 +1047,7 @@ def main() -> int:
         "and uninstall it (exit 0, only the user's files left)",
     )
     parser.add_argument(
-        "--backend", choices=("CPU", "CUDA", "DirectML", "Intel-XPU", "AMD-ROCm", "MPS")
+        "--backend", choices=("CPU", "CUDA", "DirectML", "Intel-XPU", "AMD-ROCm", "MPS", "QNN")
     )
     parser.add_argument(
         "--update-target",

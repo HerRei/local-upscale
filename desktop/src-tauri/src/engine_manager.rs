@@ -92,16 +92,17 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
         "cuda" => 0,
         "rocm" => 1,
         "directml" => 2,
-        "mps" => 3,
-        "cpu" => 4,
-        _ => 5,
+        "qnn" => 3,
+        "mps" => 4,
+        "cpu" => 5,
+        _ => 6,
     };
     (rank, backend)
 }
 
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda"),
+        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
         "linux" => matches!(backend, "cpu" | "cuda" | "rocm"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",
@@ -113,6 +114,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
         "CUDA" => Ok("cuda".into()),
         "ROCM" => Ok("rocm".into()),
         "DIRECTML" => Ok("directml".into()),
+        "QNN" => Ok("qnn".into()),
         "CPU" => Ok("cpu".into()),
         "MPS" => Ok("mps".into()),
         _ => Err(invalid("Unsupported engine payload backend")),
@@ -120,7 +122,7 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
 }
 
 fn infer_backend_from_id(id: &str) -> Option<String> {
-    for backend in ["cuda", "rocm", "directml", "mps", "cpu"] {
+    for backend in ["cuda", "rocm", "directml", "qnn", "mps", "cpu"] {
         if id.contains(&format!("-{backend}-")) {
             return Some(backend.into());
         }

@@ -67,6 +67,8 @@ def probe(backend: str) -> dict[str, object]:
         result["onnxruntime_module"] = str(Path(ort.__file__).resolve())
         _check_qnn_plugin(result)
         result["onnx_providers"] = ort.get_available_providers()
+        if "DmlExecutionProvider" in result["onnx_providers"]:
+            raise RuntimeError(f"QNN artifact must not include DirectML ONNX Runtime: {result}")
         if "QNNExecutionProvider" not in result["onnx_providers"] and "qnn_devices" not in result:
             raise RuntimeError(f"QNN artifact lacks its ONNX execution provider: {result}")
         if torch.version.cuda is not None or torch.version.hip is not None:

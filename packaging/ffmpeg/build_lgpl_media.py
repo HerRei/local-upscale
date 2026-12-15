@@ -221,8 +221,43 @@ def msys_path(path: str | os.PathLike) -> str:
     return "/" + pure.drive.rstrip(":").lower() + pure.as_posix()[len(pure.drive) :]
 
 
+def windows_toolchain_config(arch: str | None = None) -> dict[str, object]:
+    """MSYS2 and MSVC toolchain settings for Windows x86_64 (UCRT64) or ARM64 (CLANGARM64)."""
+    raw = (platform.machine() if arch is None else arch).strip().lower()
+    if raw in {"arm64", "aarch64"}:
+        return {
+            "arch": "aarch64",
+            "msystem": "CLANGARM64",
+            "subdir": "clangarm64",
+            "cc": "clang",
+            "cxx": "clang++",
+            "objdump": "llvm-objdump",
+            "lib_machine": "arm64",
+            "vpx_target": "arm64-win64-gcc",
+            "needs_nasm": False,
+            "static_libgcc": False,
+        }
+    return {
+        "arch": "x86_64",
+        "msystem": "UCRT64",
+        "subdir": "ucrt64",
+        "cc": "gcc",
+        "cxx": "g++",
+        "objdump": "objdump",
+        "lib_machine": "x64",
+        "vpx_target": "x86_64-win64-gcc",
+        "needs_nasm": True,
+        "static_libgcc": True,
+    }
+
+
 def ffmpeg_configure_args(
-    prefix: str | Path, selected: dict[str, list[str]], system: str, extra: list[str] | None = None
+    prefix: str | Path,
+    selected: dict[str, list[str]],
+    system: str,
+    extra: list[str] | None = None,
+    *,
+    arch: str | None = None,
 ) -> list[str]:
     args = [
         f"--prefix={prefix}",
@@ -250,17 +285,20 @@ def ffmpeg_configure_args(
         # links into libavutil unconditionally although no Apple media API is enabled.
         args += [f"--extra-cflags={flag}", f"--extra-ldflags={flag} -Wl,-dead_strip_dylibs"]
     if system == "Windows":
-        # MinGW-w64 UCRT build: FFmpeg's own Win32 threads instead of winpthreads, the
-        # static codec libraries resolved through pkg-config --static, and libgcc linked
-        # in rather than shipped as a DLL.
+        # MinGW-w64 UCRT build (UCRT64 on x86_64, CLANGARM64 on ARM64): FFmpeg's own Win32
+        # threads instead of winpthreads and static codec libraries via pkg-config --static.
+        cfg = windows_toolchain_config(arch)
         args += [
             "--target-os=mingw32",
-            "--arch=x86_64",
+            f"--arch={cfg['arch']}",
             "--disable-pthreads",
             "--enable-w32threads",
             "--pkg-config-flags=--static",
-            "--extra-ldflags=-static-libgcc",
         ]
+        if cfg["cc"] != "gcc":
+            args += [f"--cc={cfg['cc']}", f"--cxx={cfg['cxx']}"]
+        if cfg["static_libgcc"]:
+            args.append("--extra-ldflags=-static-libgcc")
     if extra:
         args += extra
     return args
@@ -397,6 +435,7 @@ class Builder:
         self.system = platform.system()
         self.windows = self.system == "Windows"
         self.machine = platform.machine().lower()
+        self.windows_toolchain = windows_toolchain_config(self.machine)
         self.work = args.work_dir.resolve()
         self.output = args.output_dir.resolve()
         self.cache = args.source_cache.resolve()
@@ -469,12 +508,12 @@ class Builder:
         pkgconfig = msys_path(self.prefix / "lib" / "pkgconfig")
         shell_env.update(
             {
-                "MSYSTEM": "UCRT64",
+                "MSYSTEM": str(self.windows_toolchain["msystem"]),
                 "CHERE_INVOKING": "1",
                 # A minimal PATH keeps MSVC's cl.exe and link.exe away from meson and cmake.
                 "MSYS2_PATH_TYPE": "minimal",
-                "CC": "gcc",
-                "CXX": "g++",
+                "CC": str(self.windows_toolchain["cc"]),
+                "CXX": str(self.windows_toolchain["cxx"]),
                 "PKG_CONFIG_LIBDIR": pkgconfig,
                 "PKG_CONFIG_PATH": pkgconfig,
             }
@@ -514,7 +553,19 @@ class Builder:
             if not (MSYS2_ROOT / "usr" / "bin" / "bash.exe").exists():
                 raise BuildError(f"MSYS2 was not found in {MSYS2_ROOT} (set LOCALSR_MSYS2_ROOT)")
             self.tool("lib.exe")  # from the MSVC developer environment
-            tools = "gcc make perl meson ninja cmake pkg-config nasm objdump"
+            tool_list = [
+                str(self.windows_toolchain["cc"]),
+                "make",
+                "perl",
+                "meson",
+                "ninja",
+                "cmake",
+                "pkg-config",
+                str(self.windows_toolchain["objdump"]),
+            ]
+            if self.windows_toolchain["needs_nasm"]:
+                tool_list.append("nasm")
+            tools = " ".join(tool_list)
             missing = self.sh(
                 ["sh", "-c", f"for t in {tools}; do command -v $t >/dev/null || echo $t; done"],
                 cwd=self.work,
@@ -523,7 +574,10 @@ class Builder:
                 capture=True,
             ).split()
             if missing:
-                raise BuildError(f"MSYS2 UCRT64 is missing build tools: {', '.join(missing)}")
+                raise BuildError(
+                    f"MSYS2 {self.windows_toolchain['msystem']} is missing build tools: "
+                    + ", ".join(missing)
+                )
             return
         required = ["meson", "ninja", "cmake", "make", "pkg-config", "cc"]
         if self.machine in {"x86_64", "amd64", "i686", "i386"}:
@@ -659,13 +713,15 @@ class Builder:
         )
 
     def build_libvpx(self) -> None:
+        windows_vpx = [
+            f"--target={self.windows_toolchain['vpx_target']}",
+            *(["--as=nasm"] if self.windows_toolchain["needs_nasm"] else []),
+            "--disable-shared",
+            "--enable-static",
+        ]
         options = [
             f"--prefix={self.path(self.prefix)}",
-            *(
-                ["--target=x86_64-win64-gcc", "--as=nasm", "--disable-shared", "--enable-static"]
-                if self.windows
-                else ["--enable-shared", "--disable-static"]
-            ),
+            *(windows_vpx if self.windows else ["--enable-shared", "--disable-static"]),
             "--disable-examples",
             "--disable-tools",
             "--disable-docs",
@@ -755,7 +811,9 @@ class Builder:
         self.available_components = available
         selected, notes = derive_component_selection(self.policy, available)
         self.notes += notes
-        args = ffmpeg_configure_args(self.path(self.prefix), selected, self.system)
+        args = ffmpeg_configure_args(
+            self.path(self.prefix), selected, self.system, arch=self.machine
+        )
         check_forbidden_flags(args, self.policy)
         self.ffmpeg_args = [self.path(src / "configure"), *args]
         build = self.work / "build-ffmpeg"
@@ -885,7 +943,7 @@ class Builder:
             problems = []
             for dll in sorted(bin_dir.glob("*.dll")):
                 out = self.sh(
-                    ["objdump", "-p", self.path(dll)],
+                    [str(self.windows_toolchain["objdump"]), "-p", self.path(dll)],
                     cwd=bin_dir,
                     env=env,
                     log_path=log_path,
@@ -894,7 +952,7 @@ class Builder:
                 for needed in re.findall(r"DLL Name: (\S+)", out):
                     if (bin_dir / needed).exists() or WINDOWS_SYSTEM_DLL.match(needed):
                         continue
-                    toolchain = MSYS2_ROOT / "ucrt64" / "bin" / needed
+                    toolchain = MSYS2_ROOT / str(self.windows_toolchain["subdir"]) / "bin" / needed
                     if needed.lower() in WINDOWS_TOOLCHAIN_DLLS and toolchain.exists():
                         shutil.copy2(toolchain, bin_dir / needed)
                         note = f"copied the MSYS2 runtime library {needed} next to FFmpeg"
@@ -918,7 +976,7 @@ class Builder:
                 [
                     self.tool("lib.exe"),
                     "/nologo",
-                    "/machine:x64",
+                    f"/machine:{self.windows_toolchain['lib_machine']}",
                     f"/def:{definition}",
                     f"/out:{lib / (name + '.lib')}",
                 ],
@@ -1217,18 +1275,26 @@ class Builder:
 
     def build_tool_versions(self) -> dict[str, str]:
         commands = {
-            "cc": ["gcc" if self.windows else "cc", "--version"],
+            "cc": [str(self.windows_toolchain["cc"]) if self.windows else "cc", "--version"],
             "meson": ["meson", "--version"],
             "ninja": ["ninja", "--version"],
             "cmake": ["cmake", "--version"],
             "make": ["make", "--version"],
             "pkg-config": ["pkg-config", "--version"],
-            "nasm": ["nasm", "-v"],
+            **(
+                {"nasm": ["nasm", "-v"]}
+                if (not self.windows or self.windows_toolchain["needs_nasm"])
+                else {}
+            ),
         }
         if not self.windows:
             return {name: self.tool_version(command) for name, command in commands.items()}
         bash = str(MSYS2_ROOT / "usr" / "bin" / "bash.exe")
-        env = {**self.env(), "MSYSTEM": "UCRT64", "MSYS2_PATH_TYPE": "minimal"}
+        env = {
+            **self.env(),
+            "MSYSTEM": str(self.windows_toolchain["msystem"]),
+            "MSYS2_PATH_TYPE": "minimal",
+        }
         versions = {}
         for name, command in commands.items():
             result = subprocess.run(
