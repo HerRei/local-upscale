@@ -802,6 +802,7 @@ export class PreviewSquare {
   ): void {
     this.patchLatest[slot] = request;
     if (!request) {
+      this.patchSentCount[slot]++;
       this.patchInFlight[slot] = null;
       this.patchRedo[slot] = null;
       this.patchWantedKey[slot] = '';

@@ -1,10 +1,10 @@
-import type { CapabilityInfo, DeviceInfo } from './types';
+import type { AppSnapshot, CapabilityInfo, DeviceInfo } from './types';
 import type { FfmpegPlatform } from './platform';
 
-/** How ONNX Runtime reaches a GPU; the worker names it in the device label (hardware.py). */
-export type GpuRoute = 'DirectML' | 'OpenVINO';
+/** How ONNX Runtime reaches a GPU or NPU; the worker names it in the device label (hardware.py). */
+export type GpuRoute = 'DirectML' | 'OpenVINO' | 'QNN';
 
-const ROUTE_SUFFIX = /\s*\((DirectML|OpenVINO)\)\s*$/;
+const ROUTE_SUFFIX = /\s*\((DirectML|OpenVINO|QNN)\)\s*$/;
 // OpenVINO's own name for a GPU ends in "(iGPU)" or "(dGPU)"; the DirectML adapter name
 // of the same GPU does not. Mirrors display_name in src/localsr/core/hardware.py.
 const OPENVINO_KIND = /\s*\((iGPU|dGPU)\)\s*$/;
@@ -107,15 +107,88 @@ export interface HardwareHint {
   downloads: boolean;
 }
 
+const BASE_HARDWARE_TIP =
+  'Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it.';
+
+const DEFAULT_NPU_NOTE =
+  "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.";
+
+const NPU_ARCH_DISPLAY_NAMES: Record<string, string> = {
+  ESRGAN: 'Real-ESRGAN',
+  RealESRGAN: 'Real-ESRGAN',
+  PLKSR: 'RealPLKSR',
+};
+
+/** Whether this build or capability report is Windows on ARM (Snapdragon). */
+export function isWindowsArm(
+  capabilities: Pick<CapabilityInfo, 'devices'>,
+  platform: FfmpegPlatform,
+  build?: AppSnapshot['build'],
+): boolean {
+  return (
+    (platform === 'windows' && build?.arch === 'arm64') ||
+    capabilities.devices.some((device) => device.id.startsWith('qnn:'))
+  );
+}
+
+/** Hardware HelpTip copy, with the Snapdragon sentence added on Windows on ARM. */
+export function hardwareHelpText(
+  capabilities: Pick<CapabilityInfo, 'devices'>,
+  platform: FfmpegPlatform,
+  build?: AppSnapshot['build'],
+): string {
+  return isWindowsArm(capabilities, platform, build)
+    ? `${BASE_HARDWARE_TIP} On a Snapdragon PC the NPU runs supported models like Quick.`
+    : BASE_HARDWARE_TIP;
+}
+
+/** Settings > Performance note under Hardware when an NPU is selected. */
+export function npuNote(capabilities: Pick<CapabilityInfo, 'npu_architectures'>): string {
+  const raw = capabilities.npu_architectures;
+  if (!raw || raw.length === 0) return DEFAULT_NPU_NOTE;
+  const names: string[] = [];
+  for (const arch of raw) {
+    const label = NPU_ARCH_DISPLAY_NAMES[arch] ?? arch;
+    if (label && !names.includes(label)) names.push(label);
+  }
+  if (names.length === 0) return DEFAULT_NPU_NOTE;
+  const list =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `The NPU runs ${list} models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.`;
+}
+
+/**
+ * Note explaining why the automatic choice landed on the CPU although a GPU exists (L206).
+ * Empty once the selected device differs from that automatic choice.
+ */
+export function cpuFasterNote(
+  capabilities: Pick<CapabilityInfo, 'device_choice'>,
+  deviceId: string,
+): string {
+  const choice = capabilities.device_choice;
+  if (
+    choice?.code !== 'cpu_faster' ||
+    !choice.slower_name ||
+    deviceId !== (choice.device_id || 'cpu')
+  ) {
+    return '';
+  }
+  return `LocalSR uses the CPU: it was faster than the ${cleanDeviceName(choice.slower_name)} in the speed check.`;
+}
+
 /**
  * What a computer that runs on the CPU could use instead: another download of LocalSR, Intel's
  * compute driver, or the NPU compiler. The last two are system packages, so the hint names
- * them instead of linking to LocalSR's downloads.
+ * them instead of linking to LocalSR's downloads. Windows on ARM has no other download to point to.
  */
 export function cpuHint(
   capabilities: CapabilityInfo,
   platform: FfmpegPlatform,
+  build?: AppSnapshot['build'],
 ): HardwareHint | null {
+  if (isWindowsArm(capabilities, platform, build)) return null;
   const gpu = capabilities.gpu_suggestion;
   if (gpu?.download === 'intel-driver')
     return {
@@ -129,7 +202,7 @@ export function cpuHint(
     };
   const npu = capabilities.npu_hint;
   if (npu) {
-    if (platform === 'linux' && npu.distro === 'fedora') {
+    if (platform === 'linux' && npu.distro?.toLowerCase() === 'fedora') {
       return {
         text: `Runs on the CPU. The NPU (${cleanDeviceName(npu.name)}) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.`,
         downloads: false,

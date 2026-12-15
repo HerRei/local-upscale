@@ -74,7 +74,7 @@ export function hardwareHint({
   settings,
   platform,
 }: {
-  snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice'>;
+  snapshot: Pick<AppSnapshot, 'runtime' | 'capabilities' | 'gpu_download_notice' | 'build'>;
   activeDownload: string;
   preparing: boolean;
   booting: boolean;
@@ -98,7 +98,7 @@ export function hardwareHint({
         ? null
         : { text: cudaUnavailableReason, downloads: false }
       : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
-        ? cpuHint(snapshot.capabilities, platform)
+        ? cpuHint(snapshot.capabilities, platform, snapshot.build)
         : null
     : null;
 }

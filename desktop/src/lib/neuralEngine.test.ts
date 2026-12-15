@@ -128,6 +128,46 @@ describe('Intel NPU hardware entry', () => {
     expect(acceleratorFor(capabilities(false), 'SPAN')).toBeUndefined();
     expect(acceleratorFor(npuMachine(), undefined)).toBeUndefined();
   });
+
+  it('a model the Snapdragon NPU does not take runs on the CPU and the pick returns', () => {
+    const snapdragon: CapabilityInfo = {
+      devices: [
+        device('qnn:0', { type: 'npu', name: 'Snapdragon X Elite NPU (QNN)' }),
+        device('directml:0', { type: 'directml', name: 'Qualcomm Adreno X1-85 GPU (DirectML)' }),
+        device('cpu'),
+      ],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    } as CapabilityInfo;
+
+    expect(hardwareChoices(snapdragon, 'SPAN').map((entry) => entry.id)).toEqual([
+      'qnn:0',
+      'directml:0',
+      'cpu',
+    ]);
+    expect(hardwareChoices(snapdragon, 'RealESRGAN').map((entry) => entry.id)).toEqual([
+      'qnn:0',
+      'directml:0',
+      'cpu',
+    ]);
+    expect(hardwareChoices(snapdragon, 'HAT').map((entry) => entry.id)).toEqual([
+      'directml:0',
+      'cpu',
+    ]);
+    expect(hardwareChoices(snapdragon, 'FBCNN').map((entry) => entry.id)).toEqual([
+      'directml:0',
+      'cpu',
+    ]);
+
+    const picked = { device_id: 'qnn:0' };
+    expect(selectedHardware(picked, snapdragon, 'HAT')).toBe('cpu');
+    expect(selectedHardware(picked, snapdragon, 'FBCNN')).toBe('cpu');
+    expect(selectedHardware(picked, snapdragon, 'SPAN')).toBe('qnn:0');
+    expect(selectedHardware(picked, snapdragon, 'RealESRGAN')).toBe('qnn:0');
+    expect(acceleratorFor(snapdragon, 'SPAN')).toBe('NPU');
+    expect(acceleratorFor(snapdragon, 'RealESRGAN')).toBe('NPU');
+    expect(acceleratorFor(snapdragon, 'FBCNN')).toBeUndefined();
+    expect(acceleratorFor(snapdragon, 'HAT')).toBeUndefined();
+  });
 });
 
 describe('withListedDevice', () => {

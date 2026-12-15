@@ -11,7 +11,13 @@
   import { engineDisplayName } from './lib/engines';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatBytes } from './lib/format';
-  import { groupedHardware, optionLabel } from './lib/hardwareRoutes';
+  import {
+    cpuFasterNote,
+    groupedHardware,
+    hardwareHelpText,
+    npuNote,
+    optionLabel,
+  } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
   import { modal } from './lib/modal';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
@@ -106,6 +112,7 @@
   let ffmpegNote = '';
   let wasCacheBusy = false;
   let cacheLoadedForVisit = false;
+  let devicePickedManually = false;
 
   $: activeUpdateStatus = updateStatus ?? $updateState;
   $: storeBuild = Boolean(activeUpdateStatus.managed_by_store);
@@ -131,6 +138,9 @@
   $: npuSelected = capabilities.devices.some(
     (device) => device.id === settings.device_id && device.type === 'npu',
   );
+  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build);
+  $: npuNoteText = npuNote(capabilities);
+  $: cpuFaster = devicePickedManually ? '' : cpuFasterNote(capabilities, hardwareValue);
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
   $: notifyOn = settings.notify_on_finish ?? true;
@@ -710,10 +720,7 @@
               <div class="setting-copy">
                 <span class="label-with-tip">
                   <label class="setting-label" for="settings-device">Hardware</label>
-                  <HelpTip
-                    label="Hardware"
-                    text="Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it."
-                  />
+                  <HelpTip label="Hardware" text={hardwareHelpTip} />
                 </span>
                 <p class="setting-desc" id="settings-hardware-desc">
                   Which processor runs the models. A model that cannot use your choice runs on the
@@ -728,7 +735,10 @@
                   disabled={settingsLocked}
                   data-autofocus={focusTarget === 'hardware' ? '' : undefined}
                   value={hardwareValue}
-                  on:change={(event) => updateSettings(hardwarePatch(event.currentTarget.value))}
+                  on:change={(event) => {
+                    devicePickedManually = true;
+                    updateSettings(hardwarePatch(event.currentTarget.value));
+                  }}
                 >
                   {#each hardwareGroups as group}
                     {#if group.options.length > 1}
@@ -761,11 +771,9 @@
                   memory is tight.{/if}
               </p>
             {:else if npuSelected}
-              <p class="settings-note">
-                The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the
-                CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks
-                once that its result matches the CPU's.
-              </p>
+              <p class="settings-note">{npuNoteText}</p>
+            {:else if cpuFaster}
+              <p class="settings-note">{cpuFaster}</p>
             {/if}
           </div>
 
@@ -882,8 +890,8 @@
                 >Keep the computer awake while working</label
               >
               <p class="setting-desc" id="settings-keep-awake-desc">
-                Prevents idle sleep until the queue finishes. The display can still sleep, and
-                closing the lid still sleeps.
+                Prevents idle sleep until the queue finishes. The display can still sleep.
+                <br />Closing the lid still puts the computer to sleep.
               </p>
             </div>
             <input

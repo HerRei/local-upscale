@@ -3,7 +3,7 @@ import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
-import { containerLabel, imageQualityName, isRawName } from './outputFormats';
+import { containerLabel, imageQualityName, isRawName, photoDepthRow } from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
@@ -48,6 +48,7 @@ const PHOTO_FORMAT_NAMES: Record<UiSettings['output_format'], string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 
 const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
@@ -124,6 +125,8 @@ export function outputSummary(
     steps?: readonly StepDefinition[];
     /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
     photoName?: string;
+    /** The open photo's source bit depth (8, 16, or 32) for resolving Automatic photo depth. */
+    photoBits?: number;
     besideFolder?: string | null;
     runBusy?: boolean;
     activeAskFolder?: string;
@@ -176,8 +179,14 @@ export function outputSummary(
     ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
     : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
   const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
+  const photoDepth = photoDepthRow(
+    settings,
+    options.photoBits !== undefined ? { bits: options.photoBits } : undefined,
+    options.steps,
+  );
+  const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
   const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
-  return [formatPart, transparent, folder].filter(Boolean).join(' · ');
+  return [formatPart, depth, transparent, folder].filter(Boolean).join(' · ');
 }
 
 /** Whether a stored step sets the alpha channel of the photo it runs on. */

@@ -1123,3 +1123,95 @@ describe('qualitySlot', () => {
     expect(qualitySlot(undefined)).toBe('best');
   });
 });
+
+describe('photo bit depth in recipes (W-07)', () => {
+  it("an old recipe's output_bit_depth 16 reads as 16-bit", () => {
+    const snapshot = demoSnapshot();
+    const old16: Recipe = {
+      id: 'legacy-16',
+      name: 'Archive TIFF',
+      task: 'upscale',
+      quality: 'best',
+      model_id: 'realplksr_nomoswebphoto_x4',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'tif',
+      output_bit_depth: 16,
+      fixes: [],
+      stages: [{ kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' }],
+    };
+
+    const patch = recipeSettingsPatch(old16, snapshot, snapshot.settings);
+    expect(patch.photo_bit_depth).toBe('16');
+    const applied: UiSettings = { ...snapshot.settings, ...patch };
+    expect(recipeMatches(old16, applied, snapshot.catalog)).toBe(true);
+    expect(recipeMatches(old16, { ...applied, photo_bit_depth: 'auto' }, snapshot.catalog)).toBe(
+      false,
+    );
+    expect(recipeMatches(old16, { ...applied, photo_bit_depth: '8' }, snapshot.catalog)).toBe(
+      false,
+    );
+    expect(recipeDetails(old16, snapshot, snapshot.settings).output).toBe('TIFF · 16-bit');
+
+    // buildRecipe stores photo_bit_depth only when it is not auto.
+    const autoBuilt = buildRecipe({
+      id: 'auto-1',
+      name: 'Auto PNG',
+      settings: {
+        ...snapshot.settings,
+        task: 'upscale',
+        output_format: 'png',
+        photo_bit_depth: 'auto',
+      },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'quick',
+      noRestoreModel: false,
+    })!;
+    expect(autoBuilt.photo_bit_depth).toBeUndefined();
+
+    const eightBuilt = buildRecipe({
+      id: 'eight-1',
+      name: '8-bit TIFF',
+      settings: {
+        ...snapshot.settings,
+        task: 'upscale',
+        output_format: 'tif',
+        photo_bit_depth: '8',
+      },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'quick',
+      noRestoreModel: false,
+    })!;
+    expect(eightBuilt.photo_bit_depth).toBe('8');
+
+    const sixteenBuilt = buildRecipe({
+      id: 'sixteen-1',
+      name: '16-bit TIFF',
+      settings: {
+        ...snapshot.settings,
+        task: 'upscale',
+        output_format: 'tif',
+        photo_bit_depth: '16',
+      },
+      catalog: snapshot.catalog,
+      videoTask: 'upscale',
+      restoring: false,
+      usingTemporalVideo: false,
+      imageFixes: [],
+      activeQuality: 'quick',
+      noRestoreModel: false,
+    })!;
+    expect(sixteenBuilt.photo_bit_depth).toBe('16');
+  });
+});

@@ -2743,10 +2743,26 @@ class WorkerServer:
     ):
         import time as _time
 
+        from localsr.core.sleep_recovery import (
+            SleepRecoveryError,
+            get_sleep_detector,
+            is_sleep_gpu_error,
+            reset_gpu_after_sleep,
+            sleep_continued_message,
+            sleep_failure_message,
+        )
+        from localsr.core.sleep_recovery import (
+            logger as sleep_logger,
+        )
         from localsr.core.video_io import decode_timed_frames, encode_video
 
+        device_str = str(data.get("device", "cpu"))
+        model_kind = str(data.get("model_kind", ""))
+        sleep_detector = get_sleep_detector()
+        sleep_failed: dict[str, BaseException | None] = {"cause": None}
+
         engine_options = {}
-        if data.get("model_kind") == "kandinsky_vsr":
+        if model_kind == "kandinsky_vsr":
             from localsr.video_models.kandinsky_vsr.engine import output_size, resolution_scale_for
 
             target_width, target_height = output_size(probe.width, probe.height, resolution)
@@ -2758,37 +2774,61 @@ class WorkerServer:
             max(2, int(probe.height * resolution / min(probe.width, probe.height)) // 2 * 2),
             min(window, memory.latest.clip_frames),
         )
-        engine = WorkerServer._prepare_bundle(
-            self,
-            job_id,
-            "Loading the video model",
-            BUNDLE_LOAD_SECONDS,
-            "bundle-load",
-            lambda: engine_factory(
-                bundle_dir,
-                str(data.get("device", "cpu")),
-                str(data.get("precision", "fp32")),
-                **engine_options,
-            ),
-        )
+        scratch_dir = _video_scratch_directory(data)
+
+        def build_engine():
+            built = WorkerServer._prepare_bundle(
+                self,
+                job_id,
+                "Loading the video model",
+                BUNDLE_LOAD_SECONDS,
+                "bundle-load",
+                lambda: engine_factory(
+                    bundle_dir,
+                    device_str,
+                    str(data.get("precision", "fp32")),
+                    **engine_options,
+                ),
+            )
+            if scratch_dir is not None and hasattr(built, "temporary_directory"):
+                built.temporary_directory = scratch_dir
+            if hasattr(built, "log_callback") and built.log_callback is None:
+                built.log_callback = lambda message: send_message(
+                    LogMessage(level="warning", message=message)
+                )
+            return built
+
+        engine = build_engine()
         window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
         overlap = min(overlap, window - 1)
         overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
         # An engine that blends the frames a chunk shares with the previous one (Kandinsky
         # VSR) returns them too; each chunk's last frames wait for that blend.
         blends = bool(getattr(engine, "blends_context", False)) and overlap > 0
-        scratch_dir = _video_scratch_directory(data)
-        if scratch_dir is not None and hasattr(engine, "temporary_directory"):
-            engine.temporary_directory = scratch_dir
-        if hasattr(engine, "log_callback") and engine.log_callback is None:
-            engine.log_callback = lambda message: send_message(
-                LogMessage(level="warning", message=message)
-            )
         memory.configure(
             memory.latest.output_width,
             memory.latest.output_height,
             min(window, getattr(engine, "temporal_window", window)),
         )
+
+        def rebuild_engine() -> None:
+            nonlocal engine
+            saved_tail = list(getattr(engine, "_tail", ())) if engine is not None else []
+            backend_kind = getattr(engine, "_backend", None)
+            if engine is not None:
+                for method_name in ("close", "release"):
+                    closer = getattr(engine, method_name, None)
+                    if callable(closer):
+                        try:
+                            closer()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        break
+            engine = None
+            reset_gpu_after_sleep(device_str, backend=backend_kind, model_kind=model_kind)
+            engine = build_engine()
+            if saved_tail and hasattr(engine, "_tail"):
+                engine._tail = saved_tail
 
         decode_iter = decode_timed_frames(
             video_path,
@@ -2838,16 +2878,50 @@ class WorkerServer:
                 pixels=chunk[0].rgb,
                 force=True,
             )
-            result = engine.process_frames(
-                [frame.rgb for frame in context + chunk],
-                resolution=resolution,
-                batch_size=window,
-                temporal_overlap=len(context) if blends else overlap,
-                seed=42,
-                cancel_event=self.cancel_event,
-                progress_callback=report,
-                tile_callback=temporal_tile if bool(data.get("preview_enabled", True)) else None,
-            )
+
+            def run_frames():
+                return engine.process_frames(
+                    [frame.rgb for frame in context + chunk],
+                    resolution=resolution,
+                    batch_size=window,
+                    temporal_overlap=len(context) if blends else overlap,
+                    seed=42,
+                    cancel_event=self.cancel_event,
+                    progress_callback=report,
+                    tile_callback=temporal_tile
+                    if bool(data.get("preview_enabled", True))
+                    else None,
+                )
+
+            sleep_span = sleep_detector.start()
+            try:
+                result = run_frames()
+            except Exception as error:  # noqa: BLE001
+                if (
+                    self.cancel_event.is_set()
+                    or not is_sleep_gpu_error(
+                        error,
+                        device_str,
+                        resolved_device=getattr(engine, "device", None),
+                    )
+                    or not sleep_span.slept()
+                ):
+                    raise
+                try:
+                    rebuild_engine()
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    result = run_frames()
+                except InterruptedError:
+                    raise
+                except Exception as retry_error:  # noqa: BLE001
+                    if self.cancel_event.is_set():
+                        raise InterruptedError("video job cancelled") from retry_error
+                    sleep_failed["cause"] = retry_error
+                    raise InterruptedError("video job sleep interrupted") from retry_error
+                continued = sleep_continued_message(platform_name=sleep_detector.platform_name)
+                sleep_logger.info("%s", continued)
+                send_message(LogMessage(level="info", message=continued))
             if self.cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             if len(result) != len(context) + len(chunk):
@@ -3006,13 +3080,16 @@ class WorkerServer:
                 ),
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
                 temporary_directory=_video_scratch_directory(data),
-                keep_partial=lambda: self._keep_partial_for_job(job_id),
+                keep_partial=lambda: (
+                    sleep_failed["cause"] is not None or self._keep_partial_for_job(job_id)
+                ),
             )
             published = True
         except InterruptedError:
-            # Report cancellation only after the decoder, encoder and model
-            # cleanup below. The host must not start the next job too early.
-            self.cancel_event.set()
+            if sleep_failed["cause"] is None:
+                # Report cancellation only after the decoder, encoder and model
+                # cleanup below. The host must not start the next job too early.
+                self.cancel_event.set()
         except RuntimeError as error:
             if "out of memory" in str(error).lower():
                 memory.capture_oom()
@@ -3039,6 +3116,16 @@ class WorkerServer:
                     torch.cuda.empty_cache()
             except Exception:  # noqa: BLE001
                 pass
+
+        if sleep_failed["cause"] is not None:
+            partial_saved = bool(written_path) and Path(str(written_path)).is_file()
+            raise SleepRecoveryError(
+                sleep_failure_message(
+                    partial_saved=partial_saved,
+                    platform_name=sleep_detector.platform_name,
+                ),
+                partial_output_path=str(written_path) if partial_saved else None,
+            ) from sleep_failed["cause"]
 
         # A cancel that arrives after the file was published does not undo it.
         if self.cancel_event.is_set() and not published:
@@ -3834,6 +3921,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.remove_objects",
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
+    "localsr.core.sleep_recovery",
     "localsr.core.speed_probe",
     "localsr.core.steps",
     "localsr.core.video_chain",
