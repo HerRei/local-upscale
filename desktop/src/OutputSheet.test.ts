@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import OutputSheet from './OutputSheet.svelte';
 import { demoSnapshot } from './lib/demo';
 import { outputSummary, outputTitle } from './lib/enhancePanel';
+import { radioGroupKeydown } from './lib/keyboard';
 import type { CapabilityInfo, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
@@ -37,6 +38,7 @@ function renderSheet(
     selectedMedia: ReturnType<typeof demoSnapshot>['media'][number];
     rawQueued: boolean;
     features: string[];
+    radioGroupKeydown: (event: KeyboardEvent) => void;
     usingTemporalVideo: boolean;
     preservingHdr: boolean;
     hdrPreservationAvailable: boolean;
@@ -51,6 +53,7 @@ function renderSheet(
     selectedMedia: extra.selectedMedia,
     rawQueued: extra.rawQueued ?? false,
     features: extra.features ?? [],
+    ...(extra.radioGroupKeydown ? { radioGroupKeydown: extra.radioGroupKeydown } : {}),
     capabilities,
     usingTemporalVideo: extra.usingTemporalVideo ?? false,
     preservingHdr: extra.preservingHdr ?? false,
@@ -818,8 +821,11 @@ describe('Bit depth row', () => {
     expect(row()).toBeNull();
   });
 
-  it('a photo has no Bit depth row', () => {
-    renderSheet({ task: 'upscale' }, mac, { features: FEATURES });
+  it('a photo does not show the video 10-bit row, and a JPEG photo has no Bit depth row', () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, mac, { features: FEATURES });
+    expect(screen.queryByRole('radio', { name: '10-bit' })).toBeNull();
+    cleanup();
+    renderSheet({ task: 'upscale', output_format: 'jpg' }, mac, { features: FEATURES });
     expect(row()).toBeNull();
   });
 });
@@ -1054,4 +1060,77 @@ it('shows the parent of an image sequence opened from its first frame', () => {
   );
   expect(outputSummary(settings)).toMatch(/ · next to each original$/);
   expect(outputTitle(settings)).toBe('Saved next to each original');
+});
+
+describe('photo Bit depth row (W-07)', () => {
+  const row = () => screen.queryByRole('radiogroup', { name: 'Bit depth' });
+  const segment = (name: string) => screen.getByRole('radio', { name }) as HTMLButtonElement;
+
+  it('Bit depth writes photo_bit_depth', async () => {
+    const update = renderSheet({
+      task: 'upscale',
+      output_format: 'tif',
+      photo_bit_depth: 'auto',
+    });
+    expect(row()).toBeTruthy();
+    const format = screen.getByLabelText('Format');
+    expect(format.compareDocumentPosition(row()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const radios = Array.from(row()!.querySelectorAll<HTMLButtonElement>('button[role="radio"]'));
+    expect(radios.map((button) => button.textContent)).toEqual(['Automatic', '8-bit', '16-bit']);
+    expect(segment('Automatic').getAttribute('aria-checked')).toBe('true');
+    expect(segment('Automatic').tabIndex).toBe(0);
+    expect(segment('8-bit').getAttribute('aria-checked')).toBe('false');
+    expect(segment('8-bit').tabIndex).toBe(-1);
+    expect(segment('16-bit').getAttribute('aria-checked')).toBe('false');
+    expect(segment('16-bit').tabIndex).toBe(-1);
+    expect(document.getElementById('help-bit-depth')?.textContent).toBe(
+      'Automatic keeps 16 bits when the photo has them, such as a 16-bit TIFF, a RAW or a FITS, and writes 8 bits otherwise. 16-bit files are about twice as large and hold smoother gradients for further editing.',
+    );
+
+    await fireEvent.click(segment('8-bit'));
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+    await fireEvent.click(segment('16-bit'));
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '16' });
+
+    cleanup();
+    const back = renderSheet({
+      task: 'upscale',
+      output_format: 'png',
+      photo_bit_depth: '16',
+    });
+    expect(segment('16-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('16-bit').tabIndex).toBe(0);
+    expect(segment('Automatic').tabIndex).toBe(-1);
+    await fireEvent.click(segment('Automatic'));
+    expect(back).toHaveBeenLastCalledWith({ photo_bit_depth: 'auto' });
+
+    for (const output_format of ['jpg', 'webp', 'heic', 'dng', 'fits'] as const) {
+      cleanup();
+      renderSheet({ task: 'upscale', output_format, photo_bit_depth: 'auto' }, mac);
+      expect(row()).toBeNull();
+    }
+
+    // Remove background keeps the row for PNG and TIFF.
+    cleanup();
+    renderSheet({
+      task: 'upscale',
+      output_format: 'tif',
+      photo_bit_depth: 'auto',
+      step_stages: [{ step: 'remove_background' }],
+    });
+    expect(row()).toBeTruthy();
+
+    // Arrow keys move focus and activate the next segment with roving tabindex.
+    cleanup();
+    const keyUpdate = renderSheet(
+      { task: 'upscale', output_format: 'tif', photo_bit_depth: 'auto' },
+      base,
+      { radioGroupKeydown },
+    );
+    segment('Automatic').focus();
+    await fireEvent.keyDown(segment('Automatic'), { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(segment('8-bit'));
+    expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+  });
 });

@@ -125,4 +125,40 @@ describe('outputSummary', () => {
     expect(outputSummary(settings)).toBe('PNG · Results');
     expect(outputSummary(settings, { includeFolder: false })).toBe('PNG');
   });
+
+  it('the Output row says 16-bit when the open photo keeps it', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_directory = '/Users/hermes/Desktop';
+    settings.output_format = 'tif';
+    settings.photo_bit_depth = 'auto';
+
+    expect(outputSummary(settings, { photoBits: 16 })).toBe('TIFF · 16-bit · Desktop');
+    expect(outputSummary({ ...settings, output_format: 'png' }, { photoBits: 32 })).toBe(
+      'PNG · 16-bit · Desktop',
+    );
+    expect(outputSummary(settings, { photoBits: 8 })).toBe('TIFF · Desktop');
+    expect(outputSummary({ ...settings, photo_bit_depth: '8' }, { photoBits: 16 })).toBe(
+      'TIFF · Desktop',
+    );
+    expect(
+      outputSummary({ ...settings, output_format: 'png', photo_bit_depth: '16' }, { photoBits: 8 }),
+    ).toBe('PNG · 16-bit · Desktop');
+    expect(
+      outputSummary(
+        { ...settings, output_format: 'jpg', photo_bit_depth: '16' },
+        { photoBits: 16 },
+      ),
+    ).toBe(`JPEG ${settings.jpeg_quality} · Desktop`);
+    expect(
+      outputSummary(
+        {
+          ...settings,
+          output_format: 'png',
+          step_stages: [{ step: 'remove_background', model_id: 'birefnet_general' }],
+        },
+        { photoBits: 16 },
+      ),
+    ).toBe('PNG · 16-bit · transparent · Desktop');
+  });
 });

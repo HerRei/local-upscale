@@ -20,6 +20,8 @@
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    photoDepthRow,
+    type PhotoBitDepth,
   } from './lib/outputFormats';
   import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './lib/types';
 
@@ -75,7 +77,13 @@
   })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
+  $: photoDepth = photoDepthRow(settings, selectedMedia);
   $: qualityName = imageQualityName(savedFormat);
+  const PHOTO_DEPTH_OPTIONS: readonly { value: PhotoBitDepth; label: string }[] = [
+    { value: 'auto', label: 'Automatic' },
+    { value: '8', label: '8-bit' },
+    { value: '16', label: '16-bit' },
+  ];
   $: containers = containerChoices(capabilities, settings.video_container, features);
   $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
   // ProRes and the image sequences have no quality setting.
@@ -180,6 +188,35 @@
           >{/each}</select
       >
     </div>
+    {#if photoDepth.shown}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+            label="Bit depth"
+            text="Automatic keeps 16 bits when the photo has them, such as a 16-bit TIFF, a RAW or a FITS, and writes 8 bits otherwise. 16-bit files are about twice as large and hold smoother gradients for further editing."
+          /></span
+        >
+        <div
+          class="seg-inline photo-depth-switch"
+          role="radiogroup"
+          aria-labelledby="bit-depth-label"
+        >
+          {#each PHOTO_DEPTH_OPTIONS as option (option.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={photoDepth.value === option.value}
+              tabindex={photoDepth.value === option.value ? 0 : -1}
+              class:active={photoDepth.value === option.value}
+              {disabled}
+              on:keydown={radioGroupKeydown}
+              on:click={() => updateSettings({ photo_bit_depth: option.value })}
+              >{option.label}</button
+            >
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if qualityName}<div class="range-row">
         <div class="range-head">
           <span class="label-with-tip"
@@ -436,3 +473,13 @@
     mediaId={selectedMedia?.id ?? null}
   />
 </div>
+
+<style>
+  .photo-depth-switch {
+    grid-template-columns: minmax(max-content, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .photo-depth-switch button {
+    padding: 0 var(--space-2);
+    white-space: nowrap;
+  }
+</style>

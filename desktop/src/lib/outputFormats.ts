@@ -4,7 +4,9 @@
  * written by macOS's own encoders, so they appear only when the engine announces them. So
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
-import type { CapabilityInfo, UiSettings, VideoCodec } from './types';
+import { activeStepStages, outputFormatKeepingAlpha } from './plan';
+import type { StepDefinition } from './steps';
+import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './types';
 
 type ImageFormat = UiSettings['output_format'];
 type VideoContainer = UiSettings['video_container'];
@@ -104,6 +106,65 @@ export function imageFormatChoices(
 /** The lossy formats show a quality slider; the others have none. */
 export function imageQualityName(format: ImageFormat): string | null {
   return format === 'jpg' || format === 'webp' || format === 'heic' ? IMAGE_LABELS[format] : null;
+}
+
+export type PhotoBitDepth = NonNullable<UiSettings['photo_bit_depth']>;
+
+export interface PhotoDepthRow {
+  /** The Bit depth row is shown (PNG and TIFF photos). */
+  shown: boolean;
+  /** The active segment (`auto`, `8`, or `16`). */
+  value: PhotoBitDepth;
+  /** Resolved output bit depth for the open photo (`8` or `16`). */
+  resolved: 8 | 16;
+}
+
+/** Read a settings object's photo bit depth, falling back to legacy `output_bit_depth: 16`. */
+export function settingsPhotoBitDepth(
+  settings: Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'>,
+): PhotoBitDepth {
+  if (
+    settings.photo_bit_depth === 'auto' ||
+    settings.photo_bit_depth === '8' ||
+    settings.photo_bit_depth === '16'
+  ) {
+    return settings.photo_bit_depth;
+  }
+  return settings.output_bit_depth === 16 ? '16' : 'auto';
+}
+
+/**
+ * The Bit depth row for PNG and TIFF photos (W-07): offered only when the saved photo format is
+ * PNG or TIFF (including with Remove background), and resolves `Automatic` from `media.bits`
+ * (16 or 32 keeps 16 bits, else 8).
+ */
+export function photoDepthRow(
+  settings: Pick<
+    UiSettings,
+    'task' | 'output_format' | 'photo_bit_depth' | 'output_bit_depth' | 'step_stages'
+  >,
+  media?: Pick<MediaItem, 'bits'> & Partial<Pick<MediaItem, 'kind'>>,
+  steps?: readonly StepDefinition[],
+): PhotoDepthRow {
+  const value = settingsPhotoBitDepth(settings);
+  if (settings.task === 'video' || settings.task === 'edit') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const saved = outputFormatKeepingAlpha(
+    activeStepStages(settings, false, steps).map(({ selection }) => selection),
+    settings.output_format,
+    steps,
+  );
+  if (saved === 'dng' || saved === 'fits') {
+    return { shown: false, value, resolved: 16 };
+  }
+  if (saved !== 'png' && saved !== 'tif') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const bits = media?.kind === 'video' ? undefined : media?.bits;
+  const resolved: 8 | 16 =
+    value === '16' ? 16 : value === '8' ? 8 : bits === 16 || bits === 32 ? 16 : 8;
+  return { shown: true, value, resolved };
 }
 
 const IMAGE_EXTENSION_LABELS: Record<string, string> = {
