@@ -383,7 +383,11 @@ test.describe('Edit memory notes', () => {
     );
     await expect(page.locator('.advanced-controls .inline-warning')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Change the edit model' }).click();
+    await page.getByRole('button', { name: /^Edit model,/ }).click();
+    await page
+      .getByRole('group', { name: 'Edit model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.locator('.detail .fit')).toHaveText(

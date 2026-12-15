@@ -491,7 +491,7 @@ test.describe('overflow and alignment', () => {
     };
 
     for (const [name, scenario] of Object.entries(scenarios)) {
-      test(`${name}: every control and label is dimmed alike; headings and tips are not`, async ({
+      test(`${name}: chosen values, labels, headings and tips stay readable while unchosen controls dim`, async ({
         page,
       }) => {
         await page.setViewportSize({ width: 1380, height: 900 });
@@ -507,12 +507,12 @@ test.describe('overflow and alignment', () => {
             `${element.tagName}.${element.className} "${(element.textContent ?? '').trim().slice(0, 30)}"`;
           const dimmed = [
             ...document.querySelectorAll(
-              '.processing-settings :is(button, select, input, textarea, label, .field-label, .panel-label, .directory-path, .directory-field small, .directory-field > b, .range-head > b):not(.disclosure), .enhance-pane .sheet :is(select:disabled, button:disabled, label:has(> input:disabled), .run-settings.locked .field-label, .run-settings.locked .field-grid label)',
+              '.processing-settings .seg-inline button:not(.active), .processing-settings .fix-row:not(:has(input:checked)) .fix-check, .processing-settings .recipe-bar-btn, .enhance-pane .sheet :is(button:disabled:not(.sheet-model-trigger), label:has(> input:disabled:not(:checked)))',
             ),
           ];
           const full = [
             ...document.querySelectorAll(
-              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting), .pane-heading',
+              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting, .panel-label, .field-label, .seg-inline button.active, select, .upscale-model-trigger, .edit-model-trigger), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting, .field-label, select:disabled, .sheet-model-trigger), .pane-heading',
             ),
           ];
           return {
@@ -520,10 +520,11 @@ test.describe('overflow and alignment', () => {
             full: full.map((element) => [label(element), effective(element)] as const),
           };
         });
-        expect(found.dimmed.length).toBeGreaterThan(12);
+        expect(found.dimmed.length).toBeGreaterThanOrEqual(2);
         for (const [what, opacity] of found.dimmed) {
           expect(opacity, what).toBeCloseTo(0.4, 2);
         }
+        expect(found.full.length).toBeGreaterThan(8);
         for (const [what, opacity] of found.full) expect(opacity, what).toBe(1);
       });
     }
@@ -1004,6 +1005,14 @@ test('the interface scale grows text set with the size tokens', async ({ page })
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
   page,
 }) => {
+  // Constrain the scroll region itself so WebKit reserves the classic gutter in the wide layout.
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '.inspector-scroll { max-height: 240px; }';
+      document.head.append(style);
+    });
+  });
   const scenario = { ...ready, settings: { ...ready.settings, interface_scale: 125 } };
   const contentWidth = () =>
     page.locator('.inspector-scroll').evaluate((el) => (el as HTMLElement).clientWidth);

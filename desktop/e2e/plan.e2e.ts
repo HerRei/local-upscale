@@ -154,17 +154,19 @@ test.describe('plan card', () => {
     await page.keyboard.press('Enter');
     const options = page.getByRole('group', { name: 'Noise options' });
     await expect(options).toBeVisible();
-    await expect(noise).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeFocused();
     await expect(options).toContainText('Model');
-    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeVisible();
+    const menu = options.getByRole('menu', { name: 'Model for Noise' });
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('[role="menuitemradio"][tabindex="0"]')).toBeFocused();
     await expect(
       options.getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ }),
     ).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(options).toHaveCount(0);
     await expect(noise).toBeFocused();
     await noise.click();
+    await expect(options).toBeVisible();
+    await page.keyboard.press('Escape');
     await blur.focus();
     await expect(blur).toBeFocused();
     await page.keyboard.press('Enter');
@@ -181,7 +183,7 @@ test.describe('plan card', () => {
 
   test('Try others… opens the library for trial runs', async ({ page }) => {
     await openPlanSheet(page);
-    await page.getByRole('button', { name: 'Try others: upscalers on this photo' }).click();
+    await page.getByRole('button', { name: /^Try others on this photo/ }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 });
@@ -190,9 +192,7 @@ test('Try others… waits for a ready worker', async ({ page }) => {
   await openApp(page, upscale);
   await showPane(page, 'enhance');
   await openPlanSheet(page);
-  await expect(
-    page.getByRole('button', { name: 'Try others: upscalers on this photo' }),
-  ).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^Try others on this photo/ })).toBeDisabled();
 });
 
 test('Plan sheet Stages show no percentage or Waiting while a model downloads', async ({
@@ -209,4 +209,46 @@ test('Plan sheet Stages show no percentage or Waiting while a model downloads', 
   await expect(stages).toContainText('LocalSR Photo S');
   await expect(stages).toContainText('RealPLKSR Denoise');
   await expect(stages).not.toContainText(/%|Waiting/);
+});
+
+test('Plan sheet uses the shared ModelPicker and blocks stand-ins by pointer and keyboard', async ({
+  page,
+}) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const note = page.getByRole('button', { name: 'Not now' });
+  if (await note.isVisible()) await note.click();
+  await page.getByRole('combobox', { name: 'Content' }).selectOption('illustration');
+  await openPlanSheet(page);
+
+  const sheet = page.getByRole('group', { name: 'Advanced settings' });
+  await expect(sheet.locator('#advanced-upscale-model')).toHaveCount(0);
+  const trigger = sheet.getByRole('button', { name: /^Upscale model/ });
+  await trigger.click();
+
+  const pop = page.getByRole('group', { name: 'Upscale model options' });
+  await expect(pop).toBeVisible();
+  await expect(pop.getByRole('button', { name: /^All \d+ models…$/ })).toBeVisible();
+
+  const menu = pop.getByRole('menu', { name: 'Upscale model' });
+  const standIn = menu.getByRole('menuitemradio', { name: /LocalSR Illustration M · soon/ });
+  await expect(standIn).toBeVisible();
+  await expect(standIn).toBeDisabled();
+
+  const savesBefore = (await hostCalls(page, 'save_settings')).length;
+  await standIn.click({ force: true });
+  await expect(standIn).toHaveAttribute('aria-checked', 'false');
+
+  const enabled = menu.locator('[role="menuitemradio"]:not(:disabled)');
+  await enabled.first().focus();
+  await page.keyboard.press('End');
+  await expect(standIn).not.toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(standIn).not.toBeFocused();
+  expect((await hostCalls(page, 'save_settings')).length).toBe(savesBefore);
+
+  // Escape closes the nested picker before the sheet.
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  await expect(sheet).toBeVisible();
 });

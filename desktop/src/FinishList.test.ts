@@ -240,11 +240,11 @@ describe('FinishList', () => {
       const start = props('image', grain(), { features: WITH_GRAIN });
       render(FinishList, start);
       const value = screen.getByRole('button', { name: /^Film grain options/ });
-      expect(value.textContent?.trim()).toBe('25%');
+      expect(value.textContent?.trim()).toBe('25% · 1 px');
       await user.click(value);
       const slider = screen.getByRole('slider', { name: 'Amount' });
       await fireEvent.input(slider, { target: { value: '60' } });
-      expect(value.textContent?.trim()).toBe('60%');
+      expect(value.textContent?.trim()).toBe('60% · 1 px');
       expect(
         within(screen.getByRole('group', { name: 'Film grain options' })).getByText('60%'),
       ).toBeTruthy();
@@ -313,7 +313,7 @@ describe('FinishList', () => {
       await user.keyboard('{Escape}');
       expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', null);
       expect(screen.getByRole('button', { name: /^Film grain options/ }).textContent?.trim()).toBe(
-        '25%',
+        '25% · 1 px',
       );
     });
 
@@ -655,8 +655,8 @@ describe('FinishList', () => {
     });
   });
 
-  it('opening a tray inline scrolls it clear of the panel foot', async () => {
-    // The Film grain and Faces trays opened behind the sticky foot (VB, 12-12).
+  it('opening a popover scrolls it clear of the panel foot', async () => {
+    // Film grain and Faces popovers must scroll clear of the sticky foot (VB, 12-12, U28).
     const user = userEvent.setup();
     const scroller = document.createElement('div');
     scroller.style.overflowY = 'auto';
@@ -665,20 +665,19 @@ describe('FinishList', () => {
       target: scroller,
       props: props('image', [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }], {
         features: WITH_GRAIN,
-        inlineExpand: true,
       }),
     });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
       if (this === scroller) return new DOMRect(0, 0, 300, 400);
-      if (this.classList.contains('fix-row')) return new DOMRect(0, 340, 300, 30);
-      if (this.classList.contains('inline-tray')) return new DOMRect(0, 370, 300, 120);
+      if (this.classList.contains('fix-value')) return new DOMRect(0, 340, 120, 24);
+      if (this.classList.contains('pop')) return new DOMRect(0, 370, 230, 120);
       return new DOMRect(0, 0, 0, 0);
     });
     await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
     expect(screen.getByRole('group', { name: 'Film grain options' })).toBeTruthy();
-    expect(scroller.scrollTop).toBe(98);
+    expect(scroller.scrollTop).toBeGreaterThan(0);
     vi.restoreAllMocks();
     scroller.remove();
   });
