@@ -245,6 +245,8 @@ pub struct MediaItem {
     pub sequence_fps: Option<f64>,
     pub duration_seconds: f64,
     pub preview_data_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thumbnail_data_url: String,
     pub probe_status: String,
     #[serde(default)]
     pub hdr_format: String,
@@ -2356,6 +2358,27 @@ pub struct WorkerEnvelope {
     pub message_type: String,
     #[serde(default)]
     pub data: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrashCode {
+    Moved,
+    Missing,
+    NoTrash,
+    InUse,
+    Blocked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TrashResult {
+    pub code: TrashCode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TrashAllResult {
+    pub moved: u64,
+    pub stayed: u64,
 }
 
 fn preset_eligible_default() -> bool {

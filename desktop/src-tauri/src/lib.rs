@@ -83,6 +83,8 @@ mod steps;
 mod system_accent;
 mod target_size;
 mod text_detect;
+mod thumbnail;
+mod trash;
 mod tray;
 mod types;
 mod update_storage;
@@ -539,6 +541,9 @@ fn build_application(
                 text_detect::text_detect,
                 text_detect::cancel_text_detect,
                 commands::clear_results,
+                commands::hide_result,
+                commands::trash_result,
+                commands::trash_all_results,
                 commands::save_settings,
                 commands::set_preference,
                 system_accent::system_accent,

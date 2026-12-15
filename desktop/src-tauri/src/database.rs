@@ -22,7 +22,7 @@ const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, f
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
     COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
-    image_sequence, sequence_fps, repair_found, beside_folder";
+    image_sequence, sequence_fps, repair_found, beside_folder, thumbnail_data_url";
 
 /// A job that is not a video section: only a section sends a frame range
 /// (`results::is_section_request`). For queries that pick a photo's newest result.
@@ -286,6 +286,8 @@ impl Database {
             // How many marks the engine found on its own (found_marks.rs); the person's strokes
             // are kept apart, in `step_paint`.
             ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
+            // Compact <= 96 px JPEG thumbnail for media list rows (lane TH).
+            ("thumbnail_data_url", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -769,6 +771,45 @@ impl Database {
         self.connection
             .execute("UPDATE media SET preview_data_url='' WHERE id=?1", [id])?;
         Ok(())
+    }
+
+    pub fn get_media_thumbnail_by_path(&self, path: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT thumbnail_data_url FROM media WHERE path=?1",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_media_thumbnail(&self, path: &str, thumbnail_data_url: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE media SET thumbnail_data_url=?2 WHERE path=?1",
+            params![path, thumbnail_data_url],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_media_thumbnails(&self) -> AppResult<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, thumbnail_data_url FROM media WHERE thumbnail_data_url != ''")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn clear_media_thumbnail(&self, id: &str) -> AppResult<()> {
+        self.connection
+            .execute("UPDATE media SET thumbnail_data_url='' WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn list_media_paths(&self) -> AppResult<Vec<String>> {
+        let mut statement = self.connection.prepare("SELECT path FROM media")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// The strokes of one step's paint on a photo as JSON (empty when it has none); `None`
@@ -1560,6 +1601,83 @@ impl Database {
         transaction.commit()?;
         Ok(())
         })
+    }
+
+    /// Whether any job is currently starting, running, cancelling, or still held by the engine.
+    pub fn has_active_jobs(&self, engine_job_ids: &[String]) -> AppResult<bool> {
+        let mut statement = self.connection.prepare("SELECT id, status FROM jobs")?;
+        let working = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|(job, status)| {
+                matches!(status.as_str(), "starting" | "running" | "cancelling")
+                    || engine_job_ids.contains(job)
+            });
+        Ok(working)
+    }
+
+    /// Hide a single finished result row from Outputs without touching any file on disk (C26).
+    /// Returns the row's recorded `output_path` when found.
+    pub fn hide_result(
+        &self,
+        job_id: &str,
+        engine_job_ids: &[String],
+    ) -> AppResult<Option<String>> {
+        self.durable(|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            let found: Option<(String, String, i64)> = transaction
+                .query_row(
+                    "SELECT status, output_path, hidden FROM jobs WHERE id=?1",
+                    [job_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let Some((status, output_path, hidden)) = found else {
+                return Err(AppError::Validation("result was not found".into()));
+            };
+            if matches!(status.as_str(), "starting" | "running" | "cancelling")
+                || engine_job_ids.iter().any(|id| id == job_id)
+            {
+                return Err(AppError::Validation(CANNOT_REMOVE_RUNNING.into()));
+            }
+            if !matches!(
+                status.as_str(),
+                "completed" | "failed" | "cancelled" | "interrupted"
+            ) {
+                return Err(AppError::Validation(
+                    "Cannot hide a job that has not finished.".into(),
+                ));
+            }
+            if hidden == 0 {
+                transaction.execute("UPDATE jobs SET hidden=1 WHERE id=?1", [job_id])?;
+            }
+            transaction.commit()?;
+            Ok(Some(output_path))
+        })
+    }
+
+    /// Recorded output path of a single visible completed job, looked up strictly by `job_id` (C26).
+    pub fn completed_job_output(&self, job_id: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT output_path FROM jobs WHERE id=?1 AND hidden=0 AND status='completed' AND output_path != ''",
+                [job_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// All visible completed job ids and recorded output paths, newest first (C26).
+    pub fn list_visible_completed_outputs(&self) -> AppResult<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, output_path FROM jobs WHERE hidden=0 AND status='completed' AND output_path != '' ORDER BY updated_at DESC, rowid DESC",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// The saved file of one completed result of this media, for a preview.
@@ -2682,6 +2800,7 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         fps: row.get(7)?,
         duration_seconds: row.get(8)?,
         preview_data_url: row.get(9)?,
+        thumbnail_data_url: row.get(25)?,
         probe_status: row.get(10)?,
         error: row.get(11)?,
         selected: row.get::<_, i64>(12)? != 0,

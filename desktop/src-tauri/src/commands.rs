@@ -1581,6 +1581,9 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         let mut stale = Vec::new();
         if let Some(media) = &existing {
             stale.push(media.preview_data_url.clone());
+            if !media.thumbnail_data_url.is_empty() {
+                stale.push(media.thumbnail_data_url.clone());
+            }
         }
         if runtime.active_job_id.is_empty()
             && !runtime.last_output_path.is_empty()
@@ -1688,6 +1691,270 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
         &extra,
     )?;
     Ok(())
+}
+
+fn result_paths_match(candidate: &str, recorded: &str, canonical: &Path) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate == recorded {
+        return true;
+    }
+    let path = Path::new(candidate);
+    if path == canonical {
+        return true;
+    }
+    if canonical.is_dir() && path.starts_with(canonical) {
+        return true;
+    }
+    if same_file::is_same_file(path, canonical).unwrap_or(false) {
+        return true;
+    }
+    if canonical.is_dir()
+        && path
+            .parent()
+            .is_some_and(|parent| same_file::is_same_file(parent, canonical).unwrap_or(false))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_result_in_use(
+    state: &AppState,
+    job_id: &str,
+    recorded_output: &str,
+    canonical: &Path,
+) -> AppResult<bool> {
+    let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+    if engine_jobs.iter().any(|id| id == job_id) {
+        return Ok(true);
+    }
+    let database = lock(&state.database)?;
+    for media_path in database.list_media_paths()? {
+        if result_paths_match(&media_path, recorded_output, canonical) {
+            return Ok(true);
+        }
+    }
+    for pending in database.unfinished_jobs(false)? {
+        if pending.chained_from.as_deref() == Some(job_id) {
+            return Ok(true);
+        }
+        let Ok(request) = serde_json::from_str::<Value>(&pending.request_json) else {
+            continue;
+        };
+        let data = &request["data"];
+        for field in ["image_path", "video_path"] {
+            if let Some(path) = data[field].as_str() {
+                if result_paths_match(path, recorded_output, canonical) {
+                    return Ok(true);
+                }
+            }
+        }
+        if let Some(refs) = data["reference_paths"].as_array() {
+            for entry in refs {
+                if let Some(path) = entry.as_str() {
+                    if result_paths_match(path, recorded_output, canonical) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn cleanup_runtime_after_hide_result(
+    state: &AppState,
+    database: &crate::database::Database,
+    job_id: &str,
+    output_path: &str,
+) -> AppResult<()> {
+    let mut runtime = lock(&state.runtime)?;
+    crate::compare::refresh(database, &mut runtime.compare)?;
+    if !output_path.is_empty() && runtime.comparison_output_path == output_path {
+        runtime.comparison_media_id.clear();
+        runtime.comparison_output_path.clear();
+        runtime.comparison_preview_data_url.clear();
+        runtime.comparison_error.clear();
+    }
+    if runtime.comparison_pair.showing.target_id == job_id
+        || runtime.comparison_pair.against.target_id == job_id
+    {
+        runtime.comparison_pair.clear();
+    }
+    if runtime.active_job_id.is_empty()
+        && !output_path.is_empty()
+        && runtime.last_output_path == output_path
+    {
+        runtime.last_output_path.clear();
+        runtime.result_preview_data_url.clear();
+    }
+    let extra = state.edit_reference_preview_urls();
+    crate::preview_cache::sweep_unreferenced_with_extras(
+        &state.paths.preview_root,
+        database,
+        Some(&runtime),
+        &extra,
+    )?;
+    Ok(())
+}
+
+/// Remove a single finished result row from Outputs without touching any file on disk (C26).
+#[tauri::command]
+pub fn hide_result(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_id: String,
+) -> AppResult<()> {
+    let _scheduler = lock(&state.scheduler)?;
+    hide_result_checked(&state, &job_id)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+pub(crate) fn hide_result_checked(state: &AppState, job_id: &str) -> AppResult<()> {
+    let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+    let database = lock(&state.database)?;
+    let hidden_output = database.hide_result(job_id, &engine_jobs)?;
+    cleanup_runtime_after_hide_result(
+        state,
+        &database,
+        job_id,
+        hidden_output.as_deref().unwrap_or(""),
+    )
+}
+
+/// Move a single recorded output to the OS Trash, looked up strictly by `job_id` (C26).
+#[tauri::command]
+pub async fn trash_result(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_id: String,
+) -> AppResult<crate::types::TrashResult> {
+    let state = Arc::clone(&state);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _scheduler = lock(&state.scheduler)?;
+        trash_result_with(&state, &job_id, crate::trash::move_to_trash)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("trash task failed: {error}")))??;
+    if result.code == crate::types::TrashCode::Moved {
+        emit_state_changed(&app);
+    }
+    Ok(result)
+}
+
+pub(crate) fn trash_result_with(
+    state: &AppState,
+    job_id: &str,
+    move_fn: impl FnOnce(&Path) -> crate::trash::TrashOutcome,
+) -> AppResult<crate::types::TrashResult> {
+    let recorded = lock(&state.database)?
+        .completed_job_output(job_id)?
+        .ok_or_else(|| AppError::Validation("output path was not authorized".into()))?;
+    match fs::symlink_metadata(&recorded) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(crate::types::TrashResult {
+                code: crate::types::TrashCode::Missing,
+            });
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let canonical = authorized_result(state, &recorded)?;
+    if is_result_in_use(state, job_id, &recorded, &canonical)? {
+        return Ok(crate::types::TrashResult {
+            code: crate::types::TrashCode::Blocked,
+        });
+    }
+    match move_fn(&canonical) {
+        crate::trash::TrashOutcome::Moved => {
+            let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+            let database = lock(&state.database)?;
+            let _ = database.hide_result(job_id, &engine_jobs)?;
+            cleanup_runtime_after_hide_result(state, &database, job_id, &recorded)?;
+            Ok(crate::types::TrashResult {
+                code: crate::types::TrashCode::Moved,
+            })
+        }
+        crate::trash::TrashOutcome::NoTrash => Ok(crate::types::TrashResult {
+            code: crate::types::TrashCode::NoTrash,
+        }),
+        crate::trash::TrashOutcome::InUse => Ok(crate::types::TrashResult {
+            code: crate::types::TrashCode::InUse,
+        }),
+        crate::trash::TrashOutcome::Failed(message) => Err(AppError::Validation(message)),
+    }
+}
+
+/// Move every eligible listed result (present on disk and not blocked) to the OS Trash (C26).
+#[tauri::command]
+pub async fn trash_all_results(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> AppResult<crate::types::TrashAllResult> {
+    let state = Arc::clone(&state);
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        let _scheduler = lock(&state.scheduler)?;
+        trash_all_results_with(&state, crate::trash::move_to_trash)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("trash-all task failed: {error}")))??;
+    if summary.moved > 0 {
+        emit_state_changed(&app);
+    }
+    Ok(summary)
+}
+
+pub(crate) fn trash_all_results_with(
+    state: &AppState,
+    mut move_fn: impl FnMut(&Path) -> crate::trash::TrashOutcome,
+) -> AppResult<crate::types::TrashAllResult> {
+    let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+    let outputs = {
+        let database = lock(&state.database)?;
+        if database.has_active_jobs(&engine_jobs)? {
+            return Err(AppError::Validation(
+                crate::database::CANNOT_REMOVE_RUNNING.into(),
+            ));
+        }
+        database.list_visible_completed_outputs()?
+    };
+    let mut moved = 0u64;
+    let mut stayed = 0u64;
+    for (job_id, recorded) in outputs {
+        match fs::symlink_metadata(&recorded) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                stayed += 1;
+                continue;
+            }
+            Ok(_) => {}
+        }
+        let Ok(canonical) = authorized_result(state, &recorded) else {
+            stayed += 1;
+            continue;
+        };
+        if is_result_in_use(state, &job_id, &recorded, &canonical)? {
+            continue;
+        }
+        match move_fn(&canonical) {
+            crate::trash::TrashOutcome::Moved => {
+                let engine_jobs = lock(&state.runtime)?.active_batch_job_ids.clone();
+                let database = lock(&state.database)?;
+                let _ = database.hide_result(&job_id, &engine_jobs)?;
+                cleanup_runtime_after_hide_result(state, &database, &job_id, &recorded)?;
+                moved += 1;
+            }
+            crate::trash::TrashOutcome::NoTrash
+            | crate::trash::TrashOutcome::InUse
+            | crate::trash::TrashOutcome::Failed(_) => {
+                stayed += 1;
+            }
+        }
+    }
+    Ok(crate::types::TrashAllResult { moved, stayed })
 }
 
 #[tauri::command]

@@ -1192,6 +1192,7 @@ fn sample_media() -> crate::types::MediaItem {
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
