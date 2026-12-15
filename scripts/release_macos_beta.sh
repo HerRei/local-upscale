@@ -180,7 +180,7 @@ APP_CHUNKS="$ENGINE_STEM.app-chunks.json.zst"
 python scripts/prepare_engine_payload.py --target macos-arm64-mps --output "$ENGINE_OUT" \
   --engine "$APP/Contents/Resources/engine" --version "$VERSION" --commit "$COMMIT" \
   --engine-id "$LOCALSR_ENGINE_ID"
-cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
 ENGINE_CHUNKS_BIN="desktop/src-tauri/target/release/engine-chunks"
 # Verify the signed Mac app archive with the app's own Rust reader (step 0 release gate).
 "$ENGINE_CHUNKS_BIN" verify-app-archive --archive "$UPDATE" --engine-files "$ENGINE_OUT/$ENGINE_FILES"

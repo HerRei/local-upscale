@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tomllib
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -109,6 +110,60 @@ def test_rejects_wrong_native_installer_architecture(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="expected x86_64"):
         verify_package.verify(artifact, "linux", "x86_64")
+
+
+def _write_x86_64_elf(path: Path) -> None:
+    elf = bytearray(64)
+    elf[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", elf, 18, 62)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(elf)
+    path.chmod(0o755)
+
+
+def test_verify_deb_tree_forbids_engine_chunks_and_checks_desktop_exec(tmp_path: Path) -> None:
+    tree = tmp_path / "deb-tree"
+    _write_x86_64_elf(tree / "usr/bin/localsr-next")
+    desktop = tree / "usr/share/applications/LocalSR.desktop"
+    desktop.parent.mkdir(parents=True, exist_ok=True)
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=localsr-next %U\n", encoding="utf-8")
+
+    report = verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+    assert report["result"] == "PASS"
+    assert report["main"]["path"] == "/usr/bin/localsr-next"
+
+    # Shipping /usr/bin/engine-chunks must fail verification.
+    engine_chunks = tree / "usr/bin/engine-chunks"
+    _write_x86_64_elf(engine_chunks)
+    with pytest.raises(ValueError, match="engine-chunks"):
+        verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+    engine_chunks.unlink()
+
+    # A .desktop entry whose Exec= does not point at the host binary must fail.
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=engine-chunks\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Exec="):
+        verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+
+    # Missing Exec= must also fail.
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Exec="):
+        verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+
+
+def test_engine_chunks_bin_is_gated_behind_release_tools_feature() -> None:
+    cargo = tomllib.loads((ROOT / "desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+    assert "release-tools" in cargo.get("features", {})
+    bins = {entry["name"]: entry for entry in cargo.get("bin", [])}
+    assert bins["engine-chunks"].get("required-features") == ["release-tools"]
+    assert "required-features" not in bins["localsr-next"]
+    for rel in (
+        ".github/workflows/linux-appimages.yml",
+        ".github/workflows/windows-installers.yml",
+        "scripts/release_macos_beta.sh",
+        "scripts/upgrade_check.py",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "release-tools" in text, f"{rel} builds engine-chunks without release-tools feature"
 
 
 # In-app updates on every edition: build identity, updater files and feed entries.
