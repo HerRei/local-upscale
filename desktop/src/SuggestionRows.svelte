@@ -15,6 +15,7 @@
   import {
     CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
+    changeNamesComingSoon,
     contentDisplayName,
     runUse,
     suggestionView,
@@ -407,11 +408,17 @@
   );
   $: tickedSteps = new Set((settings.step_stages ?? []).map((stage) => stage.step));
   $: isVideo = selectedMedia?.kind === 'video' || settings.task === 'video';
+  $: allCatalogModels = [
+    ...models,
+    ...(snapshot.catalog.video_models ?? []),
+    ...(snapshot.catalog.photo_models ?? []),
+  ];
   $: view = suggestionView(plan, {
     ticked,
     tickedSteps,
     isVideo,
     deflicker: settings.deflicker,
+    models: allCatalogModels,
     modelName: (id) => {
       const model = models.find((entry) => entry.model_id === id);
       if (model) return displayName(model);
@@ -464,12 +471,18 @@
   $: quicker = canShowAlternatives
     ? plan?.alternatives?.find(
         (entry) =>
-          entry.kind === 'quicker' && entry.saved_seconds > 0 && entry.estimate.seconds > 0,
+          entry.kind === 'quicker' &&
+          entry.saved_seconds > 0 &&
+          entry.estimate.seconds > 0 &&
+          !changeNamesComingSoon(entry.change, allCatalogModels),
       )
     : undefined;
   $: moreDetail = canShowAlternatives
     ? plan?.alternatives?.find(
-        (entry) => entry.kind === 'more_detail' && entry.estimate.seconds > 0,
+        (entry) =>
+          entry.kind === 'more_detail' &&
+          entry.estimate.seconds > 0 &&
+          !changeNamesComingSoon(entry.change, allCatalogModels),
       )
     : undefined;
   $: deviceName = snapshot.capabilities.devices.find(

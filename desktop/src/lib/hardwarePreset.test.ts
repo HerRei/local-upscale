@@ -479,4 +479,76 @@ describe('hardware-aware Quick and Best presets', () => {
       chooseVideoBundleForPreset(snapshot.catalog.video_models, 'best', DGPU_24GB)?.availability,
     ).not.toBe('coming_soon');
   });
+
+  it('a preset never picks a coming-soon model', () => {
+    const snapshot = demoSnapshot();
+    const bestPhoto = choosePresetModel(
+      snapshot,
+      'upscale',
+      'best',
+      'photo',
+      {},
+      'upscale',
+      DGPU_24GB,
+    )!;
+    const bestNoise = chooseFixModel(snapshot, 'noise', 'best', {}, DGPU_24GB)!;
+    const superUpscaler: CatalogModel = {
+      ...structuredClone(bestPhoto),
+      model_id: 'soon_top_upscaler',
+      name: 'LocalSR Future Ultra',
+      display_name: 'LocalSR Future Ultra',
+      availability: 'coming_soon',
+      preset_eligible: true,
+      commercial_use_allowed: true,
+      quality_tier: 99,
+      speed_tier: 99,
+      speed_factor: 99,
+      size_bytes: 0,
+      installed: false,
+    };
+    const superFix: CatalogModel = {
+      ...structuredClone(bestNoise),
+      model_id: 'soon_top_noise',
+      name: 'LocalSR Future Denoise',
+      display_name: 'LocalSR Future Denoise',
+      availability: 'coming_soon',
+      preset_eligible: true,
+      commercial_use_allowed: true,
+      quality_tier: 99,
+      speed_tier: 99,
+      speed_factor: 99,
+      size_bytes: 0,
+      installed: false,
+    };
+    const withStandIns = {
+      ...snapshot,
+      catalog: {
+        ...snapshot.catalog,
+        models: [superUpscaler, superFix, ...snapshot.catalog.models],
+      },
+    };
+    for (const quality of ['quick', 'best'] as const) {
+      const pickedUpscaler = choosePresetModel(
+        withStandIns,
+        'upscale',
+        quality,
+        'photo',
+        { [`upscale/photo/${quality}`]: superUpscaler.model_id },
+        'upscale',
+        DGPU_24GB,
+      );
+      expect(pickedUpscaler?.model_id).not.toBe(superUpscaler.model_id);
+      expect(pickedUpscaler?.availability).not.toBe('coming_soon');
+
+      const pickedFix = chooseFixModel(
+        withStandIns,
+        'noise',
+        quality,
+        { [`fix/noise/${quality}`]: superFix.model_id },
+        DGPU_24GB,
+      );
+      expect(pickedFix?.model_id).not.toBe(superFix.model_id);
+      expect(pickedFix?.availability).not.toBe('coming_soon');
+    }
+  });
 });

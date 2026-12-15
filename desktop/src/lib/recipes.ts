@@ -80,11 +80,6 @@ export function recipeSettingsPatch(
   current: UiSettings,
 ): Partial<UiSettings> {
   if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
-  const fix_stages = recipeFixStages(recipe, snapshot.catalog);
-  const step_stages = recipeStepStages(recipe);
-  const recipeModel = available(snapshot.catalog.models).find(
-    (model) => model.model_id === recipe.model_id,
-  );
   const comingSoonIds = new Set(
     [
       ...snapshot.catalog.models,
@@ -94,6 +89,11 @@ export function recipeSettingsPatch(
     ]
       .filter((entry) => isComingSoon(entry))
       .map((entry) => entry.model_id),
+  );
+  const fix_stages = recipeFixStages(recipe, snapshot.catalog);
+  const step_stages = recipeStepStages(recipe, comingSoonIds);
+  const recipeModel = available(snapshot.catalog.models).find(
+    (model) => model.model_id === recipe.model_id,
   );
   const usableModelId = comingSoonIds.has(recipe.model_id) ? '' : recipe.model_id;
   const targetRestoring = isRestoreRecipe(recipe, snapshot.catalog);
@@ -491,7 +491,10 @@ export function sameTargetSize(
 }
 
 /** Resolve a recipe's added steps in canonical run order, without per-photo masks. */
-export function recipeStepStages(recipe: Recipe): StepStageSelection[] {
+export function recipeStepStages(
+  recipe: Recipe,
+  comingSoonIds?: ReadonlySet<string>,
+): StepStageSelection[] {
   if (recipe.task !== 'upscale' && recipe.task !== 'denoise' && recipe.task !== 'video') return [];
   const usingTemporalVideo =
     recipe.task === 'video' &&
@@ -500,13 +503,17 @@ export function recipeStepStages(recipe: Recipe): StepStageSelection[] {
   return activeStepStages(
     { task: recipe.task, step_stages: recipe.step_stages ?? [] },
     usingTemporalVideo,
-  ).map(({ selection }) => ({
-    step: selection.step,
-    ...(selection.model_id ? { model_id: selection.model_id } : {}),
-    ...(selection.params && Object.keys(selection.params).length > 0
-      ? { params: structuredClone(selection.params) }
-      : {}),
-  }));
+  ).map(({ selection }) => {
+    const modelId =
+      selection.model_id && !comingSoonIds?.has(selection.model_id) ? selection.model_id : '';
+    return {
+      step: selection.step,
+      ...(modelId ? { model_id: modelId } : {}),
+      ...(selection.params && Object.keys(selection.params).length > 0
+        ? { params: structuredClone(selection.params) }
+        : {}),
+    };
+  });
 }
 
 function sameStepParams(
@@ -583,7 +590,8 @@ export function recipeMatches(
     comingSoonIds.has(recipe.model_id) ||
     (recipe.video_model_id && comingSoonIds.has(recipe.video_model_id)) ||
     (recipe.video_audio_model && comingSoonIds.has(recipe.video_audio_model)) ||
-    (recipe.stages ?? []).some((stage) => comingSoonIds.has(stage.model_id))
+    (recipe.stages ?? []).some((stage) => comingSoonIds.has(stage.model_id)) ||
+    (recipe.step_stages ?? []).some((stage) => stage.model_id && comingSoonIds.has(stage.model_id))
   )
     return false;
   const restoring = isRestoreRecipe(recipe, catalog);

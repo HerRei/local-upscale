@@ -4,6 +4,7 @@
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import StepArea from './StepArea.svelte';
+  import StepModelSelect from './StepModelSelect.svelte';
   import { revealInScroller } from './lib/revealInScroller';
   import { mayBeUnstable } from './lib/fixStages';
   import {
@@ -73,7 +74,13 @@
   import { formatBytes } from './lib/format';
   import { NO_AREAS, PAINT_CLOSED, takesArea, type AreaFacts } from './lib/maskPaint';
   import { FINISH_ENGINE_REASON } from './lib/finishRows';
-  import { repairModel, withStepStage } from './lib/stepRows';
+  import {
+    repairModel,
+    STEP_MODEL_TIPS,
+    stepModels as stepModelsFor,
+    stepModelValue,
+    withStepStage,
+  } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
   import type { ChangedPick } from './lib/picks';
   import { pickerOptions } from './lib/modelPicker';
@@ -194,6 +201,7 @@
     lowOpen = expandedRow === LOWLIGHT_STEP;
     stabiliseOpen = expandedRow === STABILISE_STEP;
     temporalOpen = expandedRow === TEMPORAL_STEP;
+    deflickerOpen = expandedRow === 'deflicker';
   }
 
   $: resolvedAudioModel =
@@ -375,11 +383,30 @@
   function setTemporal(value: number): void {
     updateSettings({
       step_stages: withStepStage(settings.step_stages, TEMPORAL_STEP, {
+        ...temporalEntry,
         step: TEMPORAL_STEP,
         params: { ...temporalEntry?.params, strength: value },
       }),
     });
     temporalDraft = null;
+  }
+
+  let deflickerOpen = false;
+  $: deflickerCandidates = stepModelsFor('deflicker', models);
+  $: deflickerModelId =
+    deflickerCandidates.length > 0 ? stepModelValue(settings, 'deflicker', models) : '';
+  $: deflickerChosenModel = deflickerModelId
+    ? deflickerCandidates.find((candidate) => candidate.model_id === deflickerModelId)
+    : undefined;
+  $: deflickerValue = deflickerChosenModel ? displayName(deflickerChosenModel) : 'Standard';
+  $: if (
+    settingsLocked ||
+    !settings.deflicker ||
+    preservingHdr ||
+    mediaKind !== 'video' ||
+    deflickerCandidates.length === 0
+  ) {
+    deflickerOpen = false;
   }
 
   let stabiliseOpen = false;
@@ -513,7 +540,7 @@
       if (
         checked &&
         !row.paints &&
-        row.id !== 'deflicker' &&
+        (row.id !== 'deflicker' || deflickerCandidates.length > 0) &&
         (row.id !== AUDIO_STEP || audioModels.length > 1)
       ) {
         expandedRow = row.id;
@@ -1158,6 +1185,81 @@
                 commit={setTemporal}
                 end={() => (temporalDraft = null)}
               />
+              <StepModelSelect
+                step={TEMPORAL_STEP}
+                {models}
+                {settings}
+                {updateSettings}
+                label="Method"
+                tip={STEP_MODEL_TIPS.temporal_denoise}
+                disabled={settingsLocked || !temporalListed}
+                device={activeDevice}
+              />
+            </Popover>
+          {/if}
+        {/if}
+        {#if ticked && row.id === 'deflicker' && deflickerCandidates.length > 0}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class="fix-value"
+              class:expanded
+              aria-expanded={expanded}
+              aria-label={`${row.label} options, ${deflickerValue}`}
+              title={deflickerValue}
+              disabled={settingsLocked}
+              on:click={() => toggleExpanded(row.id)}
+            >
+              <span class="fix-value-text">{deflickerValue}</span><svg
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+              >
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${deflickerValue}`}
+              triggerClass="fix-value"
+              triggerTitle={deflickerValue}
+              disabled={settingsLocked}
+              bind:open={deflickerOpen}
+            >
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{deflickerValue}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <StepModelSelect
+                step="deflicker"
+                {models}
+                {settings}
+                {updateSettings}
+                label="Method"
+                tip={STEP_MODEL_TIPS.deflicker}
+                disabled={settingsLocked}
+                device={activeDevice}
+              />
             </Popover>
           {/if}
         {/if}
@@ -1553,6 +1655,27 @@
                 <span class="tray-slider-num">{temporalPercent}%</span>
               </div>
             </div>
+            <StepModelSelect
+              step={TEMPORAL_STEP}
+              {models}
+              {settings}
+              {updateSettings}
+              label="Method"
+              tip={STEP_MODEL_TIPS.temporal_denoise}
+              disabled={settingsLocked || !temporalListed}
+              device={activeDevice}
+            />
+          {:else if row.id === 'deflicker' && deflickerCandidates.length > 0}
+            <StepModelSelect
+              step="deflicker"
+              {models}
+              {settings}
+              {updateSettings}
+              label="Method"
+              tip={STEP_MODEL_TIPS.deflicker}
+              disabled={settingsLocked}
+              device={activeDevice}
+            />
           {:else if row.source === 'step_stage' && row.sizes}
             <div class="tray-grid-row">
               <span class="tray-key">Size</span>

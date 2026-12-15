@@ -21,6 +21,12 @@ export interface PickerOption {
   disabledReason: string;
   /** Your own file or a bundle, which the list does not offer to choose again. */
   own: boolean;
+  /** Optional inline suffix rendered after the name (` · 26 MB`, ` · soon`, ` · needs more memory`). */
+  suffix?: string;
+  /** Coming-soon stand-in: rendered disabled with ` · soon` and cannot be chosen. */
+  soon?: boolean;
+  /** Optional tooltip shown on hover (e.g. `Coming in an update.` for a stand-in). */
+  title?: string;
 }
 
 /** An own file or a bundle that is the chosen model: listed first, as the library names it. */

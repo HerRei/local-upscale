@@ -92,9 +92,12 @@
     zoomLimits,
   } from './lib/viewport';
   import type {
+    CatalogModel,
+    DeviceInfo,
     MediaItem,
     PatchRegion,
     PatchState,
+    UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
     WorkerEnvelope,
@@ -273,6 +276,11 @@
   export let textSensitivity = 0.5;
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
+  export let catalogModels: readonly CatalogModel[] = [];
+  export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let settingsLocked = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
   export let videoEngineBusy = false;
   export let videoWaiting = false;
   export let videoPlayerReady = false;
@@ -2885,6 +2893,11 @@
                 sensitivity={textSensitivity}
                 setSensitivity={onTextSensitivity}
                 retry={onRetryTextFind}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'repair' && findOffered}
@@ -2901,6 +2914,11 @@
                 find={onFind}
                 stop={onStopFind}
                 clearFound={onClearFound}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'remove'}

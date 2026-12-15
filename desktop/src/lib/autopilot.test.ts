@@ -1003,4 +1003,59 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
       ),
     ).toBe(false);
   });
+
+  it('a suggestion never names a coming-soon model', () => {
+    const models = [
+      { model_id: 'nafnet_sidd_width64', availability: 'available' as const },
+      { model_id: 'soon_noise_v2', availability: 'coming_soon' as const },
+      { model_id: 'soon_upscaler_v2', availability: 'coming_soon' as const },
+      { model_id: 'localsr_text_v3', availability: 'coming_soon' as const },
+    ];
+    const withModels = context({
+      models,
+      modelName: (id) => (id === 'soon_noise_v2' ? 'LocalSR Noise v2' : id),
+    });
+
+    const single = suggestionView(
+      plan({ change: { fix: 'noise', model_id: 'soon_noise_v2', strength: 1 } }),
+      withModels,
+    );
+    expect(single?.suggested).toBeUndefined();
+
+    const multiUpscaler = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          upscaler_model_id: 'soon_upscaler_v2',
+          output_scale: 4,
+        },
+      }),
+      withModels,
+    );
+    expect(multiUpscaler?.suggested).toBeUndefined();
+
+    const multiStep = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          steps: [{ step: 'text', model_id: 'localsr_text_v3' }],
+        },
+      }),
+      withModels,
+    );
+    expect(multiStep?.suggested).toBeUndefined();
+
+    // Available models still suggest normally.
+    const normal = suggestionView(plan(), withModels);
+    expect(normal?.suggested).toMatchObject({
+      change: 'Tick Noise · nafnet_sidd_width64 · Full',
+      use: true,
+    });
+  });
 });

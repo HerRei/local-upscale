@@ -716,6 +716,30 @@ describe('saved recipes preserve ticked step_stages and their options', () => {
     };
     expect(recipeMatches(recipe, polluted, snapshot.catalog)).toBe(false);
   });
+
+  it('strips coming-soon step_stages model_ids in recipeSettingsPatch and refuses to match them', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.model_id === 'localsr_text_v3')!;
+    const recipe: Recipe = {
+      ...photoBase(),
+      task: 'upscale',
+      step_stages: [{ step: 'text', model_id: standIn.model_id }],
+    } as Recipe;
+
+    const patch = recipeSettingsPatch(recipe, snapshot, snapshot.settings);
+    expect(patch.step_stages).toEqual([{ step: 'text' }]);
+    expect(
+      recipeMatches(
+        recipe,
+        {
+          ...snapshot.settings,
+          task: 'upscale',
+          step_stages: [{ step: 'text', model_id: standIn.model_id }],
+        },
+        snapshot.catalog,
+      ),
+    ).toBe(false);
+  });
 });
 
 it('keeps only a strength below Full in a recipe stage', () => {
