@@ -9,6 +9,7 @@ import {
 } from './plan';
 import { recipeMatches } from './recipes';
 import type { StepDefinition } from './steps';
+import { hidesVideoSteps, takesTuning } from './videoEngines';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -79,7 +80,15 @@ export function buildStartInput(
     : rawSettings;
   const { videoTask, usingTemporalVideo, imageFixes, noRestoreModel, audioDisabled } =
     deriveStartFlags(settings, options.hasAudio !== false);
-  const stepStages = activeStepStages(settings, usingTemporalVideo, options.steps).map(
+  const videoModel = options.catalog?.video_models?.find(
+    (model) => model.model_id === settings.selected_video_model_id,
+  );
+  const hidesSteps = hidesVideoSteps(usingTemporalVideo, videoModel);
+  const effectiveFixes =
+    !hidesSteps && settings.task !== 'edit' && Boolean(settings.task)
+      ? settings.fix_stages
+      : imageFixes;
+  const stepStages = activeStepStages(settings, hidesSteps, options.steps).map(
     ({ selection }) => selection,
   );
   const recipeName =
@@ -88,6 +97,22 @@ export function buildStartInput(
       ? (options.recipes.find((recipe) => recipeMatches(recipe, settings, options.catalog!))
           ?.name ?? '')
       : '');
+  const primaryParams =
+    settings.task === 'upscale'
+      ? settings.primary_params && Object.keys(settings.primary_params).length > 0
+        ? { ...settings.primary_params }
+        : undefined
+      : settings.task === 'video' &&
+          usingTemporalVideo &&
+          takesTuning(videoModel) &&
+          settings.primary_params
+        ? (() => {
+            const entries = Object.entries(settings.primary_params).filter(([key]) =>
+              key.startsWith('vsr_'),
+            );
+            return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+          })()
+        : undefined;
   return {
     media_ids: options.mediaIds,
     // What the plan card showed, kept with the job for the result history.
@@ -102,15 +127,11 @@ export function buildStartInput(
     video_task: videoTask,
     model_id: noRestoreModel ? '' : settings.selected_model_id,
     video_model_id: settings.selected_video_model_id,
-    fix_stages: usingTemporalVideo ? [] : imageFixes,
+    fix_stages: hidesSteps ? [] : effectiveFixes,
     // Omitted when empty, as the host writes it, so older start inputs stay the same.
     ...(stepStages.length > 0 ? { step_stages: stepStages } : {}),
-    // Upscale only; the host keeps the ones the model declares (Kandinsky ImageSR's creativity).
-    ...(settings.task === 'upscale' &&
-    settings.primary_params &&
-    Object.keys(settings.primary_params).length > 0
-      ? { primary_params: { ...settings.primary_params } }
-      : {}),
+    // Upscale and tuned video; the host keeps the ones the model declares (creativity or vsr_tuning).
+    ...(primaryParams ? { primary_params: primaryParams } : {}),
     // Only the section preview sends it, for a single video.
     ...(options.videoRange ? { video_range: { ...options.videoRange } } : {}),
     custom_model_path: settings.custom_model_path,
@@ -129,42 +150,40 @@ export function buildStartInput(
     precision: settings.precision,
     safe_memory: settings.safe_memory,
     neural_engine: settings.neural_engine ?? true,
-    deflicker: usingTemporalVideo ? false : settings.deflicker,
+    deflicker: hidesSteps ? false : settings.deflicker,
     deflicker_window: settings.deflicker_window,
     video_container: settings.video_container,
     video_codec: settings.video_codec ?? 'auto',
     // Output's Bit depth row, for the frame-by-frame engine; H.264 and ProRes 422 are 8-bit.
     video_bit_depth:
       settings.task === 'video' &&
-      !usingTemporalVideo &&
+      !hidesSteps &&
       settings.video_bit_depth === 10 &&
       !['h264', 'prores'].includes(settings.video_codec ?? 'auto')
         ? 10
         : 8,
     ...(settings.task === 'video' &&
-    !usingTemporalVideo &&
+    !hidesSteps &&
     Boolean(settings.video_av1_film_grain) &&
     stepStages.some((stage) => stage.step === 'grain')
       ? { video_av1_film_grain: true }
       : {}),
     external_ffmpeg_path: settings.external_ffmpeg_path ?? '',
-    video_hdr_mode: usingTemporalVideo ? 'tone_map' : (settings.video_hdr_mode ?? 'tone_map'),
+    video_hdr_mode: hidesSteps ? 'tone_map' : (settings.video_hdr_mode ?? 'tone_map'),
     video_target_resolution: settings.video_target_resolution ?? 0,
     video_low_memory: settings.video_low_memory ?? true,
     video_crf: settings.video_crf,
     enable_live_preview: settings.enable_live_preview,
     allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
-    // Frame interpolation is a frame-by-frame video stage.
+    // Frame interpolation is a frame-by-frame (or keeps_steps) video stage.
     video_interpolation:
-      settings.task === 'video' && !usingTemporalVideo
-        ? (settings.video_interpolation ?? 'off')
-        : 'off',
+      settings.task === 'video' && !hidesSteps ? (settings.video_interpolation ?? 'off') : 'off',
     video_interpolation_order: settings.video_interpolation_order ?? 'after_upscale',
-    video_slow_motion: slowMotionApplies(settings, usingTemporalVideo),
+    video_slow_motion: slowMotionApplies(settings, hidesSteps),
     video_clean_audio:
       settings.task === 'video' &&
       !audioDisabled &&
-      !slowMotionApplies(settings, usingTemporalVideo) &&
+      !slowMotionApplies(settings, hidesSteps) &&
       Boolean(settings.video_clean_audio),
     video_audio_model: settings.video_audio_model ?? '',
     output_bit_depth: outputBitDepthFor(

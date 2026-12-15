@@ -37,6 +37,7 @@ function renderSheet(
     onOpenFfmpegSettings: () => void;
     selectedMedia: ReturnType<typeof demoSnapshot>['media'][number];
     rawQueued: boolean;
+    fitsQueued: boolean;
     features: string[];
     radioGroupKeydown: (event: KeyboardEvent) => void;
     usingTemporalVideo: boolean;
@@ -52,6 +53,7 @@ function renderSheet(
     settings: fullSettings,
     selectedMedia: extra.selectedMedia,
     rawQueued: extra.rawQueued ?? false,
+    fitsQueued: extra.fitsQueued ?? false,
     features: extra.features ?? [],
     ...(extra.radioGroupKeydown ? { radioGroupKeydown: extra.radioGroupKeydown } : {}),
     capabilities,
@@ -1132,5 +1134,44 @@ describe('photo Bit depth row (W-07)', () => {
     await fireEvent.keyDown(segment('Automatic'), { key: 'ArrowRight' });
     expect(document.activeElement).toBe(segment('8-bit'));
     expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+  });
+
+  it('FITS is listed for a FITS photo and disabled without one', () => {
+    // Without engine feature image_fits, FITS is not offered.
+    renderSheet({ task: 'upscale', output_format: 'png' }, base, { features: [] });
+    expect(options('Format')).not.toContain('fits');
+    expect(document.getElementById('help-format')?.textContent).not.toContain(
+      'FITS writes 32-bit values',
+    );
+    cleanup();
+
+    // With image_fits and no FITS photo queued: disabled with exact copy.
+    renderSheet({ task: 'upscale', output_format: 'png' }, base, {
+      features: ['image_fits'],
+      fitsQueued: false,
+    });
+    const disabledOpt = screen
+      .getByLabelText('Format')
+      .querySelector<HTMLOptionElement>('option[value="fits"]');
+    expect(disabledOpt).toBeTruthy();
+    expect(disabledOpt?.textContent).toBe('FITS · FITS photos only');
+    expect(disabledOpt?.disabled).toBe(true);
+    expect(document.getElementById('help-format')?.textContent).toContain(
+      "FITS writes 32-bit values for stacking and astro programs and keeps the file's header.",
+    );
+    cleanup();
+
+    // With image_fits and a FITS photo queued: enabled and labelled FITS.
+    const update = renderSheet({ task: 'upscale', output_format: 'png' }, base, {
+      features: ['image_fits'],
+      fitsQueued: true,
+    });
+    const enabledOpt = screen
+      .getByLabelText('Format')
+      .querySelector<HTMLOptionElement>('option[value="fits"]');
+    expect(enabledOpt?.textContent).toBe('FITS');
+    expect(enabledOpt?.disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'fits' } });
+    expect(update).toHaveBeenLastCalledWith({ output_format: 'fits' });
   });
 });

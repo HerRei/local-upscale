@@ -381,4 +381,152 @@ describe('EnhancePanel', () => {
     await user.click(allModels);
     expect(actions.openLibrary).toHaveBeenCalledWith('edit');
   });
+
+  it('Stretch shows for a linear FITS only', async () => {
+    const user = userEvent.setup();
+    const linearFits: MediaItem = {
+      ...photoMedia(),
+      id: 'fits-1',
+      name: 'M31.fits',
+      path: '/astro/M31.fits',
+      width: 4144,
+      height: 2822,
+      source_format: 'fits',
+      bits: 32,
+      fits: { linear: true, mono: true },
+    };
+    const { view } = makeView(
+      { selectedMedia: linearFits },
+      { task: 'upscale', content: 'photo', fits_stretch: 'auto' },
+    );
+    const actions = makeActions();
+    const mounted = render(EnhancePanel, {
+      props: {
+        view,
+        actions,
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    const stretch = screen.getByRole('radiogroup', { name: 'Stretch' });
+    const buttons = within(stretch).getAllByRole('radio');
+    expect(buttons.map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([
+      ['Automatic', 'true'],
+      ['None', 'false'],
+    ]);
+    await user.click(buttons[1]);
+    expect(actions.updateSettings).toHaveBeenLastCalledWith({ fits_stretch: 'none' });
+
+    // Non-linear FITS hides Stretch.
+    await mounted.rerender({
+      view: {
+        ...view,
+        selectedMedia: { ...linearFits, fits: { linear: false, mono: true } },
+      },
+    });
+    expect(screen.queryByRole('radiogroup', { name: 'Stretch' })).toBeNull();
+
+    // Regular photo hides Stretch.
+    await mounted.rerender({
+      view: { ...view, selectedMedia: photoMedia() },
+    });
+    expect(screen.queryByRole('radiogroup', { name: 'Stretch' })).toBeNull();
+  });
+
+  it('Deinterlacer shows under Scan on an interlaced clip and keeps_steps keeps sections visible', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView(
+      {},
+      {
+        task: 'video',
+        video_task: 'upscale',
+        selected_video_model_id: 'localsr_vsr_2x',
+        output_scale: 2,
+      },
+    );
+    const baseModel = snapshot.catalog.models[0];
+    snapshot.catalog.models.push({
+      ...structuredClone(baseModel),
+      model_id: 'deint_clean',
+      name: 'Deint Clean',
+      display_name: 'Deint Clean',
+      purposes: ['deinterlace'],
+      native_scale: 1,
+      availability: 'coming_soon',
+      size_bytes: 0,
+      installed: false,
+    });
+    const baseVideo = snapshot.catalog.video_models[0];
+    const vsrModel = {
+      ...structuredClone(baseVideo),
+      model_id: 'localsr_vsr_2x',
+      name: 'LocalSR Video Upscale 2× — Labs',
+      engine_kind: 'localsr_vsr',
+      keeps_steps: true,
+      scales: [2],
+      parameters: ['vsr_tuning'],
+      installed: true,
+    };
+    snapshot.catalog.video_models.push(vsrModel);
+    const clip: MediaItem = {
+      ...photoMedia(),
+      id: 'vid-1',
+      name: 'tape.mp4',
+      path: '/video/tape.mp4',
+      kind: 'video',
+      width: 768,
+      height: 576,
+      fps: 25,
+      frame_count: 250,
+      duration_seconds: 10,
+      field_order: 'tff',
+      has_audio: true,
+    };
+    snapshot.media = [clip];
+    snapshot.engine = {
+      ...snapshot.engine!,
+      features: ['image_multi_fix', 'video_deinterlace', 'video_temporal_denoise', 'fix_strength'],
+      video_engines: ['spandrel_image', 'localsr_vsr', 'flashvsr'],
+    };
+    const actions = makeActions();
+    render(EnhancePanel, {
+      props: {
+        view: {
+          ...view,
+          snapshot,
+          selectedMedia: clip,
+          usingTemporalVideo: true,
+          selectedVideoModel: vsrModel,
+          videoAvailable: {},
+        },
+        actions,
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    // Motion & timing and Clean up & detail remain visible for keeps_steps models.
+    expect(screen.getByRole('region', { name: 'Motion and timing' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Clean up and detail' })).toBeTruthy();
+    // Content is hidden under Video AI even with keeps_steps.
+    expect(screen.queryByLabelText('Content')).toBeNull();
+    // Tuning control appears for vsr_tuning models.
+    expect(screen.getByRole('radiogroup', { name: 'Tuning' })).toBeTruthy();
+    // Deinterlacer row appears under Scan on an interlaced clip and lists Deint Clean · soon.
+    const deintBtn = screen.getByRole('button', { name: /^Deinterlacer/ });
+    expect(deintBtn.textContent?.trim()).toBe('Standard');
+    await user.click(deintBtn);
+    const menu = screen.getByRole('menu', { name: 'Deinterlacer' });
+    const items = within(menu).getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(items.map((item) => item.querySelector('.picker-name')?.textContent?.trim())).toEqual([
+      'Standard',
+      'Deint Clean · soon',
+    ]);
+    expect(items[1].disabled).toBe(true);
+  });
 });

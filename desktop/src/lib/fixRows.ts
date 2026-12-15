@@ -5,6 +5,7 @@ import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './pla
 import { PHASES, STEPS, type StepDefinition } from './steps';
 import type {
   CatalogModel,
+  ContentKind,
   DeviceInfo,
   ModelDownloadStatus,
   RemoveGenerativeLimit,
@@ -86,6 +87,36 @@ export function strengthLabel(value: number): string {
   return stop ? stop.label : `${Math.round(value * 100)}%`;
 }
 
+export const BLUR_AMOUNT_PARAM = 'amount';
+export const BLUR_AMOUNT_DEFAULT = 0.5;
+
+/** Whether a catalog fix model takes a continuous `amount` parameter (e.g. AstroDeconv). */
+export function takesAmount(model: Pick<CatalogModel, 'parameters'> | undefined): boolean {
+  return Boolean(model?.parameters?.includes(BLUR_AMOUNT_PARAM));
+}
+
+/** The entry's continuous amount (0 to 1, default 0.5). */
+export function amountOf(entry: { params?: Record<string, unknown> } | undefined): number {
+  const value = entry?.params?.[BLUR_AMOUNT_PARAM];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : BLUR_AMOUNT_DEFAULT;
+}
+
+/** The entry with `params.amount` set to a clamped 0..1 value. */
+export function withAmount<T extends { params?: Record<string, unknown> }>(
+  entry: T,
+  value: number,
+): T {
+  const clamped = Math.min(1, Math.max(0, Math.round(value * 100) / 100));
+  return { ...entry, params: { ...entry.params, [BLUR_AMOUNT_PARAM]: clamped } };
+}
+
+/** `50%`. */
+export function amountLabel(value: number): string {
+  return `${Math.round(value * 100)}%`;
+}
+
 /** The step declares `strength` (steps.json). */
 export function takesStrength(stepId: string, steps: readonly StepDefinition[] = STEPS): boolean {
   return Boolean(
@@ -111,11 +142,61 @@ export const STEP_ROWS = new Set<string>([
   'dereflect',
   'lowlight',
   'temporal_denoise',
+  'analog_cleanup',
 ]);
 
 export const TEMPORAL_STEP = 'temporal_denoise';
 export const TEMPORAL_FEATURE = 'video_temporal_denoise';
 export const TEMPORAL_DEFAULT = 75;
+export const ANALOG_CLEANUP_STEP = 'analog_cleanup';
+export const ANALOG_CLEANUP_DEFAULT = 0.7;
+
+/** Fallback definition used when `steps.json` does not yet declare `analog_cleanup` (W-06). */
+export const ANALOG_CLEANUP_DEF: StepDefinition = {
+  id: ANALOG_CLEANUP_STEP,
+  media: ['video'],
+  phase: 'cleanup',
+  order: 8,
+  needs_model: true,
+  supports_mask: false,
+  requires_mask: false,
+  stage_kind: null,
+  role: null,
+  fix_kind: null,
+  is_fix_stage: false,
+  fix_chip_order: null,
+  in_image_pipeline: true,
+  in_recipe_stages: false,
+  label: 'VHS clean-up',
+  row_label: 'VHS clean-up',
+  short_name: 'VHS clean-up',
+  stage_label: 'Cleaning tape noise',
+  required_feature: null,
+  dev_only: false,
+  model_task: ANALOG_CLEANUP_STEP,
+  output_alpha: false,
+  parameters: [
+    {
+      name: 'strength',
+      kind: 'number',
+      default: ANALOG_CLEANUP_DEFAULT,
+      minimum: 0,
+      maximum: 1,
+      choices: [],
+      int_choices: [],
+      ui_minimum: null,
+      ui_maximum: null,
+      ui_default: null,
+      nullable: false,
+      required: false,
+    },
+  ],
+};
+
+/** The available catalog model serving `analog_cleanup` (VHS clean-up), if any. */
+export function analogCleanupModel(models: readonly CatalogModel[]): CatalogModel | undefined {
+  return available(models).find((model) => model.purposes.includes(ANALOG_CLEANUP_STEP));
+}
 
 export const STABILISE_STEP = 'stabilise';
 export const REPAIR_STEP = 'repair';
@@ -461,9 +542,21 @@ interface RowCopy {
   tip: string;
 }
 
-function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: boolean): RowCopy {
+function copyForRow(
+  step: StepDefinition,
+  media: 'image' | 'video',
+  modelled: boolean,
+  content: ContentKind = 'photo',
+): RowCopy {
   switch (step.id) {
     case 'blur':
+      if (content === 'astro') {
+        return {
+          label: 'Blur',
+          title: 'Sharpens stars and fine detail blurred by the air and by tracking.',
+          tip: 'Takes out the blur of the atmosphere and of tracking errors, so stars get smaller and rounder. High amounts can ring around bright stars.',
+        };
+      }
       return {
         label: 'Blur',
         title:
@@ -483,6 +576,13 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
             tip: 'Cleans 8×8 blocks and edge ringing from JPEG compression at the original size before enlarging, and Light or Medium keeps more fine texture.',
           };
     case 'noise':
+      if (content === 'astro') {
+        return {
+          label: 'Noise',
+          title: 'Removes the grain of a stacked picture and keeps faint stars.',
+          tip: 'Removes sensor noise and grain at the original size before enlarging. Medium keeps fine texture on light and moderate noise; use Full for heavy noise.',
+        };
+      }
       return {
         label: 'Noise',
         title: 'Removes grain and sensor noise.',
@@ -549,6 +649,13 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
           'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
         tip: 'Compares each frame with neighbouring frames to remove shifting video noise before other fixes run, following cuts and motion. Works with Noise too.',
       };
+    case 'analog_cleanup':
+      return {
+        label: 'VHS clean-up',
+        title:
+          'Cleans up video from tape and DVD: colour bleeding, drop-out lines, ringing and tape noise.',
+        tip: 'For captures from VHS, Video8 and old DVDs. Reads several frames at once, before the upscaler. Clean digital video needs none of it.',
+      };
     case 'deflicker':
       return {
         label: 'De-flicker',
@@ -604,17 +711,26 @@ export function fixRows(
   stored: readonly string[] = [],
   /** Steps a catalog model serves in this build: their rows say so (Dust & scratches). */
   modelled: readonly string[] = [],
+  content: ContentKind = 'photo',
 ): FixRow[] {
-  const order = fixRowOrder(steps, phases);
+  const allSteps =
+    media === 'video' &&
+    !steps.some((step) => step.id === ANALOG_CLEANUP_STEP) &&
+    (modelled.includes(ANALOG_CLEANUP_STEP) || stored.includes(ANALOG_CLEANUP_STEP))
+      ? [...steps, ANALOG_CLEANUP_DEF]
+      : steps;
+  const order = fixRowOrder(allSteps, phases);
   const rank = new Map(order.map((id, index) => [id, index]));
-  return steps
+  return allSteps
     .filter(
       (step) =>
         isFixListStep(step) &&
         step.media.includes(media) &&
-        (!step.required_feature ||
+        ((!step.required_feature &&
+          (!step.needs_model || !STEP_ROWS.has(step.id) || modelled.includes(step.id))) ||
           Object.hasOwn(SETTING_ROWS, step.id) ||
-          (features.includes(step.required_feature) &&
+          (Boolean(step.required_feature) &&
+            features.includes(step.required_feature!) &&
             // A step that needs a model is offered only when the catalog has one.
             (!step.needs_model || !STEP_ROWS.has(step.id) || modelled.includes(step.id))) ||
           (STEP_ROWS.has(step.id) && stored.includes(step.id))),
@@ -625,7 +741,7 @@ export function fixRows(
         (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER),
     )
     .map((step) => {
-      const copy = copyForRow(step, media, modelled.includes(step.id));
+      const copy = copyForRow(step, media, modelled.includes(step.id), content);
       return {
         id: step.id,
         source: STEP_ROWS.has(step.id)
@@ -676,7 +792,17 @@ export function fixRows(
               },
             }
           : {}),
-        ...(step.is_fix_stage && takesStrength(step.id, steps)
+        ...(step.id === ANALOG_CLEANUP_STEP
+          ? {
+              choice: {
+                param: 'strength' as const,
+                name: 'Strength' as const,
+                options: STRENGTH_STOPS,
+                fallback: ANALOG_CLEANUP_DEFAULT,
+              },
+            }
+          : {}),
+        ...(step.is_fix_stage && takesStrength(step.id, allSteps)
           ? {
               choice: {
                 param: 'strength' as const,
@@ -750,18 +876,27 @@ export function fixRowValueParts(
     if (!stageDownload && stage.needsFile && !stage.installed) {
       return rowValue('Needs your file', '');
     }
+    if (rowId === 'blur' && takesAmount(stage.model) && name) {
+      return rowValue(name, amountLabel(amountOf(selection)));
+    }
     return rowValue(name, strengthText(name));
   }
 
   if (!selection?.model_id) return rowValue('', '');
+  const resolvedModel =
+    selection.model_id === '__custom__'
+      ? undefined
+      : models.find((entry) => entry.model_id === selection.model_id);
   const name =
     selection.model_id === '__custom__'
       ? (customModels(settings).find((model) => model.path === settings.custom_model_path)?.name ??
         'Checkpoint')
-      : (() => {
-          const model = models.find((entry) => entry.model_id === selection.model_id);
-          return model ? displayName(model) : '';
-        })();
+      : resolvedModel
+        ? displayName(resolvedModel)
+        : '';
+  if (rowId === 'blur' && takesAmount(resolvedModel) && name) {
+    return rowValue(name, amountLabel(amountOf(selection)));
+  }
   return rowValue(name, strengthText(name));
 }
 

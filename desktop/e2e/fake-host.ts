@@ -41,6 +41,10 @@ export interface Scenario {
   build?: AppSnapshot['build'];
   /** C4: Append a FITS photo item (`source_format: 'fits'`). */
   fits?: boolean | { name?: string; bits?: number; linear?: boolean; mono?: boolean };
+  /** Extra catalog image/step models appended to `catalog.models` for this scenario. */
+  extraModels?: Record<string, unknown>[];
+  /** Extra catalog video models appended to `catalog.video_models` for this scenario. */
+  extraVideoModels?: Record<string, unknown>[];
   /** C4: Append a camera RAW photo item (`source_format: 'raw'`). */
   raw?: boolean | { name?: string; bits?: number; cfa?: string };
   /** C15: Video clip's Scan choice (`scan`). */
@@ -1423,6 +1427,28 @@ function hostScript(scenario: Scenario): void {
       s.capabilities.devices[1].total_memory = scenario.memoryGb * GIB;
       s.capabilities.devices[1].free_memory = Math.round((scenario.memoryGb - 1.34) * GIB);
     }
+    if (scenario.extraModels?.length) {
+      for (const extra of scenario.extraModels) {
+        const entry = {
+          ...structuredClone(s.catalog.models[0]),
+          ...structuredClone(extra),
+        };
+        const idx = s.catalog.models.findIndex((m: Json) => m.model_id === entry.model_id);
+        if (idx >= 0) s.catalog.models[idx] = entry;
+        else s.catalog.models.push(entry);
+      }
+    }
+    if (scenario.extraVideoModels?.length) {
+      for (const extra of scenario.extraVideoModels) {
+        const entry = {
+          ...structuredClone(s.catalog.video_models[0]),
+          ...structuredClone(extra),
+        };
+        const idx = s.catalog.video_models.findIndex((m: Json) => m.model_id === entry.model_id);
+        if (idx >= 0) s.catalog.video_models[idx] = entry;
+        else s.catalog.video_models.push(entry);
+      }
+    }
     for (const id of scenario.installed ?? []) {
       const model = [
         ...s.catalog.models,
@@ -2278,6 +2304,7 @@ function hostScript(scenario: Scenario): void {
       return refuse('main_model', { model_id: 'custom' });
     if (settings.content === 'illustration')
       return refuse('not_photo', { content: 'illustration' });
+    if (settings.content === 'astro') return refuse('not_photo', { content: 'astro' });
     if (settings.output_scale === 3 && settings.task !== 'denoise')
       return refuse('size', { scale: 3 });
     if (config.modelMissing) {

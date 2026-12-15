@@ -37,6 +37,30 @@ describe('mediaFacts', () => {
     expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('1600 × 1067 · WebP');
     expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('1600 × 1067 · HEIC');
     expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('1600 × 1067 · BMP');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 32,
+          fits: { linear: true, mono: false },
+        }),
+      ),
+    ).toBe('4144 × 2822 · FITS · 32-bit');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31_Ha.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 16,
+          fits: { linear: true, mono: true },
+        }),
+      ),
+    ).toBe('4144 × 2822 · FITS · 16-bit · mono');
   });
 
   it('formats video dimensions, rate, duration and optional HDR format', () => {
@@ -160,5 +184,23 @@ describe('outputSummary', () => {
         { photoBits: 16 },
       ),
     ).toBe('PNG · 16-bit · transparent · Desktop');
+  });
+
+  it('a JPEG under FITS output is noted as 16-bit TIFF', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_format = 'fits';
+    settings.output_directory = '/Users/hermes/Desktop';
+
+    expect(outputSummary(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputTitle(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputSummary(settings, { photoName: 'photo.jpg' })).toBe('TIFF 16-bit · Desktop');
+    expect(outputTitle(settings, { photoName: 'photo.jpg' })).toBe(
+      'TIFF 16-bit · Desktop · This photo is not a FITS file, so it is saved as a 16-bit TIFF.',
+    );
   });
 });

@@ -1058,4 +1058,17 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
       use: true,
     });
   });
+
+  it('is not offered for Astro content with the astro message and existing tip', () => {
+    const astro = suggestionView(
+      plan({
+        check: 'not_offered',
+        state: 'none',
+        reason: { code: 'not_photo', args: { content: 'astro' } },
+      }),
+      recipeContext(),
+    )!;
+    expect(astro.found.text).toBe('Not offered: astro photos are not checked.');
+    expect(astro.found.tip).toContain('Suggestions are calibrated');
+  });
 });
