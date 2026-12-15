@@ -488,6 +488,32 @@ fn jpeg_rule_uses_0_7_when_check_cannot_separate_heavy_from_moderate() {
 }
 
 #[test]
+fn colour_offer_only_triggers_for_bw_never_for_tinted_or_colour() {
+    for (monochrome, tone, expected_offer) in [
+        (false, "colour", false),
+        (true, "tinted", false),
+        (true, "bw", true),
+    ] {
+        let harness = photo();
+        harness.checked(json!({
+            "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": monochrome, "tone": tone, "film_grain": false}},
+            "noise": found("none", true),
+            "jpeg": found("none", true),
+        }));
+        let plan = harness.plan();
+        assert_eq!(
+            plan.notes.iter().any(|note| note.code == "colour_offer"),
+            expected_offer,
+            "monochrome={monochrome}, tone={tone}"
+        );
+        assert!(plan
+            .change
+            .as_ref()
+            .is_none_or(|change| change.fixes.iter().all(|fix| fix.fix != "colour")));
+    }
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();

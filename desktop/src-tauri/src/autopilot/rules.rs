@@ -49,6 +49,10 @@ enum RuleKind {
         trigger: FindingTrigger,
         action: StrengthAction,
     },
+    ColourBwOnly {
+        trigger: ColourTrigger,
+        action: SuggestAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -109,6 +113,11 @@ struct FindingTrigger {
 #[derive(Deserialize)]
 struct StrengthAction {
     strength: f64,
+}
+#[derive(Deserialize)]
+struct ColourTrigger {
+    finding: String,
+    allowed_tones: Vec<String>,
 }
 #[derive(Deserialize)]
 struct SuggestAction {
@@ -222,6 +231,20 @@ impl Rules {
             }
             _ => None,
         })
+    }
+
+    pub(super) fn offers_colour(&self, monochrome: bool, tone: &str) -> bool {
+        if !monochrome {
+            return false;
+        }
+        for rule in self.live() {
+            if let RuleKind::ColourBwOnly { trigger, action } = rule {
+                if trigger.finding == "monochrome" {
+                    return action.suggest && trigger.allowed_tones.iter().any(|t| t == tone);
+                }
+            }
+        }
+        true
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {

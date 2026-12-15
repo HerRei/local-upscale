@@ -73,6 +73,22 @@
       }
     },
     {
+      "id": "colour_bw_only",
+      "trigger": { "finding": "monochrome", "allowed_tones": ["bw"] },
+      "action": { "suggest": true },
+      "live": true,
+      "evidence": {
+        "n": 28, "kinds": 1,
+        "medians": {
+          "faded_input_lpips": 0.117,
+          "faded_ddcolor_lpips": 0.208,
+          "bw_input_lpips": 0.230,
+          "bw_ddcolor_lpips": 0.187
+        },
+        "source": "guide/restore/FINDINGS.md (Colour)"
+      }
+    },
+    {
       "id": "no_dehalo_from_halos",
       "trigger": { "finding": "halos" },
       "action": { "suggest": false },

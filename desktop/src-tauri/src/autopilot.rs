@@ -1580,6 +1580,7 @@ fn decide_full_recipe(
     let mut target_content = cur_content.to_owned();
     let mut film_grain = false;
     let mut monochrome = false;
+    let mut tone = "";
     let mut old_scan = false;
     let mut seen_content = "";
     let mut subkind = "";
@@ -1594,6 +1595,11 @@ fn decide_full_recipe(
             .get("monochrome")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        tone = cf
+            .evidence
+            .get("tone")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         subkind = cf
             .evidence
             .get("subkind")
@@ -2239,7 +2245,8 @@ fn decide_full_recipe(
         ));
     }
 
-    if monochrome && !strict {
+    let colour_offer = !strict && rules.offers_colour(monochrome, tone);
+    if colour_offer {
         notes.push(reason("colour_offer", &[]));
     }
     if old_scan {
@@ -2384,7 +2391,7 @@ fn decide_full_recipe(
         && steps.is_empty()
         && video_deflicker.is_none()
         && !old_scan
-        && !monochrome
+        && !colour_offer
         && remove_fixes.is_empty()
         && remove_steps.is_empty()
         && target_content == "photo";
