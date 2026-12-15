@@ -162,17 +162,21 @@ test('Escape and focus return on popovers, sheets and dialogs', async ({ page })
     'Settings gear',
   );
   await check(
-    'Model library (Choose others…)',
+    'Model library (Upscale model picker)',
     async () => {
-      await page.getByRole('button', { name: 'Choose others…' }).focus();
+      await page
+        .getByRole('region', { name: 'Upscale' })
+        .getByRole('button', { name: /^Upscale model,/ })
+        .focus();
       await page.keyboard.press('Enter');
-      const all = page.getByRole('button', { name: /^All \d+ models/ });
-      if (await all.isVisible().catch(() => false)) {
-        await all.focus();
-        await page.keyboard.press('Enter');
-      }
+      const all = page
+        .getByRole('group', { name: 'Upscale model options' })
+        .getByRole('button', { name: /^All \d+ models/ });
+      await all.waitFor({ state: 'visible' });
+      await all.focus();
+      await page.keyboard.press('Enter');
     },
-    'Choose others…',
+    'Upscale model trigger',
   );
   saveJson('keyboard-escape', results);
   expect(errors, 'page errors').toEqual([]);

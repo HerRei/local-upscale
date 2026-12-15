@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { ready, withOutputs } from './fixtures';
 
 const splitPhotoScenario = {
@@ -156,7 +156,7 @@ test('ModelExample switch fits long model names and divider stays behind sticky 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp(page, ready);
   await showPane(page, 'enhance');
-  await page.getByRole('button', { name: 'Choose others…' }).click();
+  await openUpscalerLibrary(page);
   const dialog = page.getByRole('dialog', { name: 'Model library' });
   await expect(dialog).toBeVisible();
 
