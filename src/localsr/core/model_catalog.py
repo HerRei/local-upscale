@@ -779,11 +779,15 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="nafnet_gopro_deblur",
         detail=ModelDetail.FAITHFUL,
-        role="Blur from camera movement",
+        role="Straight motion blur",
         stage="restore",
         name="NAFNet GoPro Deblur",
         filename="NAFNet-GoPro-width64.pth",
-        description="Single-image camera motion deblurring model",
+        description=(
+            "Single-image camera motion deblurring model for straight motion streaks. Use only "
+            "on blurred photos: on sharp or merely soft photos it can soften detail or refuse "
+            "the image."
+        ),
         size_bytes=271_778_961,
         sha256="329d3ab4077b8d6b7ff61de376e483714667960bf85be027bf4335cda701196f",
         download_url=(
@@ -794,7 +798,8 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
+        # Best/default blur model (GD-3 blur benchmark: motion 9 px LPIPS 0.221 vs REDS 0.320).
+        quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -809,14 +814,14 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="nafnet_reds_deblur",
         detail=ModelDetail.FAITHFUL,
-        role="Blur from camera or subject movement",
+        role="Strong defocus",
         stage="restore",
         name="NAFNet REDS Deblur",
         filename="NAFNet-REDS-width64.pth",
         description=(
-            "Single-image motion deblurring model trained on video frames. Tends to leave a "
-            "sharp picture alone and adds less texture than GoPro Deblur, which is stronger "
-            "on a clean straight streak."
+            "Single-image deblurring model for strong defocus. Leaves motion blur largely soft, "
+            "and on sharp or merely soft photos it can soften detail, leave tile seams, or refuse "
+            "the image."
         ),
         size_bytes=271_756_689,
         sha256="175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
@@ -827,7 +832,9 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
+        # Specialist for strong defocus (defocus r=6 is its only win in GD-3); kept selectable
+        # in the library and Blur picker without presets choosing it automatically.
+        quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -838,6 +845,7 @@ MODEL_CATALOG = (
         speed_factor=0.65,
         relative_time=0.0,
         vram_estimate_mb=1500,
+        preset_eligible=False,
     ),
     CatalogModel(
         model_id="realesrgan_x4plus",

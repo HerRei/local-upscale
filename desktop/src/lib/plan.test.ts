@@ -384,8 +384,8 @@ describe('model library resolution', () => {
   it('maps fix chips to restoration checkpoints by quality', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'jpeg', 'best')?.model_id).toBe('fbcnn_color');
-    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_reds_deblur');
-    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_reds_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_gopro_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_gopro_deblur');
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
     // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
@@ -432,12 +432,12 @@ describe('model library resolution', () => {
     // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
     for (const quality of ['quick', 'best'] as const) {
-      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
+      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_gopro_deblur');
       expect(
         chooseFixModel(snapshot, 'blur', quality, {
-          [`fix/blur/${quality}`]: 'nafnet_gopro_deblur',
+          [`fix/blur/${quality}`]: 'nafnet_reds_deblur',
         })?.model_id,
-      ).toBe('nafnet_gopro_deblur');
+      ).toBe('nafnet_reds_deblur');
       expect(chooseFixModel(snapshot, 'jpeg', quality)?.model_id).toBe('fbcnn_color');
       expect(chooseFixModel(snapshot, 'colour', quality)?.model_id).toBe('ddcolor_modelscope');
     }

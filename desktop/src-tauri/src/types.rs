@@ -2413,6 +2413,7 @@ mod tests {
                 || model.model_id == "localsr_diagnosis_v2"
                 || model.model_id == "localsr_anime_x4_v1"
                 || model.model_id == "localsr_illustration_x4_v1"
+                || model.model_id == "nafnet_reds_deblur"
                 || model.model_id.starts_with("rawdenoise_treenet");
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();

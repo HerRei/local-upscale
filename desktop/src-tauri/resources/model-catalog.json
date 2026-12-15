@@ -835,7 +835,7 @@
       "content": [
         "photo"
       ],
-      "description": "Single-image camera motion deblurring model",
+      "description": "Single-image camera motion deblurring model for straight motion streaks. Use only on blurred photos: on sharp or merely soft photos it can soften detail or refuse the image.",
       "detail": "faithful",
       "display_name": "NAFNet GoPro Deblur",
       "download_url": "https://huggingface.co/mikestealth/nafnet-models/resolve/9526c38b626f6e8ca0c02e4a282859ac84d240a2/NAFNet-GoPro-width64.pth?download=true",
@@ -858,12 +858,12 @@
         "restoration",
         "photo"
       ],
-      "quality_tier": 2,
+      "quality_tier": 3,
       "recommended_halo": 32,
       "redistribution_allowed": false,
       "relative_time": 6.9,
       "rights_status": "verified",
-      "role": "Blur from camera movement",
+      "role": "Straight motion blur",
       "sha256": "329d3ab4077b8d6b7ff61de376e483714667960bf85be027bf4335cda701196f",
       "shared_tile_statistics": false,
       "size_bytes": 271778961,
@@ -888,7 +888,7 @@
       "content": [
         "photo"
       ],
-      "description": "Single-image motion deblurring model trained on video frames. Tends to leave a sharp picture alone and adds less texture than GoPro Deblur, which is stronger on a clean straight streak.",
+      "description": "Single-image deblurring model for strong defocus. Leaves motion blur largely soft, and on sharp or merely soft photos it can soften detail, leave tile seams, or refuse the image.",
       "detail": "faithful",
       "display_name": "NAFNet REDS Deblur",
       "download_url": "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/nafnet_deblur/v1/NAFNet-REDS-width64.pth",
@@ -905,18 +905,18 @@
       "name": "NAFNet REDS Deblur",
       "native_scale": 1,
       "pair_with": "",
-      "preset_eligible": true,
+      "preset_eligible": false,
       "purposes": [
         "deblur",
         "restoration",
         "photo"
       ],
-      "quality_tier": 3,
+      "quality_tier": 2,
       "recommended_halo": 32,
       "redistribution_allowed": false,
       "relative_time": 0.0,
       "rights_status": "verified",
-      "role": "Blur from camera or subject movement",
+      "role": "Strong defocus",
       "sha256": "175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
       "shared_tile_statistics": false,
       "size_bytes": 271756689,
