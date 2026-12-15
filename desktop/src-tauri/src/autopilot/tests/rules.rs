@@ -603,6 +603,17 @@ fn text_step_skips_faithful_upscalers_and_uses_0_5_for_gan_upscalers() {
 }
 
 #[test]
+fn denoise_plan_never_suggests_film_grain() {
+    let harness = photo();
+    harness.checked(json!({
+        "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false}},
+        "noise": {"severity": 1.0, "level": "strong", "sure": true, "evidence": {"crops_over": 9}},
+    }));
+    let plan = harness.plan();
+    assert!(!has_step(&plan, "grain"));
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();
