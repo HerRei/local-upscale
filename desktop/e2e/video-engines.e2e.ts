@@ -134,7 +134,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   expect(input.video_target_resolution).toBe(0);
 });
 
-test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedVR2 still runs', async ({
+test('on the CPU of the same Mac the library marks both FlashVSR and SeedVR2 unavailable', async ({
   page,
 }) => {
   await openApp(page, { ...mac, settings: { ...mac.settings, device_id: 'cpu' } });
@@ -147,8 +147,10 @@ test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedV
   await flashRow.click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
-  await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
-  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeEnabled();
+  const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
+  await expect(seedRow.locator('.pill.bad')).toHaveText('Unavailable');
+  await seedRow.click();
+  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
   await library.getByRole('button', { name: 'Close model library' }).click();
   await expect(page.locator('.inline-warning')).toHaveCount(0);

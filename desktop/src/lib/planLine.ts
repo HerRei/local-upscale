@@ -152,14 +152,16 @@ export function withAutoDeinterlace(
 
 /** Short step names for the foot's plan line, keeping the host's stage order. */
 export function planLine(
-  stages: readonly PlanStage[],
+  stages: readonly (PlanStage & { skipped_before_start?: boolean })[],
   settings: PlanLineSettings,
   media?: Pick<MediaItem, 'kind'> & Partial<Pick<MediaItem, 'fps'>>,
   options: { amounts?: boolean } = {},
 ): string[] {
   const isVideo = media?.kind === 'video' || settings.task === 'video';
   const amounts = options.amounts ?? true;
-  return stages.map((stage) => stageStepName(stage, settings, isVideo, amounts, media?.fps));
+  return stages
+    .filter((stage) => !stage.skipped_before_start)
+    .map((stage) => stageStepName(stage, settings, isVideo, amounts, media?.fps));
 }
 
 /**
