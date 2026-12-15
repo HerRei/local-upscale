@@ -287,6 +287,55 @@ test.describe('sharing a finished run', () => {
     await dialog.getByRole('button', { name: 'Try again' }).click();
     await expect(dialog).toHaveCount(0);
   });
+
+  test('share preview notes when a matching hardware group has a slightly different spelling', async ({
+    page,
+  }) => {
+    const detectedOs = await page.evaluate(() =>
+      /windows/i.test(navigator.userAgent)
+        ? 'Windows'
+        : /mac os|macintosh/i.test(navigator.userAgent)
+          ? 'macOS'
+          : 'Linux',
+    );
+    const canonical = `Apple M3 Pro (12c) · Apple M3 Pro GPU · Apple Neural Engine · 36 GB Unified · ${detectedOs}`;
+    const matchingRow = {
+      id: 'comm-m3-pro-variant',
+      hardware_combo: canonical,
+      suite_tier: 'standard',
+      hardware: {
+        cpu: { name: 'Apple M3 Pro (12c)' },
+        gpu: {
+          name: 'Apple M3 Pro GPU',
+          backend: 'Metal',
+          vram_gb: null,
+          unified_memory: true,
+        },
+        npu: { name: 'Apple Neural Engine' },
+        ram_gb: 36,
+        unified_memory: true,
+        os: detectedOs,
+      },
+      scores: { overall: 1750, cpu: 900, gpu: 1700, npu: 1550 },
+      runs: 2,
+      min_overall: 1730,
+      max_overall: 1770,
+      app_version: '0.8.0',
+    };
+    await openApp(page, {
+      ...mac,
+      benchmark: 'finished',
+      leaderboard: { entries: [...entries, matchingRow] },
+    });
+    await openBenchmark(page);
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Load the board' }).click();
+    await expect(settings.getByText(/results from 23 computers/)).toBeVisible();
+    await settings.getByRole('button', { name: 'Share this result…' }).click();
+    const dialog = shareDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(`${canonical} (joins existing hardware row)`)).toBeVisible();
+  });
 });
 
 // Screenshots for review, Light and Dark, in the test output directory.

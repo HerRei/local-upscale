@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { LeaderboardSubmission } from './benchmarkScore';
+import type { LeaderboardEntry, LeaderboardSubmission } from './benchmarkScore';
 import {
   finishedBenchmarkRun,
   forgetBenchmarkAsks,
@@ -266,5 +266,68 @@ describe('sharing details match the public result', () => {
     expect(submitFailureText('unreachable')).toBe(
       'Could not confirm whether the result was shared.',
     );
+  });
+
+  it('notes when the submission joins an existing hardware group with a different canonical spelling', () => {
+    const sub = submission({
+      hardware: {
+        cpu: { name: 'LABEL-TARGET-M9', physical_cores: 12, logical_cores: 12, avx2: false },
+        gpu: {
+          name: 'LABEL-TARGET-M9 GPU',
+          backend: 'Metal',
+          vram_gb: null,
+          unified_memory: true,
+        },
+        npu: null,
+        ram_gb: 36,
+        unified_memory: true,
+        os: 'macOS',
+        arch: 'arm64',
+      },
+    });
+    const canonical = 'Label Target M9 · Label Target M9 · 36 GB Unified · macOS';
+    const board: LeaderboardEntry[] = [
+      {
+        id: 'comm-1',
+        key: 'board:0',
+        combo: canonical,
+        cpu: 'Label Target M9',
+        gpu: 'Label Target M9',
+        npu: null,
+        ramGb: 36,
+        unifiedMemory: true,
+        os: 'macOS',
+        overall: 1800,
+        gpuScore: 1750,
+        cpuScore: 900,
+        npuScore: null,
+        runs: 2,
+        suiteTier: 'standard',
+        benchmarkVersion: 'localsr-benchmark-v3',
+      },
+    ];
+    const joined = Object.fromEntries(
+      submissionLines(sub, board).map((line) => [line.label, line.value]),
+    );
+    expect(joined['Listed as']).toContain(canonical);
+    expect(joined['Listed as']).toContain('joins existing hardware row');
+
+    // Exact same spelling needs no extra note.
+    const exactSub = submission();
+    const exactCombo =
+      'Apple M3 Pro · Apple M3 Pro GPU · Apple Neural Engine · 36 GB Unified · macOS';
+    const exactBoard: LeaderboardEntry[] = [
+      {
+        ...board[0],
+        combo: exactCombo,
+        cpu: 'Apple M3 Pro',
+        gpu: 'Apple M3 Pro GPU',
+        npu: 'Apple Neural Engine',
+      },
+    ];
+    const exact = Object.fromEntries(
+      submissionLines(exactSub, exactBoard).map((line) => [line.label, line.value]),
+    );
+    expect(exact['Listed as']).toBe(exactCombo);
   });
 });

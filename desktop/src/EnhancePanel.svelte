@@ -2477,6 +2477,7 @@
                   {textFacts}
                   {paintText}
                   models={snapshot.catalog.models}
+                  stepDownloads={snapshot.catalog.step_downloads ?? []}
                   {downloadMap}
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
@@ -2626,6 +2627,7 @@
                   {textFacts}
                   {paintText}
                   models={snapshot.catalog.models}
+                  stepDownloads={snapshot.catalog.step_downloads ?? []}
                   {downloadMap}
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}

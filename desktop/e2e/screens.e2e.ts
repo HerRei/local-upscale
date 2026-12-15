@@ -160,9 +160,9 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Faces', exact: true }).check();
-    // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
+    // The model and its detector together match Start's download total (72 MB).
     const facesValue = page.getByRole('button', { name: /^Faces options/ });
-    await expect(facesValue).toContainText('70% · 69 MB');
+    await expect(facesValue).toContainText('70% · 72 MB');
     // Options open in a popover on click (U28), so ticking keeps the popover closed.
     await expect(facesValue).toHaveAttribute('aria-expanded', 'false');
     // The pointer would stay on the checkbox, and WebKit draws its hover state only sometimes.
