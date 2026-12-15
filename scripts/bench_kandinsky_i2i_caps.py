@@ -247,6 +247,21 @@ def _arguments() -> argparse.Namespace:
     return args
 
 
+def _prepare_bench_input(source: Path, dimension: int, work: Path) -> tuple[Path, int, int]:
+    """Resize ``source`` with ``edit_dimensions`` like ``image_edit.py`` before invoking the engine."""
+    with Image.open(source) as image:
+        width, height = edit_dimensions(image.width, image.height, dimension)
+        if image.size == (width, height):
+            return source, width, height
+        resized = image.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        try:
+            target = work / "input_resized.png"
+            resized.save(target, format="PNG")
+        finally:
+            resized.close()
+    return target, width, height
+
+
 def main() -> int:
     args = _arguments()
     repo_src = Path(__file__).resolve().parents[1] / "src"
@@ -294,8 +309,7 @@ def main() -> int:
                         (grid[0] % 256, grid[1] % 256, (grid[0] + grid[1]) % 256), axis=-1
                     )
                     Image.fromarray(rgb.astype(np.uint8)).save(source)
-                with Image.open(source) as image:
-                    width, height = edit_dimensions(image.width, image.height, args.dimension)
+                prepared_input, width, height = _prepare_bench_input(source, args.dimension, work)
                 row.update(width=width, height=height)
                 if args.weights == "random":
                     files, configs = _random_bundle(work)
@@ -303,7 +317,7 @@ def main() -> int:
                     roles = {f["role"]: Path(args.weights) / f["filename"] for f in entry["files"]}
                     files, configs = _kandinsky_worker_files(roles), {}
                 stats = run_two_phase_edit(
-                    image_path=source,
+                    image_path=prepared_input,
                     output_path=output,
                     files=files,
                     device=str(device),

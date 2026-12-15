@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from diffusers.models import AutoencoderKL
 from diffusers.models.transformers import Kandinsky5Transformer3DModel
 from diffusers.models.transformers.transformer_kandinsky import (
@@ -37,6 +38,7 @@ from localsr.core.disk_space import require_room
 from localsr.core.kandinsky_i2i_memory import (
     GIB,
     HOST_STREAM_NEED_BYTES,
+    VAE_MID_ATTENTION_CHUNK,
     I2IMemoryPlan,
     choose_plan,
     plan_ladder,
@@ -301,6 +303,8 @@ def _choose_compute_dtype(device: torch.device) -> torch.dtype:
     if device.type == "cpu":
         return torch.float32
     if device.type == "cuda":
+        # TODO(lane-157): switch to the shared native-bf16 helper once lane 157 lands so
+        # GPUs without native bf16 (e.g. Turing sm_75, gfx906) do not pick emulated bf16.
         with torch.cuda.device(device):
             if torch.cuda.is_bf16_supported():
                 return torch.bfloat16
@@ -308,6 +312,98 @@ def _choose_compute_dtype(device: torch.device) -> torch.dtype:
     if device.type == "mps":
         return torch.bfloat16
     return torch.float32
+
+
+def validate_text_rope_length(seq_len: int, max_pos: int, label: str = "prompt") -> None:
+    """Fail with a clear error before indexing past Kandinsky5RoPE1D's position table."""
+    if seq_len > max_pos:
+        raise ValueError(
+            f"Kandinsky I2I {label} conditioning length {seq_len} exceeds the transformer's "
+            f"{max_pos}-position text RoPE table."
+        )
+
+
+class ChunkedVaeMidAttention:
+    """Query-chunked Attention processor for FLUX VAE mid-block self-attention (math SDPA safe)."""
+
+    def __init__(self, query_chunk: int = VAE_MID_ATTENTION_CHUNK) -> None:
+        if query_chunk < 1:
+            raise ValueError("VAE mid-block attention query_chunk must be at least 1.")
+        self.query_chunk = query_chunk
+
+    def __call__(
+        self,
+        attn: Any,
+        hidden_states: torch.Tensor,
+        encoder_hidden_states: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        temb: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        residual = hidden_states
+        if attn.spatial_norm is not None:
+            hidden_states = attn.spatial_norm(hidden_states, temb)
+        input_ndim = hidden_states.ndim
+        if input_ndim == 4:
+            batch_size, channel, height, width = hidden_states.shape
+            hidden_states = hidden_states.view(batch_size, channel, height * width).transpose(1, 2)
+        batch_size, sequence_length, _ = (
+            hidden_states.shape if encoder_hidden_states is None else encoder_hidden_states.shape
+        )
+        if attention_mask is not None:
+            attention_mask = attn.prepare_attention_mask(
+                attention_mask, sequence_length, batch_size
+            )
+            attention_mask = attention_mask.view(
+                batch_size, attn.heads, -1, attention_mask.shape[-1]
+            )
+        if attn.group_norm is not None:
+            hidden_states = attn.group_norm(hidden_states.transpose(1, 2)).transpose(1, 2)
+        query = attn.to_q(hidden_states)
+        if encoder_hidden_states is None:
+            encoder_hidden_states = hidden_states
+        elif attn.norm_cross:
+            encoder_hidden_states = attn.norm_encoder_hidden_states(encoder_hidden_states)
+        key = attn.to_k(encoder_hidden_states)
+        value = attn.to_v(encoder_hidden_states)
+        head_dim = key.shape[-1] // attn.heads
+        query = query.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        key = key.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        value = value.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        if attn.norm_q is not None:
+            query = attn.norm_q(query)
+        if attn.norm_k is not None:
+            key = attn.norm_k(key)
+        if attention_mask is None and query.shape[2] > self.query_chunk:
+            parts = [
+                F.scaled_dot_product_attention(q_chunk, key, value, dropout_p=0.0, is_causal=False)
+                for q_chunk in query.split(self.query_chunk, dim=2)
+            ]
+            hidden_states = torch.cat(parts, dim=2)
+        else:
+            hidden_states = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
+            )
+        hidden_states = hidden_states.transpose(1, 2).reshape(batch_size, -1, attn.heads * head_dim)
+        hidden_states = hidden_states.to(query.dtype)
+        hidden_states = attn.to_out[1](attn.to_out[0](hidden_states))
+        if input_ndim == 4:
+            hidden_states = hidden_states.transpose(-1, -2).reshape(
+                batch_size, channel, height, width
+            )
+        if attn.residual_connection:
+            hidden_states = hidden_states + residual
+        return hidden_states / attn.rescale_output_factor
+
+
+def _chunk_vae_mid_attention(
+    vae: AutoencoderKL, query_chunk: int = VAE_MID_ATTENTION_CHUNK
+) -> None:
+    processor = ChunkedVaeMidAttention(query_chunk)
+    for half in (vae.encoder, vae.decoder):
+        mid = getattr(half, "mid_block", None)
+        for attn in getattr(mid, "attentions", None) or ():
+            if attn is not None:
+                attn.set_processor(processor)
 
 
 def load_kandinsky_dit(
@@ -578,7 +674,7 @@ def run_two_phase_edit(
             raise ValueError(
                 "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
             )
-        selected_plan = choose_plan(available, edge)
+        selected_plan = choose_plan(available, edge, backend=_device_backend(torch_device))
         if torch_device.type == "cuda" and selected_plan.block_slots:
             from localsr.core.edit_memory import read_host_memory, reserve_for
 
@@ -688,6 +784,10 @@ def run_two_phase_edit(
     try:
         with Image.open(image_path) as src:
             source_image = src.convert("RGB")
+        if source_image.size != (width, height):
+            resized = source_image.resize((width, height), Image.Resampling.LANCZOS)
+            source_image.close()
+            source_image = resized
 
         # ------------------------------------------------------------------
         # Phase 1: Qwen2.5-VL + CLIP-L text encoders -> CPU embeddings -> free
@@ -740,6 +840,7 @@ def run_two_phase_edit(
             from localsr.image_models.kandinsky_sr.lowmem import use_banded_vae
 
             use_banded_vae(vae, vae_band_rows)
+            _chunk_vae_mid_attention(vae, VAE_MID_ATTENTION_CHUNK)
         if vae_tile_edge:
             log(f"Enabling VAE tiling with overlapping {vae_tile_edge} px tiles.")
             vae.tile_sample_min_size = vae_tile_edge
@@ -822,12 +923,18 @@ def run_two_phase_edit(
             torch.arange(latent_h // patch_h, device=torch_device),
             torch.arange(latent_w // patch_w, device=torch_device),
         ]
-        text_rope_pos = torch.arange(int(prompt_cu.diff().max().item()), device=torch_device)
-        neg_text_rope_pos = (
-            torch.arange(int(neg_cu.diff().max().item()), device=torch_device)
-            if neg_cu is not None
-            else None
-        )
+        text_rope = getattr(transformer, "text_rope_embeddings", None)
+        text_rope_args = getattr(text_rope, "args", None)
+        max_text_rope = int(text_rope_args.shape[0]) if text_rope_args is not None else 1024
+        pos_len = int(prompt_cu.diff().max().item())
+        validate_text_rope_length(pos_len, max_text_rope, "prompt")
+        text_rope_pos = torch.arange(pos_len, device=torch_device)
+        if neg_cu is not None:
+            neg_len = int(neg_cu.diff().max().item())
+            validate_text_rope_length(neg_len, max_text_rope, "negative prompt")
+            neg_text_rope_pos = torch.arange(neg_len, device=torch_device)
+        else:
+            neg_text_rope_pos = None
 
         step_times: list[float] = []
         log("sampling started:")

@@ -154,3 +154,189 @@ def test_tight_qwen_matches_same_precision_resident_encoder(tmp_path, quantized)
             for reader in readers:
                 reader.close()
     assert torch.equal(*outputs)
+
+
+def test_qwen_input_ids_rejects_oversized_image_exceeding_rope_table(tmp_path):
+    import json
+
+    from PIL import Image
+
+    from localsr.image_models.kandinsky_i2i.text_encoders import (
+        Qwen2_5_VLConfig,
+        Qwen2BPE,
+        _build_qwen_input_ids,
+        bytes_to_unicode,
+        preprocess_qwen_image,
+    )
+
+    symbols = bytes_to_unicode().values()
+    vocab = {
+        token: index
+        for index, token in enumerate(
+            [
+                "<|endoftext|>",
+                "<|im_start|>",
+                "<|im_end|>",
+                "<|vision_start|>",
+                "<|vision_end|>",
+                "<|image_pad|>",
+                *symbols,
+            ]
+        )
+    }
+    vocab_path = tmp_path / "vocab.json"
+    merges_path = tmp_path / "merges.txt"
+    vocab_path.write_text(json.dumps(vocab), encoding="utf-8")
+    merges_path.write_text("#version: 0.2\n", encoding="utf-8")
+    cfg = Qwen2_5_VLConfig(
+        vocab_size=len(vocab),
+        image_token_id=5,
+        vision_start_token_id=3,
+        vision_end_token_id=4,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    tokenizer = Qwen2BPE(
+        vocab_path,
+        merges_path,
+        special_tokens={
+            "<|endoftext|>": 0,
+            "<|im_end|>": 2,
+            "<|vision_start|>": 3,
+            "<|vision_end|>": 4,
+            "<|image_pad|>": 5,
+        },
+    )
+
+    _, grid_1024 = preprocess_qwen_image(Image.new("RGB", (1024, 1024)))
+    tokens_1024 = int(grid_1024[0].prod().item()) // (cfg.vision_spatial_merge_size**2)
+    ids_1024 = _build_qwen_input_ids(
+        tokenizer, "Add warm evening light " * 300, tokens_1024, cfg=cfg, max_sequence_length=1024
+    )
+    assert ids_1024.shape[1] - cfg.prompt_template_encode_start_idx <= 1024
+
+    _, grid_2048 = preprocess_qwen_image(Image.new("RGB", (2048, 2048)))
+    tokens_2048 = int(grid_2048[0].prod().item()) // (cfg.vision_spatial_merge_size**2)
+    assert tokens_2048 > 1024
+    with pytest.raises(ValueError, match=r"max_sequence_length|1024"):
+        _build_qwen_input_ids(
+            tokenizer, "Add warm evening light", tokens_2048, cfg=cfg, max_sequence_length=1024
+        )
+
+
+def test_run_two_phase_edit_resizes_oversized_vlm_input_and_guards_rope_table(tmp_path):
+    from PIL import Image
+
+    from localsr.image_models.kandinsky_i2i.engine import (
+        run_two_phase_edit,
+        validate_text_rope_length,
+    )
+    from scripts.bench_kandinsky_i2i_caps import _random_bundle
+
+    validate_text_rope_length(1024, 1024)
+    with pytest.raises(ValueError, match=r"1025.*1024.*RoPE"):
+        validate_text_rope_length(1025, 1024)
+
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    files, configs = _random_bundle(bundle_dir)
+    large_input = tmp_path / "source_2048.png"
+    out_path = tmp_path / "out.png"
+    Image.new("RGB", (2048, 2048), (90, 120, 150)).save(large_input)
+
+    stats = run_two_phase_edit(
+        image_path=large_input,
+        output_path=out_path,
+        prompt="Add warm evening light",
+        files=files,
+        device="cpu",
+        steps=1,
+        cfg_scale=1.0,
+        seed=1137,
+        width=64,
+        height=64,
+        quantize_dit_int8=False,
+        **configs,
+    )
+    assert out_path.is_file()
+    assert stats["total_seconds"] > 0
+
+
+def test_bench_prepares_resized_input_matching_edit_dimensions(tmp_path):
+    from PIL import Image
+
+    from localsr.core.image_edit import edit_dimensions
+    from scripts.bench_kandinsky_i2i_caps import _prepare_bench_input
+
+    src = tmp_path / "elcap_2048.png"
+    Image.new("RGB", (2048, 1536), (40, 80, 120)).save(src)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    prepared, width, height = _prepare_bench_input(src, 1024, work)
+    assert (width, height) == edit_dimensions(2048, 1536, 1024)
+    assert prepared != src
+    with Image.open(prepared) as img:
+        assert img.size == (width, height)
+
+    exact = tmp_path / "exact_1024.png"
+    Image.new("RGB", (1024, 768), (40, 80, 120)).save(exact)
+    kept, kept_w, kept_h = _prepare_bench_input(exact, 1024, work)
+    assert kept == exact
+    assert (kept_w, kept_h) == (1024, 768)
+
+
+@pytest.mark.parametrize("backend", ["cuda", "rocm", "mps"])
+def test_backend_memory_estimator_accounts_for_stages_and_margins(backend):
+    from localsr.core.kandinsky_i2i_memory import (
+        BACKEND_MARGINS,
+        choose_plan,
+        plan_ladder,
+        stage_live_bytes,
+    )
+
+    assert backend in BACKEND_MARGINS
+    ladder = plan_ladder()
+    for edge in (512, 768, 1024):
+        needs = [plan.need_bytes(edge, backend=backend) for plan in ladder]
+        assert needs == sorted(needs, reverse=True)
+        assert needs[0] > needs[1] > needs[2]
+        for plan, need in zip(ladder, needs, strict=True):
+            if plan.block_slots:
+                stages = stage_live_bytes(plan, edge)
+                assert set(stages) == {"phase1", "dit", "vae"}
+                assert need > max(stages.values())
+    assert ladder[1].need_bytes(1024, backend="rocm") > ladder[1].need_bytes(1024, backend="cuda")
+    assert ladder[2].need_bytes(1024, backend="rocm") > ladder[2].need_bytes(1024, backend="cuda")
+    assert ladder[2].need_bytes(1024, backend="mps") > ladder[2].need_bytes(1024, backend="cuda")
+    assert choose_plan(int(15.0 * GIB), 1024, backend=backend).name == "resident"
+    assert choose_plan(int(7.2 * GIB), 1024, backend=backend).name == "stream_banded"
+    assert choose_plan(int(6.0 * GIB), 1024, backend=backend).name == "stream_banded"
+    assert choose_plan(int(4.0 * GIB), 1024, backend=backend).name == "stream_tiled"
+    assert choose_plan(int(3.5 * GIB), 1024, backend=backend).name == "stream_tiled"
+    with pytest.raises(MemoryError, match=r"3\.00 GiB"):
+        choose_plan(int(3.0 * GIB), 1024, backend=backend)
+
+
+def test_chunked_vae_mid_attention_matches_unchunked():
+    import torch
+    from diffusers.models import AutoencoderKL
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from localsr.image_models.kandinsky_i2i.engine import VAE_CONFIG, _chunk_vae_mid_attention
+
+    torch.manual_seed(132)
+    cfg = {
+        **VAE_CONFIG,
+        "block_out_channels": [16] * 4,
+        "latent_channels": 4,
+        "norm_num_groups": 8,
+        "layers_per_block": 1,
+    }
+    vae = AutoencoderKL(**cfg).eval()
+    sample = torch.randn(1, 16, 16, 16)
+    with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
+        expected = vae.decoder.mid_block.attentions[0](sample)
+        _chunk_vae_mid_attention(vae, query_chunk=64)
+        actual = vae.decoder.mid_block.attentions[0](sample)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
