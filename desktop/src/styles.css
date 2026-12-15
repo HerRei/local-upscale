@@ -1264,31 +1264,60 @@ select:focus-visible {
   padding: 0 0 var(--space-4);
   border: 0;
 }
-/* While a job runs the fieldset disables every setting. They all take the look the Task
-   and Quality cards already had when disabled; headings, the pane header and the "?" tips stay
-   at full strength so the pane can still be read. A label that wraps its checkbox dims as one,
-   so the checkbox itself is left out to keep the 38% from being applied twice. */
+/* While locked (D79), the panel is read, not edited: labels, chosen values, active segments,
+   ticked rows, and select/picker values stay at full strength (no chevron, no slider thumb),
+   while unchosen segments, unticked rows, and quiet links dim. Cursor stays default. */
 .processing-settings:disabled
-  :is(
-    select,
-    textarea,
-    input:not([type='checkbox']),
-    label,
-    .field-label,
-    .panel-label,
-    .field-value,
-    .directory-path,
-    .directory-field small,
-    .directory-field > b,
-    .range-head > b,
-    button:not(.disclosure)
-  ) {
+  :is(button, select, input, textarea, label, .fix-check, .fix-value, .link-button) {
+  cursor: default;
+}
+.processing-settings:disabled .seg-inline button.active {
+  opacity: 1;
+}
+.processing-settings:disabled .seg-inline button:not(.active) {
   opacity: var(--disabled-opacity);
-  cursor: not-allowed;
+}
+.processing-settings:disabled select {
+  opacity: 1;
+  background-image: none;
+}
+.processing-settings:disabled :is(.upscale-model-trigger, .edit-model-trigger, .fix-value) {
+  opacity: 1;
+  color: var(--text);
+}
+.processing-settings:disabled .pop-chevron {
+  display: none;
+}
+.processing-settings:disabled
+  .fix-row:has(input[type='checkbox']:checked)
+  :is(.fix-check, .fix-name, .fix-value, input[type='checkbox']) {
+  opacity: 1;
+}
+.processing-settings:disabled
+  .fix-row:not(:has(input[type='checkbox']:checked))
+  :is(.fix-check, .fix-tag, .fix-value) {
+  opacity: var(--disabled-opacity);
+}
+.processing-settings:disabled
+  :is(.link-button, .recipe-bar-btn, .auto-recipe-btn, .edit-prompts-btn) {
+  opacity: var(--disabled-opacity);
+}
+.processing-settings:disabled input[type='range'] {
+  opacity: 1;
+}
+.processing-settings:disabled input[type='range']::-webkit-slider-thumb {
+  opacity: 0;
+}
+.processing-settings:disabled input[type='range']::-moz-range-thumb {
+  opacity: 0;
+}
+.processing-settings:disabled .help-tip {
+  opacity: 1;
+  cursor: pointer;
 }
 .advanced-controls .field-grid input:disabled {
   opacity: var(--disabled-opacity);
-  cursor: not-allowed;
+  cursor: default;
 }
 .enhance-pane {
   position: relative;
@@ -2701,6 +2730,10 @@ select:focus-visible {
   container-type: scroll-state;
   padding: 0 var(--space-6);
 }
+.inspector-scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 .inspector-scroll::before,
 .inspector-scroll::after {
   content: '';
@@ -3784,22 +3817,39 @@ select {
   flex-direction: column;
   gap: 10px;
 }
-.enhance-pane .sheet :is(select, button, input):disabled,
-.enhance-pane .sheet label:has(> input:disabled),
-.run-settings.locked :is(.field-label, .field-grid label),
-.output-settings.locked
-  :is(
-    .field-row label,
-    .range-row label,
-    .range-head > b,
-    .field-label,
-    .directory-path,
-    .directory-field small,
-    .directory-field > b,
-    .engine-active-label
-  ) {
+.enhance-pane .sheet :is(select, button, input):disabled {
+  cursor: default;
+}
+.enhance-pane .sheet select:disabled {
+  opacity: 1;
+  background-image: none;
+}
+.enhance-pane .sheet .sheet-model-trigger:disabled {
+  opacity: 1;
+  color: var(--text);
+}
+.enhance-pane .sheet .sheet-model-trigger:disabled .pop-chevron {
+  display: none;
+}
+.enhance-pane .sheet .seg-inline button.active:disabled {
+  opacity: 1;
+}
+.enhance-pane .sheet .seg-inline button:not(.active):disabled,
+.enhance-pane .sheet .link-button:disabled {
   opacity: var(--disabled-opacity);
-  cursor: not-allowed;
+}
+.enhance-pane .sheet input[type='range']:disabled {
+  opacity: 1;
+}
+.enhance-pane .sheet input[type='range']:disabled::-webkit-slider-thumb {
+  opacity: 0;
+}
+.enhance-pane .sheet input[type='range']:disabled::-moz-range-thumb {
+  opacity: 0;
+}
+.enhance-pane .sheet label:has(> input[type='checkbox']:not(:checked):disabled) {
+  opacity: var(--disabled-opacity);
+  cursor: default;
 }
 .pop-sep {
   margin: var(--space-3) 0;
@@ -8545,11 +8595,13 @@ label.setting-label {
 
 /* Settings gear button in the top-right header (Enhance pane heading on desktop, toolbar on narrow windows) */
 .pane-heading-end {
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-4);
   min-width: 0;
-  margin-left: auto;
+  margin-left: var(--space-4);
 }
 .top-settings-btn {
   display: inline-flex;

@@ -208,9 +208,11 @@ export function listedPhotoModels(
   catalog: Pick<CatalogManifest, 'photo_models'>,
   task: TaskKind | '',
   features: readonly string[],
+  includeSoon = false,
 ): CatalogVideoModel[] {
   if (task !== 'upscale' && task !== 'denoise') return [];
-  return available(catalog.photo_models ?? []).filter(
+  const source = includeSoon ? (catalog.photo_models ?? []) : available(catalog.photo_models ?? []);
+  return source.filter(
     (model) =>
       features.includes(bundleFeature(model)) && (task === 'upscale' || model.scales?.includes(1)),
   );

@@ -62,8 +62,13 @@ export function videoModelsForJob(
   catalog: Pick<CatalogManifest, 'video_models'>,
   task: TaskKind | '',
   videoTask: 'upscale' | 'denoise' = 'upscale',
+  includeSoon = false,
 ): CatalogVideoModel[] {
-  return task === 'video' && videoTask !== 'denoise' ? available(catalog.video_models) : [];
+  return task === 'video' && videoTask !== 'denoise'
+    ? includeSoon
+      ? [...catalog.video_models]
+      : available(catalog.video_models)
+    : [];
 }
 
 const unavailable = (reason: string, tag = 'Unavailable'): VideoUnavailable => ({ reason, tag });

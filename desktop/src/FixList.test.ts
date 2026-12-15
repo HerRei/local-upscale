@@ -99,7 +99,7 @@ describe('FixList', () => {
       expect(value().textContent?.trim()).toBe('RealPLKSR Denoise · Light');
       expect(value().getAttribute('title')).toBe('RealPLKSR Denoise · Light');
       expect(value().querySelector('.fix-value-name')?.textContent).toBe('RealPLKSR Denoise');
-      expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
+      expect(value().querySelector('.fix-value-strength')?.textContent).toBe('· Light');
     });
 
     it('marks a row whose model was chosen for this job, with hidden text and the preset name', () => {
@@ -121,14 +121,12 @@ describe('FixList', () => {
       expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');
     });
 
-    it('the Fix tip says a row names its model and what the strength does', async () => {
+    it('the Fix tip says a row lets you change its model or strength', async () => {
       const user = userEvent.setup();
       render(FixList, props('image', {}, ['fix_strength']));
       await user.click(screen.getByRole('button', { name: 'About Fix' }));
       const tip = screen.getByRole('tooltip').textContent ?? '';
-      expect(tip).toContain(
-        'A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed picture with the picture before the fix, so more of its grain and texture stays.',
-      );
+      expect(tip).toContain('Click a ticked row to change its model, strength, or painted area');
       expect(tip).not.toContain('remembers');
     });
   });
@@ -163,7 +161,9 @@ describe('FixList', () => {
         'RealPLKSR Denoise',
         'NAFNet SIDD Width64',
         'SCUNet Color',
+        'LocalSR Astro Denoise · soon',
       ]);
+      expect((items[3] as HTMLButtonElement).disabled).toBe(true);
       expect(items[0].getAttribute('aria-checked')).toBe('true');
       expect(items[0].querySelector('.pill.quick')).not.toBeNull();
       expect(items[1].querySelector('.pill.best')).not.toBeNull();
@@ -314,17 +314,17 @@ describe('FixList', () => {
       expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
     });
 
-    it('the Fix tip names it for a video and a photo tip does not', async () => {
+    it('the row tip explains Temporal denoise when the feature is present', async () => {
       const user = userEvent.setup();
       const view = render(FixList, props('video', { task: 'video' }, [FEATURE]));
-      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      await user.click(screen.getByRole('button', { name: 'About Temporal denoise' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        'Temporal denoise compares each frame with the frames around it and runs before the other fixes, following cuts and motion. It can be ticked together with Noise.',
+        'Compares each frame with neighbouring frames to remove shifting video noise',
       );
       view.unmount();
       render(FixList, props('video', { task: 'video' }, []));
-      await user.click(screen.getByRole('button', { name: 'About Fix' }));
-      expect(screen.getByRole('tooltip').textContent).not.toContain('Temporal denoise');
+      expect(screen.queryByRole('button', { name: 'About Temporal denoise' })).toBeNull();
     });
   });
 

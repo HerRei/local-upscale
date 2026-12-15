@@ -30,6 +30,7 @@ const ZERO_VIOLATION_RULES = new Set([
   'aria-prohibited-attr',
   'landmark-unique',
   'landmark-no-duplicate-contentinfo',
+  'scrollable-region-focusable',
 ]);
 
 test('the audit covers every state and runs 58 axe cases', () => {

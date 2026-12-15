@@ -70,19 +70,16 @@ export const contrastOnPage = (locator: Locator) =>
   });
 
 /**
- * Opens the Model library from the Upscaler row: a photo's row opens a list with `All N
- * models…` at its foot; a video model's row opens the library directly.
+ * Opens the Model library from the Upscaler row: opens its shared ModelPicker popover
+ * and clicks `All N models…`.
  */
 export async function openUpscalerLibrary(page: Page): Promise<void> {
-  const chooseOthers = page
+  const trigger = page
     .getByRole('region', { name: 'Upscale' })
-    .getByRole('button', { name: 'Choose others…' });
-  if (await chooseOthers.isVisible()) {
-    await chooseOthers.click();
-    return;
-  }
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
-  const all = page.getByRole('button', { name: /^All \d+ models…$/ });
-  await expect(all.or(page.getByRole('dialog', { name: 'Model library' }))).toBeVisible();
-  if (await all.isVisible()) await all.click();
+    .getByRole('button', { name: /^Upscale model/ });
+  await trigger.click();
+  const all = page
+    .getByRole('group', { name: 'Upscale model options' })
+    .getByRole('button', { name: /^All \d+ models…$/ });
+  await all.click();
 }

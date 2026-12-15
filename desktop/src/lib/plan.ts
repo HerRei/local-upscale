@@ -969,8 +969,9 @@ export function libraryModelsForTask(
   content: ContentKind,
   fix?: Exclude<FixKind, 'faces'>,
   videoTask: 'upscale' | 'denoise' = 'upscale',
+  includeSoon = false,
 ): CatalogModel[] {
-  const usable = available(models);
+  const usable = includeSoon ? models : available(models);
   // A fix stage always chooses among 1× restoration models, whatever the task around it.
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise') || fix)
     return usable.filter(
