@@ -22,6 +22,7 @@ from bench_kandinsky_vsr import (
     GIB,
     PeakSampler,
     benchmark_bundle_paths,
+    process_peak_bytes,
     psnr,
     read_frames,
     synthetic_frames,
@@ -126,12 +127,17 @@ def digest(frames):
     return output.hexdigest()
 
 
+def _cuda_index(device: torch.device) -> int:
+    return torch.cuda.current_device() if device.index is None else device.index
+
+
 def cap_device(device, cap_gib):
     physical_free = None
     if device.type == "cuda":
-        free, total = torch.cuda.mem_get_info(device)
+        index = _cuda_index(device)
+        free, total = torch.cuda.mem_get_info(index)
         fraction = min(1.0, cap_gib * GIB / total) if cap_gib else 1.0
-        torch.cuda.set_per_process_memory_fraction(fraction, device)
+        torch.cuda.set_per_process_memory_fraction(fraction, index)
         physical_free = int(free)
         budget = min(physical_free, int(total * fraction))
     elif device.type == "mps":
@@ -145,9 +151,10 @@ def cap_device(device, cap_gib):
 
 def load_engine(args, plan, files, device, budget):
     if device.type == "cuda":
+        host_budget = int(args.host_free_gib * GIB) if args.host_free_gib is not None else None
         return ve.KandinskyVSREngine(
             "", str(device), args.precision, files=files, plan=plan,
-            model_scale=args.scale, free_bytes=budget,
+            model_scale=args.scale, free_bytes=budget, host_free_bytes=host_budget,
         )  # fmt: skip
     dtype = ve.compute_dtype(device, args.precision)
     if device.type == "mps" and plan.window > plans.MAC_MAX_WINDOW:
@@ -183,8 +190,10 @@ def measure(args, files, frames, device, plan, budget, result):
             result["dtype"] = str(engine.dtype)
             estimate_kind = "cuda" if engine.plan.stream_blocks else engine.kind
             estimate = plans.plan_need_bytes(engine.plan, estimate_kind, args.scale)
+            host_estimate = plans.plan_host_need_bytes(engine.plan, estimate_kind, args.scale)
             result["predicted_backend"] = estimate_kind
             result["predicted_need_gib"] = round(estimate / GIB, 3)
+            result["predicted_host_need_gib"] = round(host_estimate / GIB, 3)
             load_seconds = time.perf_counter() - started
             clip_started = time.perf_counter()
             outputs = engine.process_frames(
@@ -219,6 +228,7 @@ def measure(args, files, frames, device, plan, budget, result):
             )
     finally:
         result.update(sampler.result())
+        result["peak_host_rss_gib"] = round(process_peak_bytes() / GIB, 3)
         if engine is not None:
             engine.close()
         vp.release_cached(device)
@@ -242,7 +252,7 @@ def reference_outputs(args, files, frames, device, signature):
             return data["frames"], str(data["device"]), str(data["dtype"])
     # The comparison is a separate uncapped pass, after the measured allocator is reset.
     if device.type == "cuda":
-        torch.cuda.set_per_process_memory_fraction(1.0, device)
+        torch.cuda.set_per_process_memory_fraction(1.0, _cuda_index(device))
     comparison = {}
     outputs = measure(args, files, frames, device, plans.RESIDENT, None, comparison)
     if comparison.get("status") == "stepped-down":
@@ -263,6 +273,11 @@ def dimensions(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cap-gib", type=float, help="GiB allowed to the PyTorch allocator.")
+    parser.add_argument(
+        "--host-free-gib",
+        type=float,
+        help="Optional synthetic available host RAM in GiB for admission checks.",
+    )
     parser.add_argument(
         "--device", default="cuda", help="cuda[:index], mps, or cpu for a reference"
     )

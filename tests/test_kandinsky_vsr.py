@@ -492,11 +492,23 @@ def test_the_engine_loads_the_other_half_only_when_the_scale_changes(monkeypatch
 def test_plans_step_down_the_ladder_as_free_memory_shrinks():
     for kind in ("cuda", "mps"):
         ladder = plans.LADDERS[kind]
-        needs = [plans.plan_need_bytes(plan, kind, 2) for plan in ladder]
-        assert needs == sorted(needs, reverse=True)
-        for plan, need in zip(ladder, needs, strict=True):
-            assert plans.choose_plan(need, kind, 2) == (plan, need)
-        assert plans.choose_plan(needs[-1] - 1, kind, 2) == (None, needs[-1])
+        if kind == "cuda":
+            primary = tuple(p for p in ladder if p.window == plans.RESIDENT.window)
+            fallbacks = tuple(p for p in ladder if p.window < plans.RESIDENT.window)
+            for group in (primary, fallbacks):
+                needs = [plans.plan_need_bytes(plan, kind, 2) for plan in group]
+                assert needs == sorted(needs, reverse=True)
+            for plan in primary:
+                need = plans.plan_need_bytes(plan, kind, 2)
+                assert plans.choose_plan(need, kind, 2) == (plan, need)
+            smallest = min(plans.plan_need_bytes(plan, kind, 2) for plan in ladder)
+            assert plans.choose_plan(smallest - 1, kind, 2) == (None, smallest)
+        else:
+            needs = [plans.plan_need_bytes(plan, kind, 2) for plan in ladder]
+            assert needs == sorted(needs, reverse=True)
+            for plan, need in zip(ladder, needs, strict=True):
+                assert plans.choose_plan(need, kind, 2) == (plan, need)
+            assert plans.choose_plan(needs[-1] - 1, kind, 2) == (None, needs[-1])
     # A 4x job holds the larger upscaler half.
     assert plans.plan_need_bytes(plans.RESIDENT, "cuda", 4) > plans.plan_need_bytes(
         plans.RESIDENT, "cuda", 2
@@ -522,6 +534,7 @@ def _fake_gpu(monkeypatch, kind: str) -> None:
     """Let the engine believe it has a ``kind`` GPU while its tensors stay on the CPU."""
     monkeypatch.setattr(kvsr_engine, "resolve_device", lambda _d: torch.device(kind))
     monkeypatch.setattr(kvsr_engine, "compute_dtype", lambda *_a: torch.float32)
+    monkeypatch.setattr(kvsr_engine, "host_free_memory", lambda: 32 * GIB)
 
 
 def test_mac_uses_staged_weights_even_when_metal_reports_extra_memory(monkeypatch):
@@ -573,7 +586,8 @@ def test_a_plan_above_the_measured_free_memory_is_refused_not_attempted(monkeypa
         measured["free"] = plans.plan_need_bytes(plan, kind, 2) - 1
         with pytest.raises(TemporalEngineUnavailable, match="needs about"):
             KandinskyVSREngine("", kind, files=files, plan=plan)
-    measured["free"] = plans.plan_need_bytes(plans.LADDERS[kind][-1], kind, 2) - 1
+    smallest = min(plans.plan_need_bytes(plan, kind, 2) for plan in plans.LADDERS[kind])
+    measured["free"] = smallest - 1
     with pytest.raises(TemporalEngineUnavailable, match="is free \\(measured\\)"):
         KandinskyVSREngine("", kind, files=files)
     assert loaded == []
@@ -587,15 +601,15 @@ def _staged_engine(monkeypatch, plan: plans.KVSRPlan, free: dict) -> tuple:
     transformer, vae, bank = _tiny_parts()
     reads: list[str] = []
 
-    def read_vae(_path, device, dtype, *, parts, cancel_event=None):
+    def read_vae(_path, device, dtype, *, parts, cancel_event=None, mapped=False):
         reads.append("+".join(parts))
         return copy.deepcopy(vae)
 
-    def read_transformer(_path, device, dtype, *, cancel_event=None):
+    def read_transformer(_path, device, dtype, *, cancel_event=None, mapped=False):
         reads.append("transformer")
         return copy.deepcopy(transformer)
 
-    def read_upscaler(_path, scale, device, dtype, *, cancel_event=None):
+    def read_upscaler(_path, scale, device, dtype, *, cancel_event=None, mapped=False):
         reads.append(f"upscaler x{scale}")
         return copy.deepcopy(bank._models[kp.UPSCALER_INDEX[scale]])
 
@@ -1121,18 +1135,26 @@ def test_decode_oom_on_smallest_plan_stops_with_clear_error_and_no_retry_loop(mo
     assert calls == 1
 
 
-def test_short_tiled_plan_is_in_cuda_ladder_and_monotonic_at_x2_and_x4():
-    """The discrete ladder includes short-tiled for 16 GB cards and steps down strictly
-    at both 2x and 4x."""
+def test_short_tiled_plan_is_in_cuda_ladder_as_host_ram_fallback_at_x2_and_x4():
+    """The discrete ladder keeps short-tiled as a fallback when host RAM excludes stream
+    plans, and prefers stream-8 at 14.5 GiB VRAM when host RAM fits."""
     cuda_ladder = plans.LADDERS["cuda"]
     assert plans.SHORT_TILED in cuda_ladder
     assert plans.SHORT_TILED.decode_tile > 0 and not plans.SHORT_TILED.staged
+    assert cuda_ladder.index(plans.STREAM_3) < cuda_ladder.index(plans.SHORT_TILED)
     for scale in (2, 4):
-        needs = [plans.plan_need_bytes(plan, "cuda", scale) for plan in cuda_ladder]
-        assert needs == sorted(needs, reverse=True)
-        assert len(set(needs)) == len(needs)
+        primary = [p for p in cuda_ladder if p.window == plans.RESIDENT.window]
+        fallbacks = [p for p in cuda_ladder if p.window < plans.RESIDENT.window]
+        for group in (primary, fallbacks):
+            needs = [plans.plan_need_bytes(plan, "cuda", scale) for plan in group]
+            assert needs == sorted(needs, reverse=True)
+            assert len(set(needs)) == len(needs)
         picked, need = plans.choose_plan(int(14.5 * GIB), "cuda", scale)
-        assert picked is plans.SHORT_TILED and need <= int(14.5 * GIB)
+        assert picked is plans.STREAM_8 and need <= int(14.5 * GIB)
+        fallback, fb_need = plans.choose_plan(
+            int(14.5 * GIB), "cuda", scale, host_free_bytes=int(1.5 * GIB)
+        )
+        assert fallback is plans.SHORT_TILED and fb_need <= int(14.5 * GIB)
     assert plans.OFFLOAD in plans.NAMED_PLANS["cuda"]
     assert plans.OFFLOAD not in cuda_ladder
 
@@ -1426,3 +1448,204 @@ def test_rectangular_decoder_pieces_follow_the_tile_orientation(monkeypatch, hei
     assert seen == [(8, 12) if height < width else (12, 8)] * 4
     expected = latents.repeat_interleave(16, dim=-2).repeat_interleave(16, dim=-1)
     torch.testing.assert_close(result, expected)
+
+
+# ----- continuation: plan order, host-RAM admission, mmap loaders, bench device index -----------
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+@pytest.mark.parametrize("free_gib", [15.85, 14.5, 10.5])
+def test_discrete_cards_below_lean_prefer_stream_8_over_short_tiled_and_staged(scale, free_gib):
+    """On 16 GB and 12 GB discrete GPUs with ample host RAM, auto prefers stream-8
+    (33-frame window, full tile, faster on T4) over short-tiled and staged."""
+    budget = int(free_gib * GIB)
+    picked, need = plans.choose_plan(budget, "cuda", scale)
+    assert picked is plans.STREAM_8
+    assert need <= budget
+    # Apple MPS never uses short-tiled and keeps its existing staged ladder.
+    assert plans.SHORT_TILED not in plans.LADDERS["mps"]
+    assert plans.LADDERS["mps"] == (plans.MAC_STAGED, plans.MAC_SHORT)
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+def test_host_ram_check_steps_down_to_lighter_stream_then_short_tiled_or_refuses(
+    monkeypatch, scale
+):
+    """Host-RAM admission picks stream-8 when RAM fits, steps down to stream-4 under tight
+    RAM, falls back to short-tiled only when no stream plan fits, and refuses cleanly when
+    system memory is too low for every VRAM-fitting plan."""
+    assert plans.plan_host_need_bytes(plans.STREAM_8, "cuda", scale) > plans.plan_host_need_bytes(
+        plans.STREAM_4, "cuda", scale
+    )
+    assert plans.plan_host_need_bytes(plans.STREAM_4, "cuda", scale) > plans.plan_host_need_bytes(
+        plans.SHORT_TILED, "cuda", scale
+    )
+
+    # 16 GB GPU (14.5 GiB free VRAM):
+    vram_16 = int(14.5 * GIB)
+    assert plans.choose_plan(vram_16, "cuda", scale, host_free_bytes=8 * GIB)[0] is plans.STREAM_8
+    assert (
+        plans.choose_plan(vram_16, "cuda", scale, host_free_bytes=int(3.0 * GIB))[0]
+        is plans.STREAM_4
+    )
+    assert (
+        plans.choose_plan(vram_16, "cuda", scale, host_free_bytes=int(1.5 * GIB))[0]
+        is plans.SHORT_TILED
+    )
+
+    # 8 GB GPU (7.2 GiB free VRAM): tight host RAM steps down to stream-4; ultra-tight refuses.
+    vram_8 = int(7.2 * GIB)
+    assert plans.choose_plan(vram_8, "cuda", scale, host_free_bytes=8 * GIB)[0] is plans.STREAM_8
+    assert (
+        plans.choose_plan(vram_8, "cuda", scale, host_free_bytes=int(3.0 * GIB))[0]
+        is plans.STREAM_4
+    )
+    assert plans.choose_plan(vram_8, "cuda", scale, host_free_bytes=int(0.8 * GIB))[0] is None
+
+    _fake_gpu(monkeypatch, "cuda")
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (vram_8, "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    with pytest.raises(TemporalEngineUnavailable, match=r"system memory.*0\.8 GB is available"):
+        KandinskyVSREngine(
+            "", "cuda", files=files, model_scale=scale, host_free_bytes=int(0.8 * GIB)
+        )
+
+    # OOM step-down from stream-3 never steps UP in VRAM to short/short-tiled/staged.
+    assert plans.next_smaller_plan(plans.STREAM_3, "cuda", scale) is None
+
+
+def test_bench_cap_device_resolves_default_cuda_device_index(monkeypatch):
+    """cap_device must pass a concrete CUDA device index (not unindexed torch.device('cuda'))."""
+    import importlib.util
+    import sys
+
+    script = ROOT / "scripts/bench_kandinsky_vsr_caps.py"
+    spec = importlib.util.spec_from_file_location("bench_kandinsky_vsr_caps", script)
+    module = importlib.util.module_from_spec(spec)
+    scripts_dir = str(ROOT / "scripts")
+    added = scripts_dir not in sys.path
+    if added:
+        sys.path.insert(0, scripts_dir)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if added:
+            sys.path.remove(scripts_dir)
+
+    seen = []
+
+    def fake_set_fraction(fraction, device=None):
+        if isinstance(device, torch.device) and device.index is None:
+            raise ValueError("Expected a cuda device with a specified index or an integer")
+        seen.append((fraction, device))
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _d: (14 * GIB, 16 * GIB))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", fake_set_fraction)
+    budget, free = module.cap_device(torch.device("cuda"), 4.0)
+    assert budget == 4 * GIB and free == 14 * GIB
+    assert seen == [(0.25, 0)]
+
+
+def test_mapped_gguf_and_safetensors_keep_file_views_and_match_copied(tmp_path, monkeypatch):
+    """Mapped KVSR loaders avoid copying weights into anonymous host RAM and keep outputs."""
+    import gguf
+    from safetensors.torch import save_file
+
+    from localsr.image_models.kandinsky_sr.lowmem import MappedQ8Linear
+
+    transformer, vae, bank = _tiny_parts(41)
+    monkeypatch.setattr(kp, "_empty_transformer", lambda: _tiny_parts(0)[0])
+    monkeypatch.setattr(kp, "_empty_vae", lambda: _tiny_parts(0)[1])
+
+    # 1) Write a tiny real Q8_0 GGUF for the transformer.
+    gguf_path = tmp_path / "tiny.gguf"
+    writer = gguf.GGUFWriter(str(gguf_path), kp.GGUF_ARCHITECTURE)
+    for name, tensor in transformer.state_dict().items():
+        if name.startswith("visual_rope_embeddings."):
+            continue
+        arr = tensor.detach().cpu().float().numpy()
+        owner_name, _, attr = name.rpartition(".")
+        owner = transformer.get_submodule(owner_name) if owner_name else transformer
+        if attr == "weight" and isinstance(owner, torch.nn.Linear) and owner.in_features % 32 == 0:
+            blocks = arr.reshape(owner.out_features, owner.in_features // 32, 32)
+            scales = np.max(np.abs(blocks), axis=-1, keepdims=True) / 127.0
+            scales = np.where(scales == 0, 1.0, scales).astype(np.float16)
+            quants = np.clip(np.round(blocks / scales.astype(np.float32)), -127, 127).astype(
+                np.int8
+            )
+            packed = np.empty((owner.out_features, owner.in_features // 32, 34), dtype=np.uint8)
+            packed[..., :2] = scales.view(np.uint8)
+            packed[..., 2:] = quants.view(np.uint8)
+            writer.add_tensor(
+                name,
+                packed.reshape(owner.out_features, -1),
+                raw_dtype=gguf.GGMLQuantizationType.Q8_0,
+            )
+        else:
+            writer.add_tensor(name, arr)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    copied = kp.load_gguf_transformer(gguf_path, torch.device("cpu"), torch.float32)
+    readers = []
+
+    class RecordingReader(gguf.GGUFReader):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            readers.append(self)
+
+    monkeypatch.setattr(gguf, "GGUFReader", RecordingReader)
+    mapped = kp.load_gguf_transformer(gguf_path, torch.device("cpu"), torch.float32, mapped=True)
+    mapped_layers = [m for m in mapped.modules() if isinstance(m, MappedQ8Linear)]
+    assert mapped_layers
+    start = readers[0].data.ctypes.data
+    end = start + readers[0].data.nbytes
+    assert all(start <= layer.raw.data_ptr() < end for layer in mapped_layers)
+    clip = torch.randn(1, 3, 8, 8, 9, generator=torch.Generator().manual_seed(5))
+    timestep = torch.tensor([500.0])
+    with torch.no_grad():
+        torch.testing.assert_close(
+            mapped(clip, timestep, return_dict=False)[0],
+            copied(clip, timestep, return_dict=False)[0],
+            atol=0,
+            rtol=0,
+        )
+
+    # 2) Write BF16 KVAE safetensors; mapped=True keeps BF16 views and casts per layer on upload.
+    vae_path = tmp_path / "kvae.safetensors"
+    save_file({k: v.to(torch.bfloat16) for k, v in vae.state_dict().items()}, str(vae_path))
+    dec_mapped = kp.load_vae(
+        vae_path, torch.device("cpu"), torch.float32, parts=("decoder",), mapped=True
+    )
+    assert all(p.dtype == torch.bfloat16 for p in dec_mapped.decoder.parameters())
+    assert kp._dtype_of(dec_mapped.decoder) == torch.float32
+    dec_copied = kp.load_vae(
+        vae_path, torch.device("cpu"), torch.float32, parts=("decoder",), mapped=False
+    )
+    latents = torch.randn(1, 4, 2, 4, 6, generator=torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        ref = kp.decode_latents(dec_copied, latents, 4)
+        with kp.stream_layer_weights(dec_mapped.decoder, torch.device("cpu"), dtype=torch.float32):
+            got = kp.decode_latents(dec_mapped, latents, 4)
+    torch.testing.assert_close(got, ref, atol=0, rtol=0)
+
+
+def test_streamed_discrete_plans_disable_host_cache_and_release_stages(monkeypatch):
+    """Streamed discrete plans keep host_cache off (relying on mmap views instead of pinning
+    all four stages in host RAM) while non-streamed staged plans retain host_cache."""
+    _fake_gpu(monkeypatch, "cuda")
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    stream_engine = KandinskyVSREngine(
+        "", "cuda", files=files, plan=plans.STREAM_8, free_bytes=14 * GIB
+    )
+    assert stream_engine.models.host_cache is False
+    stream_engine.close()
+
+    staged_engine = KandinskyVSREngine(
+        "", "cuda", files=files, plan=plans.STAGED, free_bytes=14 * GIB
+    )
+    assert staged_engine.models.host_cache is True
+    staged_engine.close()

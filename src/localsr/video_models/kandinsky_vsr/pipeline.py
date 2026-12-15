@@ -128,11 +128,17 @@ def load_gguf_transformer(
     dtype: torch.dtype,
     *,
     cancel_event: threading.Event | None = None,
+    mapped: bool = False,
 ) -> nn.Module:
     """The Q8_0 transformer: linear weights stay in Q8_0 blocks on ``device`` and expand per
-    call; the timestep and modulation layers compute in float32, the rest in ``dtype``."""
+    call; the timestep and modulation layers compute in float32, the rest in ``dtype``.
+
+    ``mapped`` (CPU only; for block streaming): Q8_0 layers keep zero-copy views of the
+    memory-mapped GGUF file instead of copying them into anonymous host RAM."""
     import gguf
 
+    if mapped and device.type != "cpu":
+        raise ValueError("Memory-mapped Q8 weights stay in host memory.")
     reader = gguf.GGUFReader(str(path))
     architecture = reader.get_field("general.architecture")
     if architecture is None or architecture.contents() != GGUF_ARCHITECTURE:
@@ -152,22 +158,32 @@ def load_gguf_transformer(
             original = model.get_submodule(owner_name)
             if attribute != "weight" or not isinstance(original, nn.Linear):
                 raise ValueError(f"The GGUF tensor {name!r} is not a linear layer's weight.")
-            layer = Q8Linear(
-                original.in_features,
-                original.out_features,
-                torch.float32 if keeps_fp32(name) else dtype,
-            )
-            layer.direct = True
-            values, scales = _q8_blocks_to_tensors(
-                entry.data, original.out_features, original.in_features
-            )
-            layer.qweight = values.to(device)
-            layer.scales = scales.to(device)
+            compute = torch.float32 if keeps_fp32(name) else dtype
+            if mapped:
+                import warnings
+
+                from localsr.image_models.kandinsky_sr.lowmem import MappedQ8Linear
+
+                with warnings.catch_warnings():  # read-only mmap pages: nothing writes to them
+                    warnings.simplefilter("ignore", UserWarning)
+                    raw = torch.from_numpy(entry.data)
+                layer: nn.Module = MappedQ8Linear(
+                    original.in_features, original.out_features, compute, raw
+                )
+                loaded.update({name, f"{owner_name}.raw"})
+            else:
+                layer = Q8Linear(original.in_features, original.out_features, compute)
+                layer.direct = True
+                values, scales = _q8_blocks_to_tensors(
+                    entry.data, original.out_features, original.in_features
+                )
+                layer.qweight = values.to(device)
+                layer.scales = scales.to(device)
+                loaded.update({name, f"{owner_name}.qweight", f"{owner_name}.scales"})
             parent_name, _, child = owner_name.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
             setattr(parent, child, layer)
             layer.bias = original.bias
-            loaded.update({name, f"{owner_name}.qweight", f"{owner_name}.scales"})
             continue
         if entry.tensor_type not in plain:
             raise ValueError(f"The GGUF tensor {name!r} uses an unsupported type.")
@@ -188,6 +204,7 @@ def load_gguf_transformer(
 
     # RoPE keeps its angles in buffers that are not saved; build them where the model runs.
     model.visual_rope_embeddings = Kandinsky6SRRoPE3D(model.config.axes_dims).to(device)
+    model._mapped = mapped
     return model.requires_grad_(False).eval()
 
 
@@ -199,11 +216,18 @@ def _load_safetensors(
     dtype: torch.dtype,
     cancel_event: threading.Event | None,
     what: str,
+    *,
+    mapped: bool = False,
 ) -> None:
     """Fill ``model`` (on the meta device) with the file's tensors ``names`` (file name ->
-    model name), one at a time, and refuse a file that lacks one or has another shape."""
+    model name), one at a time, and refuse a file that lacks one or has another shape.
+
+    ``mapped`` (CPU only): keep zero-copy views in the file's on-disk dtype so host-streamed
+    stages do not duplicate weights into anonymous host RAM."""
     from safetensors import safe_open
 
+    if mapped and device.type != "cpu":
+        raise ValueError("Memory-mapped safetensors weights stay in host memory.")
     expected = {name: tuple(t.shape) for name, t in model.state_dict().items()}
     with safe_open(str(path), framework="pt", device="cpu") as handle:
         available = set(handle.keys())
@@ -215,13 +239,17 @@ def _load_safetensors(
             tensor = handle.get_tensor(file_name)
             if tuple(tensor.shape) != expected[model_name]:
                 raise ValueError(f"The {what} tensor {file_name!r} has the wrong shape.")
-            _assign(model, model_name, tensor.to(device=device, dtype=dtype))
+            if mapped:
+                _assign(model, model_name, tensor)
+            else:
+                _assign(model, model_name, tensor.to(device=device, dtype=dtype))
     wanted = set(names.values())
     unfilled = [
         name for name, t in model.state_dict().items() if name in wanted and t.device.type == "meta"
     ]
     if unfilled:
         raise ValueError(f"The {what} file left {len(unfilled)} tensors empty, e.g. {unfilled[0]}.")
+    model._mapped = mapped
 
 
 def _empty_vae() -> nn.Module:
@@ -238,6 +266,7 @@ def load_vae(
     *,
     parts: tuple[str, ...] = VAE_PARTS,
     cancel_event: threading.Event | None = None,
+    mapped: bool = False,
 ) -> nn.Module:
     """The KVAE (the release's vae/config.json are Diffusers' defaults) with the halves
     ``parts`` read from the file; a half left out stays empty on the meta device (staged
@@ -247,7 +276,9 @@ def load_vae(
     vae = _empty_vae()
     prefixes = tuple(f"{part}." for part in parts)
     names = {name: name for name in vae.state_dict() if name.startswith(prefixes)}
-    _load_safetensors(vae, path, names, device, dtype, cancel_event, "KVAE")
+    _load_safetensors(vae, path, names, device, dtype, cancel_event, "KVAE", mapped=mapped)
+    for part in parts:
+        getattr(vae, part)._compute_dtype = dtype
     return vae.requires_grad_(False).eval()
 
 
@@ -289,6 +320,7 @@ def load_latent_upscaler(
     dtype: torch.dtype,
     *,
     cancel_event: threading.Event | None = None,
+    mapped: bool = False,
 ) -> nn.Module:
     """One upscaler of the bank, with only the tensors its forward uses: for x2 its own
     tail (1.4 GiB of the 6.8 GiB file), for x4 its backbone without the unused head."""
@@ -301,6 +333,7 @@ def load_latent_upscaler(
         dtype,
         cancel_event,
         "latent upscaler",
+        mapped=mapped,
     )
     return model.requires_grad_(False).eval()
 
@@ -380,8 +413,9 @@ def use_sdpa_attention(transformer: nn.Module, query_chunk: int) -> None:
 
 
 def _dtype_of(module: nn.Module) -> torch.dtype:
-    """The dtype of a KVAE half; the other half may still be empty (staged plans)."""
-    return next(module.parameters()).dtype
+    """The compute dtype of a KVAE half; the other half may still be empty (staged plans)."""
+    compute = getattr(module, "_compute_dtype", None)
+    return compute if compute is not None else next(module.parameters()).dtype
 
 
 def encode_latents(vae: nn.Module, video: torch.Tensor, segment: int) -> torch.Tensor:
@@ -420,10 +454,14 @@ def decode_latents(vae: nn.Module, latents: torch.Tensor, segment: int) -> torch
         if (count - 1) % latent_segment:
             lengths.append((count - 1) % latent_segment)
         lengths[0] += 1
-    video = torch.cat(
-        [vae.decoder(part, cache).cpu() for part in torch.split(z, lengths, dim=2)], dim=2
-    )
-    return ((video.float() + 1) * (128 / 127.5) - 1).clamp(-1, 1)
+    parts = [vae.decoder(part, cache).cpu() for part in torch.split(z, lengths, dim=2)]
+    # Release causal convolution caches (which may sit in host RAM) before FP32 conversion.
+    del cache
+    video = torch.cat(parts, dim=2)
+    del parts
+    video = video.float()
+    video.add_(1).mul_(128 / 127.5).sub_(1).clamp_(-1, 1)
+    return video
 
 
 # ----- tiles ---------------------------------------------------------------------------------
@@ -685,9 +723,6 @@ class KVSRModels:
             self.stage_host_cache_hits += 1
             return cached
         module = loader(where)
-        if host and self.device.type == "cuda":
-            part = module.get_submodule(key) if key in VAE_PARTS else module
-            _pin_module_cpu(part, pin=True)
         self.stage_disk_bytes_read += _module_nbytes(module)
         return module
 
@@ -713,7 +748,7 @@ class KVSRModels:
                         keep = True
                 if keep:
                     part = module.get_submodule(key) if key in VAE_PARTS else module
-                    _pin_module_cpu(part, pin=pin)
+                    _pin_module_cpu(part, pin=pin and not getattr(module, "_mapped", False))
                     self._cached_stages[key] = module
                 else:
                     self._cached_stages.pop(key, None)
@@ -782,11 +817,20 @@ class KVSRModels:
         upscaler = self._take_staged(
             key,
             lambda where: load_latent_upscaler(
-                self.upscaler_path, scale, where, self.dtype, cancel_event=self.cancel_event
+                self.upscaler_path,
+                scale,
+                where,
+                self.dtype,
+                cancel_event=self.cancel_event,
+                mapped=stream_weights,
             ),
             host=stream_weights,
         )
-        weights = stream_layer_weights(upscaler, self.device) if stream_weights else nullcontext()
+        weights = (
+            stream_layer_weights(upscaler, self.device, dtype=self.dtype)
+            if stream_weights
+            else nullcontext()
+        )
         with (
             self._staged((key, upscaler)),
             conv3d_by_taps(upscaler, self.device, restore=self.host_cache),
@@ -799,7 +843,11 @@ class KVSRModels:
         transformer = self._take_staged(
             "transformer",
             lambda where: load_gguf_transformer(
-                self.transformer_path, where, self.dtype, cancel_event=self.cancel_event
+                self.transformer_path,
+                where,
+                self.dtype,
+                cancel_event=self.cancel_event,
+                mapped=True,
             ),
             host=True,
         )
@@ -814,13 +862,17 @@ class KVSRModels:
             vae = self._take_staged(
                 "decoder",
                 lambda where: load_vae(
-                    self.vae_path, where, self.dtype,
-                    parts=("decoder",), cancel_event=self.cancel_event,
+                    self.vae_path,
+                    where,
+                    self.dtype,
+                    parts=("decoder",),
+                    cancel_event=self.cancel_event,
+                    mapped=self.stream_blocks,
                 ),
                 host=self.stream_blocks,
-            )  # fmt: skip
+            )
             weights = (
-                stream_layer_weights(vae.decoder, self.device)
+                stream_layer_weights(vae.decoder, self.device, dtype=self.dtype)
                 if self.stream_blocks
                 else nullcontext()
             )
@@ -1236,9 +1288,8 @@ def decode_tiled(
             if output is None:
                 output = torch.zeros(*piece.shape[:3], height * f, width * f)
             weight = torch.from_numpy(np.outer(row, col))
-            output[..., top * f : (top + tile_h) * f, left * f : (left + tile_w) * f] += (
-                piece * weight
-            )
+            piece.mul_(weight)
+            output[..., top * f : (top + tile_h) * f, left * f : (left + tile_w) * f] += piece
             del piece
     return output
 
@@ -1284,9 +1335,12 @@ def decode_window(
         tick("decoding", index, len(tiles))
         if top * scale > band.top:
             hand_over(top * scale)
-        decoded = decode_tiled(vae, refined[index].to(device), segment, decode_tile)[0]
+        decoded = decode_tiled(vae, refined[index].to(device), segment, decode_tile)[0].permute(
+            1, 0, 2, 3
+        )
         refined[index] = None
-        band.add(top * scale, left * scale, decoded.permute(1, 0, 2, 3) * hann)
+        decoded.mul_(hann)
+        band.add(top * scale, left * scale, decoded)
         del decoded
     hand_over(band.top + base_h)
     tick("decoding", len(tiles), len(tiles))

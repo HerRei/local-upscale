@@ -145,7 +145,10 @@ MAC_SHORT = KVSRPlan(
 )  # fmt: skip
 
 LADDERS: dict[str, tuple[KVSRPlan, ...]] = {
-    "cuda": (RESIDENT, LEAN, SHORT, SHORT_TILED, STAGED, STREAM_8, STREAM_4, STREAM_3),
+    # Prefer 33-frame full/streamed plans over 17-frame plans on CUDA and ROCm: on a 16 GB T4,
+    # stream-8 ran 23% faster than short-tiled while keeping the 33-frame window and full tile.
+    # The 17-frame plans remain as fallbacks when available host RAM cannot fit a streamed plan.
+    "cuda": (RESIDENT, LEAN, STREAM_8, STREAM_4, STREAM_3, SHORT, SHORT_TILED, STAGED),
     "mps": (MAC_STAGED, MAC_SHORT),
 }
 NAMED_PLANS: dict[str, tuple[KVSRPlan, ...]] = {
@@ -193,6 +196,17 @@ _STREAM_DECODER_WEIGHTS = 217 * _MIB  # one 2048x2048 Conv3d kernel (3x3x3) and 
 _STREAM_UPSCALER_WEIGHTS = 217 * _MIB  # same largest convolution
 _STREAM_CONV_SCRATCH = 384 * _MIB  # workspace allowance above bounded convolution bands
 _STREAM_TILE_AREA = 32 * 48
+
+# Additional available system RAM required on discrete GPUs (beyond the running process).
+# Streamed plans keep weights memory-mapped (file-backed, reclaimable by the OS) rather than
+# copying or pinning them into anonymous RAM; host_decode_cache holds 1939.1 MiB of causal
+# convolution padding on the host for a full 512x768 tile (MEMORY.md).
+_HOST_FRAMES_BASE_BYTES = 512 * _MIB
+_HOST_FRAMES_33_EXTRA_BYTES = 256 * _MIB
+_HOST_CHUNK_WINDOW_EXTRA_BYTES = 128 * _MIB
+_HOST_STREAM_WORKING_BYTES = 1024 * _MIB
+_HOST_DECODE_CACHE_BYTES = 1940 * _MIB
+_HOST_HEADROOM_BYTES = 512 * _MIB
 
 
 def _stream_stage_needs(plan: KVSRPlan, scale: float) -> dict[str, int]:
@@ -287,6 +301,46 @@ def plan_need_bytes(
     return need + MAC_HOST_BYTES + (0 if plan.tiled_encode else encode_extra)
 
 
+def plan_host_need_bytes(plan: KVSRPlan, device_kind: str, scale: float) -> int:
+    """Available system RAM a plan needs on ``device_kind`` for a ``scale`` job."""
+    if device_kind == "mps":
+        return plan_need_bytes(plan, device_kind, scale)
+    base = (
+        _HOST_FRAMES_BASE_BYTES
+        + (_HOST_FRAMES_33_EXTRA_BYTES if plan.window > 17 else 0)
+        + (plan.chunk_windows - 1) * _HOST_CHUNK_WINDOW_EXTRA_BYTES
+        + _HOST_HEADROOM_BYTES
+    )
+    if plan.offload:
+        return base + TRANSFORMER_BYTES + VAE_BYTES + UPSCALER_BYTES[upscaler_scale(scale)]
+    if plan.stream_blocks:
+        need = base + _HOST_STREAM_WORKING_BYTES
+        if plan.host_decode_cache:
+            need += _HOST_DECODE_CACHE_BYTES
+        return need
+    return base
+
+
+def smallest_host_plan(
+    free_bytes: int,
+    device_kind: str,
+    scale: float,
+    ladder: tuple[KVSRPlan, ...] | None = None,
+    *,
+    encode_extra: int = 0,
+) -> tuple[KVSRPlan, int] | None:
+    """Among plans that fit ``free_bytes``, the one needing the least system RAM, or None."""
+    fitting = [
+        plan
+        for plan in (ladder or LADDERS[device_kind])
+        if plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra) <= free_bytes
+    ]
+    if not fitting:
+        return None
+    best = min(fitting, key=lambda p: plan_host_need_bytes(p, device_kind, scale))
+    return best, plan_host_need_bytes(best, device_kind, scale)
+
+
 def choose_plan(
     free_bytes: int,
     device_kind: str,
@@ -294,15 +348,26 @@ def choose_plan(
     ladder: tuple[KVSRPlan, ...] | None = None,
     *,
     encode_extra: int = 0,
+    host_free_bytes: int | None = None,
 ) -> tuple[KVSRPlan | None, int]:
-    """The first plan of the ladder that fits ``free_bytes`` and its need, or ``(None, need
-    of the smallest plan)``."""
-    need = 0
-    for plan in ladder or LADDERS[device_kind]:
+    """The first plan of the ladder that fits ``free_bytes`` (and ``host_free_bytes`` on
+    discrete GPUs) and its graphics-memory need, or ``(None, need of the smallest VRAM plan)``."""
+    steps = ladder or LADDERS[device_kind]
+    smallest_need = 0
+    for plan in steps:
         need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
-        if free_bytes >= need and (device_kind != "mps" or need <= MAC_BUDGET_BYTES):
-            return plan, need
-    return None, need
+        if smallest_need == 0 or need < smallest_need:
+            smallest_need = need
+        if free_bytes < need or (device_kind == "mps" and need > MAC_BUDGET_BYTES):
+            continue
+        if (
+            host_free_bytes is not None
+            and device_kind != "mps"
+            and plan_host_need_bytes(plan, device_kind, scale) > host_free_bytes
+        ):
+            continue
+        return plan, need
+    return None, smallest_need
 
 
 def next_smaller_plan(
@@ -312,23 +377,28 @@ def next_smaller_plan(
     *,
     allow_storage_change: bool = True,
     ladder: tuple[KVSRPlan, ...] | None = None,
+    host_free_bytes: int | None = None,
 ) -> KVSRPlan | None:
-    """The next smaller plan on ``device_kind`` after ``plan``, or None when ``plan`` is
-    already the smallest executable plan."""
+    """The next plan on ``device_kind`` with strictly smaller graphics-memory need than
+    ``plan``, or None when ``plan`` is already the smallest executable plan."""
     steps = ladder or LADDERS[device_kind]
-    if plan in steps:
-        candidates = steps[steps.index(plan) + 1 :]
-    else:
-        current = plan_need_bytes(plan, device_kind, scale)
-        candidates = tuple(
-            step for step in steps if plan_need_bytes(step, device_kind, scale) < current
-        )
+    current = plan_need_bytes(plan, device_kind, scale)
+    candidates = tuple(
+        step for step in steps if plan_need_bytes(step, device_kind, scale) < current
+    )
     for candidate in candidates:
-        if allow_storage_change or (candidate.staged, candidate.offload) == (
+        if not allow_storage_change and (candidate.staged, candidate.offload) != (
             plan.staged,
             plan.offload,
         ):
-            return candidate
+            continue
+        if (
+            host_free_bytes is not None
+            and device_kind != "mps"
+            and plan_host_need_bytes(candidate, device_kind, scale) > host_free_bytes
+        ):
+            continue
+        return candidate
     return None
 
 
@@ -363,11 +433,27 @@ def refusal(
     plan: KVSRPlan | None = None,
 ) -> str:
     memory = "graphics memory" if device_kind == "cuda" else "memory"
-    requested = plan or LADDERS[device_kind][-1]
+    smallest = min(LADDERS[device_kind], key=lambda p: plan_need_bytes(p, device_kind, scale))
+    requested = plan or smallest
     label = f"the {plan.name} plan" if plan else "its smallest plan"
     return (
         f"Kandinsky VSR 2.0 needs about {need_bytes / _GIB:.1f} GB of free {memory} for "
         f"{scale:g}x with {label} (windows of {requested.window} "
         f"frames); {free_bytes / _GIB:.1f} GB is free ({where}). Close other programs that "
         "use it, or choose another video model."
+    )
+
+
+def host_refusal(
+    host_free_bytes: int,
+    host_need_bytes: int,
+    scale: float,
+    *,
+    plan: KVSRPlan,
+) -> str:
+    return (
+        f"Kandinsky VSR 2.0 needs about {host_need_bytes / _GIB:.1f} GB of available system "
+        f"memory for {scale:g}x with the {plan.name} plan (windows of {plan.window} frames); "
+        f"{host_free_bytes / _GIB:.1f} GB is available. Close other programs, or choose another "
+        "video model."
     )

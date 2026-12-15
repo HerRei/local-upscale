@@ -37,20 +37,31 @@ def stream_dit(transformer: nn.Module, device: torch.device) -> Iterator[None]:
 
 
 @contextmanager
-def stream_layer_weights(module: nn.Module, device: torch.device) -> Iterator[None]:
-    """Transfer the tensors used by one layer and restore its host references after the call."""
+def stream_layer_weights(
+    module: nn.Module, device: torch.device, *, dtype: torch.dtype | None = None
+) -> Iterator[None]:
+    """Transfer the tensors used by one layer (casting to ``dtype`` when given) and restore its
+    host references after the call."""
     handles = []
+
+    def move(tensor: torch.Tensor) -> torch.Tensor:
+        if device.type == "cuda":
+            moved = tensor.to(device, non_blocking=True)
+            if dtype is not None and moved.is_floating_point() and moved.dtype != dtype:
+                moved = moved.to(dtype)
+            return moved
+        if dtype is not None and tensor.is_floating_point() and tensor.dtype != dtype:
+            return tensor.to(device=device, dtype=dtype)
+        return tensor.to(device)
 
     def upload(layer, _inputs, *, params, buffers):
         layer._parameters.update(
             {
-                name: nn.Parameter(tensor.to(device, non_blocking=True), requires_grad=False)
+                name: nn.Parameter(move(tensor), requires_grad=False)
                 for name, tensor in params.items()
             }
         )
-        layer._buffers.update(
-            {name: tensor.to(device, non_blocking=True) for name, tensor in buffers.items()}
-        )
+        layer._buffers.update({name: move(tensor) for name, tensor in buffers.items()})
 
     def restore(layer, _inputs, _output, *, params, buffers):
         layer._parameters.update(params)
