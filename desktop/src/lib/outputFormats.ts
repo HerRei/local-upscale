@@ -16,6 +16,7 @@ const IMAGE_LABELS: Record<ImageFormat, string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 const CONTAINER_LABELS: Record<VideoContainer, string> = {
   mp4: 'MP4',

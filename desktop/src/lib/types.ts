@@ -69,7 +69,8 @@ export interface CatalogModel {
 }
 
 export type Quality = 'quick' | 'best' | 'custom';
-export type ContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 'face';
+export type ContentKind =
+  'photo' | 'illustration' | 'film' | 'old_video' | 'astro' | 'scan' | 'face';
 export type FixKind = 'noise' | 'jpeg' | 'blur' | 'colour' | 'faces';
 export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_recovery';
 export type RightsStatus = 'verified' | 'attribution' | 'unresolved' | 'non_commercial';
@@ -268,9 +269,11 @@ export interface CatalogVideoModel {
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;
+  /** Multi-frame video upscaler that replaces only the upscale step; Scan, Clean up and Frames stay (C7). */
+  keeps_steps?: boolean;
   /** Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4). */
   scales?: number[];
-  /** Photo bundles: the `upscale` step parameters its stage takes (`creativity`). */
+  /** Stage parameters the model declares (`creativity` for photo bundles; `'vsr_tuning'` for VSR, C7). */
   parameters?: string[];
   /** Photo bundles: Q8_0 weights, about half the memory of the BF16 ones. */
   quantized?: boolean;
@@ -316,6 +319,18 @@ export interface FitsInfo {
 export interface RemoveGenerativeLimit {
   share: number;
   limit: number;
+}
+
+/** `mode:parity` of the stored `deinterlace` step; `auto` is no step at all (C15). */
+export type ScanChoice =
+  'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}` | 'film:auto' | 'detect:auto';
+
+/** Low-resolution playback proxy state for an image sequence (C16). */
+export interface SequenceProxyStatus {
+  state: 'none' | 'making' | 'ready' | 'failed';
+  progress: number;
+  url?: string;
+  message?: string;
 }
 
 export interface MediaItem {
@@ -367,13 +382,10 @@ export interface MediaItem {
   fits?: FitsInfo;
   /** Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12). */
   remove_generative?: RemoveGenerativeLimit | null;
+  /** Coded video Scan choice belonging to the clip; absent means Automatic (C15). */
+  scan?: ScanChoice;
   /** Low-resolution playback proxy state for an image sequence (C16). */
-  proxy?: {
-    state: 'none' | 'making' | 'ready' | 'failed';
-    progress: number;
-    url?: string;
-    message?: string;
-  };
+  proxy?: SequenceProxyStatus;
   /** Coded probe failure for tailored UI wording (C20). */
   probe_error_code?: 'no_video' | 'video_as_image' | string;
   probe_stage?: string;
@@ -478,6 +490,13 @@ export interface MediaCapabilities {
   external_ffmpeg?: { detected: string[]; candidates: string[] };
 }
 
+/** Automatic default device choice and why it landed there (C24). */
+export interface DeviceChoice {
+  device_id: string;
+  code: 'cpu_faster' | 'only_device' | 'picked';
+  slower_name?: string;
+}
+
 export interface CapabilityInfo {
   system_ram_total: number;
   system_ram_available: number;
@@ -494,11 +513,7 @@ export interface CapabilityInfo {
   /** Model architectures the detected NPU supports, in display order (C24). */
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
-  device_choice?: {
-    device_id: string;
-    code: 'cpu_faster' | 'only_device' | 'picked';
-    slower_name?: string;
-  };
+  device_choice?: DeviceChoice;
 }
 
 export interface EngineInfo {
@@ -551,6 +566,21 @@ export interface TextLines {
   height: number;
 }
 
+export type StampKind = 'text' | 'date';
+
+/** One classified region returned by `find_stamps`: `kind` (`date` or `text`) and its 4 corners (C13). */
+export interface StampRegion {
+  kind: StampKind | string;
+  corners: number[];
+}
+
+/** Date stamps and text lines found on a photo in source pixels (C13). */
+export interface FoundStamps {
+  regions: StampRegion[];
+  width: number;
+  height: number;
+}
+
 export interface Recipe {
   id: string;
   name: string;
@@ -566,7 +596,7 @@ export interface Recipe {
   safe_memory: boolean;
   video_model_id?: string;
   custom_model_path?: string;
-  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
+  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng' | 'fits';
   output_bit_depth?: 8 | 16;
   photo_bit_depth?: 'auto' | '8' | '16';
   preserve_metadata?: boolean;
@@ -695,7 +725,7 @@ export interface UiSettings {
   output_directory: string;
   /** The stored folder stays available in every mode. Missing means Folder. */
   output_location?: OutputLocation;
-  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
+  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng' | 'fits';
   output_bit_depth?: 8 | 16;
   photo_bit_depth?: 'auto' | '8' | '16';
   fits_stretch?: 'auto' | 'none';
@@ -1081,6 +1111,51 @@ export interface FolderScan {
   queue_running?: boolean;
   /** When adding this folder should also change Save to. */
   output_directory?: string;
+}
+
+/** Question returned by `add_folder` when >= 8 consecutive numbered frames are found and `folder_frames == 'ask'` (C17). */
+export interface AddFolderQuestion {
+  question: 'sequence';
+  count: number;
+  first: string;
+  last: string;
+  folder: string;
+}
+
+/** Result returned by `add_folder` (when not asking) and `add_folder_as` (C17). */
+export interface AddFolderAdded {
+  media_ids: string[];
+  mode: 'sequence' | 'photos' | string;
+  results_left_out: number;
+  output_directory?: string;
+}
+
+export type AddFolderResponse = AddFolderQuestion | AddFolderAdded;
+
+/** Coded opener failure when no file manager or browser handler is configured (C21). */
+export interface OpenTargetError {
+  code: 'no_handler';
+  path_or_url: string;
+}
+
+/** Coded update/engine feed failure when all configured hosts are unreachable (C23). */
+export interface FeedUnreachableError {
+  code: 'unreachable';
+  hosts: string[];
+  portable_url: string;
+}
+
+export type TrashCode = 'moved' | 'missing' | 'no_trash' | 'in_use' | 'blocked';
+
+/** Outcome of moving one recorded output to the OS Trash (`trash_result`, C26). */
+export interface TrashResult {
+  code: TrashCode;
+}
+
+/** Outcome of moving all eligible recorded outputs to the OS Trash (`trash_all_results`, C26). */
+export interface TrashAllResult {
+  moved: number;
+  stayed: number;
 }
 
 export interface OutputFallbackNote {

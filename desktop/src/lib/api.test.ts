@@ -11,8 +11,12 @@ vi.mock('@tauri-apps/api/path', () => ({
 }));
 
 import {
+  addFolder,
+  addFolderAs,
   bootstrap,
   cancelEngineInstall,
+  cancelFindStamps,
+  cancelSequenceProxy,
   chooseCustomModel,
   chooseEditModelFile,
   chooseEditRuntime,
@@ -25,6 +29,8 @@ import {
   dismissGpuDownloadNotice,
   dismissLinuxMenuPrompt,
   exportBenchmark,
+  findStamps,
+  hideResult,
   importEngine,
   cancelFindMarks,
   cancelTextDetect,
@@ -36,10 +42,13 @@ import {
   getRepairStrokes,
   getStepStrokes,
   importImageSequence,
+  makeSequenceProxy,
   setRepairStrokes,
   setMediaSettings,
+  setPreference,
   setStepStrokes,
   startJobs,
+  suggestionCost,
   setImageSequenceFps,
   installEngine,
   installLinuxMenu,
@@ -57,11 +66,14 @@ import {
   saveCustomEditModel,
   resetModelDirectory,
   setModelDirectory,
+  trashAllResults,
+  trashResult,
   uninstallLinuxMenu,
   useEngine,
+  useSuggestion,
 } from './api';
 import { demoSnapshot } from './demo';
-import type { StartBatchInput } from './types';
+import type { FeedUnreachableError, OpenTargetError, StartBatchInput } from './types';
 
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -559,4 +571,189 @@ it('reads detailed folder scans and asks the host for a start picker', async () 
     current: '/photos',
     forStart: true,
   });
+});
+
+it('finds and cancels date stamps and text lines on a photo', async () => {
+  invoke.mockReset();
+  const stamps = {
+    regions: [
+      { kind: 'date', corners: [10, 20, 90, 20, 90, 45, 10, 45] },
+      { kind: 'text', corners: [120, 140, 320, 140, 320, 175, 120, 175] },
+    ],
+    width: 1600,
+    height: 1067,
+  };
+  invoke.mockResolvedValueOnce(stamps);
+  expect(await findStamps('m1', ['date', 'text'])).toEqual(stamps);
+  expect(invoke).toHaveBeenLastCalledWith('find_stamps', {
+    mediaId: 'm1',
+    kinds: ['date', 'text'],
+  });
+
+  invoke.mockResolvedValueOnce(stamps);
+  expect(await findStamps('m1', ['text'], 0.7)).toEqual(stamps);
+  expect(invoke).toHaveBeenLastCalledWith('find_stamps', {
+    mediaId: 'm1',
+    kinds: ['text'],
+    sensitivity: 0.7,
+  });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelFindStamps();
+  expect(invoke).toHaveBeenLastCalledWith('cancel_find_stamps');
+});
+
+it('starts and cancels a sequence playback proxy', async () => {
+  invoke.mockReset();
+  const proxy = { state: 'making' as const, progress: 0 };
+  invoke.mockResolvedValueOnce(proxy);
+  expect(await makeSequenceProxy('seq-1')).toEqual(proxy);
+  expect(invoke).toHaveBeenLastCalledWith('make_sequence_proxy', { mediaId: 'seq-1' });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelSequenceProxy('seq-1');
+  expect(invoke).toHaveBeenLastCalledWith('cancel_sequence_proxy', { mediaId: 'seq-1' });
+});
+
+it('adds a folder or answers the sequence question with addFolderAs', async () => {
+  invoke.mockReset();
+  const question = {
+    question: 'sequence' as const,
+    count: 12,
+    first: 'frame_0001.png',
+    last: 'frame_0012.png',
+    folder: '/renders/shot',
+  };
+  invoke.mockResolvedValueOnce(question);
+  expect(await addFolder('/renders/shot')).toEqual(question);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder', { folder: '/renders/shot' });
+
+  const added = {
+    media_ids: ['seq-1'],
+    mode: 'sequence' as const,
+    results_left_out: 0,
+  };
+  invoke.mockResolvedValueOnce(added);
+  expect(await addFolderAs('/renders/shot', 'sequence', true)).toEqual(added);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder_as', {
+    folder: '/renders/shot',
+    mode: 'sequence',
+    remember: true,
+  });
+
+  invoke.mockResolvedValueOnce({
+    media_ids: ['m-1'],
+    mode: 'photos',
+    results_left_out: 1,
+    output_directory: '/renders/shot/LocalSR Results',
+  });
+  await addFolderAs('/renders/shot', 'photos', false, true);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder_as', {
+    folder: '/renders/shot',
+    mode: 'photos',
+    remember: false,
+    replace: true,
+  });
+});
+
+it('moves single or all outputs to Trash and hides missing results', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce({ code: 'moved' });
+  expect(await trashResult('job-1')).toEqual({ code: 'moved' });
+  expect(invoke).toHaveBeenLastCalledWith('trash_result', { jobId: 'job-1' });
+
+  invoke.mockResolvedValueOnce({ moved: 2, stayed: 1 });
+  expect(await trashAllResults()).toEqual({ moved: 2, stayed: 1 });
+  expect(invoke).toHaveBeenLastCalledWith('trash_all_results');
+
+  invoke.mockResolvedValueOnce(undefined);
+  await hideResult('job-missing');
+  expect(invoke).toHaveBeenLastCalledWith('hide_result', { jobId: 'job-missing' });
+});
+
+it('forwards optional offers in useSuggestion and suggestionCost, plus new preferences', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce(undefined);
+  await useSuggestion('ap-1');
+  expect(invoke).toHaveBeenLastCalledWith('use_suggestion', { planId: 'ap-1' });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await useSuggestion('ap-1', ['colour', 'repair']);
+  expect(invoke).toHaveBeenLastCalledWith('use_suggestion', {
+    planId: 'ap-1',
+    offers: ['colour', 'repair'],
+  });
+
+  const cost = { added_cost: 12.5, download_bytes: 1024, estimate: null };
+  invoke.mockResolvedValueOnce(cost);
+  expect(await suggestionCost('ap-1', ['colour'])).toEqual(cost);
+  expect(invoke).toHaveBeenLastCalledWith('suggestion_cost', {
+    planId: 'ap-1',
+    offers: ['colour'],
+  });
+
+  invoke.mockResolvedValue(undefined);
+  await setPreference('interface_font', 'legible');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'interface_font',
+    value: 'legible',
+  });
+  await setPreference('folder_frames', 'sequence');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'folder_frames',
+    value: 'sequence',
+  });
+});
+
+it('builds optional demo scenarios without changing the default demo snapshot', () => {
+  const baseline = demoSnapshot();
+  expect(baseline.media).toEqual([]);
+  expect(baseline.jobs).toEqual([]);
+  expect(baseline.build).toBeUndefined();
+  expect(baseline.capabilities.npu_architectures).toBeUndefined();
+
+  const unreachable: FeedUnreachableError = {
+    code: 'unreachable',
+    hosts: ['updates.localsr.com'],
+    portable_url: 'https://localsr.com/download',
+  };
+  const noHandler: OpenTargetError = { code: 'no_handler', path_or_url: '/tmp/out.png' };
+  const populated = demoSnapshot({
+    fitsItem: true,
+    rawItem: true,
+    interlacedClip: true,
+    sequenceProxy: { state: 'ready', progress: 100, url: 'http://localhost/proxy.mp4' },
+    folderFrames: 'sequence',
+    offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+    stamps: true,
+    trash: true,
+    armQnn: true,
+    unreachableHosts: unreachable,
+    openNoHandler: noHandler,
+    queueSummary: { done: 2, failed: 0, cancelled: 0, skipped: 1, seconds: 18 },
+    ownSettings: null,
+    skipReason: 'Already up to date.',
+  });
+
+  expect(populated.media.map((m) => m.id)).toEqual([
+    'demo-fits',
+    'demo-raw',
+    'demo-interlaced',
+    'demo-sequence',
+  ]);
+  expect(populated.media[0].fits).toEqual({ linear: true, mono: true });
+  expect(populated.media[0].own_settings).toBeNull();
+  expect(populated.media[0].skip_reason).toBe('Already up to date.');
+  expect(populated.media[1].raw_cfa).toBe('bayer');
+  expect(populated.media[2].scan).toBe('auto');
+  expect(populated.media[3].proxy?.state).toBe('ready');
+  expect(populated.settings.folder_frames).toBe('sequence');
+  expect(populated.runtime.autopilot?.offers).toHaveLength(1);
+  expect(populated.runtime.queue_summary?.done).toBe(2);
+  expect(populated.engine?.features).toContain('remove_find');
+  expect(populated.jobs).toHaveLength(1);
+  expect(populated.capabilities.devices.some((d) => d.name.endsWith(' (QNN)'))).toBe(true);
+  expect(populated.capabilities.npu_architectures).toEqual(['SPAN', 'PULSE', 'NAFNet']);
+  expect(populated.build).toEqual({ arch: 'arm64', labs: true, emulated: false });
+  expect(populated.engines?.catalog_error).toContain('updates.localsr.com');
 });
