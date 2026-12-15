@@ -215,8 +215,10 @@ notice, not a replacement for their license texts.
   [Pinned model release](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/tree/5932d05392420b67c1dac144d74212c442f0079e)
   · [Kandinsky Lab reference code](https://github.com/kandinskylab/kandinsky-6-sr/tree/45594943c2929538392ca3bf6272621b6dc7740c)
   · [Diffusers 0.42.1 source](https://github.com/huggingface/diffusers/tree/v0.42.1/src/diffusers/pipelines/kandinsky6).
-- **MLX** (Apple silicon packages only): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023
-  Apple Inc. They run FlashVSR and the Kandinsky ImageSR Q8 MLX backend on the GPU.
+- **MLX** (Apple silicon packages, or downloaded on demand as a signed macOS arm64 runtime
+  component): the `mlx` and `mlx-metal` wheels, MIT, copyright 2023 Apple Inc. They run FlashVSR
+  and the Kandinsky ImageSR Q8 MLX backend on the GPU; when MLX is not installed, Kandinsky
+  ImageSR falls back to PyTorch MPS.
 - **RIFE frame interpolation** — the IFNet network code from Practical-RIFE (MIT, copyright
   2021 hzwer), with the license text in `src/localsr/video_models/rife/NOTICE.md`. The RIFE 4.26
   checkpoint (MIT, per the Practical-RIFE README) is an optional, checksum-pinned download and is

@@ -16,6 +16,7 @@ import {
   bootstrap,
   cancelEngineInstall,
   cancelFindStamps,
+  cancelMlxComponentInstall,
   cancelSequenceProxy,
   chooseCustomModel,
   chooseEditModelFile,
@@ -52,6 +53,7 @@ import {
   setImageSequenceFps,
   installEngine,
   installLinuxMenu,
+  installMlxComponent,
   listenForEngineStatus,
   listenForModelMove,
   listenForWorker,
@@ -61,6 +63,7 @@ import {
   removeQueued,
   reorderQueue,
   removeEngine,
+  removeMlxComponent,
   retryJob,
   retryJobWith,
   saveCustomEditModel,
@@ -402,6 +405,18 @@ it('forwards engine manager commands and status events', async () => {
   invoke.mockResolvedValueOnce(undefined);
   await importEngine('/tmp/win.engine-payload.json');
   expect(invoke).toHaveBeenCalledWith('import_engine', { path: '/tmp/win.engine-payload.json' });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await installMlxComponent();
+  expect(invoke).toHaveBeenCalledWith('install_mlx_component');
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelMlxComponentInstall();
+  expect(invoke).toHaveBeenCalledWith('cancel_mlx_component_install');
+
+  invoke.mockResolvedValueOnce(undefined);
+  await removeMlxComponent();
+  expect(invoke).toHaveBeenCalledWith('remove_mlx_component');
 
   let deliver: (event: { payload: unknown }) => void = () => {};
   listen.mockImplementation(async (_name: string, handler: typeof deliver) => {

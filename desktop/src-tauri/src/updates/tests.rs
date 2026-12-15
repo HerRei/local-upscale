@@ -323,6 +323,7 @@ fn release_contract_separates_channels_backends_and_engine_versions() {
         engine: None,
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     validate_contract(&config, "beta", "0.0.13-beta.1", &contract).unwrap();
     assert!(validate_contract(&config, "stable", "0.0.13-beta.1", &contract).is_err());
@@ -489,6 +490,7 @@ fn a_split_package_must_add_up_and_keep_every_part_below_the_file_limit() {
         engine: None,
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     validate_contract(&config, "beta", "0.3.7-beta", &contract).unwrap();
     contract.parts[1].size -= 1;
@@ -1552,6 +1554,7 @@ fn statement_contract() -> (UpdateConfig, ReleaseContract) {
         engine: Some(engine),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     (config, contract)
 }
@@ -2006,6 +2009,7 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
         }),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     let valid = |manifest: &str, parts: &[&str]| {
         validate_contract(&config, "beta", "0.0.13-beta.1", &contract(manifest, parts)).is_ok()
@@ -4625,6 +4629,7 @@ mod engine_from_app_archive {
             engine: Some(engine),
             app_chunks: None,
             app_packs: Vec::new(),
+            mlx_component: None,
         };
         let config = mac_config("https://localsr.com/updates");
         validate_contract(
@@ -5269,6 +5274,7 @@ mod engine_from_app_archive {
                     name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
                     url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
                 }],
+                mlx_component: None,
             };
             let config = UpdateConfig {
                 public_key: "key".into(),

@@ -156,9 +156,15 @@ def flashvsr_runtime_issue() -> str | None:
 
 
 def mlx_installed() -> bool:
+    from localsr.core.mlx_runtime import configure_mlx_runtime
+
+    configure_mlx_runtime()
     if "mlx.core" in sys.modules:
         return sys.modules["mlx.core"] is not None
-    return find_spec("mlx") is not None
+    try:
+        return find_spec("mlx") is not None
+    except (ImportError, ValueError, OSError):
+        return False
 
 
 def mlx_probe_main() -> int:

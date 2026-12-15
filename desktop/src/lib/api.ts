@@ -185,6 +185,13 @@ export async function chooseEngineManifest(): Promise<string | null> {
 
 export const importEngine = (path: string): Promise<void> => invoke('import_engine', { path });
 
+export const installMlxComponent = (): Promise<void> => invoke('install_mlx_component');
+
+export const cancelMlxComponentInstall = (): Promise<void> =>
+  invoke('cancel_mlx_component_install');
+
+export const removeMlxComponent = (): Promise<void> => invoke('remove_mlx_component');
+
 export async function listenForEngineStatus(
   handler: (status: EngineDownloadStatus) => void,
 ): Promise<UnlistenFn> {

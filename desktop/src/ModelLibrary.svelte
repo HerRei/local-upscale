@@ -94,7 +94,12 @@
     videoModelSummary,
     videoModelsForJob,
   } from './lib/videoEngines';
-  import { estimateModelTrials, modelTimes, openCustomModelTutorial } from './lib/api';
+  import {
+    estimateModelTrials,
+    installMlxComponent,
+    modelTimes,
+    openCustomModelTutorial,
+  } from './lib/api';
   import {
     EDIT_FAMILIES,
     EDIT_GIB,
@@ -2896,6 +2901,23 @@
                 <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
                   ?.reason}
               </div>
+              {#if selectedVideo.engine_kind === 'flashvsr' && snapshot.engines?.mlx_component?.available && !snapshot.engines.mlx_component.installed}
+                {@const mlx = snapshot.engines.mlx_component}
+                {@const mlxBusy = mlx.stage === 'downloading' || mlx.stage === 'installing'}
+                <div class="actions">
+                  <button
+                    class="button"
+                    type="button"
+                    disabled={busy || mlxBusy}
+                    on:click={() => void installMlxComponent()}
+                    >{mlxBusy
+                      ? mlx.stage === 'installing'
+                        ? 'Installing MLX runtime…'
+                        : `Downloading MLX runtime (${mlx.total > 0 ? Math.round((mlx.downloaded / mlx.total) * 100) : 0}%)…`
+                      : `Download MLX runtime${mlx.size > 0 ? ` (${formatBytes(mlx.size)})` : ''}`}</button
+                  >
+                </div>
+              {/if}
             {:else if videoEst}
               <p class="time-basis">{videoEst.basisText}</p>
               {@render improveModel(selectedVideo.model_id)}

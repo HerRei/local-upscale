@@ -163,7 +163,23 @@ pub async fn download_model(
     model_id: String,
     accepted_terms: bool,
 ) -> AppResult<()> {
-    download_model_with_env(state, app, model_id, accepted_terms, DownloadEnv::default()).await
+    let result = download_model_with_env(
+        state.clone(),
+        app.clone(),
+        model_id.clone(),
+        accepted_terms,
+        DownloadEnv::default(),
+    )
+    .await;
+    if result.is_ok() {
+        let is_flashvsr = lock(&state.catalog).ok().is_some_and(|catalog| {
+            bundle_model(&catalog, &model_id).is_some_and(|model| model.engine_kind == "flashvsr")
+        });
+        if is_flashvsr {
+            crate::engine_manager::queue_mlx_component_install_for_flashvsr(state, app);
+        }
+    }
+    result
 }
 
 async fn download_model_with_env<R: tauri::Runtime>(
