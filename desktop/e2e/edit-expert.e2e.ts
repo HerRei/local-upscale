@@ -218,6 +218,7 @@ test.describe('Edit Expert settings', () => {
     await page.getByLabel('What to change', { exact: true }).fill('Brighten the sky');
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
+    await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
     const start = (await hostCalls(page, 'start_edit')).at(-1);
     expect((start?.args as { input: Record<string, unknown> }).input).toMatchObject({
       max_dimension: 1024,
