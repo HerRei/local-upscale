@@ -639,9 +639,9 @@ cases(
       'The processing engine could not start.',
     ],
     [
-      'waits for a worker that is starting',
+      'allows starting while the worker is silently starting',
       { snapshot: runtime({ worker: 'starting' }) },
-      'The processing engine is not ready yet.',
+      '',
     ],
     [
       'asks for a task when none was chosen',

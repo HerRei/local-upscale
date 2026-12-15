@@ -179,7 +179,7 @@ test('from 100 % until the file is written the row and the status bar say Saving
   await expect(running.getByText('Saving…')).toBeVisible();
   await expect(running).not.toContainText('100%');
   const bar = page.locator('.status-bar');
-  await expect(bar.locator('strong')).toHaveText(/^Saving the result/);
+  await expect(bar.locator('strong')).toHaveText('Saving…');
   await expect(bar).not.toContainText(/ETA|≈|100%/);
   await expect(rows(page).nth(0)).toContainText('Done · 31 s');
 });
@@ -299,4 +299,115 @@ test('D-2 & D-8: footer height delta is 0 across idle, single-job, multi-file, a
   expect(singleRunH - idleH).toBe(0);
   expect(multiRunH - idleH).toBe(0);
   expect(savingH - idleH).toBe(0);
+});
+
+test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invokes host after paint, and never cancels', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, { ...ready, photos: 1, running: false, startRuns: true });
+
+  const bar = page.locator('footer.status-bar');
+  const startBtn = bar.getByRole('button', { name: 'Upscale', exact: true });
+  const box = (await startBtn.boundingBox())!;
+
+  // Pointerdown gives pressed look; dragging off and releasing starts nothing.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(startBtn).toHaveClass(/pressed/);
+  await page.mouse.move(box.x - 40, box.y - 40);
+  await page.mouse.up();
+  await expect(startBtn).not.toHaveClass(/pressed/);
+  expect(await hostCalls(page, 'start_jobs')).toEqual([]);
+
+  // Instrument invoke to observe whether Cancel is already painted when start_jobs runs.
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+      __startOrder?: { cancelVisibleAtInvoke: boolean; paintedBeforeInvoke: boolean };
+    };
+    const orig = win.__TAURI_INTERNALS__.invoke.bind(win.__TAURI_INTERNALS__);
+    let rafSeenAfterClick = false;
+    document.addEventListener(
+      'click',
+      () => {
+        rafSeenAfterClick = false;
+        requestAnimationFrame(() => {
+          rafSeenAfterClick = true;
+        });
+      },
+      { capture: true },
+    );
+    win.__TAURI_INTERNALS__.invoke = (cmd: string, args?: unknown) => {
+      if (cmd === 'start_jobs') {
+        const cancelBtn = document.querySelector('footer.status-bar button.danger');
+        win.__startOrder = {
+          cancelVisibleAtInvoke: cancelBtn?.textContent?.trim() === 'Cancel',
+          paintedBeforeInvoke: rafSeenAfterClick,
+        };
+      }
+      return orig(cmd, args);
+    };
+  });
+
+  await startBtn.click();
+  await expect(bar.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+  const order = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __startOrder?: { cancelVisibleAtInvoke: boolean; paintedBeforeInvoke: boolean };
+        }
+      ).__startOrder,
+  );
+  expect(order).toEqual({ cancelVisibleAtInvoke: true, paintedBeforeInvoke: true });
+  // One click must never both start and cancel.
+  expect(await hostCalls(page, 'cancel_jobs')).toEqual([]);
+});
+
+test('F-3: open photo lands in Split at last divider keeping pan/zoom; background photo never steals the view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, {
+    ...ready,
+    photos: 2,
+    outputs: { 1: [{ id: 'prev-1', label: 'Quick' }] },
+    finished: true,
+    pairs: true,
+  });
+
+  // Move divider away from 50% and zoom in, then record the divider position & switch to Original.
+  const divider = page.getByRole('slider', { name: /Before and after comparison/i });
+  await divider.focus();
+  for (let i = 0; i < 10; i += 1) await page.keyboard.press('ArrowLeft');
+
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  const movedDivider = Number(await divider.getAttribute('aria-valuenow'));
+  expect(movedDivider).not.toBe(50);
+  const zoomedReadout = (await page.locator('.zoom-readout').textContent())?.trim();
+  expect(zoomedReadout).not.toBe('100%');
+
+  await page.getByRole('radio', { name: 'Original' }).click();
+  await expect(page.getByRole('radio', { name: 'Original' })).toHaveAttribute('aria-checked', 'true');
+
+  // Run photo 1 and finish it: lands in Split at movedDivider keeping zoomedReadout.
+  await emit(page, 'worker-message', { type: 'job_started', data: { job_id: 'job-photo-1' } });
+  await emit(page, 'worker-message', {
+    type: 'job_completed',
+    data: { job_id: 'job-photo-1', media_id: 'photo-1', output_path: '/fixture/results/job-photo-1.png' },
+  });
+  await expect(page.getByRole('radio', { name: 'Split' })).toHaveAttribute('aria-checked', 'true');
+  expect(Number(await divider.getAttribute('aria-valuenow'))).toBe(movedDivider);
+  expect((await page.locator('.zoom-readout').textContent())?.trim()).toBe(zoomedReadout);
+
+  // Switch to photo 2 (stale/background photo 1 finishes): photo 2 stays selected, view not stolen.
+  await rows(page).nth(1).locator('.media-select').click();
+  await expect(rows(page).nth(1)).toHaveClass(/selected/);
+  await emit(page, 'worker-message', {
+    type: 'job_completed',
+    data: { job_id: 'job-bg-1', media_id: 'photo-1', output_path: '/fixture/results/job-bg-1.png' },
+  });
+  await expect(rows(page).nth(1)).toHaveClass(/selected/);
 });

@@ -3942,7 +3942,8 @@ select {
 .button:hover:not(:disabled) {
   background: var(--hover);
 }
-.button:active:not(:disabled) {
+.button:active:not(:disabled),
+.button.pressed:not(:disabled) {
   background: color-mix(in srgb, var(--hover) 88%, var(--text));
 }
 .button.primary {
@@ -3954,7 +3955,8 @@ select {
 .button.primary:hover:not(:disabled) {
   background: var(--accent-hi);
 }
-.button.primary:active:not(:disabled) {
+.button.primary:active:not(:disabled),
+.button.primary.pressed:not(:disabled) {
   background: var(--accent-press);
 }
 .finish-head-end {

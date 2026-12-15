@@ -393,11 +393,9 @@ export function headBlockReason({
             ? 'Working out the plan…'
             : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
               ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
-              : snapshot.runtime.worker !== 'ready'
-                ? 'The processing engine is not ready yet.'
-                : !settings.task
-                  ? 'Choose a task before starting.'
-                  : '';
+              : !settings.task
+                ? 'Choose a task before starting.'
+                : '';
 }
 
 export function tailBlockReason({

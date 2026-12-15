@@ -118,4 +118,56 @@ test.describe('the save of a photo', () => {
     expect(state.saving).toEqual([]);
     expect(state.result_preview_data_url).toBe('');
   });
+
+  test('F-4b & F-3: shows Saving… after 300 ms, lands in Split at last divider, defers file actions & Outputs count until rename, and fails cleanly', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, { ...ready, photos: 2, running: true, saving: { hold: true } });
+    await playSave(page);
+
+    const bar = page.locator('footer.status-bar');
+    // After 300 ms from write start, status bar shows Saving… and Cancel all stays enabled with its tooltip.
+    await expect(bar.locator('.status-copy strong')).toHaveText('Saving…');
+    const cancelAll = bar.getByRole('button', { name: 'Cancel all' });
+    await expect(cancelAll).toBeEnabled();
+    await expect(cancelAll).toHaveAttribute(
+      'title',
+      'Cancels the waiting files. The photo being saved is kept.',
+    );
+
+    // In-memory preview lands in Split view before rename.
+    await expect(page.getByRole('radio', { name: 'Split' })).toHaveAttribute('aria-checked', 'true');
+
+    // No file actions enabled before rename; Outputs tab has no count.
+    await expect(bar.getByRole('button', { name: 'Open' })).toHaveCount(0);
+    await expect(bar.getByRole('button', { name: /Show in/ })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: /^Outputs$/ })).toHaveText('Outputs');
+
+    // Finish save (rename lands): file actions appear and Outputs count becomes 1.
+    await finishSave(page);
+    await expect(bar.getByRole('button', { name: 'Open' })).toBeEnabled();
+    await expect(bar.getByRole('button', { name: /Show in/ })).toBeEnabled();
+    await expect(page.getByRole('tab', { name: /Outputs/ })).toContainText('1');
+  });
+
+  test('F-4b: single-job Cancel disables after 300 ms of Saving… and failed write transitions cleanly to Failed with no file actions', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, { ...ready, photos: 1, running: true, saving: { hold: true } });
+    await playSave(page);
+
+    const bar = page.locator('footer.status-bar');
+    await expect(bar.locator('.status-copy strong')).toHaveText('Saving…');
+    const cancel = bar.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeDisabled();
+    await expect(cancel).toHaveAttribute('title', 'The photo is finished and is being saved.');
+    await expect(bar.getByRole('button', { name: 'Open' })).toHaveCount(0);
+
+    await failSave(page, 'Disk full while writing PNG.');
+    await expect(bar.locator('.status-copy strong')).toHaveText('Could not finish');
+    await expect(bar.getByRole('button', { name: 'Open' })).toHaveCount(0);
+    await expect(page.locator('.media-row .queue-state.failed')).toBeVisible();
+  });
 });

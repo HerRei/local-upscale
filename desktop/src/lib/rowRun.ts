@@ -92,6 +92,10 @@ export interface ActiveJobLive {
   steps?: readonly JobStep[];
   /** Settings used to format the active step name in the row tooltip. */
   stepNameSettings?: StepNameSettings;
+  /** Whether progress numbers (%) may be shown (>= 1 s elapsed). Defaults to true. */
+  showProgressNumbers?: boolean;
+  /** Job IDs whose `Saving…` threshold (300 ms from write start) has elapsed. */
+  savingJobIds?: ReadonlySet<string>;
 }
 
 function activeStepIndex(steps: readonly JobStep[]): number {
@@ -203,6 +207,10 @@ function rowRunFor(
     const stepIndex = steps.length >= 2 ? activeStepIndex(steps) : -1;
     const liveTitle = stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
     const title = liveTitle || baseTitle;
+    const jobSaving =
+      live?.savingJobIds !== undefined ? live.savingJobIds.has(running.id) : undefined;
+    if (jobSaving === true)
+      return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
     if (running.status === 'cancelling')
       return withLines({ kind: 'running', progress: null, text: 'Stopping…', title });
     const rawProgress = isActive && live?.progress !== undefined ? live.progress : running.progress;
@@ -210,9 +218,10 @@ function rowRunFor(
       (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
       rawProgress > 0;
     const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
-    if (progress !== null && isSaving(progress))
+    if (jobSaving === undefined && progress !== null && isSaving(progress))
       return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
-    const pctText = showRowPercent && progress !== null ? `${Math.round(progress)}%` : '';
+    const allowPercent = showRowPercent && (live?.showProgressNumbers ?? true);
+    const pctText = allowPercent && progress !== null ? `${Math.round(progress)}%` : '';
     if (stepIndex >= 0) {
       const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
       return withLines({

@@ -85,6 +85,14 @@
     photoRuns,
     plainFailureReason,
   } from './lib/rowRun';
+  import {
+    PROGRESS_INDICATOR_DELAY_MS,
+    PROGRESS_NUMBERS_DELAY_MS,
+    SAVING_TITLE_DELAY_MS,
+    afterPaint,
+    isEngineBootingWorker,
+    stripEtaDetail,
+  } from './lib/fastJob';
   import EnhancePanel from './EnhancePanel.svelte';
   import {
     savedPhotoFormat,
@@ -436,7 +444,15 @@
     snapshot.jobs.map((j) => [j.id, j.status]),
   ]);
   $: if (desiredBulkKey !== bulkKey) void loadBulkHistories(desiredBulkKey);
-  $: compareGroups = outputGroups(snapshot.media, bulkHistories);
+  $: savingJobIdSet = new Set((snapshot.runtime.saving ?? []).map((entry) => entry.job_id));
+  $: filteredBulkHistories =
+    savingJobIdSet.size === 0
+      ? bulkHistories
+      : bulkHistories.map((entry) => ({
+          ...entry,
+          results: entry.results.filter((row) => !savingJobIdSet.has(row.job_id)),
+        }));
+  $: compareGroups = outputGroups(snapshot.media, filteredBulkHistories);
   $: compareHardware = groupedHardware(hardwareChoices(snapshot.capabilities));
   $: compareItems = comparePicks.map((pick, index): CompareItem => {
     const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
@@ -1699,7 +1715,7 @@
     !cancelling &&
     $planState.status !== 'error' &&
     !($planState.status === 'loading' && $planState.first) &&
-    snapshot.runtime.worker === 'ready' &&
+    (snapshot.runtime.worker === 'ready' || isEngineBootingWorker(snapshot.runtime.worker)) &&
     Boolean(settings.task) &&
     modelReady &&
     hdrModelCompatible &&
@@ -2043,9 +2059,163 @@
   $: nextQueueEstimate = [...snapshot.jobs]
     .reverse()
     .find((job) => job.status === 'queued')?.estimate;
-  // Past the last tile only the file is left to write: nothing remains to estimate.
-  $: saving = Boolean(snapshot.runtime.active_job_id) && isSaving(snapshot.runtime.progress);
-  $: runningStatusDetail = withEta(snapshot.runtime.status_detail, saving ? null : shownEta.job);
+  // Fast-job perceived-speed thresholds (FINAL U1, U2, U3):
+  // - 500 ms before showing a progress bar / working indicator
+  // - 1 s before showing % or ETA
+  // - 300 ms from save-start before showing `Saving…` and disabling lone Cancel
+  let showJobProgress = false;
+  let showProgressNumbers = false;
+  let progressShowTimer: ReturnType<typeof setTimeout> | undefined;
+  let numbersShowTimer: ReturnType<typeof setTimeout> | undefined;
+  let runThresholdsArmed = false;
+  let savingShownIds = new Set<string>();
+  const savingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let bootSavingFallbackJobId = '';
+
+  let optimisticRun: { count: number } | null = null;
+  let optimisticCancelled = false;
+  let ignoreCancelUntilMicrotask = false;
+  let unmounted = false;
+
+  type PendingEngineStart =
+    | {
+        kind: 'start';
+        mediaIds?: string[];
+        launchIds: string[];
+        editPromptOverride?: string;
+        chosenFolder?: string;
+        pressedAt?: number;
+      }
+    | { kind: 'scope'; batch: boolean; pressedAt?: number };
+  let pendingEngineStart: PendingEngineStart | null = null;
+  let engineRestartRequested = false;
+
+  function clearRunThresholdTimers(): void {
+    if (progressShowTimer) clearTimeout(progressShowTimer);
+    if (numbersShowTimer) clearTimeout(numbersShowTimer);
+    progressShowTimer = undefined;
+    numbersShowTimer = undefined;
+    runThresholdsArmed = false;
+    showJobProgress = false;
+    showProgressNumbers = false;
+  }
+
+  function armRunThresholds(): void {
+    if (runThresholdsArmed) return;
+    runThresholdsArmed = true;
+    showJobProgress = false;
+    showProgressNumbers = false;
+    if (progressShowTimer) clearTimeout(progressShowTimer);
+    if (numbersShowTimer) clearTimeout(numbersShowTimer);
+    progressShowTimer = setTimeout(() => {
+      progressShowTimer = undefined;
+      showJobProgress = true;
+    }, PROGRESS_INDICATOR_DELAY_MS);
+    numbersShowTimer = setTimeout(() => {
+      numbersShowTimer = undefined;
+      showProgressNumbers = true;
+    }, PROGRESS_NUMBERS_DELAY_MS);
+  }
+
+  function syncSavingTimers(
+    savingEntries: readonly import('./lib/types').SavingResult[] | undefined,
+  ): void {
+    const currentIds = new Set((savingEntries ?? []).map((entry) => entry.job_id));
+    if (bootSavingFallbackJobId) {
+      if (
+        snapshot.runtime.active_job_id === bootSavingFallbackJobId &&
+        isSaving(snapshot.runtime.progress) &&
+        currentIds.size === 0
+      ) {
+        currentIds.add(bootSavingFallbackJobId);
+      } else {
+        bootSavingFallbackJobId = '';
+      }
+    }
+    for (const [id, timer] of savingTimers) {
+      if (!currentIds.has(id)) {
+        clearTimeout(timer);
+        savingTimers.delete(id);
+      }
+    }
+    let changed = false;
+    for (const id of savingShownIds) {
+      if (!currentIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) {
+      savingShownIds = new Set([...savingShownIds].filter((id) => currentIds.has(id)));
+    }
+    for (const id of currentIds) {
+      if (savingShownIds.has(id) || savingTimers.has(id)) continue;
+      savingTimers.set(
+        id,
+        setTimeout(() => {
+          savingTimers.delete(id);
+          savingShownIds = new Set([...savingShownIds, id]);
+        }, SAVING_TITLE_DELAY_MS),
+      );
+    }
+  }
+
+  $: if (!booting) {
+    if (snapshot.runtime.active_job_id || optimisticRun) {
+      armRunThresholds();
+    } else if (!pendingEngineStart) {
+      clearRunThresholdTimers();
+    }
+    syncSavingTimers(snapshot.runtime.saving);
+  }
+
+  $: engineBooting = isEngineBootingWorker(snapshot.runtime.worker);
+  $: startingEngine = engineBooting && (Boolean(pendingEngineStart) || engineRestartRequested);
+  $: if (snapshot.runtime.worker === 'ready' && engineRestartRequested) {
+    engineRestartRequested = false;
+  }
+  $: if (pendingEngineStart && snapshot.runtime.worker === 'ready') {
+    const pending = pendingEngineStart;
+    pendingEngineStart = null;
+    if (pending.kind === 'scope') {
+      void startScope(pending.batch, pending.pressedAt);
+    } else {
+      void start(
+        pending.mediaIds,
+        pending.launchIds,
+        pending.editPromptOverride,
+        undefined,
+        false,
+        pending.chosenFolder,
+        pending.pressedAt,
+      );
+    }
+  } else if (
+    pendingEngineStart &&
+    (snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable')
+  ) {
+    pendingEngineStart = null;
+    optimisticRun = null;
+  }
+
+  // Past the save-start status only the file is left to write: nothing remains to estimate.
+  $: activeSavingEntry = snapshot.runtime.active_job_id
+    ? (snapshot.runtime.saving?.find((entry) => entry.job_id === snapshot.runtime.active_job_id) ??
+      null)
+    : null;
+  $: bootLegacySaving = Boolean(
+    bootSavingFallbackJobId &&
+    snapshot.runtime.active_job_id === bootSavingFallbackJobId &&
+    isSaving(snapshot.runtime.progress),
+  );
+  $: saving = Boolean(activeSavingEntry) || bootLegacySaving;
+  $: savingShown =
+    (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
+    bootLegacySaving;
+  $: runningStatusDetail =
+    saving || !showProgressNumbers
+      ? stripEtaDetail(snapshot.runtime.status_detail)
+      : withEta(snapshot.runtime.status_detail, shownEta.job);
   $: if ((snapshot.runtime.active_job_id || activeDownloads.length > 0) && !etaTimer) {
     etaTimer = setInterval(() => (etaSecond += 1), 1000);
   } else if (!snapshot.runtime.active_job_id && activeDownloads.length === 0 && etaTimer) {
@@ -2165,8 +2335,25 @@
       ? `${againstSide?.label} has a different framing, so it cannot share a split with ${showingSide?.label}.`
       : '';
   $: referenceIsResult = Boolean(pairShown && againstSide && !singleFrame);
-  $: resultPreview =
-    !pairMode || !history
+  $: savingEntryForSelected =
+    selectedImage &&
+    !choice.pinned &&
+    snapshot.runtime.active_job_id &&
+    activeJobMediaId === selectedImage.id
+      ? (snapshot.runtime.saving?.find(
+          (entry) => entry.job_id === snapshot.runtime.active_job_id && Boolean(entry.preview_url),
+        ) ?? null)
+      : null;
+  $: savingShowingLabel = (() => {
+    if (!savingEntryForSelected) return '';
+    const job = snapshot.jobs.find((entry) => entry.id === savingEntryForSelected?.job_id);
+    if (job?.model_name) return job.model_name;
+    if (job?.model_id) return modelDisplayName(snapshot, job.model_id);
+    return 'Result';
+  })();
+  $: resultPreview = savingEntryForSelected
+    ? savingEntryForSelected.preview_url
+    : !pairMode || !history
       ? resultPreviewForSelectedMedia(snapshot)
       : liveRun || !showingSide || showingSide.state !== 'ready'
         ? ''
@@ -2232,11 +2419,21 @@
     referenceLabel: referenceIsResult ? (againstSide?.label ?? 'Original') : 'Original',
     // Without a result list the newest result is shown on its own terms, not as the
     // chosen side, which then still reads Original.
-    showingLabel: pairMode && history ? (showingSide?.label ?? '') : '',
-    showingWidth: showingSide?.width ?? 0,
-    showingHeight: showingSide?.height ?? 0,
-    showingPreviewWidth: showingSide?.previewWidth ?? 0,
-    showingPreviewHeight: showingSide?.previewHeight ?? 0,
+    showingLabel: savingEntryForSelected
+      ? savingShowingLabel
+      : pairMode && history
+        ? (showingSide?.label ?? '')
+        : '',
+    showingWidth: savingEntryForSelected ? savingEntryForSelected.width : (showingSide?.width ?? 0),
+    showingHeight: savingEntryForSelected
+      ? savingEntryForSelected.height
+      : (showingSide?.height ?? 0),
+    showingPreviewWidth: savingEntryForSelected
+      ? savingEntryForSelected.preview_width
+      : (showingSide?.previewWidth ?? 0),
+    showingPreviewHeight: savingEntryForSelected
+      ? savingEntryForSelected.preview_height
+      : (showingSide?.previewHeight ?? 0),
     showingRegion: showingSide?.region ?? null,
     referenceWidth: referenceIsResult ? (againstSide?.width ?? 0) : 0,
     referenceHeight: referenceIsResult ? (againstSide?.height ?? 0) : 0,
@@ -2317,11 +2514,33 @@
       (videoChoice.showing !== ORIGINAL && videoResult && isSequenceName(videoResult.output_name)))
       ? 'An image sequence is shown by its first frame.'
       : '';
+  $: selectedMediaSaving = Boolean(
+    selectedMedia &&
+    !pairChoices[selectedMedia.id]?.pinned &&
+    snapshot.runtime.saving?.some((entry) => {
+      const job = snapshot.jobs.find((item) => item.id === entry.job_id);
+      return job
+        ? job.media_id === selectedMedia?.id
+        : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
+    }),
+  );
+  $: selectedIsSaving = Boolean(
+    selectedMedia &&
+    selectedInflight <= 1 &&
+    snapshot.runtime.saving?.some((entry) => {
+      if (!savingShownIds.has(entry.job_id)) return false;
+      const job = snapshot.jobs.find((item) => item.id === entry.job_id);
+      return job
+        ? job.media_id === selectedMedia?.id
+        : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
+    }),
+  );
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
   $: resultActionsVisible = Boolean(
     selectedOutputPath &&
     !selectedCancelled &&
     !latestJobFailed &&
+    !selectedMediaSaving &&
     !(
       snapshot.runtime.active_job_id &&
       selectedMedia?.id === activeJobMediaId &&
@@ -2854,7 +3073,7 @@
     selectedLatestJob,
   });
   $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot });
-  $: effectiveStatusTitle = statusText.effectiveStatusTitle({
+  $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle({
     selectedCancelled,
     selectedInterrupted,
     selectedFailed,
@@ -2866,7 +3085,7 @@
     statusOutcomeElsewhere,
     selectedOutputPath,
   });
-  $: effectiveStatusDetail = statusText.effectiveStatusDetail({
+  $: rawEffectiveStatusDetail = statusText.effectiveStatusDetail({
     selectedCancelled,
     selectedLatestJob,
     selectedInterrupted,
@@ -2880,8 +3099,30 @@
     statusOutcomeElsewhere,
     showingRow,
     videoResult,
-    effectiveStatusTitle,
+    effectiveStatusTitle: rawEffectiveStatusTitle,
   });
+  $: silentEngineStartup =
+    engineBooting &&
+    !startingEngine &&
+    !snapshot.runtime.active_job_id &&
+    !selectedFailed &&
+    !selectedCancelled &&
+    !selectedInterrupted &&
+    !batchFailureTitle;
+  $: effectiveStatusTitle =
+    silentEngineStartup &&
+    (rawEffectiveStatusTitle === 'Starting engine' ||
+      rawEffectiveStatusTitle === 'Checking engine' ||
+      rawEffectiveStatusTitle === snapshot.runtime.status_title)
+      ? 'Ready'
+      : rawEffectiveStatusTitle;
+  $: effectiveStatusDetail =
+    silentEngineStartup &&
+    (rawEffectiveStatusDetail === 'The inference process is loading.' ||
+      rawEffectiveStatusDetail === 'Negotiating a compatible inference protocol.' ||
+      rawEffectiveStatusDetail === snapshot.runtime.status_detail)
+      ? ''
+      : rawEffectiveStatusDetail;
   // A finished job keeps its own message while its result is selected.
   $: idleSummary = statusText.idleSummary({
     selectedMedia,
@@ -3159,6 +3400,18 @@
         ) {
           updateSettings({ video_hdr_mode: 'tone_map' });
         }
+        if (snapshot.runtime.active_job_id) {
+          runThresholdsArmed = true;
+          showJobProgress = true;
+          showProgressNumbers = true;
+          const bootSavingIds = (snapshot.runtime.saving ?? []).map((entry) => entry.job_id);
+          if (bootSavingIds.length) {
+            savingShownIds = new Set(bootSavingIds);
+          } else if (isSaving(snapshot.runtime.progress)) {
+            bootSavingFallbackJobId = snapshot.runtime.active_job_id;
+            savingShownIds = new Set([snapshot.runtime.active_job_id]);
+          }
+        }
         booting = false;
         void settlePatchPreferences();
         await subscribe(() => api.listenForWorker(handleWorkerMessage));
@@ -3222,6 +3475,7 @@
 
     return () => {
       disposed = true;
+      unmounted = true;
       stopScrollbarWidth();
       theme.dispose();
       accent.dispose();
@@ -3230,6 +3484,9 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
+      clearRunThresholdTimers();
+      for (const timer of savingTimers.values()) clearTimeout(timer);
+      savingTimers.clear();
       previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
@@ -3544,6 +3801,8 @@
       message.data.partial
     )
       keptJobIds.add(messageJob);
+    const prevActiveId = snapshot.runtime.active_job_id;
+    const prevActiveMediaId = activeJobMediaId;
     const hadActiveDownloads = Boolean(
       snapshot.runtime.downloads?.length || snapshot.runtime.download_model_id,
     );
@@ -3551,13 +3810,28 @@
     finalizeBatchStatus(message);
     // A pinned pair keeps its zoom, pan and divider while other runs start and finish.
     const pinned = Boolean(selectedMedia && pairChoices[selectedMedia.id]?.pinned);
+    const jobMediaId =
+      snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+      String(message.data.media_id ?? '');
+    const resolvedJobMediaId =
+      jobMediaId || (messageJob && messageJob === prevActiveId ? prevActiveMediaId : '');
+    const isOpenPhoto = Boolean(
+      !offScreen &&
+      !pinned &&
+      mainTab === 'preview' &&
+      selectedMedia &&
+      resolvedJobMediaId === selectedMedia.id,
+    );
     if (message.type === 'job_started') {
       lastCompletedMediaId = '';
       lastFailureMediaId = '';
       modelDownloads.clearRememberedFailures();
       livePreviewWarning = '';
-      if (!pinned) resetView();
       resetProgressivePreview(messageJob);
+    } else if (message.type === 'result_picture_ready' || message.type === 'preview_ready') {
+      if (isOpenPhoto && snapshot.runtime.saving?.some((entry) => entry.job_id === messageJob)) {
+        previewPane?.landInSplit();
+      }
     } else if (
       !offScreen &&
       (message.type === 'job_completed' || message.type === 'video_job_completed')
@@ -3567,7 +3841,7 @@
         (String(message.data.media_id ?? '') || selectedMedia?.id || '');
       livePreviewWarning = '';
       resetProgressivePreview();
-      if (!pinned) resetView();
+      if (isOpenPhoto) previewPane?.landInSplit();
     } else if (!offScreen && (message.type === 'job_cancelled' || message.type === 'job_failed')) {
       lastCompletedMediaId = '';
       livePreviewWarning = '';
@@ -4307,20 +4581,62 @@
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
-  async function startScope(batch: boolean): Promise<void> {
-    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
+  async function startScope(batch: boolean, pressedAtOverride?: number): Promise<void> {
+    const pressedAt =
+      pressedAtOverride ?? (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
     if (!flushTargetSizeDraft()) return;
-    await tick();
-    const settled = await planClient.settled();
-    if (settled.status === 'error') return;
-    if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
-    await tick();
-    if (settings.batch_mode !== batch) return;
-    const settledAfter = await planClient.settled();
-    if (settledAfter.status === 'error') return;
-    await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
-    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
+    if (isEngineBootingWorker(snapshot.runtime.worker)) {
+      optimisticRun = { count: batch ? Math.max(2, queueableMedia.length) : 1 };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      pendingEngineStart = { kind: 'scope', batch, pressedAt };
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+      return;
+    }
+    const immediateSwap =
+      !canPrepare && settings.output_location !== 'ask' && (batch ? canStartAll : canStartOne);
+    if (immediateSwap) {
+      optimisticRun = { count: batch ? Math.max(2, queueableMedia.length) : 1 };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      armRunThresholds();
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+    }
+    try {
+      await tick();
+      const settled = await planClient.settled();
+      if (settled.status === 'error' || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
+      await tick();
+      if (settings.batch_mode !== batch || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      const settledAfter = await planClient.settled();
+      if (settledAfter.status === 'error' || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      await tick();
+      if (canPrepare) {
+        optimisticRun = null;
+        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+      } else {
+        await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
+      }
+    } finally {
+      if (immediateSwap && !startingJob) {
+        optimisticRun = null;
+        optimisticCancelled = false;
+      }
+    }
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -6307,31 +6623,98 @@
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
+    if (!mediaIds && !adding && isEngineBootingWorker(snapshot.runtime.worker)) {
+      optimisticRun = { count: Math.max(1, queueSelection.length) };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      pendingEngineStart = {
+        kind: 'start',
+        mediaIds,
+        launchIds,
+        editPromptOverride,
+        chosenFolder,
+        pressedAt,
+      };
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+      return true;
+    }
+    const ownsOptimistic =
+      !optimisticRun &&
+      !adding &&
+      !mediaIds &&
+      chosenFolder === undefined &&
+      settings.output_location !== 'ask' &&
+      !movingModels &&
+      canQueue &&
+      Boolean(selectedMedia) &&
+      Boolean(settings.task) &&
+      queueSelection.length > 0;
+    if (ownsOptimistic) {
+      optimisticRun = { count: queueSelection.length };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      armRunThresholds();
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+    }
+    const releaseOptimistic = () => {
+      if (ownsOptimistic || optimisticRun) {
+        optimisticRun = null;
+        optimisticCancelled = false;
+      }
+    };
     const settled = await planClient.settled();
-    if (settled.status === 'error') return false;
+    if (settled.status === 'error' || optimisticCancelled) {
+      releaseOptimistic();
+      return false;
+    }
     await tick();
     if (
       expectedSettings &&
       JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
     ) {
+      releaseOptimistic();
       return false;
     }
-    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return false;
+    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) {
+      releaseOptimistic();
+      return false;
+    }
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
-    if (!ids.length) return false;
+    if (!ids.length) {
+      releaseOptimistic();
+      return false;
+    }
     if (!mediaIds && !adding && chosenFolder === undefined) {
       const chosen = await pickStartFolder();
-      if (chosen === null) return false;
+      if (chosen === null) {
+        releaseOptimistic();
+        return false;
+      }
       chosenFolder = chosen;
+    }
+    if (optimisticRun) {
+      // Wait until the Cancel swap has painted before invoking the host (FINAL U1 / F-1b).
+      await afterPaint();
+      if (unmounted || optimisticCancelled) {
+        releaseOptimistic();
+        return false;
+      }
     }
     downloadedNote = '';
     resumedQueueNote = '';
     clearSavedCopyNote();
     if (settings.task === 'edit') {
-      return startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
+      const ok = await startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
+      releaseOptimistic();
+      return ok;
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
       ffmpegNotice = { context: 'export', paths: [] };
+      releaseOptimistic();
       return false;
     }
     const input = makeStartInput(
@@ -6347,6 +6730,10 @@
     sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
     await savePaints();
+    if (optimisticCancelled) {
+      releaseOptimistic();
+      return false;
+    }
     startingJob = true;
     const key = currentKey;
     try {
@@ -6371,11 +6758,19 @@
       await refresh();
       return true;
     } catch (error) {
-      if (adding) noteAdd(String(error));
-      else showModal('Could not start', String(error));
+      if (adding) {
+        noteAdd(String(error));
+      } else {
+        startingJob = false;
+        releaseOptimistic();
+        await tick();
+        document.querySelector<HTMLElement>('.status-actions .button.start')?.focus();
+        showModal('Could not start', String(error));
+      }
       return false;
     } finally {
       startingJob = false;
+      releaseOptimistic();
     }
   }
 
@@ -6640,9 +7035,27 @@
   }
 
   async function cancelWork(): Promise<void> {
-    if (cancelling || stopPrompt) return;
+    if (ignoreCancelUntilMicrotask || cancelling || stopPrompt) return;
+    if (pendingEngineStart) {
+      pendingEngineStart = null;
+      optimisticRun = null;
+      optimisticCancelled = true;
+      return;
+    }
+    if (optimisticRun && !snapshot.runtime.active_job_id) {
+      optimisticCancelled = true;
+      optimisticRun = null;
+      return;
+    }
+    // Once the write has begun on a lone photo, the photo is kept (FINAL U3).
+    if (saving && inflightJobCount <= 1) return;
     // A tile finished since the last pulse counts: it can be kept.
     flushRuntimePulse();
+    // In a queue during a save, Cancel all cancels only the waiting files without partial-keep prompt.
+    if (saving && inflightJobCount > 1) {
+      await performCancelWork(false);
+      return;
+    }
     const activeId = snapshot.runtime.active_job_id;
     const choice = settings.stopped_job_result ?? 'ask';
     if (activeId && activeJobCanKeepPartial() && choice === 'ask') {
@@ -7343,6 +7756,7 @@
 
   /** The result on screen becomes an input: it is added (or found) on the host and selected here. */
   async function useResultAsInput(): Promise<void> {
+    if (!resultActionsVisible || !selectedOutputPath) return;
     let id: string;
     try {
       id = await api.useResultAsInput(selectedOutputPath);
@@ -7358,8 +7772,16 @@
 
   async function retryEngine(): Promise<void> {
     retryingEngine = true;
+    engineRestartRequested = true;
     try {
-      await attempt('Could not restart the engine', () => api.retryEngine());
+      await attempt('Could not restart the engine', async () => {
+        try {
+          await api.retryEngine();
+        } catch (error) {
+          engineRestartRequested = false;
+          throw error;
+        }
+      });
     } finally {
       retryingEngine = false;
     }
@@ -7557,9 +7979,13 @@
       attempt('Could not open the download page', () => api.openDownloadPage()),
     retryEngine,
     revealResult: () =>
-      attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
+      !resultActionsVisible || !selectedOutputPath
+        ? Promise.resolve()
+        : attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
     openResult: () =>
-      attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
+      !resultActionsVisible || !selectedOutputPath
+        ? Promise.resolve()
+        : attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
     saveResultAs,
     useResultAsInput,
     addToQueue,
@@ -7784,6 +8210,13 @@
     booting,
     cancelling,
     saving,
+    savingShown,
+    optimisticRun: Boolean(optimisticRun),
+    optimisticRunCount: optimisticRun?.count ?? 0,
+    startingEngine,
+    showJobProgress,
+    showProgressNumbers,
+    selectedIsSaving,
     activeStepTitle,
     downloadStatus,
     preparing,
@@ -7943,6 +8376,9 @@
       activeProgress={snapshot.runtime.progress}
       {activeJobSteps}
       {stepNameSettings}
+      {showJobProgress}
+      {showProgressNumbers}
+      savingJobIds={savingShownIds}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
