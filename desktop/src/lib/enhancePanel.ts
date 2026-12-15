@@ -37,6 +37,7 @@ import type {
   FixStageSelection,
   MediaItem,
   ModelDownloadStatus,
+  PhotoPlanEntry,
   Quality,
   Recipe,
   SettingsSection,
@@ -369,6 +370,8 @@ export interface EnhancePanelView {
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;
+  /** Weight-free worker memory plans for photo bundles on the selected device. */
+  photoPlans?: Record<string, PhotoPlanEntry>;
   fixPlanSupported: boolean;
   downloads: PendingDownloads;
   flashVideo: boolean;

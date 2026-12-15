@@ -225,6 +225,8 @@ _.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry
 # Model library times (engine feature model_speeds): the request message the Rust host sends,
 # parsed through the schema by request_validation.validate_model_speeds_request.
 ModelSpeedsRequest
+# Photo bundle memory preview (engine feature photo_plan_preview): sent by the Rust host.
+PhotoPlanRequest
 
 # Catalog weight measured against Real-ESRGAN x4 (task M0): exported with the catalog by
 # asdict and read by the model library's time estimate.

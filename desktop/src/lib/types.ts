@@ -305,6 +305,43 @@ export interface ComponentLicense {
   url: string;
 }
 
+export type PhotoPlanReasonCode =
+  | ''
+  | 'runtime_unavailable'
+  | 'unsupported_cpu'
+  | 'unsupported_device'
+  | 'installed_gpu_too_small'
+  | 'installed_mac_too_small'
+  | 'busy_gpu'
+  | 'busy_mac'
+  | 'host_shortage'
+  | 'telemetry_unavailable'
+  | 'device_busy_job';
+
+/** Weight-free worker memory admission verdict for one photo generative bundle. */
+export interface PhotoPlanEntry {
+  model_id: string;
+  admitted: boolean;
+  execution_unit: string;
+  plan: string;
+  runs_in_parts: boolean;
+  uses_host_ram: boolean;
+  may_change_seams: boolean;
+  reason_code: PhotoPlanReasonCode;
+  pool: '' | 'gpu' | 'unified' | 'host';
+  required_bytes: number;
+  available_bytes: number;
+  host_required_bytes: number;
+  host_available_bytes: number;
+}
+
+export interface PhotoPlanPreview {
+  available: boolean;
+  device: string;
+  busy: boolean;
+  models: PhotoPlanEntry[];
+}
+
 export interface CatalogManifest {
   schema_version: number;
   catalog_revision: string;

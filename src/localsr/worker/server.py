@@ -78,6 +78,7 @@ from localsr.protocol.messages import (
     ModelSpeeds,
     PatchCancelled,
     PatchFailed,
+    PhotoPlan,
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
@@ -107,6 +108,7 @@ from localsr.worker.request_validation import (
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
+    validate_photo_plan_request,
     validate_prepare_request,
     validate_probe,
     validate_region_request,
@@ -376,6 +378,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("patch_preview")
     features.append("patch_remove")
     features.append("model_speeds")
+    features.append("photo_plan_preview")
     # `speed_probe_request`: times installed models, downloads nothing.
     features.append("speed_probe_v1")
     features.append("dust_find")
@@ -1167,6 +1170,8 @@ class WorkerServer:
             self._drop_queued_patches(data)
         if request_type == "capabilities_request" and self._answer_capabilities_during_job():
             return
+        if request_type == "photo_plan_request" and self._answer_photo_plan_during_job(data):
+            return
         if request_type == "media_probe_request" and self._probe_during_job(data):
             return
         if request_type == "set_low_priority":
@@ -1266,6 +1271,48 @@ class WorkerServer:
             speeds = model_speeds(f"{data['device']}|{data['precision']}|{data['neural_engine']}")
         if request_id:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
+
+    def _answer_photo_plan_during_job(self, data: Any) -> bool:
+        """While a job owns the device, ignore the temporary dip and answer without touching
+        PyTorch/CUDA/MPS from the reader thread."""
+        with self.state_lock:
+            if self.active_job_id is None:
+                return False
+        self._answer_photo_plan(data, busy_job=True)
+        return True
+
+    def _answer_photo_plan(self, data: Any, *, busy_job: bool = False) -> None:
+        """Weight-free photo bundle admission preview using the same planners load uses."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        device = data.get("device") if isinstance(data, dict) else None
+        device_str = device if isinstance(device, str) else ""
+        models: list[dict[str, object]] = []
+        try:
+            validate_photo_plan_request(data)
+        except InvalidRequest as error:
+            send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+        else:
+            from localsr.core.kandinsky_sr import preview_photo_plans
+
+            width = int(data.get("output_width") or 4096)
+            height = int(data.get("output_height") or 4096)
+            models = preview_photo_plans(
+                data["device"],
+                precision=data["precision"],
+                output_shape=(height, width),
+                engine=None if busy_job else self._engine,
+                busy_job=busy_job,
+            )
+        if request_id:
+            send_message(
+                PhotoPlan(
+                    request_id=request_id,
+                    device=device_str,
+                    busy=busy_job,
+                    models=models,
+                )
+            )
 
     def _answer_scan_check(self, data: Any) -> None:
         """The scan check of one video (core/video_normalization.check_scan). A video the
@@ -1578,6 +1625,9 @@ class WorkerServer:
 
                 elif req_type == "model_speeds_request":
                     self._answer_model_speeds(data)
+
+                elif req_type == "photo_plan_request":
+                    self._answer_photo_plan(data)
 
                 elif req_type == "patch_request":
                     self._run_patch(data)

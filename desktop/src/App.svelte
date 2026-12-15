@@ -1291,6 +1291,61 @@
   $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: videoTask = effectiveVideoTask(settings);
   $: restoring = isRestoreTask(settings);
+  // Kandinsky ImageSR / VOSR (Labs): worker-backed weight-free photo memory plan preview.
+  let photoPlans: Record<string, import('./lib/types').PhotoPlanEntry> = {};
+  let photoPlanRequest = 0;
+  let lastPhotoPlanKey = '';
+  let lastPhotoPlanActiveJob = '';
+
+  async function refreshPhotoPlans(deviceId: string): Promise<void> {
+    if (!deviceId || !snapshot.engine?.features.includes('photo_plan_preview')) {
+      photoPlans = {};
+      return;
+    }
+    const seq = ++photoPlanRequest;
+    const scale = Math.max(1, settings.output_scale || 1);
+    const width =
+      selectedMedia?.kind === 'image' && selectedMedia.width > 0
+        ? selectedMedia.width * scale
+        : undefined;
+    const height =
+      selectedMedia?.kind === 'image' && selectedMedia.height > 0
+        ? selectedMedia.height * scale
+        : undefined;
+    const preview =
+      typeof api.photoPlanPreview === 'function'
+        ? await api.photoPlanPreview(deviceId, width, height)
+        : null;
+    if (seq !== photoPlanRequest || settings.device_id !== deviceId) return;
+    if (!preview || preview.device !== deviceId) {
+      photoPlans = {};
+      return;
+    }
+    photoPlans = Object.fromEntries(preview.models.map((entry) => [entry.model_id, entry]));
+  }
+
+  $: {
+    const hasPreview = Boolean(snapshot.engine?.features.includes('photo_plan_preview'));
+    const photoWidth =
+      selectedMedia?.kind === 'image' && selectedMedia.width > 0 ? selectedMedia.width : 0;
+    const photoHeight =
+      selectedMedia?.kind === 'image' && selectedMedia.height > 0 ? selectedMedia.height : 0;
+    const nextKey = hasPreview
+      ? `${settings.device_id}|${settings.precision}|${libraryOpen ? 1 : 0}|${settings.output_scale}|${photoWidth}x${photoHeight}`
+      : '';
+    const activeId = snapshot.runtime.active_job_id;
+    const jobEnded = Boolean(lastPhotoPlanActiveJob && !activeId);
+    lastPhotoPlanActiveJob = activeId;
+    if (nextKey !== lastPhotoPlanKey || (jobEnded && hasPreview)) {
+      lastPhotoPlanKey = nextKey;
+      if (hasPreview) {
+        void refreshPhotoPlans(settings.device_id);
+      } else {
+        photoPlans = {};
+      }
+    }
+  }
+
   // Kandinsky ImageSR (Labs), a photo bundle chosen in Upscale: its stage, and why it cannot
   // run here ('' when it can).
   $: chosenPhotoModel =
@@ -1301,6 +1356,10 @@
         snapshot.engine,
         snapshot.capabilities,
         settings.device_id,
+        {
+          plan: photoPlans[chosenPhotoModel.model_id],
+          liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+        },
       )?.reason ?? '')
     : '';
   // The step names read this: the upscale of a photo bundle at the same size is `Enhance`.
@@ -5429,7 +5488,10 @@
   function availablePhotoBundlesForDevice(): CatalogVideoModel[] {
     return listedPhotoModels(snapshot.catalog, 'upscale', snapshot.engine?.features ?? []).filter(
       (bundle) =>
-        !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+        !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id, {
+          plan: photoPlans[bundle.model_id],
+          liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+        }),
     );
   }
 
@@ -8229,6 +8291,7 @@
     removeGenerativeNote,
     chosenPhotoModel,
     photoModelReason,
+    photoPlans,
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -8791,6 +8854,7 @@
     openSource={openAnySource}
     openExampleSource={api.openExampleSource}
     loadSpeeds={api.modelSpeeds}
+    {photoPlans}
     jobPhoto={libraryContext.slot !== 'browse' &&
     selectedMedia?.kind === 'image' &&
     selectedMedia.width > 0 &&

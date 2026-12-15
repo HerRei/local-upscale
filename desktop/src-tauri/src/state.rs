@@ -187,6 +187,8 @@ pub struct AppState {
     pub autopilot: Mutex<crate::autopilot::AutopilotBook>,
     /// The library's requests for the engine's measured speeds that wait for an answer.
     pub model_speeds: crate::model_speeds::SpeedsBook,
+    /// Weight-free photo bundle memory plan previews waiting for the worker.
+    pub photo_plan: crate::photo_plan::PhotoPlanBook,
     pub scan_checks: crate::scan_check::ScanBook,
     /// The searches for dust and scratches waiting for the engine (found_marks.rs).
     pub found_marks: crate::found_marks::FoundBook,
@@ -367,6 +369,7 @@ impl AppState {
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
             autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),
+            photo_plan: crate::photo_plan::PhotoPlanBook::default(),
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),

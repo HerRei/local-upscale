@@ -943,6 +943,39 @@ class ModelSpeeds:
 
 
 @dataclass
+class PhotoPlanRequest:
+    """Asks the worker's photo bundle planners for a weight-free memory admission preview
+    (engine feature photo_plan_preview)."""
+
+    request_id: int
+    device: str
+    precision: str
+    output_width: int | None = None
+    output_height: int | None = None
+
+    def to_json(self) -> str:
+        payload = asdict(self)
+        if payload["output_width"] is None:
+            del payload["output_width"]
+        if payload["output_height"] is None:
+            del payload["output_height"]
+        return json.dumps({"type": "photo_plan_request", "data": payload})
+
+
+@dataclass
+class PhotoPlan:
+    """Weight-free photo bundle admission preview for one device and live memory reading."""
+
+    request_id: int
+    device: str
+    busy: bool
+    models: list[dict[str, object]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "photo_plan", "data": asdict(self)})
+
+
+@dataclass
 class SpeedProbeItem:
     """The timing of one installed model (engine feature speed_probe_v1).
 

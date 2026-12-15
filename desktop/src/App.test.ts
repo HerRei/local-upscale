@@ -324,6 +324,7 @@ const api = vi.hoisted(() => ({
   modelSpeeds: vi.fn(
     async () => ({ speeds: [], runs: [] }) as import('./lib/modelTime').ModelSpeedsAnswer,
   ),
+  photoPlanPreview: vi.fn(async () => null),
   openResult: vi.fn(async () => undefined),
   importImageSequence: vi.fn(async (_firstFrame: boolean) => undefined),
   findMarks: vi.fn(

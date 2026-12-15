@@ -4,6 +4,7 @@ import type {
   CatalogManifest,
   CatalogVideoModel,
   EngineInfo,
+  PhotoPlanEntry,
   TaskKind,
   UiSettings,
 } from './types';
@@ -36,16 +37,117 @@ type PhotoBundle = Pick<
   | 'min_unified_memory_gb'
   | 'min_vram_gb'
   | 'peak_memory_bytes'
+  | 'peak_vram_bytes'
   | 'gpu_only'
   | 'engine_kind'
->;
+> &
+  Partial<Pick<CatalogVideoModel, 'model_id'>>;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
-type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'>;
+type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
+  Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
+
+/** Optional live/worker context for `photoModelUnavailable`. */
+export interface PhotoAvailabilityOptions {
+  /** Authoritative weight-free planner preview returned by the worker for this model. */
+  plan?: PhotoPlanEntry | null;
+  /** Live available system RAM in bytes (0 when unknown or while a job owns the device). */
+  liveAvailableRam?: number;
+  /** Working alternative named in refusals (defaults to "Faithful"). */
+  alternative?: string;
+}
 
 /** Why a photo bundle cannot run here: the sentence for the details, the words for the list. */
 export interface PhotoBundleUnavailable {
   reason: string;
   tag: string;
+}
+
+function formatNeedGb(bytes: number): string {
+  const tenths = Math.ceil((Math.max(0, bytes) * 10) / GIB);
+  return tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+}
+
+function formatAvailableGb(bytes: number): string {
+  const tenths = Math.floor((Math.max(0, bytes) * 10) / GIB);
+  return (tenths / 10).toFixed(1);
+}
+
+/** Plan note shown when a photo bundle is selected under a reduced/offloaded plan or busy device. */
+export function photoModelPlanNote(plan: PhotoPlanEntry | null | undefined): string {
+  if (!plan) return '';
+  if (plan.reason_code === 'device_busy_job') return 'Checks memory when this job starts';
+  if (!plan.admitted) return '';
+  const parts: string[] = [];
+  if (plan.uses_host_ram) parts.push('Uses RAM as well as GPU memory · slower');
+  else if (plan.runs_in_parts) parts.push('Runs in parts · slower');
+  if (plan.may_change_seams) parts.push('Fine details may change where sections meet.');
+  return parts.join(' · ');
+}
+
+function unavailableFromPlan(
+  name: string,
+  plan: PhotoPlanEntry,
+  alternative: string,
+): PhotoBundleUnavailable | undefined {
+  if (plan.admitted) return undefined;
+  const need = formatNeedGb(plan.required_bytes);
+  const avail = formatAvailableGb(plan.available_bytes);
+  switch (plan.reason_code) {
+    case 'runtime_unavailable':
+      return {
+        reason: `This installation can’t run ${name}. Use ${alternative}.`,
+        tag: 'Unavailable',
+      };
+    case 'unsupported_cpu':
+      return {
+        reason: `${name} is too slow on the CPU to run there. Choose an Apple, NVIDIA or AMD graphics device.`,
+        tag: 'Not on the CPU',
+      };
+    case 'unsupported_device':
+      return {
+        reason: `${name} runs on Apple, NVIDIA and AMD graphics. Use ${alternative}.`,
+        tag: 'Not on this device',
+      };
+    case 'installed_gpu_too_small': {
+      const hasGb = Math.round(plan.available_bytes / GIB);
+      return {
+        reason: `${name} needs ${need} GB of GPU memory. This card has ${hasGb} GB. Use ${alternative}.`,
+        tag: `Needs ${need} GB GPU`,
+      };
+    }
+    case 'installed_mac_too_small': {
+      const hasGb = Math.round(plan.available_bytes / GIB);
+      return {
+        reason: `${name} needs ${need} GB of memory. This Mac has ${hasGb} GB.`,
+        tag: `Needs ${need} GB memory`,
+      };
+    }
+    case 'busy_gpu':
+      return {
+        reason: `${name} needs ${need} GB of free GPU memory. ${avail} GB is free now. Use ${alternative}.`,
+        tag: `Needs ${need} GB free GPU memory`,
+      };
+    case 'busy_mac':
+      return {
+        reason: `${name} needs ${need} GB of free memory on this Mac. ${avail} GB is free now. Use ${alternative}.`,
+        tag: `Needs ${need} GB free on this Mac`,
+      };
+    case 'host_shortage':
+      return {
+        reason: `${name} needs ${need} GB of free RAM. ${avail} GB is free now. Use ${alternative}.`,
+        tag: `Needs ${need} GB free RAM`,
+      };
+    case 'telemetry_unavailable':
+      return {
+        reason: `Can’t check memory. Use ${alternative}.`,
+        tag: 'Can’t check memory',
+      };
+    default:
+      return {
+        reason: `${name} won’t fit right now. Use ${alternative}.`,
+        tag: 'Unavailable',
+      };
+  }
 }
 
 /** The three places the window offers on the 0 to 8 scale; the engine accepts every whole level. */
@@ -83,8 +185,10 @@ export function photoModelUnavailable(
   engine: Engine,
   capabilities: Capabilities,
   deviceId: string,
+  options?: PhotoAvailabilityOptions,
 ): PhotoBundleUnavailable | undefined {
   const name = model.name.split(' — ')[0];
+  const alternative = options?.alternative ?? 'Faithful';
   if (!engine)
     return { reason: `${name} is unavailable until the engine has started.`, tag: 'Unavailable' };
   if (!engine.features.includes(bundleFeature(model)))
@@ -92,7 +196,14 @@ export function photoModelUnavailable(
       reason: `This installation cannot run ${name}. Update LocalSR or choose another model.`,
       tag: 'Unavailable',
     };
+  if (options?.plan && (!model.model_id || options.plan.model_id === model.model_id)) {
+    return unavailableFromPlan(name, options.plan, alternative);
+  }
   const installed = Math.round(capabilities.system_ram_total / GIB);
+  const availableRam =
+    (options?.liveAvailableRam ?? 0) > 0
+      ? options!.liveAvailableRam!
+      : (capabilities.system_ram_available ?? 0);
   if (model.engine_kind === 'vosr') {
     if (deviceId === 'cpu')
       return {
@@ -104,19 +215,37 @@ export function photoModelUnavailable(
         reason: 'VOSR 2.0 runs on Apple, NVIDIA and AMD graphics.',
         tag: 'Not on this device',
       };
-    const gpu = capabilities.devices.find((device) => device.id === deviceId);
-    const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
-    if (
-      /^cuda(?::\d+)?$/.test(deviceId) &&
-      memory > 0 &&
-      memory < 6 &&
-      installed > 0 &&
-      installed < 8
-    )
-      return {
-        reason: 'VOSR 2.0 needs 8 GB of system memory to offload weights on this GPU.',
-        tag: 'Needs 8 GB RAM',
-      };
+    if (/^cuda(?::\d+)?$/.test(deviceId)) {
+      const gpu = capabilities.devices.find((device) => device.id === deviceId);
+      const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
+      if (model.min_vram_gb > 0 && memory > 0 && memory < model.min_vram_gb) {
+        return {
+          reason: `${name} needs ${model.min_vram_gb} GB of GPU memory. This GPU has ${memory} GB.`,
+          tag: `Needs ${model.min_vram_gb} GB GPU`,
+        };
+      }
+      const residentNeed = gpu?.type === 'rocm' ? 6 * GIB : Math.floor(5.15 * GIB);
+      const gpuFree = gpu?.free_memory ?? 0;
+      const needsOffload =
+        gpuFree > 0 ? gpuFree < residentNeed : memory > 0 && memory * GIB <= residentNeed;
+      if (needsOffload) {
+        if (installed > 0 && installed <= 8) {
+          return {
+            reason:
+              availableRam > 0
+                ? `VOSR 2.0 needs 8 GB of free RAM. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`
+                : `VOSR 2.0 needs 8 GB of free RAM. Use ${alternative}.`,
+            tag: 'Needs 8 GB RAM',
+          };
+        }
+        if (availableRam > 0 && availableRam < 8 * GIB) {
+          return {
+            reason: `VOSR 2.0 needs 8 GB of free RAM. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`,
+            tag: 'Needs 8 GB free RAM',
+          };
+        }
+      }
+    }
   }
   if (deviceId === 'mps') {
     const needed = model.min_unified_memory_gb;
@@ -131,12 +260,28 @@ export function photoModelUnavailable(
     const needed = model.min_vram_gb;
     const gpu = capabilities.devices.find((device) => device.id === deviceId);
     const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
-    return needed > 0 && memory > 0 && memory < needed
-      ? {
-          reason: `${name} needs ${needed} GB of GPU memory. This GPU has ${memory} GB.`,
-          tag: `Needs ${needed} GB GPU`,
-        }
-      : undefined;
+    if (needed > 0 && memory > 0 && memory < needed) {
+      return {
+        reason: `${name} needs ${needed} GB of GPU memory. This GPU has ${memory} GB.`,
+        tag: `Needs ${needed} GB GPU`,
+      };
+    }
+    const residentPeak = model.peak_vram_bytes ?? 0;
+    const gpuFree = gpu?.free_memory ?? 0;
+    const needsStream =
+      model.engine_kind === 'kandinsky_sr' &&
+      residentPeak > 0 &&
+      (gpuFree > 0 ? gpuFree < residentPeak : memory > 0 && memory * GIB < residentPeak);
+    if (needsStream && installed > 0 && installed <= 8) {
+      return {
+        reason:
+          availableRam > 0
+            ? `${name} needs more free RAM to stream on this GPU. ${formatAvailableGb(availableRam)} GB is free now. Use ${alternative}.`
+            : `${name} needs more free RAM to stream on this GPU. Use ${alternative}.`,
+        tag: 'Needs more RAM',
+      };
+    }
+    return undefined;
   }
   if (deviceId === 'cpu' && model.gpu_only) {
     return {

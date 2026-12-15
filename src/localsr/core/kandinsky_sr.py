@@ -49,6 +49,14 @@ SUPPORTED_DEVICES = ("mps", "cuda", "cpu")
 # Apple GPUs: the release's BF16 (docs/models/kandinsky-imagesr.md has the measurements).
 MPS_DTYPE = "bf16"
 MLX_MIN_BYTES = 8 * GIB
+# Unmeasured host-RAM floor for streamed Kandinsky ImageSR Q8 on CUDA/ROCm, pending the
+# coordinator's 4 GiB-cap AMD RX 9060 XT host-RSS measurement: 4,047 MiB of pinned Q8
+# transformer blocks (lowmem._TRANSFORMER_MIB[True]) plus ~3.55 GiB for Python/PyTorch/driver
+# non-block peak and allocator margin (7.5 GiB total). Keeps 8 GB-RAM PCs (5.6 GiB at 70% free)
+# out of speculative streaming while admitting 16 GB-RAM PCs (11.2 GiB free). Replace this one
+# constant once the AMD measurement lands.
+STREAM_Q8_HOST_RAM_BYTES = int(7.5 * GIB)
+_UNSET: Any = object()
 
 _stores: dict[str, ModelStore] = {}
 _stores_lock = threading.Lock()
@@ -257,6 +265,33 @@ def can_keep_resident(
     return True
 
 
+def stream_host_need_bytes(*, quantized: bool) -> int:
+    """Free host RAM required for a streamed CUDA/ROCm plan (pinned transformer blocks plus
+    non-block peak and allocator margin). BF16 adds only the extra pinned block bytes over Q8."""
+    from localsr.image_models.kandinsky_sr.lowmem import _MIB, _TRANSFORMER_MIB
+
+    if quantized:
+        return STREAM_Q8_HOST_RAM_BYTES
+    extra_blocks = (_TRANSFORMER_MIB[False] - _TRANSFORMER_MIB[True]) * _MIB
+    return STREAM_Q8_HOST_RAM_BYTES + int(extra_blocks)
+
+
+def _ceil_tenths_gb(value: int) -> str:
+    """Round memory needs UP to tenths of a GiB."""
+    import math
+
+    tenths = math.ceil(max(0, value) * 10 / GIB)
+    return f"{tenths / 10:.1f}"
+
+
+def _floor_tenths_gb(value: int) -> str:
+    """Round available memory DOWN to tenths of a GiB."""
+    import math
+
+    tenths = math.floor(max(0, value) * 10 / GIB)
+    return f"{tenths / 10:.1f}"
+
+
 def admit(
     model: CatalogPhotoModel,
     device: str,
@@ -265,21 +300,26 @@ def admit(
     loaded_on: Any = None,
     total_ram: int | None = None,
     cuda_free: int | None = None,
+    cuda_total: int | None = None,
     cuda_bf16: bool | None = None,
+    ram_free: int | None = None,
+    mps_free: Any = _UNSET,
+    held_host: int = 0,
 ) -> Admission:
     """Admit a job for ``device`` from the memory ``model`` needs there.
 
-    Apple GPUs share the Mac's memory: the Mac must have ``min_unified_memory_gb``. A CUDA or
-    ROCm GPU needs room for the smallest memory plan (lowmem.py; ``load`` picks the plan) free
-    when the job starts, unless the engine already holds the model there (``loaded_on``): its
-    weights are then part of what is in use. The CPU needs the measured peak in RAM.
-    ``total_ram``, ``cuda_free`` and ``cuda_bf16`` replace the readings in tests.
+    Apple GPUs share the Mac's memory: the Mac must have ``min_unified_memory_gb`` and enough
+    live memory (min of Metal working set and available RAM) for at least the smallest plan.
+    A CUDA or ROCm GPU needs ``min_vram_gb`` (when total VRAM is known), room for a plan in
+    free VRAM, and host RAM for pinned blocks when the chosen plan streams (resident jobs do
+    not pay the stream host-RAM charge), unless the engine already holds the model there
+    (``loaded_on``): ``load`` then rechecks with the cached bundle's reusable bytes. The CPU
+    needs the measured peak in RAM. Test kwargs replace hardware readings deterministically.
     """
     import psutil
     import torch
 
     from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
-    from localsr.image_models.kandinsky_sr.lowmem import choose_plan
 
     kind = device.split(":", 1)[0]
     if kind not in SUPPORTED_DEVICES:
@@ -300,15 +340,48 @@ def admit(
                 f"{shown_name(model)} needs a Mac with at least {model.min_unified_memory_gb} GB of "
                 f"memory; this one has {ram / GIB:.0f} GB."
             )
+        if loaded_on != torch.device(device):
+            if mps_free is _UNSET:
+                budget, reason = memory_reading(device)
+            elif mps_free is None:
+                budget, reason = None, "mps did not say how much memory is free"
+            else:
+                budget = int(mps_free)
+                reason = f"{budget / GIB:.1f} GB free on mps"
+            choose_memory_plan(model, device, budget, reason)
     elif kind == "cuda" and loaded_on != torch.device(device):
+        total_vram: int | None = None if cuda_total is None else int(cuda_total)
         if cuda_free is None:
             _release_cuda_cache(device)
-            cuda_free = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
-        plan, need = choose_plan(
-            cuda_free, quantized=model.quantized, resident_peak_bytes=model.peak_vram_bytes
+            try:
+                free_info, total_info = torch.cuda.mem_get_info(_cuda_index(device))
+            except (AssertionError, AttributeError, RuntimeError) as error:
+                budget = None
+                reason = f"{device} did not say how much memory is free ({error})"
+            else:
+                budget = int(free_info)
+                if total_vram is None:
+                    total_vram = int(total_info)
+                reason = f"{budget / GIB:.1f} GB free on {device}"
+        else:
+            budget = int(cuda_free)
+            reason = f"{budget / GIB:.1f} GB free on {device}"
+        if (
+            total_vram is not None
+            and total_vram > 0
+            and model.min_vram_gb > 0
+            and round(total_vram / GIB) < model.min_vram_gb
+        ):
+            raise KandinskyRefused(
+                f"{shown_name(model)} needs {model.min_vram_gb} GB of GPU memory. "
+                f"This card has {round(total_vram / GIB)} GB. Use Faithful."
+            )
+        available_host = (
+            int(psutil.virtual_memory().available) + max(0, int(held_host))
+            if ram_free is None
+            else int(ram_free)
         )
-        if plan is None:
-            raise KandinskyRefused(_graphics_memory_refusal(model, need, cuda_free))
+        choose_memory_plan(model, device, budget, reason, host_free=available_host)
     elif kind == "cpu" and ram < model.peak_memory_bytes + 2 * GIB:
         raise KandinskyRefused(
             f"{shown_name(model)} needs about {(model.peak_memory_bytes + 2 * GIB) / GIB:.0f} GB of "
@@ -332,6 +405,28 @@ def _graphics_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> 
         f"{shown_name(model)} needs about {need / GIB:.1f} GB of free graphics memory; "
         f"{free / GIB:.1f} GB is free on this GPU. Close other programs that use it"
         + (", or choose the Q8 variant." if not model.quantized else ".")
+    )
+
+
+def _mac_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
+    alternative = "Kandinsky ImageSR 2.0 Q8 or Faithful" if not model.quantized else "Faithful"
+    return (
+        f"{shown_name(model)} needs {_ceil_tenths_gb(need)} GB of free memory on this Mac. "
+        f"{_floor_tenths_gb(free)} GB is free now. Use {alternative}."
+    )
+
+
+def _host_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
+    return (
+        f"{shown_name(model)} needs {_ceil_tenths_gb(need)} GB of free RAM. "
+        f"{_floor_tenths_gb(free)} GB is free now. Use Faithful."
+    )
+
+
+def _unreadable_memory_refusal(model: CatalogPhotoModel, device: str, reason: str) -> str:
+    return (
+        f"{shown_name(model)} could not check free memory on {device} ({reason}). "
+        "Try again or use Faithful."
     )
 
 
@@ -370,11 +465,12 @@ class MemoryChoice:
 def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str]:
     """The memory a Kandinsky load may use on ``device`` and what that number is, or None
     when the backend cannot say. ``held_bytes`` (the loaded bundle's own tensors there) count
-    as free: they are what the plan decides about.
+    as reusable without duplicate credit: they are what the plan decides about.
 
     CUDA and ROCm: the selected GPU's free memory once PyTorch's cache went back to the
-    driver. Apple GPUs: Metal's recommended working set less what this process holds there.
-    The CPU: the available RAM.
+    driver. Apple GPUs: the smaller of Metal's recommended working set (less what this process
+    holds there plus reusable model bytes) and available unified RAM (with reusable model bytes
+    credited once). The CPU: the available RAM.
     """
     import psutil
     import torch
@@ -383,21 +479,37 @@ def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str
 
     kind = device.split(":", 1)[0]
     empty_device_cache(device)
+    reusable = max(0, int(held_bytes))
     try:
         if kind == "cuda":
-            free = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
+            free = max(0, int(torch.cuda.mem_get_info(_cuda_index(device))[0]) + reusable)
             where = f"free on {device}"
         elif kind == "mps" and mps_usable():
-            free = int(torch.mps.recommended_max_memory()) - int(
-                torch.mps.driver_allocated_memory()
+            recommended = int(torch.mps.recommended_max_memory())
+            allocated = int(torch.mps.driver_allocated_memory())
+            # Credit reusable bytes only up to what Metal actually holds (no duplicate credit).
+            reusable_metal = min(reusable, max(0, allocated))
+            metal_free = max(0, recommended - allocated + reusable_metal)
+            vm = psutil.virtual_memory()
+            available = int(vm.available)
+            total = int(vm.total)
+            # Unified RAM: the cached model's Metal buffers are already deducted from vm.available;
+            # credit them once, bounded by currently used RAM.
+            reusable_ram = (
+                min(reusable_metal, max(0, total - available)) if total > 0 else reusable_metal
             )
-            where = "of the GPU's working set free on mps"
+            ram_free = max(0, available + reusable_ram)
+            if ram_free < metal_free:
+                free = ram_free
+                where = "of RAM available"
+            else:
+                free = metal_free
+                where = "of the GPU's working set free on mps"
         else:
-            free = int(psutil.virtual_memory().available)
+            free = max(0, int(psutil.virtual_memory().available) + reusable)
             where = "of RAM available"
     except (AssertionError, AttributeError, RuntimeError) as error:
         return None, f"{device} did not say how much memory is free ({error})"
-    free = max(0, free + max(0, int(held_bytes)))
     return free, f"{free / GIB:.1f} GB {where}"
 
 
@@ -409,6 +521,26 @@ def held_device_bytes(pipeline: Any, device: Any) -> int:
         where = tensor.device
         if where.type == device.type and device.index in (None, where.index):
             held[id(tensor)] = tensor.numel() * tensor.element_size()
+    return sum(held.values())
+
+
+def held_host_bytes(pipeline: Any) -> int:
+    """Pinned host block bytes held by a cached streamed pipeline (reusable by the next
+    job's plan). Memory-mapped MPS views are not pinned and are not credited here."""
+    from localsr.image_models.kandinsky_sr.lowmem import StreamedBlocks
+
+    held: dict[int, int] = {}
+    modules = getattr(pipeline, "modules", None)
+    if not callable(modules):
+        return 0
+    for module in modules():
+        if not isinstance(module, StreamedBlocks):
+            continue
+        for block in getattr(module, "_host", ()):
+            for tensor in block.values():
+                is_pinned = getattr(tensor, "is_pinned", None)
+                if callable(is_pinned) and is_pinned():
+                    held[id(tensor)] = tensor.numel() * tensor.element_size()
     return sum(held.values())
 
 
@@ -424,14 +556,19 @@ def _resident_peak(model: CatalogPhotoModel, kind: str) -> int | None:
 
 
 def choose_memory_plan(
-    model: CatalogPhotoModel, device: str, budget: int | None, reason: str
+    model: CatalogPhotoModel,
+    device: str,
+    budget: int | None,
+    reason: str,
+    *,
+    host_free: int | None = None,
 ) -> MemoryChoice:
-    """The first plan of the device's ladder (lowmem.py) that fits ``budget`` bytes; resident
-    when the device could not say (None). When none fits, a CUDA or ROCm GPU is refused, as
-    admission refuses it; Apple GPUs and the CPU, which admission judges by the computer's
-    memory, run the smallest plan."""
+    """The first plan of the device's ladder (lowmem.py) that fits ``budget`` bytes and, for
+    streamed CUDA/ROCm plans, host RAM. Refuses when telemetry is unavailable (``budget is None``)
+    or when no plan fits (no forced smallest plan and no missing-reading resident assumption)."""
+    import psutil
+
     from localsr.image_models.kandinsky_sr.lowmem import (
-        LowMemoryPlan,
         choose_plan,
         plan_ladder,
         plan_need_bytes,
@@ -442,15 +579,380 @@ def choose_memory_plan(
     ladder = plan_ladder(kind, quantized=model.quantized)
     resident_need = peak or plan_need_bytes(*ladder[0], quantized=model.quantized, device_kind=kind)
     if budget is None:
-        return MemoryChoice(LowMemoryPlan(), resident_need, resident_need, reason)
+        raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
     plan, need = choose_plan(
         budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
     )
-    if plan is not None:
-        return MemoryChoice(plan, need, resident_need, reason)
-    if kind == "cuda":
-        raise KandinskyRefused(_graphics_memory_refusal(model, need, budget))
-    return MemoryChoice(ladder[-1][0], need, resident_need, reason, short=True)
+    if plan is None:
+        if kind == "cuda":
+            raise KandinskyRefused(_graphics_memory_refusal(model, need, budget))
+        if kind == "mps":
+            raise KandinskyRefused(_mac_memory_refusal(model, need, budget))
+        raise KandinskyRefused(_host_memory_refusal(model, need, budget))
+    if kind == "cuda" and plan.stream_blocks:
+        host_need = stream_host_need_bytes(quantized=model.quantized)
+        available_host = (
+            int(psutil.virtual_memory().available) if host_free is None else int(host_free)
+        )
+        if available_host < host_need:
+            raise KandinskyRefused(_host_memory_refusal(model, host_need, available_host))
+    return MemoryChoice(plan, need, resident_need, reason)
+
+
+def _cached_photo_held(engine: Any, model: CatalogPhotoModel, device: str) -> tuple[int, int]:
+    """(device_bytes, host_bytes) held by ``engine`` if ``model`` is currently cached on ``device``."""
+    if engine is None:
+        return 0, 0
+    loaded_entry = getattr(engine, "loaded_entry", None)
+    if not callable(loaded_entry):
+        return 0, 0
+    try:
+        key = str(_store().bundle_dir_for(model).resolve())
+    except OSError:
+        return 0, 0
+    cached = loaded_entry(key)
+    if cached is None:
+        return 0, 0
+    import torch
+
+    target = torch.device(device)
+    if cached[1] != target:
+        return 0, 0
+    pipeline = cached[0]
+    dev_bytes = held_device_bytes(pipeline, target)
+    if model.engine_kind == "vosr":
+        host_bytes = held_device_bytes(pipeline, torch.device("cpu")) + int(
+            getattr(pipeline, "host_block_bytes", 0)
+        )
+    else:
+        host_bytes = held_host_bytes(pipeline)
+    return dev_bytes, host_bytes
+
+
+def _preview_entry(
+    model_id: str,
+    *,
+    admitted: bool,
+    execution_unit: str = "",
+    plan: str = "",
+    runs_in_parts: bool = False,
+    uses_host_ram: bool = False,
+    may_change_seams: bool = False,
+    reason_code: str = "",
+    pool: str = "",
+    required_bytes: int = 0,
+    available_bytes: int = 0,
+    host_required_bytes: int = 0,
+    host_available_bytes: int = 0,
+) -> dict[str, Any]:
+    return {
+        "model_id": model_id,
+        "admitted": admitted,
+        "execution_unit": execution_unit,
+        "plan": plan,
+        "runs_in_parts": runs_in_parts,
+        "uses_host_ram": uses_host_ram,
+        "may_change_seams": may_change_seams,
+        "reason_code": reason_code,
+        "pool": pool,
+        "required_bytes": int(required_bytes),
+        "available_bytes": int(available_bytes),
+        "host_required_bytes": int(host_required_bytes),
+        "host_available_bytes": int(host_available_bytes),
+    }
+
+
+def _vosr_host_need_bytes(vosr_sr: Any, kind: str, output_shape: tuple[int, int]) -> int:
+    pixels = max(1, int(output_shape[0])) * max(1, int(output_shape[1]))
+    if kind == "mps":
+        return int(vosr_sr.MPS_OFFLOAD_RAM) + 80 * pixels
+    return int(vosr_sr.OFFLOAD_RAM) + 80 * max(0, pixels - int(vosr_sr.ACCOUNTED_PIXELS))
+
+
+def _preview_vosr_model(
+    model: CatalogPhotoModel,
+    device: str,
+    kind: str,
+    *,
+    budget: int,
+    host_free: int,
+    total_ram: int,
+    output_shape: tuple[int, int],
+) -> dict[str, Any]:
+    from localsr.core import vosr_sr
+
+    resolved_backend = vosr_sr.backend_for(device)
+    host_need = _vosr_host_need_bytes(vosr_sr, kind, output_shape)
+    try:
+        plan = vosr_sr.choose_plan(
+            device,
+            budget,
+            host_free,
+            total_ram=total_ram,
+            output_shape=output_shape,
+            backend=resolved_backend,
+        )
+    except vosr_sr.VosrRefused:
+        ladder = vosr_sr.plan_ladder(output_shape=output_shape, backend=resolved_backend)
+        min_gpu = int(min(item.need_bytes for item in ladder))
+        if budget < min_gpu:
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_mac" if kind == "mps" else "busy_gpu",
+                pool="unified" if kind == "mps" else "gpu",
+                required_bytes=min_gpu,
+                available_bytes=budget,
+                host_available_bytes=host_free,
+            )
+        if kind == "mps":
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_mac",
+                pool="unified",
+                required_bytes=host_need,
+                available_bytes=host_free,
+                host_required_bytes=host_need,
+                host_available_bytes=host_free,
+            )
+        return _preview_entry(
+            model.model_id,
+            admitted=False,
+            execution_unit=kind,
+            reason_code="host_shortage",
+            pool="host",
+            required_bytes=host_need,
+            available_bytes=host_free,
+            host_required_bytes=host_need,
+            host_available_bytes=host_free,
+        )
+    uses_host_ram = bool(kind == "cuda" and plan.offload)
+    runs_in_parts = bool(plan.stream_blocks or plan.offload)
+    may_change_seams = bool(
+        not plan.lossless or (plan.vae_tile and plan.vae_tile < vosr_sr.DEFAULT_VAE_TILE)
+    )
+    return _preview_entry(
+        model.model_id,
+        admitted=True,
+        execution_unit=kind,
+        plan=plan.name,
+        runs_in_parts=runs_in_parts,
+        uses_host_ram=uses_host_ram,
+        may_change_seams=may_change_seams,
+        required_bytes=plan.need_bytes,
+        available_bytes=budget,
+        host_required_bytes=host_need if plan.offload else 0,
+        host_available_bytes=host_free,
+    )
+
+
+def preview_photo_plans(
+    device: str,
+    *,
+    precision: str = "auto",
+    output_shape: tuple[int, int] = (4096, 4096),
+    model_ids: tuple[str, ...] | list[str] | None = None,
+    engine: Any = None,
+    busy_job: bool = False,
+    total_ram: int | None = None,
+    ram_free: int | None = None,
+    device_total: int | None = None,
+    device_free: Any = _UNSET,
+) -> list[dict[str, Any]]:
+    """Weight-free admission preview for photo generative bundles using the exact planners
+    the worker invokes at load. Returns one verdict dict per available catalog photo bundle."""
+    import psutil
+
+    from localsr.core import vosr_sr
+    from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
+    from localsr.image_models.kandinsky_sr.lowmem import choose_plan
+
+    kind = device.split(":", 1)[0]
+    vm = None if (total_ram is not None and ram_free is not None) else psutil.virtual_memory()
+    resolved_total_ram = int(vm.total) if total_ram is None else int(total_ram)
+    resolved_ram_free = int(vm.available) if ram_free is None else int(ram_free)
+
+    resolved_device_total: int | None = None if device_total is None else int(device_total)
+    if resolved_device_total is None and kind == "cuda" and not busy_job:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                resolved_device_total = int(torch.cuda.mem_get_info(_cuda_index(device))[1])
+        except (AssertionError, AttributeError, RuntimeError):
+            resolved_device_total = None
+
+    wanted = set(model_ids) if model_ids is not None else None
+    candidates = [
+        model
+        for model in PHOTO_MODEL_CATALOG
+        if model.availability != "coming_soon" and (wanted is None or model.model_id in wanted)
+    ]
+
+    results: list[dict[str, Any]] = []
+    cached_reading: dict[int, tuple[int | None, str]] = {}
+
+    for model in candidates:
+        is_vosr = model.engine_kind == "vosr"
+        issue = vosr_sr.runtime_issue() if is_vosr else runtime_issue()
+        if issue is not None:
+            results.append(
+                _preview_entry(model.model_id, admitted=False, reason_code="runtime_unavailable")
+            )
+            continue
+        if kind == "cpu" and model.gpu_only:
+            results.append(
+                _preview_entry(model.model_id, admitted=False, reason_code="unsupported_cpu")
+            )
+            continue
+        if kind not in ("cuda", "mps") and (is_vosr or kind not in SUPPORTED_DEVICES):
+            results.append(
+                _preview_entry(model.model_id, admitted=False, reason_code="unsupported_device")
+            )
+            continue
+        if kind == "mps":
+            installed_mac_gb = round(resolved_total_ram / GIB) if resolved_total_ram > 0 else 0
+            if installed_mac_gb > 0 and installed_mac_gb < model.min_unified_memory_gb:
+                results.append(
+                    _preview_entry(
+                        model.model_id,
+                        admitted=False,
+                        execution_unit=kind,
+                        reason_code="installed_mac_too_small",
+                        pool="unified",
+                        required_bytes=model.min_unified_memory_gb * GIB,
+                        available_bytes=resolved_total_ram,
+                    )
+                )
+                continue
+        elif kind == "cuda" and resolved_device_total is not None and resolved_device_total > 0:
+            installed_gpu_gb = round(resolved_device_total / GIB)
+            if model.min_vram_gb > 0 and installed_gpu_gb < model.min_vram_gb:
+                results.append(
+                    _preview_entry(
+                        model.model_id,
+                        admitted=False,
+                        execution_unit=kind,
+                        reason_code="installed_gpu_too_small",
+                        pool="gpu",
+                        required_bytes=model.min_vram_gb * GIB,
+                        available_bytes=resolved_device_total,
+                    )
+                )
+                continue
+        if busy_job:
+            results.append(
+                _preview_entry(
+                    model.model_id,
+                    admitted=True,
+                    execution_unit=kind,
+                    reason_code="device_busy_job",
+                )
+            )
+            continue
+
+        held_dev, held_host = _cached_photo_held(engine, model, device)
+        host_free_now = max(0, resolved_ram_free + held_host)
+        if device_free is _UNSET:
+            if held_dev not in cached_reading:
+                cached_reading[held_dev] = memory_reading(device, held_bytes=held_dev)
+            budget, _ = cached_reading[held_dev]
+        elif device_free is None:
+            budget = None
+        else:
+            budget = max(0, int(device_free) + held_dev)
+            if kind == "mps":
+                budget = min(budget, host_free_now)
+
+        if budget is None:
+            results.append(
+                _preview_entry(
+                    model.model_id,
+                    admitted=False,
+                    execution_unit=kind,
+                    reason_code="telemetry_unavailable",
+                )
+            )
+            continue
+
+        if is_vosr:
+            results.append(
+                _preview_vosr_model(
+                    model,
+                    device,
+                    kind,
+                    budget=budget,
+                    host_free=host_free_now,
+                    total_ram=resolved_total_ram,
+                    output_shape=output_shape,
+                )
+            )
+            continue
+
+        peak = _resident_peak(model, kind)
+        plan, need = choose_plan(
+            budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
+        )
+        if plan is None:
+            reason_code = (
+                "busy_gpu" if kind == "cuda" else "busy_mac" if kind == "mps" else "host_shortage"
+            )
+            pool = "gpu" if kind == "cuda" else "unified" if kind == "mps" else "host"
+            results.append(
+                _preview_entry(
+                    model.model_id,
+                    admitted=False,
+                    execution_unit=kind,
+                    reason_code=reason_code,
+                    pool=pool,
+                    required_bytes=need,
+                    available_bytes=budget,
+                    host_available_bytes=host_free_now,
+                )
+            )
+            continue
+        if kind == "cuda" and plan.stream_blocks:
+            host_need = stream_host_need_bytes(quantized=model.quantized)
+            if host_free_now < host_need:
+                results.append(
+                    _preview_entry(
+                        model.model_id,
+                        admitted=False,
+                        execution_unit=kind,
+                        reason_code="host_shortage",
+                        pool="host",
+                        required_bytes=host_need,
+                        available_bytes=host_free_now,
+                        host_required_bytes=host_need,
+                        host_available_bytes=host_free_now,
+                    )
+                )
+                continue
+        compute_name, _ = _dtypes(kind, precision, model.quantized)
+        use_mlx = compute_name == "bf16" and _use_mlx(model, device, budget)
+        uses_host_ram = bool(kind == "cuda" and plan.stream_blocks)
+        runs_in_parts = bool(plan.stream_blocks and not use_mlx)
+        may_change_seams = bool(plan.vae_band_rows and not use_mlx)
+        host_req = stream_host_need_bytes(quantized=model.quantized) if uses_host_ram else 0
+        results.append(
+            _preview_entry(
+                model.model_id,
+                admitted=True,
+                execution_unit="mlx" if use_mlx else kind,
+                plan="mlx" if use_mlx else str(plan),
+                runs_in_parts=runs_in_parts,
+                uses_host_ram=uses_host_ram,
+                may_change_seams=may_change_seams,
+                required_bytes=need,
+                available_bytes=budget,
+                host_required_bytes=host_req,
+                host_available_bytes=host_free_now,
+            )
+        )
+    return results
 
 
 def _store() -> ModelStore:
@@ -591,7 +1093,14 @@ def load(
     budget, reason = memory_reading(device, held_bytes=held)
     if memory_budget is not None and (budget is None or memory_budget < budget):
         budget, reason = int(memory_budget), f"the memory budget of {memory_budget / GIB:.1f} GB"
-    choice = choose_memory_plan(model, device, budget, reason)
+    host_free: int | None = None
+    if admission.device.type == "cuda":
+        import psutil
+
+        host_free = int(psutil.virtual_memory().available) + (
+            held_host_bytes(cached[0]) if cached is not None else 0
+        )
+    choice = choose_memory_plan(model, device, budget, reason, host_free=host_free)
     use_mlx = admission.dtype_name == "bfloat16" and _use_mlx(model, device, budget)
     if cached is not None:
         cached_mlx = getattr(cached[0], "uses_mlx", False)
