@@ -53,6 +53,7 @@ pub struct VideoResultSelection {
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
 pub struct NewJob {
+    pub chained_from: Option<String>,
     pub id: String,
     pub media_id: String,
     pub request_json: String,
@@ -73,17 +74,21 @@ pub struct FinishedRun {
 
 #[derive(Clone, Debug)]
 pub struct PendingJob {
+    pub chained_from: Option<String>,
     pub id: String,
     pub request_json: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct RetryJobSource {
+    pub chained_from: Option<String>,
     pub media_id: String,
     pub status: String,
     pub request_json: String,
     pub ui_json: String,
 }
+
+pub(crate) const EDIT_FAILED: &str = "Not started: the edit failed.";
 
 /// A scratch folder an earlier run made for a job and recorded with it, and the
 /// output that job was asked to write.
@@ -357,6 +362,35 @@ impl Database {
                 [],
             )?;
         }
+        let has_queue_position: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='queue_position')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_queue_position {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(
+                "ALTER TABLE jobs ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0;
+                 WITH ranked AS (
+                     SELECT rowid AS id, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS position FROM jobs
+                 )
+                 UPDATE jobs SET queue_position = ranked.position FROM ranked WHERE jobs.rowid = ranked.id;",
+            )?;
+            transaction.commit()?;
+        }
+        let has_chained_from: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='chained_from')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_chained_from {
+            connection.execute("ALTER TABLE jobs ADD COLUMN chained_from TEXT", [])?;
+        }
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS jobs_dispatch_idx ON jobs(status, queue_position);
+             CREATE INDEX IF NOT EXISTS jobs_position_idx ON jobs(queue_position);
+             CREATE INDEX IF NOT EXISTS jobs_chain_idx ON jobs(chained_from) WHERE chained_from IS NOT NULL;",
+        )?;
         let has_hidden: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='hidden')",
             [],
@@ -987,10 +1021,9 @@ impl Database {
         Ok(())
     }
 
-    /// Remove a picture while a queue may run. In one transaction: a picture whose job is
-    /// starting, running or cancelling, or that is part of the batch the engine was sent
-    /// (`engine_job_ids`), is refused; any other job it has goes with it (its results on disk
-    /// stay). If it was selected, the picture being worked on becomes the selection.
+    /// Remove a picture while a queue may run. A picture with a waiting or active job
+    /// stays in the list. If a removed picture was selected, the picture being worked on
+    /// becomes the selection. The results on disk stay.
     pub fn remove_media_guarded(&self, id: &str, engine_job_ids: &[String]) -> AppResult<()> {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
@@ -1002,7 +1035,7 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         let working = jobs.iter().any(|(job, status)| {
-            matches!(status.as_str(), "starting" | "running" | "cancelling")
+            matches!(status.as_str(), "queued" | "starting" | "running" | "cancelling")
                 || engine_job_ids.contains(job)
         });
         if working {
@@ -1107,7 +1140,8 @@ impl Database {
         self.durable(|| {
         let now = now_millis();
         self.connection.execute(
-            "INSERT INTO jobs (id, media_id, status, request_json, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?4)",
+            "INSERT INTO jobs (id, media_id, status, request_json, created_at, updated_at, queue_position)
+             VALUES (?1, ?2, 'queued', ?3, ?4, ?4, (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs))",
             params![id, media_id, request_json, now],
         )?;
         Ok(())
@@ -1116,7 +1150,7 @@ impl Database {
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, COALESCE(jobs.ui_json, '') FROM jobs JOIN media ON media.id = jobs.media_id
+            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, COALESCE(jobs.ui_json, ''), jobs.chained_from, jobs.queue_position FROM jobs JOIN media ON media.id = jobs.media_id
              WHERE jobs.status IN ('queued','starting','running','cancelling')
                 OR jobs.rowid IN (SELECT rowid FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
                 OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' AND {NOT_A_SECTION} GROUP BY media_id)
@@ -1167,32 +1201,47 @@ impl Database {
                 ),
                 None => (String::new(), 0.0),
             };
-            Ok(JobRecord {
-                model_id,
-                model_label,
-                id: row.get(0)?,
-                media_id: row.get(1)?,
-                media_name: row.get(2)?,
-                media_kind: row.get(3)?,
-                status,
-                progress: row.get(5)?,
-                output_path: row.get(6)?,
-                planned_output_path,
-                error,
-                created_at: row.get(8)?,
-                work_key,
-                work_units,
-                elapsed_seconds: row.get(14)?,
-                seconds_per_unit: 0.0,
-                estimate: None,
-                kind,
-                label,
-                model_name: None,
-                enhance,
-                error_code,
-            })
+            Ok((
+                row.get::<_, i64>(17)?,
+                JobRecord {
+                    chained_from: row.get(16)?,
+                    model_id,
+                    model_label,
+                    id: row.get(0)?,
+                    media_id: row.get(1)?,
+                    media_name: row.get(2)?,
+                    media_kind: row.get(3)?,
+                    status,
+                    progress: row.get(5)?,
+                    output_path: row.get(6)?,
+                    planned_output_path,
+                    error,
+                    created_at: row.get(8)?,
+                    work_key,
+                    work_units,
+                    elapsed_seconds: row.get(14)?,
+                    seconds_per_unit: 0.0,
+                    estimate: None,
+                    kind,
+                    label,
+                    model_name: None,
+                    enhance,
+                    error_code,
+                },
+            ))
         })?;
-        let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut rows = rows.collect::<Result<Vec<_>, _>>()?;
+        let waiting = rows.iter().filter(|(_, job)| job.status == "queued");
+        // The snapshot is newest first. Reverse the dispatch order in the waiting slots,
+        // leaving the active and finished rows in their original positions.
+        if !waiting.clone().is_sorted_by(|a, b| a.0 >= b.0) {
+            let mut ordered: Vec<_> = waiting.cloned().collect();
+            ordered.sort_by_key(|(position, _)| *position);
+            for row in rows.iter_mut().filter(|(_, job)| job.status == "queued") {
+                *row = ordered.pop().expect("one row per waiting slot");
+            }
+        }
+        let mut jobs: Vec<_> = rows.into_iter().map(|(_, job)| job).collect();
         crate::queue_timing::attach_typical_speeds(&mut jobs);
         Ok(jobs)
     }
@@ -1288,8 +1337,9 @@ impl Database {
         };
         for job in &jobs {
             transaction.execute(
-                "INSERT INTO jobs (id, media_id, status, request_json, ui_json, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?5)",
-                params![job.id, job.media_id, job.request_json, job.ui_json, now],
+                "INSERT INTO jobs (id, media_id, status, request_json, ui_json, created_at, updated_at, chained_from, queue_position)
+                 VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?5, ?6, (SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs))",
+                params![job.id, job.media_id, job.request_json, job.ui_json, now, job.chained_from],
             )?;
         }
         transaction.commit()?;
@@ -1623,25 +1673,34 @@ impl Database {
 
     /// Cancel the queued jobs of one media and mark its active job as
     /// cancelling. Returns that active job, which the caller signals.
-    pub fn cancel_jobs_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
+    pub fn cancel_jobs_for_media(
+        &self,
+        media_id: &str,
+        saving: &[String],
+    ) -> AppResult<Option<String>> {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let now = now_millis();
         transaction.execute(
-            "UPDATE jobs SET status='cancelled', error='Cancelled before starting.', updated_at=?2 WHERE media_id=?1 AND status='queued'",
-            params![media_id, now],
+            "UPDATE jobs SET status='cancelled', error=?3, updated_at=?2 WHERE media_id=?1 AND status='queued'",
+            params![media_id, now, crate::cancellation::SkipReason::User.sentence()],
         )?;
-        let active: Option<String> = transaction
-            .query_row(
-                "SELECT id FROM jobs WHERE media_id=?1 AND status IN ('starting','running','cancelling') ORDER BY rowid LIMIT 1",
-                [media_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        transaction.execute(
-            "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE media_id=?1 AND status IN ('starting','running')",
-            params![media_id, now],
+        let mut statement = transaction.prepare(
+            "SELECT id FROM jobs WHERE media_id=?1 AND status IN ('starting','running','cancelling') ORDER BY rowid"
         )?;
+        let ids = statement.query_map([media_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut active = None;
+        for id in ids {
+            if !saving.contains(&id) {
+                transaction.execute(
+                    "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('starting','running')",
+                    params![id, now],
+                )?;
+                active.get_or_insert(id);
+            }
+        }
         transaction.commit()?;
         Ok(active)
         })
@@ -1883,13 +1942,14 @@ impl Database {
 
     pub fn unfinished_jobs(&self, queued_only: bool) -> AppResult<Vec<PendingJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, request_json FROM jobs WHERE status='queued'
+            "SELECT id, request_json, chained_from FROM jobs WHERE status='queued'
              OR (NOT ?1 AND status IN ('starting','running','cancelling'))",
         )?;
         let rows = statement.query_map([queued_only], |row| {
             Ok(PendingJob {
                 id: row.get(0)?,
                 request_json: row.get(1)?,
+                chained_from: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2053,14 +2113,7 @@ impl Database {
     }
 
     pub fn next_queued_job(&self) -> AppResult<Option<PendingJob>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT id, request_json FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT 1",
-                [],
-                |row| Ok(PendingJob { id: row.get(0)?, request_json: row.get(1)? }),
-            )
-            .optional()?)
+        Ok(self.queued_job_window(1)?.pop())
     }
 
     pub fn queued_job_count(&self) -> AppResult<usize> {
@@ -2115,15 +2168,90 @@ impl Database {
     /// The first queued jobs in queue order, for a photo batch.
     pub fn queued_job_window(&self, limit: usize) -> AppResult<Vec<PendingJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, request_json FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT ?1",
+            "SELECT id, request_json, chained_from FROM jobs WHERE status='queued' ORDER BY queue_position, rowid LIMIT ?1",
         )?;
         let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
             Ok(PendingJob {
                 id: row.get(0)?,
                 request_json: row.get(1)?,
+                chained_from: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn reorder_waiting_jobs(
+        &self,
+        ids: &[String],
+        dispatched: &[String],
+    ) -> AppResult<Vec<String>> {
+        self.durable(|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            let slots = {
+                let mut query = transaction.prepare(
+                    "SELECT id, queue_position, chained_from FROM jobs WHERE status='queued' ORDER BY queue_position, rowid",
+                )?;
+                let rows = query.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let movable: Vec<_> = slots.iter().filter(|(id, ..)| !dispatched.contains(id)).collect();
+            let positions: HashMap<_, _> = movable.iter().map(|(id, position, _)| (id, *position)).collect();
+            let ids: Vec<_> = ids.iter().filter(|id| !dispatched.contains(id)).collect();
+            let proposed: HashMap<_, _> = ids.iter().copied().zip(movable.iter().map(|slot| slot.1)).collect();
+            if ids.len() != positions.len() || proposed.len() != ids.len()
+                || !ids.iter().all(|id| positions.contains_key(id))
+            {
+                return Err(AppError::Validation("The waiting jobs changed. Refresh the queue and try again.".into()));
+            }
+            let position = |id: &String, original| proposed.get(id).copied().unwrap_or(original);
+            let ordered: HashMap<_, _> = slots.iter().map(|(id, original, _)| (id, position(id, *original))).collect();
+            if slots.iter().any(|(id, _, parent)| {
+                parent.as_ref().and_then(|parent| ordered.get(parent)).is_some_and(|parent| *parent >= ordered[id])
+            }) {
+                return Err(AppError::Validation("An upscale must follow its edit.".into()));
+            }
+            {
+                let mut update = transaction.prepare("UPDATE jobs SET queue_position=?2 WHERE id=?1 AND status='queued'")?;
+                for id in &ids {
+                    if positions[id] != proposed[id] {
+                        update.execute(params![id, proposed[id]])?;
+                    }
+                }
+            }
+            transaction.commit()?;
+            Ok(ids.into_iter().cloned().collect())
+        })
+    }
+
+    pub(crate) fn remove_waiting_job(&self, id: &str) -> AppResult<bool> {
+        self.durable(|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            let removed =
+                transaction.execute("DELETE FROM jobs WHERE id=?1 AND status='queued'", [id])? != 0;
+            if removed {
+                fail_waiting_children(&transaction, id)?;
+            }
+            transaction.commit()?;
+            Ok(removed)
+        })
+    }
+
+    pub(crate) fn completed_edit_for_upscale(
+        &self,
+        child_id: &str,
+    ) -> AppResult<Option<(String, String)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT edit.output_path, edit.request_json FROM jobs AS child
+             JOIN jobs AS edit ON edit.id=child.chained_from AND edit.media_id=child.media_id
+             WHERE child.id=?1 AND edit.status='completed'",
+                [child_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Queue a started batch photo again, marked to run on its own (`run_alone`);
@@ -2162,11 +2290,16 @@ impl Database {
     }
 
     /// A job already dispatched to the engine (including a batch member) is now stopping.
-    pub fn mark_batch_cancelling(&self, id: &str) -> AppResult<()> {
+    pub fn mark_batch_cancelling(
+        &self,
+        id: &str,
+        skipped: crate::cancellation::SkipReason,
+    ) -> AppResult<()> {
         self.durable(|| {
         self.connection.execute(
-            "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('queued','starting','running')",
-            params![id, now_millis()],
+            "UPDATE jobs SET status='cancelling', updated_at=?2, error=CASE WHEN status='queued' THEN ?3 ELSE error END
+             WHERE id=?1 AND status IN ('queued','starting','running')",
+            params![id, now_millis(), skipped.sentence()],
         )?;
         Ok(())
         })
@@ -2220,10 +2353,11 @@ impl Database {
         Ok(self
             .connection
             .query_row(
-                "SELECT media_id, status, request_json, COALESCE(ui_json, '') FROM jobs WHERE id=?1",
+                "SELECT media_id, status, request_json, COALESCE(ui_json, ''), chained_from FROM jobs WHERE id=?1",
                 [id],
                 |row| {
                     Ok(RetryJobSource {
+                        chained_from: row.get(4)?,
                         media_id: row.get(0)?,
                         status: row.get(1)?,
                         request_json: row.get(2)?,
@@ -2282,11 +2416,20 @@ impl Database {
         } else {
             ""
         };
-        self.connection.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, output_sha256=?6, updated_at=?7 WHERE id=?1
+        let transaction = self.connection.unchecked_transaction()?;
+        let ended = transaction.execute(
+            "UPDATE jobs SET status=?2, progress=?3, output_path=?4,
+                error=CASE WHEN ?2='cancelled' AND status='cancelling' AND error IN (?8, ?9) THEN error ELSE ?5 END,
+                output_sha256=?6, updated_at=?7 WHERE id=?1
              AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, valid_sha, now_millis()],
+            params![id, status, progress, output, error, valid_sha, now_millis(),
+                crate::cancellation::SkipReason::User.sentence(),
+                crate::cancellation::SkipReason::Disk.sentence()],
         )?;
+        if ended != 0 && matches!(status, "failed" | "cancelled" | "interrupted") {
+            fail_waiting_children(&transaction, id)?;
+        }
+        transaction.commit()?;
         Ok(())
         })
     }
@@ -2368,11 +2511,11 @@ impl Database {
 
     #[cfg(test)]
     pub fn cancel_queued_jobs(&self) -> AppResult<()> {
-        self.durable(|| self.stop_queued_jobs("Cancelled before starting."))
+        self.stop_queued_jobs(crate::cancellation::SkipReason::User.sentence())
     }
 
     pub fn cancel_queued_jobs_except(&self, exclude: &[String]) -> AppResult<()> {
-        self.stop_queued_jobs_except("Cancelled before starting.", exclude)
+        self.stop_queued_jobs_except(crate::cancellation::SkipReason::User.sentence(), exclude)
     }
 
     /// End every queued job as cancelled with `reason`; finished ones are not touched.
@@ -2422,6 +2565,14 @@ impl Database {
         Ok(())
         })
     }
+}
+
+fn fail_waiting_children(connection: &Connection, parent: &str) -> AppResult<()> {
+    connection.execute(
+        "UPDATE jobs SET status='failed', error=?2, updated_at=?3 WHERE chained_from=?1 AND status='queued'",
+        params![parent, EDIT_FAILED, now_millis()],
+    )?;
+    Ok(())
 }
 
 fn estimate_from_runs(

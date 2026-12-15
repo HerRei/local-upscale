@@ -386,8 +386,7 @@ export const followAllowed = (lastUserAt: number, now: number): boolean =>
 
 export const CANNOT_REMOVE = 'Cannot remove while it is running. Cancel the run instead.';
 
-/** A picture the engine works on (or already holds in its batch) stays in the list until
- *  its run is cancelled or done; the others can be removed while a queue runs. */
+/** The engine has started processing this picture or already holds it in a batch. */
 export function beingWorkedOn(jobs: JobRecord[], mediaId: string, engineJobIds: string[]): boolean {
   return jobs.some(
     (job) =>

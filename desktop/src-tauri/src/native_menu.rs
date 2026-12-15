@@ -399,7 +399,12 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 LayoutEntry::Hide => builder.hide(),
                 LayoutEntry::HideOthers => builder.hide_others(),
                 LayoutEntry::ShowAll => builder.show_all(),
-                LayoutEntry::Quit => builder.quit(),
+                LayoutEntry::Quit => {
+                    let quit = MenuItemBuilder::with_id("app.quit", "Quit LocalSR")
+                        .accelerator("CmdOrCtrl+Q")
+                        .build(manager)?;
+                    builder.item(&quit)
+                }
                 LayoutEntry::Minimize => builder.minimize(),
                 LayoutEntry::Maximize => builder.maximize(),
                 LayoutEntry::CloseWindow => builder.close_window(),
@@ -432,6 +437,10 @@ pub fn reconcile(app: &AppHandle) {
 }
 
 pub fn dispatch(app: &AppHandle, id: &str) {
+    if id == "app.quit" {
+        app.exit(0);
+        return;
+    }
     if crate::tray::handle_menu_event(app, id) {
         return;
     }

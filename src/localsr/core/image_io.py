@@ -1050,6 +1050,7 @@ def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 
 class ImageManager:
     def __init__(self):
+        self.last_published_ns: int | None = None
         self.original_mode = "RGB"
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []

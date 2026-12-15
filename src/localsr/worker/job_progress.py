@@ -27,6 +27,7 @@ from localsr.protocol.messages import (
     StageStarted,
     TileUpdate,
     WorkerMessage,
+    timing_now_ns,
 )
 
 # What the steps already finished in this job took against what the table expected moves the
@@ -857,6 +858,7 @@ class ImageJobProgress:
         output_height: int,
         active_tile_size: int,
     ) -> None:
+        timing_ns = timing_now_ns() if phase in {"started", "completed"} else None
         if phase == "started" and self.inference_started_at is None:
             # Model loading must not count as time spent on the first tile.
             self.inference_started_at = self.clock()
@@ -922,5 +924,6 @@ class ImageJobProgress:
                 image_height=int(output_height),
                 active_tile_size=int(active_tile_size),
                 jpeg_base64="",
+                timing_ns=timing_ns,
             )
         )

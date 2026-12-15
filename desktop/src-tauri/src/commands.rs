@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use destinations::{Destinations, OutputSpace};
@@ -213,9 +214,10 @@ pub(crate) fn start_edit_checked(
         edit_runtime(state, &input.runtime_path)?
     };
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
-    let photos = edit_photos(state, &input.photo_ids())?;
+    let photo_ids = input.photo_ids();
+    let photos = edit_photos(state, &photo_ids)?;
     let (launch_bindings, launch_media_paths) =
-        validate_launch_outputs(state, &input.photo_ids(), &input.launch_ids)?;
+        validate_launch_outputs(state, &photo_ids, &input.launch_ids)?;
     let destinations = Destinations::resolve(
         state,
         &photos,
@@ -226,6 +228,10 @@ pub(crate) fn start_edit_checked(
         input.ask_output_directory.as_deref(),
     )?;
     let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
+    let upscale = input
+        .then_upscale
+        .then(|| prepare_edit_upscale(state, photo_ids, input.then_scale.unwrap_or(2)))
+        .transpose()?;
     let edit_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let edit_model_slug = model_slug(&input.model_id);
     let edit_seed = input.seed.to_string();
@@ -246,6 +252,15 @@ pub(crate) fn start_edit_checked(
                 &edit_values,
                 platform_path_limit(),
             )?;
+            if let Some((input, _)) = &upscale {
+                check_output_room_with_pattern(
+                    folder,
+                    input,
+                    &output_name_pattern,
+                    &edit_date,
+                    platform_path_limit(),
+                )?;
+            }
         }
     }
     destinations.remember_picker_choice(state)?;
@@ -265,75 +280,120 @@ pub(crate) fn start_edit_checked(
         }
     }
     let mut admitted = Vec::with_capacity(photos.len());
-    // One job per photo in list order, each with its own id and output name, in one
-    // transaction: all of them are queued or none.
+    let engine = lock(&state.engine)?.clone();
+    let launch_ui = ui_json(Some(&ResultUi {
+        launch_folder: true,
+        ..Default::default()
+    }))?;
+    // Admit the edits and their optional upscales together, reserving every output name.
     let admission = lock(&state.database).and_then(|database| {
         let queued = database.admit_jobs(|reserved| {
             let mut space = OutputSpace::default();
             for (reference, _) in &reference_originals {
                 reserved.insert(reference);
             }
-            let jobs = photos
-                .iter()
-                .map(|media| -> AppResult<NewJob> {
-                    let id = Uuid::new_v4().to_string();
-                    admitted.push((media.path.clone(), id.clone()));
-                    let launch_binding = launch_bindings.get(&media.id);
-                    let destination = &destinations.by_media[&media.id];
-                    let output = edit_output_path_with_pattern(
+            let mut jobs = Vec::with_capacity(photos.len() * if upscale.is_some() { 2 } else { 1 });
+            for media in &photos {
+                let id = Uuid::new_v4().to_string();
+                admitted.push((media.path.clone(), id.clone()));
+                let launch_binding = launch_bindings.get(&media.id);
+                let result_ui = if launch_binding.is_some_and(|binding| binding.folder.is_some()) {
+                    launch_ui.clone()
+                } else {
+                    String::new()
+                };
+                let destination = &destinations.by_media[&media.id];
+                let output = edit_output_path_with_pattern(
+                    &destination.path,
+                    &media.path,
+                    &id,
+                    &output_name_pattern,
+                    &edit_values,
+                    reserved,
+                    platform_path_limit(),
+                );
+                let mut request = build_edit_request(
+                    &id,
+                    &media.path,
+                    &output,
+                    &model,
+                    bundle_dir.clone(),
+                    &runtime,
+                    &input,
+                    custom_files.clone(),
+                    edit_vram_limit_mb,
+                    edit_allow_any_size,
+                    edit_allow_over_minimum,
+                    lightning_lora.as_deref(),
+                    mask_paths.get(&media.id).cloned(),
+                    reference_paths.to_vec(),
+                );
+                if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                    edit.expected_output_dir_identity = Some(destination.identity);
+                    edit.expected_source_file_identity = launch_binding
+                        .and_then(|binding| binding.source_file_id)
+                        .or_else(|| {
+                            state
+                                .verified_media_identities
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&media.path).copied())
+                        })
+                        // The photo as it is now (EQ H-4): another file there later fails
+                        // the edit when its turn comes (`queued_source_changed`).
+                        .or_else(|| {
+                            crate::verified_dir::regular_file_identity(Path::new(&media.path)).ok()
+                        });
+                }
+                let request = serde_json::to_value(request)?;
+                space.include(&request, media, 1);
+                jobs.push(NewJob {
+                    id: id.clone(),
+                    media_id: media.id.clone(),
+                    request_json: request.to_string(),
+                    ui_json: result_ui.clone(),
+                    chained_from: None,
+                });
+                if let Some((upscale_input, selection)) = &upscale {
+                    let child_id = Uuid::new_v4().to_string();
+                    let mut edited = media.clone();
+                    edited.path = output.to_string_lossy().into_owned();
+                    let child_output = section_output_path_with_pattern(
                         &destination.path,
-                        &media.path,
-                        &id,
-                        &output_name_pattern,
-                        &edit_values,
+                        &edited.path,
+                        upscale_input,
                         reserved,
-                        platform_path_limit(),
+                        &child_id,
+                        &output_name_pattern,
+                        &edit_date,
                     );
-                    let mut request = build_edit_request(
-                        &id,
-                        &media.path,
-                        &output,
-                        &model,
-                        bundle_dir.clone(),
-                        &runtime,
-                        &input,
-                        custom_files.clone(),
-                        edit_vram_limit_mb,
-                        edit_allow_any_size,
-                        edit_allow_over_minimum,
-                        lightning_lora.as_deref(),
-                        mask_paths.get(&media.id).cloned(),
-                        reference_paths.to_vec(),
-                    );
-                    if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
-                        edit.expected_output_dir_identity = Some(destination.identity);
-                        edit.expected_source_file_identity = launch_binding
-                            .and_then(|binding| binding.source_file_id)
-                            .or_else(|| {
-                                state
-                                    .verified_media_identities
-                                    .lock()
-                                    .ok()
-                                    .and_then(|map| map.get(&media.path).copied())
-                            })
-                            // The photo as it is now (EQ H-4): another file there later fails
-                            // the edit when its turn comes (`queued_source_changed`).
-                            .or_else(|| {
-                                crate::verified_dir::regular_file_identity(Path::new(&media.path))
-                                    .ok()
-                            });
-                    }
-                    let request = serde_json::to_value(request)?;
-                    space.include(&request, media, 1);
-                    Ok(NewJob {
-                        id,
+                    let mut request = build_job_message_for_engine(
+                        &child_id,
+                        &edited,
+                        &child_output,
+                        &state.paths.work_root,
+                        upscale_input,
+                        selection,
+                        engine.as_ref(),
+                    )?;
+                    request["data"]["expected_output_dir_identity"] =
+                        serde_json::to_value(destination.identity)?;
+                    let ModelSelection::Image { native_scale, .. } = selection else {
+                        return Err(AppError::Validation(
+                            "Choose a photo model for the upscale.".into(),
+                        ));
+                    };
+                    space.include(&request, &edited, u64::from(*native_scale));
+                    admitted.push((media.path.clone(), child_id.clone()));
+                    jobs.push(NewJob {
+                        id: child_id,
                         media_id: media.id.clone(),
                         request_json: request.to_string(),
-                        // No mark for a launch's folder: an edit is never retried on the CPU.
-                        ui_json: String::new(),
-                    })
-                })
-                .collect::<AppResult<Vec<_>>>()?;
+                        ui_json: result_ui,
+                        chained_from: Some(id),
+                    });
+                }
+            }
             space.check()?;
             Ok(jobs)
         })?;
@@ -360,6 +420,48 @@ pub(crate) fn start_edit_checked(
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
+}
+
+fn prepare_edit_upscale(
+    state: &AppState,
+    media_ids: Vec<String>,
+    scale: u32,
+) -> AppResult<(StartBatchInput, ModelSelection)> {
+    if !matches!(scale, 2..=4) {
+        return Err(AppError::Validation(
+            "Choose 2×, 3× or 4× for the upscale after editing.".into(),
+        ));
+    }
+    let settings = lock(&state.settings)?.clone();
+    let mut input = preview_batch_input(state, &settings, None, "upscale")?;
+    input.batch_mode = media_ids.len() > 1;
+    input.media_ids = media_ids;
+    input.output_scale = scale;
+    input.target_size = None;
+    // Destinations are resolved for the edit and reused by its upscale.
+    input.output_directory.clear();
+    if input.output_format == "dng" {
+        input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
+        input.output_bit_depth = 16;
+    }
+    let steps = crate::steps::registry();
+    input.step_stages.retain(|stage| {
+        stage.step != "raw_denoise"
+            && !steps
+                .step_stage(&stage.step)
+                .is_some_and(|(step, _)| step.requires_mask)
+    });
+    for stage in &mut input.fix_stages {
+        stage.mask_path = None;
+    }
+    for stage in &mut input.step_stages {
+        stage.mask_path = None;
+    }
+    prepare_start_input(state, &mut input, StartScope::Job)?;
+    let selection = resolve_model_selection(state, &input)?;
+    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    apply_effective_tile_size(state, &mut input, &selection)?;
+    Ok((input, selection))
 }
 
 /// The photos an edit runs on, each checked as Start checks the items of a batch (with its
@@ -958,6 +1060,8 @@ pub fn take_launch_intents(state: State<'_, Arc<AppState>>) -> AppResult<Vec<Lau
 pub struct FolderScan {
     pub paths: Vec<String>,
     pub results_left_out: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub queue_running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_directory: Option<PathBuf>,
 }
@@ -994,7 +1098,7 @@ fn scan_media_folder_details(state: &AppState, path: &str) -> AppResult<FolderSc
     state.grants.check_media_folder(Path::new(path))?;
     let directory = canonical_directory(path)?;
     let mode = lock(&state.settings)?.output_location.unwrap_or_default();
-    let (results, output_directory) = {
+    let (results, queue_running) = {
         let database = lock(&state.database)?;
         (
             if mode == OutputLocation::Beside {
@@ -1002,13 +1106,12 @@ fn scan_media_folder_details(state: &AppState, path: &str) -> AppResult<FolderSc
             } else {
                 HashSet::new()
             },
-            (mode == OutputLocation::Folder && !database.has_inflight_jobs()?)
-                .then(|| directory.join("LocalSR Results")),
+            database.has_inflight_jobs()?,
         )
     };
     let mut paths = Vec::new();
     let mut results_left_out = 0;
-    for entry in fs::read_dir(directory)? {
+    for entry in fs::read_dir(&directory)? {
         let path = entry?.path();
         // A name that is not valid text cannot be sent to the window and back.
         let Some(text) = path.to_str() else {
@@ -1028,7 +1131,9 @@ fn scan_media_folder_details(state: &AppState, path: &str) -> AppResult<FolderSc
     Ok(FolderScan {
         paths,
         results_left_out,
-        output_directory,
+        queue_running,
+        output_directory: (mode == OutputLocation::Folder && !queue_running)
+            .then(|| directory.join("LocalSR Results")),
     })
 }
 
@@ -1343,27 +1448,12 @@ fn add_media_with_ids(
     } else {
         normalize_media_paths_checked(paths, &state.grants)?
     };
-    if lock(&state.database)?.has_inflight_jobs()? {
-        if replace {
+    if replace {
+        if lock(&state.database)?.has_inflight_jobs()? {
             return Err(AppError::Validation(
                 "wait for the current queue to finish or cancel it before changing media".into(),
             ));
         }
-        let database = lock(&state.database)?;
-        let mut ids = Vec::with_capacity(normalized.len());
-        for (path, _) in &normalized {
-            let encoded = path.to_string_lossy();
-            let Some(existing) = database.get_media_by_path(&encoded)? else {
-                return Err(AppError::Validation(
-                    "wait for the current queue to finish or cancel it before changing media"
-                        .into(),
-                ));
-            };
-            ids.push(existing.id);
-        }
-        return Ok((Vec::new(), ids));
-    }
-    if replace {
         clear_all_media_and_previews(state)?;
     }
 
@@ -1380,6 +1470,16 @@ fn add_media_with_ids(
         granted.push(path);
     }
     let (to_probe, ids) = lock(&state.database)?.insert_media_batch(&batch)?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        let selected_at = Instant::now();
+        for id in &ids {
+            timing.select(id, selected_at);
+        }
+    }
     if replace {
         state.grants.replace_media_files(&granted);
     } else {
@@ -1424,6 +1524,13 @@ fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, 
         }
     };
     database.select_media(&id)?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        timing.select(&id, Instant::now());
+    }
     state.grants.grant_media_file(&authorized);
     Ok((id, to_probe))
 }
@@ -1448,6 +1555,7 @@ pub fn use_result_as_input(
 
 #[tauri::command]
 pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String) -> AppResult<()> {
+    let selected_at = Instant::now();
     native_menu::set_comparison_labels(&app, false);
     crate::updates::ensure_not_installing(&state)?;
     let photo = {
@@ -1455,6 +1563,13 @@ pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String)
         crate::updates::ensure_not_installing(&state)?;
         let database = lock(&state.database)?;
         database.select_media(&id)?;
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            timing.select(&id, selected_at);
+        }
         database
             .get_media(&id)?
             .is_some_and(|media| media.kind == "image")
@@ -1977,9 +2092,13 @@ pub fn save_settings(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     settings: UiSettings,
+    only_if_queue_idle: Option<bool>,
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
+    if only_if_queue_idle == Some(true) && lock(&state.database)?.has_inflight_jobs()? {
+        return Ok(());
+    }
     let pins_before = lock(&state.settings)?.recipe_pins.clone();
     save_settings_checked(&state, settings)?;
     // The Presets menu gives its shortcuts to the pins.
@@ -2902,7 +3021,13 @@ pub async fn start_jobs(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     input: StartBatchInput,
+    timing_press_age_ms: Option<f64>,
 ) -> AppResult<()> {
+    let now = Instant::now();
+    let press = timing_press_age_ms
+        .and_then(|age| Duration::try_from_secs_f64(age / 1000.0).ok())
+        .and_then(|elapsed| now.checked_sub(elapsed))
+        .unwrap_or(now);
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         if state
@@ -2913,7 +3038,7 @@ pub async fn start_jobs(
             return Err(AppError::Validation("An update is being installed".into()));
         }
         let _scheduler = lock(&state.scheduler)?;
-        start_jobs_checked(&state, input)?;
+        start_jobs_at(&state, input, press)?;
         worker::dispatch_next_locked(&state, &app)?;
         emit_state_changed(&app);
         Ok(())
@@ -2922,7 +3047,12 @@ pub async fn start_jobs(
     .map_err(|error| AppError::Config(format!("Could not start jobs: {error}")))?
 }
 
-pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -> AppResult<()> {
+#[cfg(test)]
+pub(crate) fn start_jobs_checked(state: &AppState, input: StartBatchInput) -> AppResult<()> {
+    start_jobs_at(state, input, Instant::now())
+}
+
+fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -> AppResult<()> {
     if state
         .updates
         .installing
@@ -2930,6 +3060,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     {
         return Err(AppError::Validation("An update is being installed".into()));
     }
+    let appending = input.append && lock(&state.database)?.has_inflight_jobs()?;
     let _ = state.reconcile_catalog_on_disk();
     omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
     prepare_start_input(state, &mut input, StartScope::Job)?;
@@ -3194,6 +3325,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     let request = serde_json::to_value(request)?;
                     space.include(&request, item, native);
                     Ok(NewJob {
+                        chained_from: None,
                         id: job_id,
                         media_id: item.id.clone(),
                         request_json: request.to_string(),
@@ -3212,6 +3344,17 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     destinations.record(&database);
     drop(database);
     hold_queued_models(state, &queued);
+    if input.task != "video" {
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            for job in &queued {
+                timing.admit_photo(&job.id, &job.media_id, press);
+            }
+        }
+    }
     if !queued.is_empty() {
         crate::speed_probe::stop_for_start(state);
     }
@@ -3232,12 +3375,66 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
-    if lock(&state.runtime)?.active_job_id.is_empty() {
+    if !appending && lock(&state.runtime)?.active_job_id.is_empty() {
         worker::set_queue_paused_locked(state, false);
     }
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_queue(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_ids: Vec<String>,
+) -> AppResult<Vec<String>> {
+    let order = reorder_queue_checked(&state, &job_ids)?;
+    emit_state_changed(&app);
+    Ok(order)
+}
+
+fn reorder_queue_checked(state: &AppState, job_ids: &[String]) -> AppResult<Vec<String>> {
+    let _scheduler = lock(&state.scheduler)?;
+    crate::updates::ensure_not_installing(state)?;
+    let dispatched = dispatched_queue_jobs(state)?;
+    lock(&state.database)?.reorder_waiting_jobs(job_ids, &dispatched)
+}
+
+#[tauri::command]
+pub fn remove_queued(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_id: String,
+) -> AppResult<()> {
+    remove_queued_checked(&state, &job_id)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+pub(crate) fn remove_queued_checked(state: &AppState, job_id: &str) -> AppResult<()> {
+    let _scheduler = lock(&state.scheduler)?;
+    crate::updates::ensure_not_installing(state)?;
+    if dispatched_queue_jobs(state)?.iter().any(|id| id == job_id)
+        || !lock(&state.database)?.remove_waiting_job(job_id)?
+    {
+        return Err(AppError::Validation(
+            "Only a waiting job can be removed from the queue.".into(),
+        ));
+    }
+    worker::tidy_before_dispatch(state);
+    crate::stay_awake::sync(state);
+    Ok(())
+}
+
+fn dispatched_queue_jobs(state: &AppState) -> AppResult<Vec<String>> {
+    let mut ids = lock(&state.worker.cancellation)?.job_ids.clone();
+    let runtime = lock(&state.runtime)?;
+    ids.extend(runtime.active_batch_job_ids.iter().cloned());
+    if !runtime.active_job_id.is_empty() {
+        ids.push(runtime.active_job_id.clone());
+    }
+    Ok(ids)
 }
 
 /// A saved RAW step may outlive the RAW files in a batch. Leave it out before resolving models.
@@ -3365,23 +3562,59 @@ pub async fn retry_job_on_cpu(
     app: AppHandle,
     job_id: String,
 ) -> AppResult<()> {
-    let state = Arc::clone(&state);
+    retry_job_command(Arc::clone(&state), app, job_id, None).await
+}
+
+#[derive(Default, serde::Deserialize)]
+pub struct RetryJobOptions {
+    safe_memory: Option<bool>,
+    scale: Option<u32>,
+}
+
+#[tauri::command]
+pub async fn retry_job(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_id: String,
+) -> AppResult<()> {
+    retry_job_command(
+        Arc::clone(&state),
+        app,
+        job_id,
+        Some(RetryJobOptions::default()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn retry_job_with(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    job_id: String,
+    options: RetryJobOptions,
+) -> AppResult<()> {
+    retry_job_command(Arc::clone(&state), app, job_id, Some(options)).await
+}
+
+async fn retry_job_command(
+    state: Arc<AppState>,
+    app: AppHandle,
+    job_id: String,
+    options: Option<RetryJobOptions>,
+) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        if state
-            .updates
-            .installing
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(AppError::Validation("An update is being installed".into()));
-        }
         let _scheduler = lock(&state.scheduler)?;
-        retry_job_on_cpu_checked(&state, &job_id)?;
+        if let Some(options) = options {
+            retry_job_checked(&state, &job_id, Some(options))?;
+        } else {
+            retry_job_on_cpu_checked(&state, &job_id)?;
+        }
         worker::dispatch_next_locked(&state, &app)?;
         emit_state_changed(&app);
         Ok(())
     })
     .await
-    .map_err(|error| AppError::Config(format!("Could not retry job on CPU: {error}")))?
+    .map_err(|error| AppError::Config(format!("Could not retry the job: {error}")))?
 }
 
 fn check_retry_checkpoint_consent(state: &AppState, request: &Value) -> AppResult<()> {
@@ -3432,6 +3665,34 @@ pub(crate) fn check_queued_request(
     row_id: &str,
     request_json: &str,
 ) -> Result<crate::verified_dir::FileIdentity, &'static str> {
+    check_queued_request_with_source(state, row_id, request_json, false)
+}
+
+pub(crate) fn check_pending_job(
+    state: &AppState,
+    job: &crate::database::PendingJob,
+) -> Result<
+    (
+        crate::verified_dir::FileIdentity,
+        Option<crate::verified_dir::FileIdentity>,
+    ),
+    &'static str,
+> {
+    if job.chained_from.is_none() {
+        return check_queued_request(state, &job.id, &job.request_json)
+            .map(|output| (output, None));
+    }
+    let source = verified_edit_output(state, job)?;
+    let output = check_queued_request_with_source(state, &job.id, &job.request_json, true)?;
+    Ok((output, Some(source)))
+}
+
+fn check_queued_request_with_source(
+    state: &AppState,
+    row_id: &str,
+    request_json: &str,
+    verified_edit_output: bool,
+) -> Result<crate::verified_dir::FileIdentity, &'static str> {
     let mut request: Value =
         serde_json::from_str(request_json).map_err(|_| QUEUED_JOB_CANNOT_RUN)?;
     if request["data"]["job_id"].as_str() != Some(row_id)
@@ -3446,8 +3707,8 @@ pub(crate) fn check_queued_request(
         return Err(reason);
     }
     relocate_portable_request_paths(state, &mut request);
-    let output_identity =
-        queued_paths_allowed(state, row_id, &request).ok_or(QUEUED_PATH_NOT_ALLOWED)?;
+    let output_identity = queued_paths_allowed(state, row_id, &request, verified_edit_output)
+        .ok_or(QUEUED_PATH_NOT_ALLOWED)?;
     if let Some(reason) = queued_engine_refusal(state, &request) {
         return Err(reason);
     }
@@ -3458,6 +3719,48 @@ pub(crate) fn check_queued_request(
         return Err("Confirm your own model again in the model library before running this job.");
     }
     Ok(output_identity)
+}
+
+/// Authorize the exact saved PNG belonging to this queue row, without granting the output
+/// folder or the file to any other job. The worker checks this inode again when it opens it.
+fn verified_edit_output(
+    state: &AppState,
+    job: &crate::database::PendingJob,
+) -> Result<crate::verified_dir::FileIdentity, &'static str> {
+    let (output, edit_json) = lock(&state.database)
+        .and_then(|db| db.completed_edit_for_upscale(&job.id))
+        .map_err(|_| QUEUED_JOB_CANNOT_RUN)?
+        .ok_or(crate::database::EDIT_FAILED)?;
+    let edit: Value = serde_json::from_str(&edit_json).map_err(|_| QUEUED_JOB_CANNOT_RUN)?;
+    let request: Value =
+        serde_json::from_str(&job.request_json).map_err(|_| QUEUED_JOB_CANNOT_RUN)?;
+    let path = Path::new(&output);
+    if edit["type"] != "edit_job_request"
+        || edit["data"]["job_id"].as_str() != job.chained_from.as_deref()
+        || edit["data"]["output_path"].as_str() != Some(output.as_str())
+        || request["type"] != "job_request"
+        || request["data"]["image_path"].as_str() != Some(output.as_str())
+        || !path.is_absolute()
+        || !crate::grants::is_local_volume(path)
+    {
+        return Err(QUEUED_PATH_NOT_ALLOWED);
+    }
+    let parent = path.parent().ok_or(QUEUED_PATH_NOT_ALLOWED)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(QUEUED_PATH_NOT_ALLOWED)?;
+    let directory = crate::verified_dir::VerifiedDirHandle::open_existing(parent)
+        .map_err(|_| QUEUED_PATH_NOT_ALLOWED)?;
+    let pinned = serde_json::from_value(edit["data"]["expected_output_dir_identity"].clone())
+        .map_err(|_| QUEUED_PATH_NOT_ALLOWED)?;
+    if directory.identity() != pinned {
+        return Err(QUEUED_PATH_NOT_ALLOWED);
+    }
+    let (_, identity, _) = directory
+        .open_regular_file_ro(name, false)
+        .map_err(|_| "The edited photo is no longer available.")?;
+    Ok(identity)
 }
 
 fn queued_terms_refusal(request: &Value) -> Option<&'static str> {
@@ -3680,6 +3983,7 @@ fn queued_paths_allowed(
     state: &AppState,
     row_id: &str,
     request: &Value,
+    verified_edit_output: bool,
 ) -> Option<crate::verified_dir::FileIdentity> {
     use crate::verified_dir::{FileIdentity, VerifiedDirHandle};
 
@@ -3719,10 +4023,11 @@ fn queued_paths_allowed(
             .map(PathBuf::from)
     };
     let stages: Vec<&Value> = data["stages"].as_array().into_iter().flatten().collect();
-    let inputs = ["image_path", "video_path"]
-        .iter()
-        .filter_map(|key| named(&data[*key]))
-        .all(|path| state.grants.check_media_input(&path).is_ok());
+    let inputs = (verified_edit_output
+        || named(&data["image_path"])
+            .is_none_or(|path| state.grants.check_media_input(&path).is_ok()))
+        && named(&data["video_path"])
+            .is_none_or(|path| state.grants.check_media_input(&path).is_ok());
     let masks = stages
         .iter()
         .filter_map(|stage| named(&stage["mask_path"]))
@@ -4074,6 +4379,14 @@ fn request_jobs(request: &Value) -> Vec<&Value> {
 }
 
 pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppResult<()> {
+    retry_job_checked(state, job_id, None)
+}
+
+fn retry_job_checked(
+    state: &AppState,
+    job_id: &str,
+    options: Option<RetryJobOptions>,
+) -> AppResult<()> {
     if state
         .updates
         .installing
@@ -4082,13 +4395,21 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         return Err(AppError::Validation("An update is being installed".into()));
     }
     ensure_not_moving_models(state)?;
-    let cpu_device = resolve_device(state, "cpu")?;
+    let cpu_device = options
+        .is_none()
+        .then(|| resolve_device(state, "cpu"))
+        .transpose()?;
     let source = lock(&state.database)?
         .job_for_cpu_retry(job_id)?
         .ok_or_else(|| AppError::Validation("The failed job could not be found.".into()))?;
     if source.status != "failed" {
         return Err(AppError::Validation(
-            "Only a failed job can be retried on CPU.".into(),
+            if cpu_device.is_some() {
+                "Only a failed job can be retried on CPU."
+            } else {
+                "Only a failed job can be retried."
+            }
+            .into(),
         ));
     }
     let mut request: Value = serde_json::from_str(&source.request_json)?;
@@ -4109,24 +4430,27 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     let output_key = match request_type {
         "job_request" => "output_path",
         "video_job_request" => "output_video_path",
-        "edit_job_request" => {
+        "edit_job_request" if cpu_device.is_some() => {
             return Err(AppError::Validation("Image editing requires a GPU.".into()));
         }
+        "edit_job_request" => "output_path",
         _ => {
             return Err(AppError::Validation(
-                "This job type cannot be retried on CPU.".into(),
+                "This job type cannot be retried.".into(),
             ));
         }
     };
     let media = database
         .get_media(&source.media_id)?
         .ok_or_else(|| AppError::Validation("The source media item no longer exists.".into()))?;
-    state.grants.check_media_input(Path::new(&media.path))?;
-    if media.probe_status != "ready" || !media_source_available(&media) {
-        return Err(AppError::Validation(format!(
-            "{} is no longer available",
-            media.name
-        )));
+    if source.chained_from.is_none() {
+        state.grants.check_media_input(Path::new(&media.path))?;
+        if media.probe_status != "ready" || !media_source_available(&media) {
+            return Err(AppError::Validation(format!(
+                "{} is no longer available",
+                media.name
+            )));
+        }
     }
     let original_output = request["data"][output_key]
         .as_str()
@@ -4167,6 +4491,14 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         }
     }
     request["data"]["expected_output_dir_identity"] = serde_json::to_value(directory.identity())?;
+    if let Some(options) = options {
+        apply_retry_options(
+            &mut request,
+            &media,
+            &options,
+            source.chained_from.is_some(),
+        )?;
+    }
 
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
@@ -4174,19 +4506,78 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     let queued = database.admit_jobs(|reserved| {
         let retry_output = reserve_retry_output(output_path, reserved);
         request["data"]["job_id"] = Value::String(new_job_id.clone());
-        request["data"]["device"] = Value::String(cpu_device.clone());
-        request["data"]["neural_engine"] = Value::Bool(false);
+        if let Some(cpu_device) = cpu_device {
+            request["data"]["device"] = Value::String(cpu_device);
+            request["data"]["neural_engine"] = Value::Bool(false);
+        }
         request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
         Ok(vec![NewJob {
             id: new_job_id.clone(),
             media_id: media_id.clone(),
             request_json: serde_json::to_string(&request)?,
             ui_json: ui_json.clone(),
+            chained_from: source.chained_from,
         }])
     })?;
     drop(database);
     hold_queued_models(state, &queued);
     crate::stay_awake::sync(state);
+    Ok(())
+}
+
+fn apply_retry_options(
+    request: &mut Value,
+    media: &crate::types::MediaItem,
+    options: &RetryJobOptions,
+    chained: bool,
+) -> AppResult<()> {
+    let is_photo = request["type"] == "job_request";
+    let is_edit = request["type"] == "edit_job_request";
+    let is_upscale = crate::results::request_kind(request) == "upscale";
+    let data = &mut request["data"];
+    if let Some(safe_memory) = options.safe_memory {
+        if is_edit {
+            return Err(AppError::Validation(
+                "Safe memory is available for photo and video processing.".into(),
+            ));
+        }
+        data["safe_memory"] = json!(safe_memory);
+        if safe_memory && data["tile_size"].as_u64() == Some(u64::from(AUTO_LARGE_TILE_SIZE)) {
+            data["tile_size"] = json!(DEFAULT_TILE_SIZE);
+        }
+    }
+    if let Some(scale) = options.scale {
+        if !is_photo || !is_upscale || !matches!(scale, 2..=4) {
+            return Err(AppError::Validation(
+                "Choose a scale from 2× to 4× for a photo upscale.".into(),
+            ));
+        }
+        if !chained && media.width > 0 && media.height > 0 {
+            let format = data["output_format"].as_str().unwrap_or("png");
+            crate::target_size::validate_scale_for_photo(format, scale, media.width, media.height)
+                .map_err(AppError::Validation)?;
+        }
+        let fields = data
+            .as_object_mut()
+            .ok_or_else(|| AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()))?;
+        fields.remove("target_size");
+        fields.remove("output_ppi");
+        fields.insert("output_scale".into(), json!(scale));
+    }
+    if !chained {
+        let input_key = if is_photo || is_edit {
+            "image_path"
+        } else {
+            "video_path"
+        };
+        if data[input_key].as_str() != Some(media.path.as_str()) {
+            return Err(AppError::Validation(QUEUED_PATH_NOT_ALLOWED.into()));
+        }
+        if is_photo || is_edit {
+            let identity = crate::verified_dir::regular_file_identity(Path::new(&media.path))?;
+            data["expected_source_file_identity"] = serde_json::to_value(identity)?;
+        }
+    }
     Ok(())
 }
 
@@ -4252,7 +4643,12 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;
     worker::tidy_before_dispatch(state);
-    let active = lock(&state.runtime)?.active_job_id.clone();
+    let (active, saving) = {
+        let runtime = lock(&state.runtime)?;
+        let active = runtime.active_job_id.clone();
+        let saving = runtime.saving.iter().any(|save| save.job_id == active);
+        (active, saving)
+    };
     let has_uncancelled_batch_member = {
         let db = lock(&state.database)?;
         batch_ids
@@ -4264,10 +4660,13 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     // A second whole-queue cancel while every member is already cancelling changes nothing,
     // but if only the active photo was being cancelled, "Cancel queue" must still stop the
     // rest of the batch.
-    if !active.is_empty() && (!cancellation.is_cancelling(&active) || has_uncancelled_batch_member)
+    if !active.is_empty()
+        && ((!saving && !cancellation.is_cancelling(&active)) || has_uncancelled_batch_member)
     {
         let now = std::time::Instant::now();
-        cancellation.request(&active, now);
+        if !saving {
+            cancellation.request(&active, now);
+        }
         {
             // A photo saving its result is left to finish, as it would be without a batch;
             // only those not started yet are held to the stop's deadline with the shown one.
@@ -4283,15 +4682,15 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
         // engine is given the saving time from the start instead of being restarted.
         let keeping = keep_partial && lock(&state.runtime)?.can_keep_partial == Some(true);
         if keeping {
-            cancellation.partial_finalizing(&active, now);
+            cancellation.partial_finalizing(&active);
         }
         {
             let db = lock(&state.database)?;
-            for id in &cancellation.job_ids {
-                db.mark_batch_cancelling(id)?;
+            for id in cancellation.requested_ids() {
+                db.mark_batch_cancelling(&id, crate::cancellation::SkipReason::User)?;
             }
         }
-        {
+        if !saving {
             let mut runtime = lock(&state.runtime)?;
             runtime.status_title = "Cancelling".into();
             runtime.status_detail =
@@ -4395,15 +4794,20 @@ pub(crate) fn cancel_jobs_for_media_checked(
     // A photo of the batch the engine runs that has not started yet is the engine's to end:
     // it is told, as the photo on screen is, and the batch goes on without it.
     let mut waiting = Vec::new();
+    let saving: Vec<_> = lock(&state.runtime)?
+        .saving
+        .iter()
+        .map(|save| save.job_id.clone())
+        .collect();
     let active = {
         let db = lock(&state.database)?;
         for id in &cancellation.job_ids {
             if db.job_is_queued(id)? && db.job_media_id(id)?.as_deref() == Some(media_id) {
-                db.mark_batch_cancelling(id)?;
+                db.mark_batch_cancelling(id, crate::cancellation::SkipReason::User)?;
                 waiting.push(id.clone());
             }
         }
-        db.cancel_jobs_for_media(media_id)?
+        db.cancel_jobs_for_media(media_id, &saving)?
             .filter(|id| !waiting.contains(id))
     };
     worker::tidy_before_dispatch(state);
@@ -4434,7 +4838,7 @@ pub(crate) fn cancel_jobs_for_media_checked(
                     .into();
             // Keeping the finished part means saving it, as for a stop of the queue.
             if keep_partial && runtime.can_keep_partial == Some(true) {
-                cancellation.partial_finalizing(&id, now);
+                cancellation.partial_finalizing(&id);
             }
         }
         // Only this photo stops; the rest of its batch goes on.
@@ -4763,6 +5167,7 @@ fn admit_model_trials(
                     serde_json::to_value(destination.identity)?;
                 ids.push(id.clone());
                 Ok(NewJob {
+                    chained_from: None,
                     id,
                     media_id: media_id.to_owned(),
                     request_json: serde_json::to_string(&message)?,
@@ -7825,6 +8230,7 @@ pub(crate) fn preview_batch_input(
         && settings.video_slow_motion
         && matches!(settings.video_interpolation.as_str(), "x2" | "x4");
     let mut input = StartBatchInput {
+        append: false,
         name_by_model: false,
         ui: None,
         media_ids: Vec::new(),
@@ -8890,7 +9296,22 @@ fn open_terminal(command: &str) -> std::io::Result<()> {
 }
 
 #[tauri::command]
-pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> {
+pub async fn diagnostic_summary(
+    state: State<'_, Arc<AppState>>,
+    local_timings: Option<bool>,
+) -> AppResult<String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnostic_summary_checked(&state, local_timings.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not collect diagnostics: {error}")))?
+}
+
+pub(crate) fn diagnostic_summary_checked(
+    state: &AppState,
+    local_timings: bool,
+) -> AppResult<String> {
     let snapshot = state.snapshot()?;
     let installed_images = snapshot
         .catalog
@@ -8931,7 +9352,7 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
             })
         })
         .collect();
-    let summary = json!({
+    let mut summary = json!({
         "privacy": "File paths and media names omitted",
         "video_memory": snapshot.runtime.video_memory,
         "app_version": snapshot.app_version,
@@ -8950,6 +9371,19 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
         "devices": devices,
         "preview_crops": state.crop_trace.summary()
     });
+    if local_timings {
+        if let Some(timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            summary["timing_stamps"] = timing.diagnostics();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        summary["amdgpu_kernel_faults"] = json!(crate::diagnostics::amdgpu_kernel_faults());
+    }
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 
@@ -9269,6 +9703,14 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         .is_some_and(|speed| speed.parse::<crate::protocol::EditSpeed>().is_err())
     {
         return Err(AppError::Validation("unknown edit quality".into()));
+    }
+    if settings
+        .then_scale
+        .is_some_and(|scale| !matches!(scale, 2..=4))
+    {
+        return Err(AppError::Validation(
+            "Choose 2×, 3× or 4× for the upscale after editing.".into(),
+        ));
     }
     if settings
         .edit_text_encoder
