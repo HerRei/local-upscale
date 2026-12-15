@@ -861,12 +861,13 @@
                   </svelte:fragment>
                   <div class="fix-pop-head">{row.label}</div>
                   <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
-                    {#each audioModels as model (model.model_id)}
+                    {#each audioModels as model, index (model.model_id)}
                       {@const chosen = model.model_id === resolvedAudioModel?.model_id}
                       <button
                         type="button"
                         role="radio"
                         aria-checked={chosen}
+                        tabindex={chosen || (!resolvedAudioModel && index === 0) ? 0 : -1}
                         class="tray-radio-option"
                         class:active={chosen}
                         on:keydown={radioGroupKeydown}
@@ -974,6 +975,7 @@
                     type="button"
                     role="radio"
                     aria-checked={option.value === current}
+                    tabindex={option.value === current ? 0 : -1}
                     class:active={option.value === current}
                     title={option.title}
                     on:keydown={radioGroupKeydown}
@@ -1223,12 +1225,13 @@
                 <span>Model</span><strong>{DEREFLECT_FAMILY.label}</strong>
               </div>
               <div class="seg-inline strength-switch" role="radiogroup" aria-label="Model size">
-                {#each reflectionSizes as size (size.model_id)}
+                {#each reflectionSizes as size, index (size.model_id)}
                   {@const chosen = size.model_id === reflectionChosen?.model_id}
                   <button
                     type="button"
                     role="radio"
                     aria-checked={chosen}
+                    tabindex={chosen || (!reflectionChosen && index === 0) ? 0 : -1}
                     class:active={chosen}
                     disabled={!chosen &&
                       dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
@@ -1340,17 +1343,15 @@
                     : "This engine cannot change a fix's strength. Update LocalSR."}
                 >
                   {#each row.choice.options as option (option.value)}
+                    {@const active = Math.abs(Number(option.value) - current) <= 0.005}
                     <button
                       type="button"
                       role="radio"
-                      aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
-                      class:active={Math.abs(Number(option.value) - current) <= 0.005}
-                      data-autofocus={Math.abs(Number(option.value) - current) <= 0.005
-                        ? ''
-                        : undefined}
-                      disabled={!strengthListed &&
-                        Number(option.value) < 1 &&
-                        Math.abs(Number(option.value) - current) > 0.005}
+                      aria-checked={active}
+                      tabindex={active ? 0 : -1}
+                      class:active
+                      data-autofocus={active ? '' : undefined}
+                      disabled={!strengthListed && Number(option.value) < 1 && !active}
                       title={option.title}
                       on:keydown={radioGroupKeydown}
                       on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
@@ -1453,6 +1454,7 @@
                     type="button"
                     role="radio"
                     aria-checked={option.value === current}
+                    tabindex={option.value === current ? 0 : -1}
                     class:active={option.value === current}
                     title={option.title}
                     on:keydown={radioGroupKeydown}
@@ -1555,12 +1557,13 @@
             <div class="tray-grid-row">
               <span class="tray-key">Size</span>
               <div class="seg-inline" role="radiogroup" aria-label="Model size">
-                {#each reflectionSizes as size (size.model_id)}
+                {#each reflectionSizes as size, index (size.model_id)}
                   {@const chosen = size.model_id === reflectionChosen?.model_id}
                   <button
                     type="button"
                     role="radio"
                     aria-checked={chosen}
+                    tabindex={chosen || (!reflectionChosen && index === 0) ? 0 : -1}
                     class:active={chosen}
                     disabled={!chosen &&
                       dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
@@ -1598,14 +1601,14 @@
                     : "This engine cannot change a fix's strength. Update LocalSR."}
                 >
                   {#each row.choice.options as option (option.value)}
+                    {@const active = Math.abs(Number(option.value) - current) <= 0.005}
                     <button
                       type="button"
                       role="radio"
-                      aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
-                      class:active={Math.abs(Number(option.value) - current) <= 0.005}
-                      disabled={!strengthListed &&
-                        Number(option.value) < 1 &&
-                        Math.abs(Number(option.value) - current) > 0.005}
+                      aria-checked={active}
+                      tabindex={active ? 0 : -1}
+                      class:active
+                      disabled={!strengthListed && Number(option.value) < 1 && !active}
                       title={option.title}
                       on:keydown={radioGroupKeydown}
                       on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
@@ -1734,12 +1737,13 @@
             </div>
           {:else if row.id === AUDIO_STEP && audioModels.length > 1}
             <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
-              {#each audioModels as model (model.model_id)}
+              {#each audioModels as model, index (model.model_id)}
                 {@const chosen = model.model_id === resolvedAudioModel?.model_id}
                 <button
                   type="button"
                   role="radio"
                   aria-checked={chosen}
+                  tabindex={chosen || (!resolvedAudioModel && index === 0) ? 0 : -1}
                   class="tray-radio-option"
                   class:active={chosen}
                   on:keydown={radioGroupKeydown}

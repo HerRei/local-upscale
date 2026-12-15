@@ -95,8 +95,8 @@ test.describe('Size decides', () => {
     await fix(page, 'Noise').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const quick = page.getByRole('button', { name: /^Quick/ });
-    const best = page.getByRole('button', { name: /^Best/ });
+    const quick = page.getByRole('radio', { name: /^Quick/ });
+    const best = page.getByRole('radio', { name: /^Best/ });
     const stages = page.getByRole('list', { name: 'Stages' });
     await expect(quick).toHaveAttribute('title', /30 MB download/);
     await expect(best).toHaveAttribute('title', /72 MB download/);

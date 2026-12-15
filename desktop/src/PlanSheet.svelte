@@ -383,8 +383,8 @@
               class="link-button"
               type="button"
               aria-label={restoring
-                ? 'Try other restoration models on this photo'
-                : 'Try other upscalers on this photo'}
+                ? 'Try others: restoration models on this photo'
+                : 'Try others: upscalers on this photo'}
               disabled={settingsLocked || !canOpenTrials}
               on:click={() => openFromSheet('try', stage.fix)}>Try others…</button
             ><HelpTip

@@ -49,6 +49,7 @@
       class:active={appearance === option.id}
       role="radio"
       aria-checked={appearance === option.id}
+      tabindex={appearance === option.id ? 0 : -1}
       bind:this={tileButtons[index]}
       on:click={() => choose(option.id)}
       on:keydown={onThemeKeydown}

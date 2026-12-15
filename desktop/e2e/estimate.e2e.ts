@@ -268,7 +268,7 @@ test('model trials use the host estimates and start the trials scope', async ({ 
     speedProbe: { models: [model, second], measured },
   });
   await page.locator('.foot-plan').click();
-  await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+  await page.getByRole('button', { name: 'Try others: upscalers on this photo' }).click();
   const library = page.getByRole('dialog', { name: 'Model library' });
   await library.getByRole('checkbox', { name: /LocalSR Photo S/ }).check();
   await library.getByRole('checkbox', { name: /LocalSR Photo M/ }).check();

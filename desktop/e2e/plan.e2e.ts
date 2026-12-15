@@ -184,7 +184,7 @@ test.describe('plan card', () => {
 
   test('Try others… opens the library for trial runs', async ({ page }) => {
     await openPlanSheet(page);
-    await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+    await page.getByRole('button', { name: 'Try others: upscalers on this photo' }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 });
@@ -194,7 +194,7 @@ test('Try others… waits for a ready worker', async ({ page }) => {
   await showPane(page, 'enhance');
   await openPlanSheet(page);
   await expect(
-    page.getByRole('button', { name: 'Try other upscalers on this photo' }),
+    page.getByRole('button', { name: 'Try others: upscalers on this photo' }),
   ).toBeDisabled();
 });
 

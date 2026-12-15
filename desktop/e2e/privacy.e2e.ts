@@ -117,7 +117,7 @@ test('every tip opens inside the dialog', async ({ page }) => {
   for (let step = 1; step <= 2; step++) {
     const tips = setup.locator('.help-tip');
     for (let i = 0; i < (await tips.count()); i++) {
-      await tips.nth(i).focus();
+      await tips.nth(i).click();
       const box = await setup.locator('.help-tip-text:visible').boundingBox();
       const dialog = await setup.boundingBox();
       expect(
@@ -128,6 +128,7 @@ test('every tip opens inside the dialog', async ({ page }) => {
           box.x + box.width <= dialog.x + dialog.width &&
           box.y + box.height <= dialog.y + dialog.height,
       ).toBeTruthy();
+      await page.keyboard.press('Escape');
     }
     if (step === 1) await setup.getByRole('button', { name: 'Continue' }).click();
   }

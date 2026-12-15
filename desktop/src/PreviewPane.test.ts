@@ -3334,7 +3334,7 @@ describe('Patch', () => {
     const later = () => new Promise((resolve) => setTimeout(resolve, 20));
     // A tip of the viewer takes the first Esc.
     const tip = screen.getByRole('button', { name: 'About Preview' });
-    await fireEvent.focus(tip);
+    await fireEvent.click(tip);
     await fireEvent.keyDown(tip, { key: 'Escape' });
     await later();
     expect(view.setPatchShown).not.toHaveBeenCalled();

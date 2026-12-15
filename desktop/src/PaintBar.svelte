@@ -75,6 +75,7 @@
           role="radio"
           data-mode={option.mode}
           aria-checked={mode === option.mode}
+          tabindex={mode === option.mode ? 0 : -1}
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}
@@ -86,6 +87,7 @@
           role="radio"
           data-mode={option.mode}
           aria-checked={mode === option.mode}
+          tabindex={mode === option.mode ? 0 : -1}
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}

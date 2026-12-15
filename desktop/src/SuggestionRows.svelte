@@ -903,7 +903,7 @@
               >{/if}
             <button
               type="button"
-              class="button compact accent-outline"
+              class="button compact"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
               on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
@@ -1001,7 +1001,7 @@
               <div class="suggestion-buttons">
                 <button
                   type="button"
-                  class="button compact accent-outline"
+                  class="button compact"
                   disabled={locked}
                   on:click={async () => {
                     const targetId = selectedMedia?.id ?? '';

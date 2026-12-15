@@ -450,6 +450,17 @@
     await tick();
     mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
+  function compactNavKey(event: KeyboardEvent): void {
+    const pages = ['media', 'preview', 'enhance'] as const;
+    const next = tabFromKey(event.key, pages.indexOf(page), pages.length);
+    if (next === null) return;
+    event.preventDefault();
+    page = pages[next];
+    (event.currentTarget as HTMLElement)
+      .closest('nav')
+      ?.querySelectorAll<HTMLButtonElement>('button')
+      [next]?.focus();
+  }
   async function loadBulkHistories(key: string): Promise<void> {
     bulkKey = key;
     const request = ++bulkRequest;
@@ -8671,16 +8682,35 @@
   <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
   <header class="toolbar" data-tauri-drag-region>
     <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
-      <button class:active={page === 'media'} on:click={() => (page = 'media')}
-        >Media <span>{snapshot.media.length}</span></button
+      <button
+        type="button"
+        class:active={page === 'media'}
+        aria-current={page === 'media' ? 'page' : undefined}
+        tabindex={page === 'media' ? 0 : -1}
+        on:keydown={compactNavKey}
+        on:click={() => (page = 'media')}>Media <span>{snapshot.media.length}</span></button
       >
-      <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
-      <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
+      <button
+        type="button"
+        class:active={page === 'preview'}
+        aria-current={page === 'preview' ? 'page' : undefined}
+        tabindex={page === 'preview' ? 0 : -1}
+        on:keydown={compactNavKey}
+        on:click={() => (page = 'preview')}>Viewer</button
+      >
+      <button
+        type="button"
+        class:active={page === 'enhance'}
+        aria-current={page === 'enhance' ? 'page' : undefined}
+        tabindex={page === 'enhance' ? 0 : -1}
+        on:keydown={compactNavKey}
+        on:click={() => (page = 'enhance')}>Enhance</button
+      >
     </nav>
     {#if compactLayout}
       <button
         type="button"
-        class="button icon-only top-settings-btn toolbar-settings-btn"
+        class="icon-button top-settings-btn toolbar-settings-btn"
         aria-label="Settings"
         aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
         title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
@@ -9356,9 +9386,7 @@
         {#if modalConfirm}
           <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
           <button
-            class="button"
-            class:primary={Boolean(modalConfirm.primary)}
-            class:danger={!modalConfirm.primary}
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
           >
         {:else}

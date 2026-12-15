@@ -22,10 +22,11 @@
     <span>Add LocalSR to your applications menu?</span>
   </div>
   <div class="buttons">
-    <button class="notice-button primary" type="button" disabled={busy} on:click={onAdd}
+    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}
       >Add to menu</button
     >
-    <button class="notice-button" type="button" disabled={busy} on:click={onDismiss}>Not now</button
+    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}
+      >Not now</button
     >
   </div>
 </div>
@@ -70,24 +71,6 @@
     display: flex;
     gap: var(--space-3);
     flex-wrap: wrap;
-  }
-  .notice-button {
-    padding: var(--space-3) 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: var(--text-md);
-  }
-  .notice-button.primary {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--on-accent);
-    font-weight: 600;
-  }
-  .notice-button:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
   @media (max-width: 1279px) {
     .gpu-download-notice {

@@ -114,33 +114,33 @@
           <!-- apt owns the installed files, and a portable copy cannot replace the files it runs
           from: the new .deb or zip comes from the download page. -->
           <button
-            class="notice-button primary"
+            class="button primary compact"
             type="button"
             on:click={() => api.openDownloadPage().catch((error) => updateError.set(String(error)))}
             >Download</button
           >
         {:else}
-          <button class="notice-button primary" type="button" on:click={start}>Update</button>
+          <button class="button primary compact" type="button" on:click={start}>Update</button>
         {/if}
-        <button class="notice-button" type="button" on:click={skip}>Skip this version</button>
+        <button class="button compact" type="button" on:click={skip}>Skip this version</button>
         <button
-          class="notice-button"
+          class="button compact"
           type="button"
           on:click={() => api.openUpdateDiscover().catch((error) => updateError.set(String(error)))}
           >What's new</button
         >
         <button
-          class="notice-button"
+          class="button compact"
           type="button"
           aria-label="Close update notice"
           on:click={later}>×</button
         >
       {:else if status.stage === 'downloaded'}
-        <button class="notice-button" type="button" on:click={() => updateDialogOpen.set(true)}
+        <button class="button compact" type="button" on:click={() => updateDialogOpen.set(true)}
           >Details</button
         >
         <button
-          class="notice-button primary"
+          class="button primary compact"
           type="button"
           disabled={processing || status.settings_recovery}
           on:click={start}>Restart to Update</button
@@ -208,27 +208,8 @@
     font-size: var(--text-md);
     font-variant-numeric: tabular-nums;
   }
-  .notice-button {
-    padding: var(--space-3) 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: var(--text-md);
-    font-weight: 500;
+  .buttons :global(.button) {
     white-space: nowrap;
-  }
-  .notice-button:hover:not(:disabled) {
-    background: var(--panel);
-  }
-  .notice-button.primary {
-    border-color: var(--border);
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-  .notice-button:disabled {
-    cursor: default;
-    opacity: 0.5;
   }
   @keyframes arrive {
     from {

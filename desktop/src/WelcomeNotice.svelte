@@ -54,10 +54,10 @@
       {/if}
     </div>
     <div class="buttons">
-      <button class="notice-button" type="button" on:click={() => void openUserGuide()}
+      <button class="button compact" type="button" on:click={() => void openUserGuide()}
         >User guide</button
       >
-      <button class="notice-button" type="button" on:click={close}>Got it</button>
+      <button class="button compact" type="button" on:click={close}>Got it</button>
     </div>
   </section>
 {/if}
@@ -108,17 +108,7 @@
     justify-content: flex-end;
     gap: var(--space-3);
   }
-  .notice-button {
-    padding: var(--space-3) 11px;
-    border: 1px solid var(--notice-outline);
-    border-radius: var(--radius);
-    background: var(--tint-subtle);
-    color: var(--text);
-    font-size: var(--text-md);
-    font-weight: 500;
+  .buttons :global(.button) {
     white-space: nowrap;
-  }
-  .notice-button:hover {
-    background: var(--control-hover);
   }
 </style>

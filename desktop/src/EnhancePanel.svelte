@@ -1083,7 +1083,7 @@
   }
 </script>
 
-<aside class="enhance-pane pane" class:compact-hidden={page !== 'enhance'}>
+<aside class="enhance-pane pane" aria-label="Enhance" class:compact-hidden={page !== 'enhance'}>
   <div class="pane-heading" data-tauri-drag-region>
     <h1 data-tauri-drag-region>Enhance</h1>
     <div class="pane-heading-end" data-tauri-drag-region>
@@ -1097,7 +1097,7 @@
       {#if !compactLayout}
         <button
           type="button"
-          class="button icon-only top-settings-btn"
+          class="icon-button top-settings-btn"
           aria-label="Settings"
           aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
           title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
@@ -1145,10 +1145,14 @@
           <div class="panel-key">
             <span class="panel-label">Task</span><HelpTip label="Task" text={taskTip} />
           </div>
-          <div class="seg-inline task-switch" role="group" aria-label="Task">
+          <div class="seg-inline task-switch" role="radiogroup" aria-label="Task">
             <button
-              aria-pressed={Boolean(settings.task) && settings.task !== 'edit'}
+              type="button"
+              role="radio"
+              aria-checked={Boolean(settings.task) && settings.task !== 'edit'}
+              tabindex={settings.task === 'edit' ? -1 : 0}
               class:active={Boolean(settings.task) && settings.task !== 'edit'}
+              on:keydown={radioGroupKeydown}
               on:click={() => {
                 // A video has this one task; pressing it again must not reset the setup.
                 if (settings.task !== 'video')
@@ -1161,9 +1165,13 @@
               }}>Upscale & restore</button
             >
             <button
-              aria-pressed={settings.task === 'edit'}
+              type="button"
+              role="radio"
+              aria-checked={settings.task === 'edit'}
+              tabindex={settings.task === 'edit' ? 0 : -1}
               disabled={selectedMedia?.kind === 'video'}
               class:active={settings.task === 'edit'}
+              on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}>Edit</button
             >
           </div>
@@ -1279,13 +1287,23 @@
                   text={presetTip}
                 />
               </div>
-              <div class="seg-inline preset-switch" role="group" aria-labelledby="preset-label">
+              <div
+                class="seg-inline preset-switch"
+                role="radiogroup"
+                aria-labelledby="preset-label"
+              >
                 {#each ['quick', 'best'] as quality}<button
                     type="button"
+                    role="radio"
                     class:active={activeQuality === quality}
-                    aria-pressed={activeQuality === quality}
+                    aria-checked={activeQuality === quality}
+                    tabindex={activeQuality === quality ||
+                    (activeQuality !== 'best' && quality === 'quick')
+                      ? 0
+                      : -1}
                     disabled={!settings.task}
                     title={`${qualityBlurb(quality as 'quick' | 'best')}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
+                    on:keydown={radioGroupKeydown}
                     on:click={() => applyPreset(quality as 'quick' | 'best')}
                     >{quality === 'quick' ? 'Quick' : 'Best'}</button
                   >{/each}
@@ -1638,6 +1656,7 @@
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      tabindex={active ? 0 : -1}
                       class:active
                       title={selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
                         ? `${scale}× · ${selectedMedia.width * scale} × ${selectedMedia.height * scale}`
@@ -1655,6 +1674,7 @@
                     triggerTitle="Pick a shorter-edge target resolution"
                     triggerRole="radio"
                     triggerChecked={targetOn}
+                    triggerTabIndex={targetOn ? 0 : -1}
                     triggerKeydown={radioGroupKeydown}
                     bind:open={videoTargetOpen}
                     let:close
@@ -1684,6 +1704,11 @@
                   </Popover>
                 </div>
               {:else}
+                {@const anyScaleActive =
+                  !customOn &&
+                  [1, 2, 3, 4].some(
+                    (s) => s <= sizeMaxScale && (restoring ? 1 : settings.output_scale) === s,
+                  )}
                 <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
                   {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
                       !customOn &&
@@ -1695,6 +1720,7 @@
                       aria-labelledby={scale === 1 ? undefined : `size-main-${scale}`}
                       aria-describedby={isNative ? `size-native-${scale}` : undefined}
                       aria-checked={active}
+                      tabindex={active || (!customOn && !anyScaleActive && scale === 1) ? 0 : -1}
                       class:active
                       class:with-sub={isNative}
                       disabled={scale > sizeMaxScale}
@@ -1720,6 +1746,7 @@
                       triggerTitle="An exact size in pixels, or a print size"
                       triggerRole="radio"
                       triggerChecked={customOn}
+                      triggerTabIndex={customOn ? 0 : -1}
                       triggerKeydown={radioGroupKeydown}
                       bind:open={customOpen}
                     >
@@ -2363,7 +2390,7 @@
         <div class="needs-you">
           <p class="needs-you-head">{head}</p>
           {#if stage.custom !== undefined}
-            <button class="button full" disabled={settingsLocked} on:click={chooseCustomModel}
+            <button class="button" disabled={settingsLocked} on:click={chooseCustomModel}
               >{settings.custom_model_path
                 ? 'Choose another checkpoint…'
                 : 'Choose checkpoint…'}</button
@@ -2385,11 +2412,8 @@
               openSource={() => openAnySource(stage.model!.model_id)}
             />
           {:else if stage.editModel?.model_id === '__custom__' && !stage.installed}
-            <button
-              class="button full"
-              type="button"
-              disabled={settingsLocked}
-              on:click={openCustomEdit}>Choose edit model files…</button
+            <button class="button" type="button" disabled={settingsLocked} on:click={openCustomEdit}
+              >Choose edit model files…</button
             >
           {:else if target && !stage.installed}
             {#if (stage.model ?? stage.editModel)?.terms_acceptance_required}
@@ -2403,7 +2427,7 @@
             {/if}
             {#if !stage.canDownload}
               <button
-                class="button full"
+                class="button"
                 disabled={settingsLocked ||
                   (stage.videoModel && Boolean(temporalUnavailableReason)) ||
                   preparing}
@@ -2472,7 +2496,7 @@
           triggerClass={`foot-line foot-plan foot-advanced foot-trigger${
             planState.status === 'loading' && planState.first ? ' muted' : ''
           }${planDimmed ? ' dimmed' : ''}`}
-          triggerLabel={planLineLabel ? `Advanced settings: ${planLineLabel}` : 'Advanced settings'}
+          triggerDescribedBy={planLineLabel ? 'foot-plan-detail' : undefined}
           triggerTitle={planLineTitle}
           triggerBusy={planState.status === 'loading' && !planState.first}
           let:close
@@ -2541,6 +2565,8 @@
             onResetModels={() => (activeQuality === 'custom' ? applyPreset('best') : resetPicks())}
           />
         </Popover>
+        {#if planLineLabel}<span id="foot-plan-detail" class="visually-hidden">{planLineLabel}</span
+          >{/if}
       {/if}{#if settings.task !== 'edit'}
         <Popover
           bind:open={outputOpen}
