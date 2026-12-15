@@ -77,6 +77,13 @@ pub const SUMMARY_FROM: &str = "jobs LEFT JOIN media ON media.id = jobs.media_id
 /// How many columns `SUMMARY_COLUMNS` has: a query that appends its own reads them after.
 pub const SUMMARY_COLUMN_COUNT: usize = 11;
 
+/// One fix skipped during a job, with its label and reason (W-12).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SkippedStep {
+    pub step: String,
+    pub reason: String,
+}
+
 /// Host-only labels recorded when a job is queued. They never enter the worker
 /// request, so the protocol and the timing profile stay as they were.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -96,6 +103,13 @@ pub struct ResultUi {
     /// The job was one of a model trial's ("Try others"), listed with the kind `trial`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trial: bool,
+    /// Fixes skipped at run time with their reasons (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
+    /// Steps dropped before start (e.g. unpainted `repair`) so `JobStep` can mark them
+    /// `skipped_before_start: true` without sending them to the engine (C14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_before_start: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -154,6 +168,9 @@ pub struct ResultSummary {
     pub stages: Vec<ResultStage>,
     /// Completion notes (such as a skipped fix) or the failure reason.
     pub notes: String,
+    /// Fixes skipped during the run, each with its label and reason (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
     /// Run time, including model loading and saving; 0 when unknown.
     pub elapsed_seconds: f64,
     /// Device and Neural Engine preference recorded in the request, not the actual route.
@@ -769,6 +786,20 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     } else {
         std::fs::metadata(&output_path).ok()
     };
+    let ui: Option<ResultUi> = {
+        let mut ui: Option<ResultUi> = if ui_json.is_empty() {
+            edit_quality(&request, kind)
+        } else {
+            serde_json::from_str(&ui_json).ok()
+        };
+        if resized_only {
+            if let Some(ui) = &mut ui {
+                ui.quality.clear();
+            }
+        }
+        ui
+    };
+    let skipped = ui.as_ref().map(|u| u.skipped.clone()).unwrap_or_default();
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,
@@ -822,22 +853,11 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             request_stages(&request)
         },
         notes,
+        skipped,
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
-        ui: {
-            let mut ui: Option<ResultUi> = if ui_json.is_empty() {
-                edit_quality(&request, kind)
-            } else {
-                serde_json::from_str(&ui_json).ok()
-            };
-            if resized_only {
-                if let Some(ui) = &mut ui {
-                    ui.quality.clear();
-                }
-            }
-            ui
-        },
+        ui,
         section: is_section_request(&request),
     })
 }

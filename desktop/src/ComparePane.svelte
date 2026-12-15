@@ -1452,118 +1452,125 @@
         />
       {/if}
       {#if !asTab}<button
-          class="button ghost done"
+          class="button compact done"
           on:click={close}
           title="Back to the preview (Escape)">Done</button
         >{/if}
     </div>
   </div>
-  <div
-    class="compare-slots"
-    class:two-up={items.length === 2 && !(block && layout === 'slider')}
-    role="list"
-    aria-label="Compared items"
-  >
-    {#each items as item, index (item.key)}
-      {@const hidden = isSlotHidden(item.key)}
-      {@const lastVisible = isLastVisibleSlot(item.key)}
-      <span
-        class="compare-slot"
-        role="listitem"
-        class:resting={(shownLayout === 'slider' && index > 1) || hidden}
-      >
-        <b class="slot-number">{index + 1}</b>
-        <span class="slot-label">{item.label}</span>
-        {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
-            class="slot-meta"
-            role="status"
-            >{item.status === 'loading'
-              ? 'Loading…'
-              : item.status === 'missing'
-                ? 'File missing'
-                : videos
-                  ? videoState.error || 'Loading…'
-                  : item.error || 'Preview unavailable'}</span
-          >{/if}
-        {#if shownLayout !== 'boxes'}<span class="slot-meta"
-            >{item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
-                name={item.media_name}
-              />{/if}</span
-          >{/if}
-        {#if index > 1 && !videos}<button
-            class="slot-remove"
-            aria-label={`Move ${item.label} to slider slot 2`}
-            title="Move to slider slot 2"
-            on:click={() => swapItems(1, index)}>↥</button
-          >{/if}
-        {#if canHideSlots}<button
-            type="button"
-            class="slot-remove slot-rest"
-            disabled={lastVisible}
-            aria-pressed={hidden}
-            aria-label={slotEyeLabel(item, hidden)}
-            title={slotEyeTitle(item, hidden, lastVisible)}
-            on:click={() => toggleSlotVisibility(item.key)}
+  <div class="compare-slots-bar">
+    <div
+      class="compare-slots"
+      class:two-up={items.length === 2 && !(block && layout === 'slider')}
+      role="list"
+      aria-label="Compared items"
+    >
+      {#each items as item, index (item.key)}
+        {@const hidden = isSlotHidden(item.key)}
+        {@const lastVisible = isLastVisibleSlot(item.key)}
+        <span class="compare-slot-item" role="listitem">
+          <span
+            class="compare-slot"
+            class:resting={(shownLayout === 'slider' && index > 1) || hidden}
           >
-            {#if hidden}
-              <svg
-                viewBox="0 0 24 24"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
+            <b class="slot-number">{index + 1}</b>
+            <span class="slot-label">{item.label}</span>
+            {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
+                class="slot-meta"
+                role="status"
+                >{item.status === 'loading'
+                  ? 'Loading…'
+                  : item.status === 'missing'
+                    ? 'File missing'
+                    : videos
+                      ? videoState.error || 'Loading…'
+                      : item.error || 'Preview unavailable'}</span
+              >{/if}
+            {#if shownLayout !== 'boxes'}<span class="slot-meta"
+                >{item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
+                    name={item.media_name}
+                  />{/if}</span
+              >{/if}
+            {#if index > 1 && !videos}<button
+                class="slot-remove"
+                aria-label={`Move ${item.label} to slider slot 2`}
+                title="Move to slider slot 2"
+                on:click={() => swapItems(1, index)}>↥</button
+              >{/if}
+            {#if canHideSlots}<button
+                type="button"
+                class="slot-remove slot-rest"
+                disabled={lastVisible}
+                aria-pressed={hidden}
+                aria-label={slotEyeLabel(item, hidden)}
+                title={slotEyeTitle(item, hidden, lastVisible)}
+                on:click={() => toggleSlotVisibility(item.key)}
               >
-                <path
-                  d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
-                />
-                <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-                <path d="M3 3l18 18" />
-              </svg>
-            {:else}
-              <svg
-                viewBox="0 0 24 24"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            {/if}
-          </button>{/if}
-        <button
-          type="button"
-          class="slot-remove"
-          aria-label={`Remove ${item.label} from the compare`}
-          on:click={async () => {
-            removeItem(item.key);
-            await tick();
-            (
-              document.querySelector<HTMLButtonElement>('.compare-slot .slot-remove') ||
-              document.querySelector<HTMLElement>(
-                '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
-              )
-            )?.focus();
-          }}>×</button
-        >
-      </span>
-      {#if index === 0 && items.length > 1}<button
-          class="slot-remove compare-swap"
-          aria-label="Swap slots 1 and 2"
-          title="Swap slots 1 and 2"
-          on:click={() => swapItems(0, 1)}>⇄</button
-        >{/if}
-    {/each}
+                {#if hidden}
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
+                    />
+                    <path
+                      d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"
+                    />
+                    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                    <path d="M3 3l18 18" />
+                  </svg>
+                {:else}
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                {/if}
+              </button>{/if}
+            <button
+              type="button"
+              class="slot-remove"
+              aria-label={`Remove ${item.label} from the compare`}
+              on:click={async () => {
+                removeItem(item.key);
+                await tick();
+                (
+                  document.querySelector<HTMLButtonElement>(
+                    '.compare-slot .slot-remove:not(:disabled)',
+                  ) ||
+                  document.querySelector<HTMLElement>(
+                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
+                  )
+                )?.focus();
+              }}>×</button
+            >
+          </span>
+          {#if index === 0 && items.length > 1}<button
+              class="slot-remove compare-swap"
+              aria-label="Swap slots 1 and 2"
+              title="Swap slots 1 and 2"
+              on:click={() => swapItems(0, 1)}>⇄</button
+            >{/if}
+        </span>
+      {/each}
+    </div>
     {#if block && layout === 'slider'}<span class="compare-slots-note">{block}</span>{/if}
   </div>
 
@@ -1952,7 +1959,7 @@
                     type="button"
                     class="link-button details-more"
                     aria-expanded={open}
-                    aria-label={`All details of slot ${slotIndex + 1}`}
+                    aria-label={`More details of slot ${slotIndex + 1}`}
                     on:focus={(event) => {
                       if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
                     }}
@@ -2236,16 +2243,31 @@
     padding: var(--space-2) 10px;
     min-height: 0;
   }
-  .compare-slots {
+  .compare-slots-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3) var(--space-4);
     min-height: 36px;
-    padding: 5px var(--space-6);
     border-bottom: 1px solid var(--hairline-faint);
     background: var(--header-bg);
     font-size: var(--text-md);
+  }
+  .compare-slots {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+    min-width: 0;
+    padding: 5px var(--space-6);
+  }
+  .compare-slot-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-width: 0;
+    max-width: 100%;
   }
   .compare-slots.two-up {
     position: relative;
@@ -2254,11 +2276,15 @@
     gap: 0;
     padding: 5px 0;
   }
-  .compare-slots.two-up .compare-slot {
+  .compare-slots.two-up .compare-slot-item {
     justify-self: start;
     margin-left: var(--space-6);
     min-width: 0;
     max-width: calc(100% - 44px);
+  }
+  .compare-slots.two-up .compare-slot {
+    min-width: 0;
+    max-width: 100%;
   }
   /* The result's name gives way first; its scale and time stay whole and clear of the ×. */
   .compare-slots.two-up .slot-meta {

@@ -449,6 +449,7 @@
                         type="button"
                         role="radio"
                         aria-checked={active}
+                        tabindex={active ? 0 : -1}
                         class:active
                         data-autofocus={active ? '' : undefined}
                         title={option.title}
@@ -708,6 +709,7 @@
                         type="button"
                         role="radio"
                         aria-checked={active}
+                        tabindex={active ? 0 : -1}
                         class:active
                         title={option.title}
                         on:keydown={radioGroupKeydown}

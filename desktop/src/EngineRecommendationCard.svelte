@@ -74,16 +74,16 @@
   <div class="buttons">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <button class="notice-button" type="button" on:click={onCancel}>Cancel</button>
+        <button class="button compact" type="button" on:click={onCancel}>Cancel</button>
       {/if}
     {:else}
       <button
-        class="notice-button primary"
+        class="button primary compact"
         type="button"
         disabled={processing}
         on:click={onDownload}>Download</button
       >
-      <button class="notice-button" type="button" on:click={onDismiss}>Not now</button>
+      <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
     {/if}
   </div>
 </div>
@@ -141,23 +141,19 @@
     gap: var(--space-3);
     flex-wrap: wrap;
   }
-  .notice-button {
+  .buttons :global(.button) {
+    min-height: 0;
     padding: var(--space-3) 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: var(--text-md);
+    font-weight: 400;
   }
-  .notice-button.primary {
+  .buttons :global(.button.primary) {
     border-color: var(--accent);
-    background: var(--accent);
-    color: var(--on-accent);
+    box-shadow: none;
     font-weight: 600;
   }
-  .notice-button:disabled {
-    opacity: 0.5;
-    cursor: default;
+  .buttons :global(.button.primary:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
   }
   @media (max-width: 899px) {
     .gpu-download-notice {

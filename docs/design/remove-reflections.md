@@ -110,7 +110,7 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 | No strength | No slider, no blend with the original. | Half a reflection is still a reflection: a blend brings back what was removed at half opacity. The model has no strength of its own. The result also can differ from the original a little in brightness, so a blend is not "less of the fix". |
 | No prompt, steps, seed | Not shown anywhere. | The model has none. |
 | Download | With the first start that has the row ticked. Nothing downloads on the tick. The size is in the row's value, the cost line and the Start label. The three sizes can also be downloaded ahead in the library. | The rule of every fix, and what Qwen in Edit does with 12.4 GB (`fast-edit-and-large-marks.md`, "The 850 MB file"). |
-| Order | `Dust & scratches`, `Reflections`, `Low light`, `Background`, then Blur, JPEG, Noise, Colour, the upscale, Faces. | See "Order". |
+| Order | `Dust & scratches`, `Reflections`, `Low light`, `Background`, then JPEG, Noise, Blur, Colour, the upscale, Faces. | See "Order". |
 | A computer that cannot run it | Too little memory for `Small`, or no graphics the editing runtime uses: the row stays, disabled and unticked, with the reason in its `title` and in the Fix tip. | As Low light (`low-light.md`, "A device that cannot run it"): rows never move, and the reason says what is missing. |
 | An engine without the feature | No row. That is Windows in 0.7.0 (the bundled runtime there lacks the flags) and an older engine. | "Shows when" of every step row. A disabled row there could only say "not yet", for which the release notes are the place; the Windows panel and its screenshots stay as they are. See open question 5. |
 | Time | The cost line shows a time, for example `about 0:45`, once this computer has finished two runs with the same plan. Before that, no time. The Fix tip carries the measured numbers as what they are. | The existing rule (`typical_seconds_per_unit`, `src-tauri/src/queue_timing.rs:186`; `fast-edit-and-large-marks.md`, "Time"). One card and one Mac were measured; a number for every other would be invented, so times are said only when this computer measured them (the Fix tip carries the two measured ones). |
@@ -286,7 +286,7 @@ measured.
 
 ## Order
 
-`Dust & scratches → Reflections → Low light → Background → Blur, JPEG, Noise, Colour → Upscale → Faces`.
+`Dust & scratches → Reflections → Low light → Background → JPEG, Noise, Blur, Colour → Upscale → Faces`.
 
 The step can change the brightness of the picture a little and looks at it in tiles of its
 short edge. That decides every place:

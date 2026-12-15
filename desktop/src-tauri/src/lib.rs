@@ -23,6 +23,8 @@ mod devdiag {
     }
     pub(crate) use record;
 }
+#[cfg(any(target_os = "linux", test))]
+mod diagnostics;
 mod disk_room;
 mod distribution;
 mod downloads;
@@ -39,6 +41,8 @@ mod gpu_notice;
 mod grants;
 mod hand_off;
 mod headless_smoke;
+#[cfg(test)]
+mod host_contracts_a_tests;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -76,6 +80,7 @@ mod shared_files;
 mod snapshot_changes;
 mod speed_probe;
 mod speeds;
+mod stamps_find;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -83,6 +88,8 @@ mod steps;
 mod system_accent;
 mod target_size;
 mod text_detect;
+mod thumbnail;
+mod trash;
 mod tray;
 mod types;
 mod update_storage;
@@ -97,7 +104,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use launch::{ImmediateAction, LaunchIntent, LaunchPolicy, ParsedLaunch};
@@ -269,6 +276,11 @@ pub fn run() {
     };
 
     application.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+            if !matches!(code, Some(tauri::RESTART_EXIT_CODE)) && !request_quit(app, *code) {
+                api.prevent_exit();
+            }
+        }
         if matches!(&event, tauri::RunEvent::Exit) {
             let state = app.state::<Arc<AppState>>();
             let _ = step_results::release(&state);
@@ -378,7 +390,7 @@ fn build_application(
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             grant_dropped_window_paths(window.app_handle(), event);
-            hide_instead_of_close(window, event);
+            handle_window_close(window, event);
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::WindowEvent::Focused(true)) && window.label() == "main" {
                 macos_window::recover_or_repaint_main_webview(window.app_handle());
@@ -394,6 +406,9 @@ fn build_application(
     });
     let builder = builder.setup(move |app| {
         let state = Arc::new(AppState::new()?);
+        #[cfg(target_os = "macos")]
+        macos_window::route_native_quit(app.handle());
+
         #[cfg(feature = "devdiag")]
         if let Err(error) = devdiag::init_sink(&state.paths.next_root.join("devdiag")) {
             eprintln!("LocalSR could not initialize devdiag sink: {error}");
@@ -407,6 +422,7 @@ fn build_application(
             &state.paths.next_root,
             &app.package_info().version.to_string(),
         );
+        worker::take_previous_gpu_crash(&state);
         if let Some(problem) = token_problem.clone() {
             state.add_startup_notice(problem);
         }
@@ -538,7 +554,12 @@ fn build_application(
                 found_marks::get_found_mask,
                 text_detect::text_detect,
                 text_detect::cancel_text_detect,
+                stamps_find::find_stamps,
+                stamps_find::cancel_find_stamps,
                 commands::clear_results,
+                commands::hide_result,
+                commands::trash_result,
+                commands::trash_all_results,
                 commands::save_settings,
                 commands::set_preference,
                 system_accent::system_accent,
@@ -548,6 +569,8 @@ fn build_application(
                 commands::delete_recipe,
                 commands::plan_job,
                 commands::start_jobs,
+                commands::reorder_queue,
+                commands::remove_queued,
                 commands::open_edit_link,
                 commands::start_edit,
                 commands::choose_edit_references,
@@ -575,11 +598,14 @@ fn build_application(
                 patch_preview::cancel_patch_preview,
                 autopilot::request_diagnosis,
                 autopilot::use_suggestion,
+                autopilot::suggestion_cost,
                 autopilot::undo_suggestion,
                 commands::clear_preview_regions,
                 commands::note_preview_crop,
                 commands::retry_engine,
                 commands::retry_job_on_cpu,
+                commands::retry_job,
+                commands::retry_job_with,
                 commands::cancel_jobs,
                 commands::cancel_jobs_for_media,
                 commands::start_model_trials,
@@ -845,19 +871,244 @@ fn grant_dropped_webview_paths(app: &tauri::AppHandle, event: &tauri::WebviewEve
     }
 }
 
-/// On macOS, closing the window (Command-W or the close button) only hides it, as in other
-/// single-window Mac apps: the queue keeps running, and the Dock icon, Window > LocalSR or
-/// opening a file brings it back. Quit ends the app.
-fn hide_instead_of_close(window: &tauri::Window, event: &tauri::WindowEvent) {
-    #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitAction {
+    Allow,
+    Hide,
+    Wait,
+    Prompt,
+    KeepOpen,
+}
+
+#[derive(Clone, Copy)]
+enum ExitIntent {
+    Quit,
+    Close,
+    KeepRunning,
+}
+
+fn write_exit_decision(
+    intent: ExitIntent,
+    saving: bool,
+    waiting_or_running: bool,
+    pending: bool,
+    write_failed: bool,
+) -> ExitAction {
+    if cfg!(target_os = "macos") && matches!(intent, ExitIntent::Close) {
+        ExitAction::Hide
+    } else if pending || write_failed || matches!(intent, ExitIntent::KeepRunning) {
+        ExitAction::KeepOpen
+    } else if waiting_or_running {
+        ExitAction::Prompt
+    } else if saving {
+        ExitAction::Wait
+    } else {
+        ExitAction::Allow
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum QuitProgress {
+    #[default]
+    Idle,
+    Pending,
+    Approved,
+}
+
+pub(crate) fn quit_in_progress(state: &AppState) -> bool {
+    state
+        .quit
+        .lock()
+        .is_ok_and(|quit| *quit != QuitProgress::Idle)
+}
+
+fn quit_work(state: &AppState) -> error::AppResult<(bool, bool, u64)> {
+    let database = lock(&state.database)?;
+    let runtime = lock(&state.runtime)?;
+    let running = std::iter::once(&runtime.active_job_id)
+        .chain(&runtime.active_batch_job_ids)
+        .any(|id| !id.is_empty() && !runtime.saving.iter().any(|save| save.job_id == *id));
+    Ok((
+        !runtime.saving.is_empty(),
+        running || database.queued_job_count()? != 0,
+        state
+            .worker
+            .save_failures
+            .load(std::sync::atomic::Ordering::SeqCst),
+    ))
+}
+
+fn request_quit(app: &tauri::AppHandle, code: Option<i32>) -> bool {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return true;
+    };
+    if state
+        .worker
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+        || code.is_some_and(|code| code != 0)
+    {
+        return true;
+    }
+    let Ok(mut quit) = lock(&state.quit) else {
+        return false;
+    };
+    if *quit == QuitProgress::Approved {
+        return true;
+    }
+    if write_exit_decision(
+        ExitIntent::Quit,
+        false,
+        false,
+        *quit == QuitProgress::Pending,
+        false,
+    ) == ExitAction::KeepOpen
+    {
+        return false;
+    }
+    let failures = state
+        .worker
+        .save_failures
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    *quit = QuitProgress::Pending;
+    let state = Arc::clone(&state);
+    let app = app.clone();
+    drop(quit);
+    // Admission can be validating files or changing engines. Leave the native
+    // event loop available while the quit request takes a consistent snapshot.
+    thread::spawn(move || resolve_quit(app, state, failures, deadline));
+    false
+}
+
+fn resolve_quit(app: tauri::AppHandle, state: Arc<AppState>, failures: u64, deadline: Instant) {
+    loop {
+        let Ok(scheduler) = lock(&state.scheduler) else {
+            finish_quit(&app, &state, false);
+            return;
+        };
+        let Ok((saving, running, save_failures)) = quit_work(&state) else {
+            drop(scheduler);
+            finish_quit(&app, &state, false);
+            return;
+        };
+        let action = write_exit_decision(
+            ExitIntent::Quit,
+            saving,
+            running,
+            false,
+            failures != save_failures,
+        );
+        if action == ExitAction::Allow {
+            if let Ok(mut quit) = lock(&state.quit) {
+                *quit = QuitProgress::Approved;
+            }
+            app.exit(0);
+            return;
+        }
+        drop(scheduler);
+        match action {
+            ExitAction::Prompt => prompt_for_quit(app, state, false),
+            ExitAction::KeepOpen => finish_quit(&app, &state, false),
+            ExitAction::Wait if Instant::now() >= deadline => prompt_for_quit(app, state, true),
+            ExitAction::Wait => {
+                thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            ExitAction::Hide | ExitAction::Allow => unreachable!(),
+        }
+        return;
+    }
+}
+
+fn prompt_for_quit(app: tauri::AppHandle, state: Arc<AppState>, saving: bool) {
+    use tauri_plugin_dialog::{
+        DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+    };
+
+    let (message, keep) = if saving {
+        (
+            "A photo is still being saved. Quitting now may lose this result.",
+            "Keep saving",
+        )
+    } else {
+        (
+            "Quitting stops the unfinished work. Finished files are kept.",
+            "Keep running",
+        )
+    };
+    let quit = "Quit anyway";
+    // The first native button is the default. Closing the dialog also keeps the app open.
+    let prompt_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let mut dialog = prompt_app
+            .dialog()
+            .message(message)
+            .title("Quit before the run is finished?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                keep.into(),
+                quit.into(),
+                "Cancel".into(),
+            ));
+        if let Some(window) = prompt_app.get_webview_window("main") {
+            let _ = window.show();
+            dialog = dialog.parent(&window);
+        }
+        dialog.show_with_result(move |answer| {
+            let intent = if answer == MessageDialogResult::Custom(quit.into()) {
+                ExitIntent::Quit
+            } else {
+                ExitIntent::KeepRunning
+            };
+            let approved =
+                write_exit_decision(intent, false, false, false, false) == ExitAction::Allow;
+            finish_quit(&prompt_app, &state, approved);
+        });
+    });
+}
+
+fn finish_quit(app: &tauri::AppHandle, state: &Arc<AppState>, approved: bool) {
+    if approved {
+        if let Ok(_scheduler) = lock(&state.scheduler) {
+            if let Err(error) =
+                lock(&state.database).and_then(|db| db.cancel_queued_jobs_except(&[]))
+            {
+                eprintln!("LocalSR could not cancel waiting jobs before exiting: {error}");
+            }
+        }
+    }
+    let Ok(mut quit) = lock(&state.quit) else {
+        return;
+    };
+    *quit = if approved {
+        QuitProgress::Approved
+    } else {
+        QuitProgress::Idle
+    };
+    drop(quit);
+    if approved {
+        app.exit(0);
+    } else if let Err(error) = worker::dispatch_next(state, app) {
+        eprintln!("LocalSR could not resume its queue: {error}");
+    }
+}
+
+/// Keep the main window available until its quit request resolves. On macOS
+/// Close hides the window and leaves the queue running.
+fn handle_window_close(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         if window.label() == "main" {
             api.prevent_close();
-            let _ = window.hide();
+            if write_exit_decision(ExitIntent::Close, false, false, false, false)
+                == ExitAction::Hide
+            {
+                let _ = window.hide();
+            } else {
+                window.app_handle().exit(0);
+            }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (window, event);
 }
 
 pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
@@ -923,6 +1174,72 @@ fn smoke_terminal_exit_code(worker_status: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_quit_waits_for_the_rename_then_allows_exit() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, false, false),
+            ExitAction::Wait
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, false, false, false),
+            ExitAction::Allow
+        );
+    }
+
+    #[test]
+    fn lifecycle_quit_prompts_for_work_and_repeated_quit_keeps_one_request() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, true, false, false),
+            ExitAction::Prompt
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, true, false),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[test]
+    fn lifecycle_declining_a_prompt_keeps_the_window_open() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::KeepRunning, true, true, true, false),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[test]
+    fn lifecycle_failed_save_keeps_the_window_open() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, false, false, true),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lifecycle_macos_close_hides_and_quit_still_waits() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, true, false, false, false),
+            ExitAction::Hide
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, false, false),
+            ExitAction::Wait
+        );
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn lifecycle_windows_linux_close_waits_and_honors_failure() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, true, false, false, false),
+            ExitAction::Wait
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, false, false, false, true),
+            ExitAction::KeepOpen
+        );
+    }
 
     #[test]
     fn launch_requests_are_read_off_the_calling_thread_one_after_another() {

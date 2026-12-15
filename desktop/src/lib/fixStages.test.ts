@@ -10,23 +10,23 @@ describe('several fixes in one pass', () => {
   const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
   const noise = { fix: 'noise' as const, model_id: 'scunet_color_real_psnr' };
 
-  it('turns a fix on at its place in the order blur, JPEG, noise and off again', () => {
+  it('turns a fix on at its place in the order JPEG, noise, blur and off again', () => {
     expect(toggleFixStage([], 'noise').map((stage) => stage.fix)).toEqual(['noise']);
-    expect(toggleFixStage([noise], 'blur').map((stage) => stage.fix)).toEqual(['blur', 'noise']);
-    expect(toggleFixStage([blur, noise], 'jpeg').map((stage) => stage.fix)).toEqual([
-      'blur',
-      'jpeg',
-      'noise',
-    ]);
-    // A new fix has no model yet; resolving the recipe gives it one.
-    expect(toggleFixStage([blur], 'jpeg')[1]).toEqual({ fix: 'jpeg', model_id: '' });
-    // An order the user changed stays; the new fix goes before the first that follows it.
+    expect(toggleFixStage([noise], 'blur').map((stage) => stage.fix)).toEqual(['noise', 'blur']);
     expect(toggleFixStage([noise, blur], 'jpeg').map((stage) => stage.fix)).toEqual([
       'jpeg',
       'noise',
       'blur',
     ]);
-    expect(toggleFixStage([blur, jpeg, noise], 'jpeg')).toEqual([blur, noise]);
+    // A new fix has no model yet; resolving the recipe gives it one.
+    expect(toggleFixStage([blur], 'jpeg')[0]).toEqual({ fix: 'jpeg', model_id: '' });
+    // An order the user changed stays; the new fix goes before the first that follows it.
+    expect(toggleFixStage([blur, noise], 'jpeg').map((stage) => stage.fix)).toEqual([
+      'jpeg',
+      'blur',
+      'noise',
+    ]);
+    expect(toggleFixStage([jpeg, noise, blur], 'noise')).toEqual([jpeg, blur]);
   });
 
   it('moves one fix earlier or later and leaves the ends alone', () => {

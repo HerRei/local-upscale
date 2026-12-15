@@ -106,7 +106,7 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
   await showPane(page, 'media');
   await page.getByRole('tab', { name: /^Outputs/ }).click();
-  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await showPane(page, 'preview');
 
   // B-3: view-switch uses .seg-inline and roving tabindex.
@@ -148,4 +148,30 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await expect(hud.locator('.zoom-readout')).toBeVisible();
   await expect(hud.getByRole('button', { name: 'Fit', exact: true })).toHaveCount(1);
   await expect(hud.getByRole('button', { name: '1:1', exact: true })).toHaveCount(1);
+});
+
+test('ModelExample switch fits long model names and divider stays behind sticky actions', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Choose others…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Model library' });
+  await expect(dialog).toBeVisible();
+
+  // Select a model with a long display name and verify the segment stays within the example column.
+  await dialog.getByRole('button', { name: /RealPLKSR ×4 NomosWebPhoto/ }).click();
+  const example = dialog.locator('.example');
+  const switcher = dialog.getByRole('radiogroup', { name: 'Example picture' });
+  await expect(switcher).toBeVisible();
+  const exBox = (await example.boundingBox())!;
+  const swBox = (await switcher.boundingBox())!;
+  expect(swBox.x + swBox.width).toBeLessThanOrEqual(exBox.x + exBox.width + 1);
+
+  // Isolation keeps the example split handle inside its frame stacking context (below sticky actions).
+  const frameIsolation = await dialog
+    .locator('.example-frame')
+    .evaluate((el) => getComputedStyle(el).isolation);
+  expect(frameIsolation).toBe('isolate');
 });

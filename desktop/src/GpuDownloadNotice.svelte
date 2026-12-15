@@ -15,10 +15,10 @@
     <span>{message}</span>
   </div>
   <div class="buttons">
-    <button class="notice-button primary" type="button" on:click={onOpenDownloadPage}
+    <button class="button primary compact" type="button" on:click={onOpenDownloadPage}
       >Open download page</button
     >
-    <button class="notice-button" type="button" on:click={onDismiss}>Not now</button>
+    <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
   </div>
 </div>
 
@@ -68,19 +68,19 @@
     gap: var(--space-3);
     flex-wrap: wrap;
   }
-  .notice-button {
+  .buttons :global(.button) {
+    min-height: 0;
     padding: var(--space-3) 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: var(--text-md);
+    font-weight: 400;
   }
-  .notice-button.primary {
+  .buttons :global(.button.primary) {
     border-color: var(--accent);
+    box-shadow: none;
+    font-weight: 600;
+  }
+  .buttons :global(.button.primary:disabled) {
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 600;
   }
   @media (max-width: 899px) {
     .gpu-download-notice {

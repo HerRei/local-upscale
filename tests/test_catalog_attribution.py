@@ -77,9 +77,10 @@ def test_desktop_catalog_export_carries_attribution_fields_for_all_kinds() -> No
 
 
 def test_edit_catalog_entries_have_author_source_license_and_rights() -> None:
-    edit_models = json.loads(
+    raw_edit = json.loads(
         (ROOT / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
     )
+    edit_models = raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit
     assert edit_models
     for entry in edit_models:
         assert entry["author"].strip(), entry["model_id"]

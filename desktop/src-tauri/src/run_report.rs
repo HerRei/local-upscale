@@ -13,7 +13,7 @@
 //!   and to find the results. The host only reads the queue to write it; it starts nothing.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::{self, File},
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -30,6 +30,161 @@ use crate::{
     state::{lock, AppState},
     verified_dir::{FileIdentity, VerifiedDirHandle},
 };
+
+/// Photo timings, in nanoseconds on the host's monotonic clock since startup.
+#[derive(Default, Serialize)]
+struct PhotoStamps {
+    select: Option<u64>,
+    press: Option<u64>,
+    job_call: Option<u64>,
+    first_tile: Option<u64>,
+    last_tile: Option<u64>,
+    preview_ready: Option<u64>,
+    rename: Option<u64>,
+}
+
+const MAX_TIMING_JOBS: usize = 1024;
+
+pub(crate) struct PhotoTimings {
+    origin: Instant,
+    selections: BTreeMap<uuid::Uuid, u64>,
+    order: VecDeque<uuid::Uuid>,
+    jobs: BTreeMap<uuid::Uuid, PhotoStamps>,
+    handshake: Option<Instant>,
+    engine_offset: Option<i128>,
+}
+
+impl Default for PhotoTimings {
+    fn default() -> Self {
+        Self {
+            origin: Instant::now(),
+            selections: BTreeMap::new(),
+            order: VecDeque::new(),
+            jobs: BTreeMap::new(),
+            handshake: None,
+            engine_offset: None,
+        }
+    }
+}
+
+impl PhotoTimings {
+    fn nanos(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.origin).as_nanos() as u64
+    }
+
+    pub(crate) fn select(&mut self, id: &str, at: Instant) {
+        if let Ok(id) = uuid::Uuid::parse_str(id) {
+            if self.selections.len() == MAX_TIMING_JOBS {
+                if let Some(oldest) = self
+                    .selections
+                    .iter()
+                    .min_by_key(|(_, stamp)| *stamp)
+                    .map(|(id, _)| *id)
+                {
+                    self.selections.remove(&oldest);
+                }
+            }
+            self.selections.insert(id, self.nanos(at));
+        }
+    }
+
+    pub(crate) fn admit_photo(&mut self, id: &str, media_id: &str, press: Instant) {
+        let Ok(id) = uuid::Uuid::parse_str(id) else {
+            return;
+        };
+        if self.order.len() == MAX_TIMING_JOBS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.jobs.remove(&oldest);
+            }
+        }
+        self.order.push_back(id);
+        let select = uuid::Uuid::parse_str(media_id)
+            .ok()
+            .and_then(|id| self.selections.get(&id).copied());
+        self.jobs.insert(
+            id,
+            PhotoStamps {
+                select,
+                press: Some(self.nanos(press)),
+                ..PhotoStamps::default()
+            },
+        );
+    }
+
+    pub(crate) fn call(&mut self, ids: &[String], at: Instant) {
+        let time = self.nanos(at);
+        for id in ids.iter().filter_map(|id| uuid::Uuid::parse_str(id).ok()) {
+            if let Some(job) = self.jobs.get_mut(&id) {
+                // A photo retried in a new worker gets the new inference and save stamps.
+                *job = PhotoStamps {
+                    select: job.select,
+                    press: job.press,
+                    job_call: Some(time),
+                    ..PhotoStamps::default()
+                };
+            }
+        }
+    }
+
+    pub(crate) fn begin_handshake(&mut self, at: Instant) {
+        self.handshake = Some(at);
+        self.engine_offset = None;
+    }
+
+    pub(crate) fn finish_handshake(&mut self, at: Instant, data: &serde_json::Value) {
+        let Some(begin) = self.handshake.take() else {
+            return;
+        };
+        let Some(rx) = data["timing_clock_received_ns"].as_u64() else {
+            return;
+        };
+        let Some(tx) = data["timing_clock_sent_ns"].as_u64() else {
+            return;
+        };
+        if tx >= rx {
+            // Match the midpoints, excluding the time the engine spent preparing its reply.
+            let host = i128::from(self.nanos(begin)) + i128::from(self.nanos(at));
+            let engine = i128::from(rx) + i128::from(tx);
+            self.engine_offset = Some((host - engine) / 2);
+        }
+    }
+
+    pub(crate) fn worker_event(&mut self, envelope: &crate::types::WorkerEnvelope) {
+        let data = &envelope.data;
+        let Some(stamp) = self
+            .engine_offset
+            .zip(data["timing_ns"].as_u64())
+            .and_then(|(offset, time)| u64::try_from(offset + i128::from(time)).ok())
+        else {
+            return;
+        };
+        let Some(job) = data["job_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .and_then(|id| self.jobs.get_mut(&id))
+        else {
+            return;
+        };
+        if job.job_call.is_none() {
+            return;
+        }
+        match envelope.message_type.as_str() {
+            "tile_update" if data["phase"] == "started" => {
+                job.first_tile.get_or_insert(stamp);
+            }
+            "tile_update" if data["phase"] == "completed" => {
+                job.last_tile = Some(job.last_tile.map_or(stamp, |previous| previous.max(stamp)));
+            }
+            "result_picture_ready" => job.preview_ready = Some(stamp),
+            "job_completed" => job.rename = Some(stamp),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn diagnostics(&self) -> serde_json::Value {
+        serde_json::to_value(&self.jobs).expect("only UUIDs and numeric timestamps")
+    }
+}
 
 /// The file format version. A caller that does not know the version must not read the file.
 const REPORT_VERSION: u32 = 1;

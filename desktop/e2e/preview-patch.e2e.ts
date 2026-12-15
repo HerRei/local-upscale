@@ -828,7 +828,7 @@ test.describe('preview patch, lifecycle', () => {
     await page.keyboard.press('p');
     await expect(squareControls(page)).toBeVisible();
     // An open tooltip takes the first Esc.
-    await page.getByRole('button', { name: 'About Preview', exact: true }).focus();
+    await page.getByRole('button', { name: 'About Preview', exact: true }).click();
     await expect(page.getByRole('tooltip').filter({ visible: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);

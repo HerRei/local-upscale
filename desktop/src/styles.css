@@ -1202,6 +1202,17 @@ select:focus-visible {
   background: transparent;
   text-align: left;
 }
+.installed-row .link-button.danger {
+  min-height: 28px;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-weight: 500;
+}
+.installed-row .link-button.danger:where(:not(:disabled)):hover {
+  background: var(--danger-hover-bg);
+  text-decoration: none;
+}
 
 /* Narrow windows: the panes become pages, chosen with pane tabs (view-switch words). */
 .compact-nav {
@@ -1336,7 +1347,8 @@ select:focus-visible {
 .needs-you .terms {
   margin: var(--space-3) 0 0;
 }
-.needs-you .button.full {
+.needs-you .button {
+  width: 100%;
   margin-top: var(--space-3);
 }
 .panel-foot .inline-warning {
@@ -1479,6 +1491,10 @@ select:focus-visible {
   border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
+}
+.icon-button.compact {
+  width: var(--control-h-compact);
+  height: var(--control-h-compact);
 }
 .icon-button:hover:not(:disabled) {
   background: var(--hover);
@@ -3878,7 +3894,7 @@ select {
 }
 
 .button {
-  min-height: 30px;
+  min-height: var(--control-h);
   padding: 0 var(--space-5);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -3889,6 +3905,9 @@ select {
 }
 .button:hover:not(:disabled) {
   background: var(--hover);
+}
+.button:active:not(:disabled) {
+  background: color-mix(in srgb, var(--hover) 88%, var(--text));
 }
 .button.primary {
   border-color: transparent;
@@ -3901,15 +3920,6 @@ select {
 }
 .button.primary:active:not(:disabled) {
   background: var(--accent-press);
-}
-.button.accent-outline {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-text);
-}
-.button.accent-outline:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .finish-head-end {
   display: inline-flex;
@@ -4157,16 +4167,12 @@ select {
   border-color: var(--danger-border);
   background: var(--danger-fill);
 }
-.button.ghost {
-  border-color: transparent;
-  background: transparent;
+.button.danger:hover:not(:disabled),
+.button.danger:active:not(:disabled) {
+  background: var(--danger-hover-bg);
 }
 .button.compact {
   min-height: 28px;
-}
-.button.full {
-  width: 100%;
-  margin-top: var(--space-4);
 }
 .button:disabled {
   cursor: default;
@@ -5322,11 +5328,14 @@ select {
 .example {
   flex-shrink: 0;
   margin: 0;
+  width: 312px;
+  max-width: 100%;
   display: grid;
   gap: var(--space-4);
 }
 .example-frame {
   position: relative;
+  isolation: isolate;
   width: 312px;
   max-width: 100%;
   height: 195px;
@@ -5374,16 +5383,25 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3) 10px;
+  min-width: 0;
 }
-.example-switch {
-  flex-shrink: 0;
-  grid-auto-columns: auto;
-  grid-auto-flow: column;
-  grid-template-columns: none;
+.seg-inline.example-switch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
-.example-switch button {
+.seg-inline.example-switch button {
+  flex: 0 1 auto;
+  min-width: 0;
   min-height: 26px;
   padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.seg-inline.example-switch button:first-child {
+  flex-shrink: 0;
 }
 .example-caption {
   min-width: 0;
@@ -5470,6 +5488,16 @@ select {
   color: var(--text);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.link-button:where(:not(:disabled)):active {
+  color: var(--text);
+}
+.link-button.danger {
+  color: var(--danger-text);
+}
+.link-button.danger:where(:not(:disabled)):hover,
+.link-button.danger:where(:not(:disabled)):active {
+  color: var(--danger-text);
 }
 .link-button:disabled {
   opacity: var(--disabled-opacity);
@@ -5953,9 +5981,22 @@ select {
   gap: var(--space-4);
   min-width: 0;
 }
-.library-download-top .button {
+.library-download-top .button,
+.library-download-top .link-button {
   flex: none;
   white-space: nowrap;
+}
+.library-download-top .link-button {
+  min-height: 28px;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-weight: 500;
+}
+.library-download-top .link-button:where(:not(:disabled)):hover {
+  background: var(--hover);
+  text-decoration: none;
 }
 .library-download-top .eyebrow-actions {
   flex: none;
@@ -6667,6 +6708,10 @@ select {
 }
 .actions .button {
   justify-content: center;
+}
+.actions > .button.danger {
+  border-color: transparent;
+  background: transparent;
 }
 .pill {
   display: inline-flex;
@@ -8518,7 +8563,7 @@ label.setting-label {
   margin-right: -7px;
   color: var(--secondary);
   background: transparent;
-  border-color: transparent;
+  border: 1px solid transparent;
 }
 .top-settings-btn:hover {
   color: var(--text);

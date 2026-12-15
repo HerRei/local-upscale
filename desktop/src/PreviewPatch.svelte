@@ -691,6 +691,7 @@
         class:computing={patchComputing}
         class:dragging={Boolean(frameDrag?.active)}
         class:unmeasured={!screenRect}
+        role="group"
         aria-label="Preview square"
         style={cropStyle(
           { ...shown, target_width: shown.width, target_height: shown.height },

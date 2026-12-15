@@ -15,7 +15,7 @@ test.describe('Use as input', () => {
     );
     const tabs = page.getByRole('tablist', { name: 'Media' });
     await tabs.getByRole('tab', { name: /^Outputs/ }).click();
-    await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+    await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
     await use.click();
     await expect(tabs.getByRole('tab', { name: /^Inputs/ })).toHaveAttribute(
       'aria-selected',
@@ -30,7 +30,7 @@ test.describe('Use as input', () => {
     // The new input has no result yet, so the button is gone until a result is shown again.
     await expect(use).toHaveCount(0);
     await tabs.getByRole('tab', { name: /^Outputs/ }).click();
-    await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+    await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
     await use.click();
     await expect(page.getByRole('button', { name: /^alpine-lake-1-span\.png/ })).toHaveCount(1);
     expect(await hostCalls(page, 'use_result_as_input')).toHaveLength(2);
@@ -47,7 +47,7 @@ test('beside mode follows the result used as the next input', async ({ page }) =
   });
   const tabs = page.getByRole('tablist', { name: 'Media' });
   await tabs.getByRole('tab', { name: /^Outputs/ }).click();
-  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await page.getByRole('button', { name: 'Use as input' }).click();
   const call = (await hostCalls(page, 'use_result_as_input'))[0].args as { path: string };
   const folder = call.path.slice(0, call.path.lastIndexOf('/'));

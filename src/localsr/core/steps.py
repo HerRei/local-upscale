@@ -129,31 +129,10 @@ STEPS: tuple[StepDefinition, ...] = (
         parameters=(StepParameter(name="audio_denoise", kind="bool", default=False),),
     ),
     StepDefinition(
-        id="blur",
-        media=("image", "video"),
-        phase="restore",
-        order=10,
-        needs_model=True,
-        stage_kind="restore",
-        role="fix",
-        fix_kind="blur",
-        is_fix_stage=True,
-        fix_chip_order=2,
-        supports_mask=True,
-        in_image_pipeline=True,
-        in_recipe_stages=True,
-        label="Blur",
-        row_label="Fix blur",
-        short_name="blur",
-        parameters=(
-            StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
-        ),
-    ),
-    StepDefinition(
         id="jpeg",
         media=("image", "video"),
         phase="restore",
-        order=20,
+        order=10,
         needs_model=True,
         stage_kind="deblock",
         role="fix",
@@ -175,7 +154,7 @@ STEPS: tuple[StepDefinition, ...] = (
         id="noise",
         media=("image", "video"),
         phase="restore",
-        order=30,
+        order=20,
         needs_model=True,
         stage_kind="restore",
         role="fix",
@@ -188,6 +167,27 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Noise",
         row_label="Fix noise",
         short_name="noise",
+        parameters=(
+            StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
+        ),
+    ),
+    StepDefinition(
+        id="blur",
+        media=("image", "video"),
+        phase="restore",
+        order=30,
+        needs_model=True,
+        stage_kind="restore",
+        role="fix",
+        fix_kind="blur",
+        is_fix_stage=True,
+        fix_chip_order=2,
+        supports_mask=True,
+        in_image_pipeline=True,
+        in_recipe_stages=True,
+        label="Blur",
+        row_label="Fix blur",
+        short_name="blur",
         parameters=(
             StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
         ),
@@ -348,6 +348,7 @@ STEPS: tuple[StepDefinition, ...] = (
         needs_model=False,
         label="De-flicker",
         stage_label="De-flickering",
+        model_task="flicker",
         parameters=(
             StepParameter(name="deflicker", kind="bool", default=False),
             StepParameter(
@@ -395,6 +396,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Deinterlace",
         stage_label="Deinterlacing",
         required_feature="video_deinterlace",
+        model_task="deinterlace",
         parameters=(
             # frame: one frame per frame; field: one per field (double rate); film: inverse
             # telecine of a 3:2 pulldown (29.97 to 23.976 fps); detect: the scan check picks
@@ -598,6 +600,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Temporal denoise",
         stage_label="Denoising over time",
         required_feature="video_temporal_denoise",
+        model_task="video_denoise",
         parameters=(
             # 0 leaves the frames as they are; higher lets a neighbour count where it matches
             # the frame less well, which removes more noise and risks ghosts behind motion.
@@ -627,6 +630,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Text",
         stage_label="Restoring text",
         required_feature="image_text",
+        model_task="text",
         downloads=("ppocrv4_text_detector",),
         parameters=(
             # 0 leaves the main model's result in the text, 1 replaces it with the faithful one.

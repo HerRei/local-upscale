@@ -93,9 +93,12 @@
     zoomLimits,
   } from './lib/viewport';
   import type {
+    CatalogModel,
+    DeviceInfo,
     MediaItem,
     PatchRegion,
     PatchState,
+    UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
     WorkerEnvelope,
@@ -274,6 +277,11 @@
   export let textSensitivity = 0.5;
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
+  export let catalogModels: readonly CatalogModel[] = [];
+  export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let settingsLocked = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
   export let videoEngineBusy = false;
   export let videoWaiting = false;
   export let videoPlayerReady = false;
@@ -2525,6 +2533,20 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointermove={(event) => {
+    if (!pointerOverCanvas || !canvasWell) return;
+    const rect = canvasWell.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    if (
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom
+    ) {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }
+  }}
   on:blur={() => {
     holdingOriginal = false;
     spaceHeld = false;
@@ -2734,6 +2756,10 @@
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }}
+    on:mouseleave={() => {
       pointerOverCanvas = false;
       paintRing = null;
     }}
@@ -2952,6 +2978,11 @@
                 sensitivity={textSensitivity}
                 setSensitivity={onTextSensitivity}
                 retry={onRetryTextFind}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'repair' && findOffered}
@@ -2968,6 +2999,11 @@
                 find={onFind}
                 stop={onStopFind}
                 clearFound={onClearFound}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'remove'}

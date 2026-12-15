@@ -10,7 +10,7 @@
     resultActionLabels,
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
-  import { DownloadRun } from './lib/downloadSummary';
+  import { createModelDownloads } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
@@ -40,6 +40,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { writable } from 'svelte/store';
   import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
@@ -95,13 +96,11 @@
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
-  import PerformanceDialog from './PerformanceDialog.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
   import TopNotices from './TopNotices.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
-  import SettingsSheet from './SettingsSheet.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { createCrashReports } from './lib/crashReports';
@@ -109,8 +108,6 @@
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
-  import ModelLibrary from './ModelLibrary.svelte';
-  import RecipesLibrary from './RecipesLibrary.svelte';
   import {
     editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
@@ -134,17 +131,14 @@
   import {
     activeStepStages,
     choosePresetModel,
-    displayName,
     effectiveVideoTask,
     fixesOf,
-    FIX_LABELS,
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
     isSlowMotionResult,
     stageTargets,
     stepStagesReady,
-    withKeptBytes,
     presetSlot,
     photoModel,
     photoModelRunsAt1x,
@@ -225,7 +219,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
+  import { createEngineManager } from './lib/engineManager';
   import { setErrorContext } from './lib/errorContext';
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
@@ -240,15 +235,52 @@
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
-  import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
-  import { carriesOn, strongestPlace, suggestedEntries, suggestionHolds } from './lib/autopilot';
+  import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
+  import {
+    PreviewSquare,
+    draftSettingsFor,
+    followAutopilotSuggestionPick,
+    footPreviewTitleFor,
+    isFootPreviewDisabled,
+    isPatchActive,
+    isSectionDisabled,
+    isSectionOffer,
+    isSectionSequence,
+    isSquareDisabled,
+    isSquareOffered,
+    patchActiveAnswerFor,
+    patchBBundleFor,
+    patchBModelFor,
+    patchBNameFor,
+    patchCompareFor,
+    patchDownloadSizeFor,
+    patchDragReadyFor,
+    patchEstimateSecondsFor,
+    patchInputFor,
+    patchMissingModelFor,
+    patchMissingStageFor,
+    patchMissingStepIdFor,
+    patchMissingTargetFor,
+    patchRowLabel,
+    patchSlotStageFor,
+    patchStageLimitFor,
+    patchSyncPlanFor,
+    previewMediaReasonFor,
+    sectionDisabledReasonFor,
+    squareDisabledReasonFor,
+    suggestionModelNameFor,
+    type PatchSlot,
+    type PatchWanted,
+    type StepDraft,
+    type SuggestionPick,
+  } from './lib/previewSquare';
+  import { carriesOn, strongestPlace, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
-    AutopilotChange,
     AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
@@ -257,7 +289,6 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
-    EngineDownloadStatus,
     FixKind,
     IntegrationStatus,
     JobRecord,
@@ -266,7 +297,6 @@
     MediaResults,
     ModelDownloadStatus,
     PatchRegion,
-    PatchState,
     PatchReplace,
     ModelMoveProgress,
     PairChoice,
@@ -283,6 +313,12 @@
   import { errorMessageText } from './lib/plainError';
   import * as statusText from './lib/statusText';
   import * as startReasons from './lib/startReasons';
+  import {
+    readBenchmarkAdded,
+    readBenchmarkRunPrefs,
+    writeBenchmarkAdded,
+  } from './lib/benchmarkPrefs';
+  import { createHostNotices } from './lib/hostNotices';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -292,30 +328,15 @@
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
   let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
-  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
   let benchmarkAddedIds: string[] = readBenchmarkAdded();
   let benchmarkDownloadId = '';
   let benchmarkCancelled = false;
   let benchmarkRemovalMessage = '';
   let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function readBenchmarkAdded(): string[] {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
-      return Array.isArray(value)
-        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
-        : [];
-    } catch {
-      return [];
-    }
-  }
   function setBenchmarkAdded(ids: string[]): void {
     benchmarkAddedIds = ids;
-    try {
-      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
-    } catch {
-      /* Keep in memory. */
-    }
+    writeBenchmarkAdded(ids);
   }
   function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
     if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
@@ -323,17 +344,45 @@
 
   let benchmarkError = '';
   let benchmarkTile: WorkerEnvelope | undefined;
-  let downloadErrors: Record<string, string> = {};
-  let downloadFailures: Record<string, DownloadFailure> = {};
-  /** What an interrupted or cancelled download kept per model id, until it completes. */
-  let keptDownloadBytes: Record<string, number> = {};
-  let downloadAcceptedTerms: Record<string, boolean> = {};
-  let rememberedFailureIds: string[] = [];
-  const cancelledDownloads = new Set<string>();
-  const inflightDownloads = new Map<string, Promise<void>>();
-  const downloadWaiters = new Map<string, Array<() => void>>();
-  let cancellingDownloads = false;
-  const downloadRun = new DownloadRun();
+  const modelDownloads = createModelDownloads({
+    getSnapshot: () => snapshot,
+    getDownloadMap: () => downloadMap,
+    getActiveDownloads: () => activeDownloads,
+    getActiveDownload: () => activeDownload,
+    hasAcceptedTerms: (modelId) => Boolean(termsAccepted[modelId]),
+    getPreparation: () => ({ preparing, preparingCancelled, preparingPendingIds }),
+    setPreparation: (next) => {
+      if (next.preparing !== undefined) preparing = next.preparing;
+      if (next.preparingCancelled !== undefined) preparingCancelled = next.preparingCancelled;
+      if (next.preparingThen !== undefined) preparingThen = next.preparingThen;
+      if (next.preparingTotalBytes !== undefined) preparingTotalBytes = next.preparingTotalBytes;
+      if (next.preparingPendingIds !== undefined) preparingPendingIds = next.preparingPendingIds;
+    },
+    clearStartAfterDownload: (modelId) => {
+      if (modelId === undefined || (startAfterDownload && startAfterIds.includes(modelId))) {
+        startAfterDownload = '';
+        startAfterIds = [];
+      }
+    },
+    refresh,
+    showModal,
+    attempt,
+  });
+  const {
+    downloadErrors,
+    downloadFailures,
+    rememberedFailureIds,
+    cancellingDownloads,
+    keptDownloadBytes,
+    downloadRun,
+    downloadWaiters,
+    settleDownloadWaiters,
+    cancelPreparation,
+    cancelDownloadById,
+    cancelAllDownloads,
+    retryDownload,
+    dismissDownloadError,
+  } = modelDownloads;
   $: benchmarkScores = snapshot.latest_benchmark?.device_history?.length
     ? snapshot.latest_benchmark.device_history
     : (snapshot.latest_benchmark?.device_results ?? []);
@@ -835,7 +884,6 @@
   let preparingCancelled = false;
   let preparingThen = '';
   let preparingTotalBytes = 0;
-  let preparingIds: string[] = [];
   let preparingPendingIds: string[] = [];
   /** Set when a "Download …, then …" finished but the task or the pictures it was pressed for
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
@@ -850,6 +898,62 @@
   let settingsOpen = false;
   let settingsSection: SettingsSection = 'general';
   let settingsFocusTarget: 'hardware' | 'ffmpeg' | null = null;
+  let modelLibraryComponent: typeof import('./ModelLibrary.svelte').default | null = null;
+  let recipesLibraryComponent: typeof import('./RecipesLibrary.svelte').default | null = null;
+  let settingsSheetComponent: typeof import('./SettingsSheet.svelte').default | null = null;
+  let performanceDialogComponent: typeof import('./PerformanceDialog.svelte').default | null = null;
+
+  function createLazyDialog<T>(
+    name: string,
+    load: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+    onFail: () => void,
+  ): () => Promise<boolean> {
+    let loaded = false;
+    let pending: Promise<boolean> | null = null;
+    return () => {
+      if (loaded) return Promise.resolve(true);
+      pending ??= load()
+        .then((mod) => {
+          loaded = true;
+          assign(mod.default);
+          return true;
+        })
+        .catch((error) => {
+          pending = null;
+          onFail();
+          showModal(`Could not open ${name}`, String(error));
+          return false;
+        });
+      return pending;
+    };
+  }
+
+  const ensureModelLibrary = createLazyDialog(
+    'Model library',
+    () => import('./ModelLibrary.svelte'),
+    (component) => (modelLibraryComponent = component),
+    () => (libraryOpen = false),
+  );
+  const ensureRecipesLibrary = createLazyDialog(
+    'Recipes',
+    () => import('./RecipesLibrary.svelte'),
+    (component) => (recipesLibraryComponent = component),
+    () => (recipesLibraryOpen = false),
+  );
+  const ensureSettingsSheet = createLazyDialog(
+    'Settings',
+    () => import('./SettingsSheet.svelte'),
+    (component) => (settingsSheetComponent = component),
+    () => (settingsOpen = false),
+  );
+  const ensurePerformanceDialog = createLazyDialog(
+    'Performance & Diagnostics',
+    () => import('./PerformanceDialog.svelte'),
+    (component) => (performanceDialogComponent = component),
+    () => {},
+  );
+
   function openSettings(
     section: SettingsSection = 'general',
     focusTarget: 'hardware' | 'ffmpeg' | null = null,
@@ -857,6 +961,7 @@
     settingsSection = section;
     settingsFocusTarget = focusTarget;
     settingsOpen = true;
+    ensureSettingsSheet();
   }
   let startingJob = false;
   let requestingCancel = false;
@@ -1286,7 +1391,7 @@
   const downloadClock = (_downloads: ModelDownloadStatus[], _second: number) =>
     performance.now() / 1000;
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
-  $: if (activeDownloads.length === 0) cancellingDownloads = false;
+  $: if (activeDownloads.length === 0) $cancellingDownloads = false;
   $: downloadNow = downloadClock(activeDownloads, etaSecond);
   $: downloadRun.observe(activeDownloads, downloadNow);
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
@@ -2411,7 +2516,7 @@
   }
   $: downloads = pendingDownloads(
     startRepairDownload ? [...plan, startRepairDownload] : plan,
-    keptDownloadBytes,
+    $keptDownloadBytes,
   );
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
   // Every model the plan still needs is already downloading (started from the library, say):
@@ -2445,7 +2550,7 @@
         editBlockReason ||
         (editModel?.terms_acceptance_required && !termsAccepted[editModel.model_id]))
     );
-  $: if (startAfterDownload && startAfterIds.some((id) => downloadErrors[id])) {
+  $: if (startAfterDownload && startAfterIds.some((id) => $downloadErrors[id])) {
     startAfterDownload = '';
     startAfterIds = [];
   }
@@ -2486,8 +2591,8 @@
     else downloadedNote = 'Downloaded. Press Start.';
   }
   $: downloadFailureLine = (() => {
-    const failures = rememberedFailureIds
-      .map((id) => downloadFailures[id])
+    const failures = $rememberedFailureIds
+      .map((id) => $downloadFailures[id])
       .filter((entry): entry is DownloadFailure => Boolean(entry));
     if (!failures.length) return null;
     const first = failures[0];
@@ -3051,7 +3156,7 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
-      for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
+      previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
       startEstimate.dispose();
@@ -3375,7 +3480,7 @@
     if (message.type === 'job_started') {
       lastCompletedMediaId = '';
       lastFailureMediaId = '';
-      rememberedFailureIds = [];
+      modelDownloads.clearRememberedFailures();
       livePreviewWarning = '';
       if (!pinned) resetView();
       resetProgressivePreview(messageJob);
@@ -3419,75 +3524,8 @@
     if (message.type === 'job_completed' || message.type === 'video_job_completed') {
       scheduleRefresh();
     }
-    if (
-      message.type === 'download-queued' ||
-      message.type === 'download-started' ||
-      message.type === 'download-completed' ||
-      message.type === 'download-cancelled'
-    ) {
-      const id = String(message.data.model_id ?? '');
-      if (message.type === 'download-queued' || message.type === 'download-started') {
-        if (!hadActiveDownloads) {
-          rememberedFailureIds = [];
-        } else if (id) {
-          rememberedFailureIds = rememberedFailureIds.filter((item) => item !== id);
-        }
-        if (id) {
-          cancelledDownloads.delete(id);
-        }
-      } else if (message.type === 'download-completed' && id) {
-        downloadRun.completed(id);
-        settleDownloadWaiters(id);
-      } else if (message.type === 'download-cancelled' && id) {
-        cancelledDownloads.delete(id);
-        if (startAfterDownload && startAfterIds.includes(id)) {
-          startAfterDownload = '';
-          startAfterIds = [];
-        }
-        downloadRun.dropped(id);
-        settleDownloadWaiters(id);
-      }
-      if (id && (message.type === 'download-completed' || message.type === 'download-cancelled')) {
-        keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
-      }
-      if (id && id in downloadErrors) {
-        const nextErrors = { ...downloadErrors };
-        delete nextErrors[id];
-        downloadErrors = nextErrors;
-      }
-      if (id && id in downloadFailures) {
-        const nextFailures = { ...downloadFailures };
-        delete nextFailures[id];
-        downloadFailures = nextFailures;
-      }
-      if (message.type === 'download-completed') scheduleRefresh();
-    } else if (message.type === 'download-failed') {
-      const id = String(message.data.model_id ?? '');
-      if (id) settleDownloadWaiters(id);
-      if (id && !cancelledDownloads.has(id)) {
-        downloadRun.dropped(id);
-        keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
-        const errorMessage = String(message.data.error_message ?? 'Download failed.');
-        downloadErrors = {
-          ...downloadErrors,
-          [id]: errorMessage,
-        };
-        downloadFailures = {
-          ...downloadFailures,
-          [id]: {
-            modelId: id,
-            name: modelDisplayName(snapshot, id),
-            reason: parseFailureReason(message.data.reason),
-            done: Number(message.data.downloaded_bytes ?? 0) || 0,
-            total: Number(message.data.total_bytes ?? 0) || modelDownloadSize(snapshot, id),
-            message: errorMessage,
-          },
-        };
-        if (!rememberedFailureIds.includes(id)) {
-          rememberedFailureIds = [...rememberedFailureIds, id];
-        }
-      }
-    }
+    modelDownloads.handleWorkerDownload(message, hadActiveDownloads);
+    if (message.type === 'download-completed') scheduleRefresh();
   }
 
   function queueRuntimePulse(message: WorkerEnvelope): void {
@@ -4000,6 +4038,7 @@
     trialMedia =
       trialBase && selectedImage ? { id: selectedImage.id, name: selectedImage.name } : undefined;
     libraryOpen = true;
+    ensureModelLibrary();
   }
 
   let trialBase: StartBatchInput | undefined;
@@ -4089,162 +4128,17 @@
     }
   }
 
-  const FAILURE_REASONS = new Set<DownloadFailure['reason']>([
-    'offline',
-    'server',
-    'damaged',
-    'disk_full',
-    'folder',
-    'other',
-  ]);
-
-  function parseFailureReason(raw: unknown): DownloadFailure['reason'] {
-    return typeof raw === 'string' && FAILURE_REASONS.has(raw as DownloadFailure['reason'])
-      ? (raw as DownloadFailure['reason'])
-      : 'other';
-  }
-
-  function recordDownloadFailure(modelId: string, error: unknown): void {
-    const message = errorMessageText(error);
-    if (!(modelId in downloadFailures)) {
-      downloadFailures = {
-        ...downloadFailures,
-        [modelId]: {
-          modelId,
-          name: modelDisplayName(snapshot, modelId),
-          reason: 'other',
-          done: 0,
-          total: modelDownloadSize(snapshot, modelId),
-          message,
-        },
-      };
-    }
-    if (!rememberedFailureIds.includes(modelId)) {
-      rememberedFailureIds = [...rememberedFailureIds, modelId];
-    }
-  }
-
-  async function downloadModels(
+  function downloadModels(
     models: (CatalogModel | CatalogVideoModel | EditModel | undefined)[],
     thenText = startVerb,
   ): Promise<boolean> {
-    const uniqueTargets = new Map<string, CatalogModel | CatalogVideoModel | EditModel>();
-    for (const model of models) {
-      if (model && !model.installed && model.automated_download_allowed) {
-        uniqueTargets.set(model.model_id, model);
-      }
-    }
-    const targets = [...uniqueTargets.values()];
-    if (!targets.length) return true;
-    preparing = true;
-    preparingCancelled = false;
-    preparingThen = thenText;
-    preparingTotalBytes = targets.reduce((sum, model) => {
-      const size = 'size_bytes' in model ? model.size_bytes : model.total_size_bytes;
-      return sum + (size || 0);
-    }, 0);
-    preparingIds = targets.map((model) => model.model_id);
-    preparingPendingIds = [...preparingIds];
-    rememberedFailureIds = [];
-    let results: PromiseSettledResult<void>[] = [];
-    try {
-      results = await Promise.allSettled(
-        targets.map(async (model) => {
-          const existing = inflightDownloads.get(model.model_id);
-          if (existing) {
-            try {
-              await existing;
-              return;
-            } finally {
-              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-            }
-          }
-          if (downloadMap.has(model.model_id)) {
-            try {
-              await waitForExternalDownload(model.model_id);
-              if (downloadErrors[model.model_id]) {
-                throw new Error(downloadErrors[model.model_id]);
-              }
-              return;
-            } finally {
-              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-            }
-          }
-          dismissDownloadError(model.model_id);
-          cancelledDownloads.delete(model.model_id);
-          let requestPromise: Promise<void> | undefined;
-          try {
-            const accepted = Boolean(termsAccepted[model.model_id]);
-            downloadAcceptedTerms[model.model_id] = accepted;
-            requestPromise = (async () => {
-              await api.downloadModel(model.model_id, accepted);
-              await refresh();
-              await tick();
-            })();
-            inflightDownloads.set(model.model_id, requestPromise);
-            await requestPromise;
-          } catch (error) {
-            const message = errorMessageText(error);
-            const modelCancelled = cancelledDownloads.delete(model.model_id);
-            const wasCancelled =
-              preparingCancelled || modelCancelled || message.includes('download cancelled');
-            if (!wasCancelled) {
-              downloadErrors = { ...downloadErrors, [model.model_id]: message };
-              recordDownloadFailure(model.model_id, error);
-            }
-            throw error;
-          } finally {
-            if (requestPromise && inflightDownloads.get(model.model_id) === requestPromise) {
-              inflightDownloads.delete(model.model_id);
-            }
-            preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-          }
-        }),
-      );
-    } finally {
-      preparing = false;
-      preparingThen = '';
-      preparingTotalBytes = 0;
-      preparingIds = [];
-      preparingPendingIds = [];
-    }
-    const ok = !preparingCancelled && results.every((result) => result.status === 'fulfilled');
-    await refresh();
-    return ok;
+    return modelDownloads.downloadModels(models, thenText);
   }
 
-  /** Stop the downloads Start began; nothing starts afterwards. */
-  async function cancelPreparation(): Promise<void> {
-    preparingCancelled = true;
-    const remaining = new Set(
-      preparingIds.length ? preparingIds : activeDownloads.map((item) => item.model_id),
-    );
-    for (const id of remaining) {
-      inflightDownloads.delete(id);
-      cancelledDownloads.add(id);
-    }
-    // The host registers a download a moment after Start asks for it.
-    for (let attempt = 0; attempt < 30 && preparing && remaining.size > 0; attempt += 1) {
-      await Promise.all(
-        [...remaining].map(async (modelId) => {
-          if (!preparingPendingIds.includes(modelId) && !downloadMap.has(modelId)) {
-            remaining.delete(modelId);
-            return;
-          }
-          try {
-            await api.cancelDownload(modelId);
-            remaining.delete(modelId);
-          } catch {
-            // Not registered yet; try again shortly.
-          }
-        }),
-      );
-      if (remaining.size === 0 || !preparing) return;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-
-  async function prepareAndStart(thenText?: string): Promise<void> {
+  async function prepareAndStart(
+    thenText?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+  ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4270,7 +4164,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4296,6 +4190,7 @@
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
   async function startScope(batch: boolean): Promise<void> {
+    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4306,8 +4201,8 @@
     const settledAfter = await planClient.settled();
     if (settledAfter.status === 'error') return;
     await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb);
-    else await start();
+    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -4828,24 +4723,30 @@
 
   let folderScanNote = '';
   async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
     try {
-      await settleSettingsForDestination();
+      if (!duringRun) await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
       if (!folder) return;
       folderScanNote = folder.resultsLeftOut
         ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
         : '';
       if (!folder.paths.length) return;
+      duringRun ||= Boolean(folder.queueRunning) || runBusy;
       await api.addMedia(folder.paths, false);
-      await api.saveSettings({
-        ...snapshot.settings,
-        batch_mode: true,
-        ...(!runBusy &&
-        (settings.output_location ?? 'folder') === 'folder' &&
-        folder.outputDirectory
-          ? { output_directory: folder.outputDirectory }
-          : {}),
-      });
+      duringRun ||= runBusy;
+      if (!duringRun) {
+        await api.saveSettings(
+          {
+            ...snapshot.settings,
+            batch_mode: true,
+            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+              ? { output_directory: folder.outputDirectory }
+              : {}),
+          },
+          true,
+        );
+      }
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
       return;
@@ -4853,7 +4754,7 @@
     mainTab = 'preview';
     page = 'preview';
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
@@ -4931,249 +4832,45 @@
   }
 
   let updateNoticeVisible = false;
-  let engineDialogOpen = false;
-  let engineActionBusy = false;
-  let engineRefreshingCatalog = false;
-  let engineError = '';
-  let engineErrorBackend = '';
-  let engineErrorAction: 'download' | 'use' | 'remove' | 'verify' | '' = '';
-  let engineVerifiedBackend = '';
+  const {
+    engineDialogOpen,
+    engineActionBusy,
+    engineRefreshingCatalog,
+    engineError,
+    engineVerifiedBackend,
+    handleEngineStatus,
+    refreshEngineCatalogList,
+    openEngineManager,
+    closeEngineManager,
+    downloadEngine,
+    cancelEngineDownload,
+    activateEngine,
+    verifyInstalledEngine,
+    deleteEngine,
+    importEngineFromFile,
+  } = createEngineManager({
+    api,
+    getSnapshot: () => snapshot,
+    refresh,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+  });
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
 
-  function clearEngineError(): void {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-  }
-
-  function handleEngineStatus(status: EngineDownloadStatus): void {
-    if (!snapshot.engines) return;
-    snapshot = {
-      ...snapshot,
-      engines: {
-        ...snapshot.engines,
-        download: status,
-      },
-    };
-    if (status.stage === 'error') {
-      engineError = status.error ? plainEngineError(status.error) : 'Engine installation failed.';
-      engineErrorBackend = status.backend;
-      engineErrorAction = 'download';
-    } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      clearEngineError();
-    } else if (status.stage === 'installed') {
-      clearEngineError();
-      void refresh();
-    }
-  }
-
-  async function refreshEngineCatalogList(): Promise<void> {
-    if (engineRefreshingCatalog) return;
-    engineRefreshingCatalog = true;
-    clearEngineError();
-    try {
-      const catalog = await api.refreshEngineCatalog();
-      if (snapshot.engines) {
-        snapshot = {
-          ...snapshot,
-          engines: {
-            ...snapshot.engines,
-            catalog,
-            catalog_error: null,
-          },
-        };
-      }
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineRefreshingCatalog = false;
-    }
-  }
-
-  async function openEngineManager(): Promise<void> {
-    clearEngineError();
-    engineVerifiedBackend = '';
-    engineDialogOpen = true;
-    if (
-      snapshot.engines?.supported &&
-      snapshot.engines.configured &&
-      !snapshot.engines.catalog.length
-    ) {
-      await refreshEngineCatalogList();
-    }
-  }
-
-  function closeEngineManager(): void {
-    engineDialogOpen = false;
-    clearEngineError();
-    engineVerifiedBackend = '';
-  }
-
-  async function downloadEngine(backend: string): Promise<void> {
-    clearEngineError();
-    try {
-      await api.installEngine(backend);
-      await refresh();
-    } catch (error) {
-      if (snapshot.engines?.download.stage !== 'cancelled' && !/cancelled/i.test(String(error))) {
-        engineError = plainEngineError(error);
-        engineErrorBackend = backend;
-        engineErrorAction = 'download';
-      }
-      await refresh().catch(() => undefined);
-    }
-  }
-
-  async function cancelEngineDownload(): Promise<void> {
-    try {
-      await api.cancelEngineInstall();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    }
-  }
-
-  async function activateEngine(backend: string): Promise<void> {
-    if (engineActionBusy) return;
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.useEngine(backend);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = backend;
-      engineErrorAction = 'use';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function verifyInstalledEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.verifyEngine(id);
-      engineVerifiedBackend = targetBackend;
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'verify';
-      await refresh().catch(() => undefined);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function deleteEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    clearEngineError();
-    engineVerifiedBackend = '';
-    try {
-      await api.removeEngine(id);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'remove';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function importEngineFromFile(): Promise<void> {
-    if (engineActionBusy) return;
-    clearEngineError();
-    let path: string | null = null;
-    try {
-      path = await api.chooseEngineManifest();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      return;
-    }
-    if (!path) return;
-    engineActionBusy = true;
-    try {
-      await api.importEngine(path);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  let linuxMenuBusy = false;
-
-  async function acceptLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.installLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_offer: false,
-        linux_menu_installed: true,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not add to applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function removeLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.uninstallLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_installed: false,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not remove from applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function dismissLinuxMenu(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      linux_menu_offer: false,
-      settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissLinuxMenuPrompt()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
-
-  async function dismissGpuDownloadNotice(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      settings: { ...snapshot.settings, gpu_download_notice_dismissed: true },
-      gpu_download_notice: null,
-      // Not now also turns down the engine a moved portable folder is offered.
-      engines: snapshot.engines && { ...snapshot.engines, offer_after_move: null },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissGpuDownloadNotice()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
+  const {
+    linuxMenuBusy,
+    acceptLinuxMenu,
+    removeLinuxMenu,
+    dismissLinuxMenu,
+    dismissGpuDownloadNotice,
+  } = createHostNotices({
+    getSnapshot: () => snapshot,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+    showModal,
+  });
 
   let consentPath = '';
   let consentRequest = 0;
@@ -5461,134 +5158,11 @@
     resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
-  function dismissDownloadError(modelId: string): void {
-    if (modelId in downloadErrors) {
-      const nextErrors = { ...downloadErrors };
-      delete nextErrors[modelId];
-      downloadErrors = nextErrors;
-    }
-    if (modelId in downloadFailures) {
-      const nextFailures = { ...downloadFailures };
-      delete nextFailures[modelId];
-      downloadFailures = nextFailures;
-    }
-    if (rememberedFailureIds.includes(modelId)) {
-      rememberedFailureIds = rememberedFailureIds.filter((id) => id !== modelId);
-    }
-  }
-
-  function settleDownloadWaiters(modelId: string): void {
-    const waiters = downloadWaiters.get(modelId);
-    if (!waiters) return;
-    downloadWaiters.delete(modelId);
-    for (const wake of waiters) wake();
-  }
-
-  function waitForExternalDownload(modelId: string): Promise<void> {
-    if (!downloadMap.has(modelId)) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const list = downloadWaiters.get(modelId) ?? [];
-      list.push(resolve);
-      downloadWaiters.set(modelId, list);
-    });
-  }
-
-  async function cancelDownloadById(modelId: string): Promise<void> {
-    if (startAfterDownload && startAfterIds.includes(modelId)) {
-      startAfterDownload = '';
-      startAfterIds = [];
-    }
-    inflightDownloads.delete(modelId);
-    cancelledDownloads.add(modelId);
-    await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
-  }
-
-  async function cancelAllDownloads(): Promise<void> {
-    const ids = activeDownloads.map((item) => item.model_id);
-    if (!ids.length) return;
-    startAfterDownload = '';
-    startAfterIds = [];
-    cancellingDownloads = true;
-    for (const id of ids) {
-      inflightDownloads.delete(id);
-      cancelledDownloads.add(id);
-    }
-    await Promise.allSettled(ids.map((id) => api.cancelDownload(id)));
-    cancellingDownloads = false;
-  }
-
-  async function runDownload(
+  function runDownload(
     target: CatalogModel | CatalogVideoModel | EditModel | undefined = currentDownloadTarget,
     accepted?: boolean,
   ): Promise<void> {
-    if (!target) return;
-    const existing = inflightDownloads.get(target.model_id);
-    if (existing) {
-      try {
-        await existing;
-      } catch {
-        /* handled by the request that started it */
-      }
-      return;
-    }
-    if (downloadMap.has(target.model_id)) {
-      await waitForExternalDownload(target.model_id);
-      return;
-    }
-    accepted ??= Boolean(termsAccepted[target.model_id]);
-    if (target.terms_acceptance_required && !accepted) {
-      showModal('Review the model terms', 'Confirm the model-specific license before downloading.');
-      return;
-    }
-    if (target.automated_download_allowed) {
-      downloadAcceptedTerms[target.model_id] = accepted;
-    }
-    dismissDownloadError(target.model_id);
-    if (!activeDownload) {
-      rememberedFailureIds = [];
-    }
-    cancelledDownloads.delete(target.model_id);
-    let requestPromise: Promise<void> | undefined;
-    try {
-      if (!target.automated_download_allowed) {
-        const sourcePath = await api.chooseCustomModel();
-        if (!sourcePath) return;
-        await api.importCatalogModel(target.model_id, sourcePath, accepted);
-        await refresh();
-      } else {
-        requestPromise = (async () => {
-          await api.downloadModel(target.model_id, accepted);
-          await refresh();
-          await tick();
-        })();
-        inflightDownloads.set(target.model_id, requestPromise);
-        await requestPromise;
-      }
-    } catch (error) {
-      const message = errorMessageText(error);
-      const wasCancelled =
-        cancelledDownloads.delete(target.model_id) || message.includes('download cancelled');
-      if (wasCancelled) {
-        await refresh();
-        return;
-      }
-      downloadErrors = { ...downloadErrors, [target.model_id]: message };
-      if (!target.automated_download_allowed) {
-        showModal('Import failed', message);
-        return;
-      }
-      recordDownloadFailure(target.model_id, error);
-    } finally {
-      if (requestPromise && inflightDownloads.get(target.model_id) === requestPromise) {
-        inflightDownloads.delete(target.model_id);
-      }
-    }
-  }
-
-  async function retryDownload(modelId: string): Promise<void> {
-    const target = findDownloadModel(snapshot, modelId);
-    if (!target || !target.automated_download_allowed) return;
-    await runDownload(target, downloadAcceptedTerms[modelId] ?? Boolean(termsAccepted[modelId]));
+    return modelDownloads.runDownload(target, accepted);
   }
 
   function makeStartInput(
@@ -5612,39 +5186,25 @@
   // here the plan and the settings turn into requests for the host, which decides whether to run.
   let patchRegions: Record<string, PatchRegion> = {};
   let patchFrames: Record<string, number> = {};
-  // Per slot: the last request's key and place, its pending timer, and the request itself.
-  const patchKeys: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchPlaces: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const patchLatest: Record<PatchSlot, PatchWanted | null> = { a: null, b: null };
-  // Set by Download and preview: the request that follows the install must run, not wait.
-  let patchForceNext = false;
-  // A request the host refused: shown as that slot's failed state until the next request.
-  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
-  // The request of a slot that the host has not answered yet, and the force flag a request has to
-  // go out with again once its answer was dropped (the plan was worked out again meanwhile).
-  const patchInFlight: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  const patchRedo: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  // The picture on a slot is of earlier settings from the moment the wanted request differs from
-  // the last one the host answered, until the host has had time to report the new run.
-  const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchAnsweredKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSettleTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const PATCH_REPORT_DELAY = 300;
   let patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
+  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchPendingStore = writable(patchPending);
+  const patchErrorsStore = writable(patchErrors);
+  patchPendingStore.subscribe((value) => (patchPending = value));
+  patchErrorsStore.subscribe((value) => (patchErrors = value));
+  const previewSquare: PreviewSquare = new PreviewSquare({
+    isOpen: () => patchOn,
+    patchState: (slot) => snapshot.runtime.patches?.[slot],
+    setPending: patchPendingStore.set,
+    setErrors: patchErrorsStore.set,
+    // Keep the settle effect's legacy invalidations at the same writes to these records.
+    onWantedKeyChange: () => (patchWantedKey = previewSquare.patchWantedKey),
+    onAnsweredKeyChange: () => (patchAnsweredKey = previewSquare.patchAnsweredKey),
+    onSettleTimersChange: () => (patchSettleTimers = previewSquare.patchSettleTimers),
+  });
+  let { patchWantedKey, patchAnsweredKey, patchSettleTimers } = previewSquare;
   function setPatchPending(slot: PatchSlot, pending: boolean): void {
-    if (patchPending[slot] !== pending) patchPending = { ...patchPending, [slot]: pending };
-  }
-  function markPatchPending(slot: PatchSlot): void {
-    const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
-    if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
+    previewSquare.setPatchPending(slot, pending);
   }
   $: for (const slot of ['a', 'b'] as const) {
     const state = snapshot.runtime.patches?.[slot]?.state;
@@ -5658,25 +5218,10 @@
       setPatchPending(slot, false);
     }
   }
-  type PatchSlot = 'a' | 'b';
-  type PatchWanted = {
-    mediaId: string;
-    slot: PatchSlot;
-    region: PatchRegion;
-    frameIndex?: number;
-    input: StartBatchInput;
-    replace?: PatchReplace;
-    alternative?: string;
-    repairRev?: number;
-    removeRev?: number;
-    /** A slider is moving: only the stages up to and including this many are mixed again. */
-    stageLimit?: number | null;
-  };
   // Two models: the library's candidate for one slot of the plan, shown as variant B. `fix` is
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
   // hides the patch, and ends with Done, Use B, or when the plan no longer has that slot.
   let patchBPick: PatchReplace | null = null;
-  type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
@@ -5821,189 +5366,85 @@
   }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
-  $: patchMissingStage = plan.find(
-    (stage) =>
-      (stage.model || stage.photoModel || (stage.role === 'step' && stage.editModel)) &&
-      !stage.installed &&
-      stage.canDownload,
-  );
-  $: patchActiveAnswer =
-    (patchBPick || suggestionPick) && patchSide === 'b' ? patchAnswerB : patchAnswerA;
-  $: patchMissingStepId =
-    patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
-  $: patchMissingModel =
-    patchMissingStepId && snapshot ? findDownloadModel(snapshot, patchMissingStepId) : undefined;
-  $: patchMissingTarget =
-    (patchMissingModel &&
-    !patchMissingModel.installed &&
-    patchMissingModel.automated_download_allowed
-      ? patchMissingModel
-      : undefined) ??
-    patchMissingStage?.model ??
-    patchMissingStage?.photoModel ??
-    patchMissingStage?.editModel;
-  $: patchDownloadSize = (() => {
-    if (
-      patchMissingModel &&
-      !patchMissingModel.installed &&
-      patchMissingModel.automated_download_allowed
-    ) {
-      const bytes =
-        'size_bytes' in patchMissingModel
-          ? patchMissingModel.size_bytes
-          : patchMissingModel.total_size_bytes;
-      return bytes > 0 ? formatBytes(bytes) : '';
-    }
-    return patchMissingStage && patchMissingStage.sizeBytes > 0
-      ? formatBytes(patchMissingStage.sizeBytes)
-      : '';
-  })();
+  $: patchMissingStage = patchMissingStageFor(plan);
+  $: patchActiveAnswer = patchActiveAnswerFor({
+    patchBPick,
+    suggestionPick,
+    patchSide,
+    patchAnswerA,
+    patchAnswerB,
+  });
+  $: patchMissingStepId = patchMissingStepIdFor(patchActiveAnswer);
+  $: patchMissingModel = patchMissingModelFor(snapshot, patchMissingStepId);
+  $: patchMissingTarget = patchMissingTargetFor(patchMissingModel, patchMissingStage);
+  $: patchDownloadSize = patchDownloadSizeFor(patchMissingModel, patchMissingStage);
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
-  $: patchActive =
-    patchAvailable &&
-    patchOn &&
-    !patchJobBusy &&
-    snapshot.runtime.speed_probe?.state !== 'running' &&
-    patchMedia?.probe_status === 'ready' &&
-    (patchPlan.length > 0 || Boolean(suggestionPick)) &&
-    patchRegion !== null &&
-    !paintingRepair &&
-    $planState.status === 'ready';
-  $: patchEstimateSeconds = (() => {
-    if (!patchActive || !patchMedia || !patchRegion) return 0;
-    const full = $startSeconds;
-    if (full === null || !(full > 0)) return 0;
-    const areaRatio = Math.min(
-      1,
-      ((patchRegion.width + 64) * (patchRegion.height + 64)) /
-        Math.max(1, patchMedia.width * patchMedia.height),
-    );
-    if (patchMedia.kind === 'video') {
-      if (usingTemporalVideo) {
-        const totalFrames = Math.max(1, patchMedia.frame_count || 37);
-        const previewFrames = Math.min(totalFrames, 5);
-        return Math.max(1, full * (previewFrames / totalFrames) * Math.max(0.18, areaRatio));
-      }
-      const perFrame = full / Math.max(1, patchMedia.frame_count || 1);
-      return perFrame * Math.max(0.15, areaRatio);
-    }
-    return full * Math.max(0.15, areaRatio);
-  })();
+  $: patchActive = isPatchActive({
+    patchAvailable,
+    patchOn,
+    patchJobBusy,
+    speedProbeState: snapshot.runtime.speed_probe?.state,
+    patchMedia,
+    patchPlan,
+    suggestionPick,
+    patchRegion,
+    paintingRepair,
+    planStatus: $planState.status,
+  });
+  $: patchEstimateSeconds = patchEstimateSecondsFor({
+    patchActive,
+    patchMedia,
+    patchRegion,
+    startSeconds: $startSeconds,
+    usingTemporalVideo,
+  });
   // A step's parameters while its slider moves (Low light): the patch follows them, nothing
   // is saved. A job that starts ends the draft.
-  let stepDraft: { step: string; params: Record<string, unknown> } | null = null;
+  let stepDraft: StepDraft | null = null;
   function previewStepParams(step: string, params: Record<string, unknown> | null): void {
     stepDraft = params ? { step, params } : null;
   }
   $: if (patchJobBusy) stepDraft = null;
-  $: draftSettings = stepDraft
-    ? {
-        ...settings,
-        step_stages: (settings.step_stages ?? []).map((entry) =>
-          entry.step === stepDraft?.step
-            ? { ...entry, params: { ...entry.params, ...stepDraft.params } }
-            : entry,
-        ),
-      }
-    : settings;
-  $: patchStageLimit = (() => {
-    if (!stepDraft) return null;
-    const at = plan.findIndex((stage) => stage.kind === stepDraft?.step);
-    return at < 0 ? null : at + 1;
-  })();
+  $: draftSettings = draftSettingsFor(settings, stepDraft);
+  $: patchStageLimit = patchStageLimitFor(plan, stepDraft);
   // A moving slider asks only once the stage it moves is finished for this photo and position
   // (the photo is analysed) and the request before it is answered: the host takes a stage that
   // is still running for a stage to run again. The answer lets the latest request go out.
-  $: patchDragReady = {
-    a: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.a, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-    b: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.b, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-  };
-  $: patchInput =
-    patchActive && patchMedia
-      ? buildStartInput(draftSettings, {
-          mediaIds: [patchMedia.id],
-          task: settings.task as TaskKind,
-          batchMode: false,
-          hasAudio: audioHasSource,
-        })
-      : null;
+  $: patchDragReady = patchDragReadyFor({
+    patches: snapshot.runtime.patches,
+    patchMedia,
+    patchRegion,
+    patchStageLimit,
+  });
+  $: patchInput = patchInputFor({
+    patchActive,
+    patchMedia,
+    draftSettings,
+    task: settings.task as TaskKind,
+    audioHasSource,
+  });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.
   $: if ($planState.status !== 'loading') {
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
-    const pickKey = patchBPick
-      ? `replace:${patchBPick.fix}|${patchBPick.model_id}`
-      : suggestionPick
-        ? `alt:${suggestionPick.planId}`
-        : '';
-    const renewed = Boolean(pickKey) && pickKey !== patchSeen.pick;
-    patchSeen.pick = pickKey;
-    const bInstalled = suggestionPick
-      ? [
-          suggestionPick.change.model_id,
-          suggestionPick.change.upscaler_model_id,
-          ...(suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
-          ...(suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
-        ]
-          .filter(Boolean)
-          .every(
-            (id) =>
-              snapshot.catalog.models.some((model) => model.model_id === id && model.installed) ||
-              (snapshot.catalog.photo_models ?? []).some(
-                (model) => model.model_id === id && model.installed,
-              ),
-          )
-        ? '1'
-        : '0'
-      : '';
-    syncPatch(
-      'a',
-      patchInput && patchMedia && patchRegion && patchPlan.length > 0
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'a',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
+    const sync = patchSyncPlanFor({
       installed,
-      false,
-      patchDragReady.a,
-    );
-    syncPatch(
-      'b',
-      patchInput && patchMedia && patchRegion && (patchBPick || suggestionPick)
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'b',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            ...(patchBPick ? { replace: patchBPick } : { alternative: suggestionPick!.planId }),
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
-      `${installed}|${bInstalled}`,
-      renewed,
-      patchDragReady.b,
-    );
+      seenPick: patchSeen.pick,
+      patchBPick,
+      suggestionPick,
+      catalog: snapshot.catalog,
+      patchInput,
+      patchMedia,
+      patchRegion,
+      patchFrame,
+      patchPlan,
+      patchStageLimit,
+      patchDragReady,
+    });
+    patchSeen.pick = sync.pickKey;
+    syncPatch('a', sync.a.request, sync.a.installed, sync.a.renewed, sync.a.dragReady);
+    syncPatch('b', sync.b.request, sync.b.installed, sync.b.renewed, sync.b.dragReady);
   } else {
     // The plan of a newer change is being worked out: what waits for its delay, and what was
     // sent before, belongs to the settings that are going away.
@@ -6011,44 +5452,15 @@
     holdPatch('b');
   }
   function holdPatch(slot: PatchSlot): void {
-    patchLatest[slot] = null;
-    patchSentCount[slot]++;
-    // The answer of a request still on its way is dropped now: the plan that follows asks again.
-    const flying = patchInFlight[slot];
-    if (flying) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = flying;
-      patchKeys[slot] = '';
-    }
-    // What is on the square is about to be of earlier settings.
-    if (patchWantedKey[slot]) setPatchPending(slot, true);
-    if (patchTimers[slot]) {
-      clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      // Never sent: the request is made again from the plan that follows.
-      patchKeys[slot] = '';
-    }
+    previewSquare.holdPatch(slot);
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
-    return plan.find((stage) =>
-      fix === 'upscale' ? stage.kind === 'upscale' && stage.role === 'primary' : stage.fix === fix,
-    );
+    return patchSlotStageFor(plan, fix);
   }
-  $: patchBModel = patchBPick
-    ? snapshot.catalog.models.find((model) => model.model_id === patchBPick?.model_id)
-    : undefined;
+  $: patchBModel = patchBModelFor(snapshot.catalog, patchBPick);
   // A photo bundle (Kandinsky ImageSR) can be B for the size step too.
-  $: patchBBundle =
-    patchBPick && patchBPick.fix === 'upscale'
-      ? (snapshot.catalog.photo_models ?? []).find(
-          (model) => model.model_id === patchBPick?.model_id,
-        )
-      : undefined;
-  $: patchBName = patchBModel
-    ? displayName(patchBModel)
-    : patchBBundle
-      ? patchBBundle.name.split(' — ')[0]
-      : '';
+  $: patchBBundle = patchBBundleFor(snapshot.catalog, patchBPick);
+  $: patchBName = patchBNameFor(patchBModel, patchBBundle);
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
@@ -6081,85 +5493,30 @@
       !carriesOn(suggestionPick, snapshot.runtime.autopilot))
   ) {
     suggestionPick = null;
-  } else if (
-    suggestionPick &&
-    snapshot.runtime.autopilot &&
-    snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
-    !snapshot.runtime.autopilot.alternatives?.some(
-      (alternative) => alternative.plan_id === suggestionPick?.planId,
-    ) &&
-    snapshot.runtime.autopilot.change
-  ) {
-    suggestionPick = {
-      ...suggestionPick,
-      planId: snapshot.runtime.autopilot.plan_id,
-      change: { ...snapshot.runtime.autopilot.change },
-    };
+  } else if (suggestionPick) {
+    const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
+    if (next !== suggestionPick) suggestionPick = next;
   }
   $: if (!patchBPick && !suggestionPick) patchSide = 'a';
-  $: suggestionModelName = suggestionPick
-    ? (() => {
-        const id = suggestionPick.change.model_id || suggestionPick.change.upscaler_model_id || '';
-        if (!id) return '';
-        const name = modelDisplayName(snapshot, id, true);
-        return name === 'a model' ? id : name;
-      })()
-    : '';
-  $: patchCompare =
-    patchBPick && (patchBModel || patchBBundle)
-      ? {
-          kind: 'model' as const,
-          label:
-            patchBPick.fix === 'upscale'
-              ? 'Upscaler'
-              : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
-          aName: patchSlotStage(patchBPick.fix)?.model
-            ? displayName(patchSlotStage(patchBPick.fix)!.model!)
-            : patchSlotStage(patchBPick.fix)?.photoModel
-              ? patchSlotStage(patchBPick.fix)!.photoModel!.name.split(' — ')[0]
-              : 'Current',
-          bName: patchBName,
-          fix: patchBPick.fix,
-          modelId: patchBPick.model_id,
-        }
-      : suggestionPick
-        ? {
-            kind: 'plan' as const,
-            label: 'Plan',
-            groupLabel: 'Compare plans',
-            aName: 'As set',
-            bName: 'Suggested',
-            bEntries: suggestedEntries(
-              patchPlan,
-              patchAnswerB?.steps,
-              suggestionPick.change,
-              suggestionModelName,
-              (id) => {
-                const name = modelDisplayName(snapshot, id, true);
-                return name === 'a model' ? id : name;
-              },
-            ),
-          }
-        : null;
+  $: suggestionModelName = suggestionModelNameFor(snapshot, suggestionPick);
+  $: patchCompare = patchCompareFor({
+    patchBPick,
+    patchBModel,
+    patchBBundle,
+    patchBName,
+    getSlotStage: patchSlotStage,
+    suggestionPick,
+    patchPlan,
+    patchAnswerB,
+    suggestionModelName,
+    snapshot,
+  });
 
   // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
   // row that opened it, and to the panel for a step that needs a file.
   let compactLayout = false;
   // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
   let patchOpener = '';
-  const PATCH_ROW_LABELS: Record<string, string> = {
-    lowlight: 'Low light',
-    dereflect: 'Reflections',
-    upscale: 'Upscaler',
-    dehalo: 'Dehalo',
-    sharpen: 'Natural sharpen',
-    grain: 'Film grain',
-    faces: 'Faces',
-    text: 'Text',
-  };
-  function patchRowLabel(key: string): string {
-    return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
-  }
   $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
 
   /** `Back to Noise`: the Enhance page, with focus on the row the preview was opened from. */
@@ -6203,92 +5560,79 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
-  $: previewMediaReason =
-    selectedMedia && selectedMedia.probe_status !== 'ready' ? preparingNote(selectedMedia) : '';
-  $: squareOffered = Boolean(
-    settings.task !== 'edit' &&
-    !shownView.singleFrame &&
-    patchAvailable &&
-    (patchMedia || patchSequence),
-  );
-  $: sectionOffer = Boolean(
-    (sectionOffered ||
-      (settings.task === 'video' &&
-        selectedMedia?.kind === 'video' &&
-        selectedMedia.probe_status !== 'ready')) &&
-    settings.task !== 'edit' &&
-    selectedMedia?.kind === 'video',
-  );
+  $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
+  $: squareOffered = isSquareOffered({
+    task: settings.task,
+    singleFrame: Boolean(shownView.singleFrame),
+    patchAvailable,
+    patchMedia,
+    patchSequence,
+  });
+  $: sectionOffer = isSectionOffer({
+    sectionOffered,
+    task: settings.task,
+    selectedMedia,
+  });
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled =
-    patchJobBusy ||
-    Boolean(previewMediaReason) ||
-    patchSequence ||
-    (patchPlan.length === 0 && !suggestionPick);
-  $: squareDisabledReason = patchJobBusy
-    ? 'Available when the job finishes.'
-    : previewMediaReason
-      ? previewMediaReason
-      : patchSequence
-        ? 'Not available for an image sequence.'
-        : patchPlan.length === 0 && !suggestionPick
-          ? 'Tick a tool or choose a larger size first.'
-          : '';
+  $: squareDisabled = isSquareDisabled({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
+  $: squareDisabledReason = squareDisabledReasonFor({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
   // A section is chosen in the player, and a folder of frames does not play (yet).
-  $: sectionSequence = Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
-  $: sectionDisabled =
-    otherJobBusy ||
-    Boolean(previewMediaReason) ||
-    sectionSequence ||
-    previewVideoWaiting ||
-    !previewVideoReady ||
-    hasNothingToRun;
-  $: sectionDisabledReason =
-    otherJobBusy || previewVideoWaiting
-      ? 'Available when the job finishes.'
-      : previewMediaReason
-        ? previewMediaReason
-        : sectionSequence
-          ? 'Not available for an image sequence.'
-          : !previewVideoReady
-            ? 'Available once video playback loads.'
-            : hasNothingToRun
-              ? 'Tick a fix or choose a larger size first.'
-              : '';
-  $: footPreviewDisabled = anyPreviewOn
-    ? false
-    : bothPreviewsOffered
-      ? (patchJobBusy && otherJobBusy) || Boolean(previewMediaReason)
-      : squareOffered
-        ? squareDisabled
-        : sectionDisabled;
-  $: footPreviewTitle = anyPreviewOn
-    ? patchOn
-      ? 'Close the one-square preview (P or Esc)'
-      : 'Close the preview (P or Esc)'
-    : bothPreviewsOffered
-      ? patchJobBusy && otherJobBusy
-        ? 'Available when the job finishes.'
-        : previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
-      : squareOffered
-        ? squareDisabled
-          ? patchJobBusy
-            ? 'Available when the job finishes.'
-            : previewMediaReason
-              ? previewMediaReason
-              : patchSequence
-                ? 'Not available for an image sequence.'
-                : 'Choose a larger size or tick a tool first.'
-          : selectedMedia?.kind === 'video'
-            ? 'Drag or place one square on this video frame to preview the final output (P)'
-            : 'Drag or place one square on this photo to preview the final output (P)'
-        : sectionOffer
-          ? sectionDisabled
-            ? sectionDisabledReason
-            : 'Runs the plan on a few seconds of this video (P)'
-          : '';
+  $: sectionSequence = isSectionSequence(selectedMedia);
+  $: sectionDisabled = isSectionDisabled({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: sectionDisabledReason = sectionDisabledReasonFor({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: footPreviewDisabled = isFootPreviewDisabled({
+    anyPreviewOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    sectionDisabled,
+  });
+  $: footPreviewTitle = footPreviewTitleFor({
+    anyPreviewOn,
+    patchOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    patchSequence,
+    selectedMediaKind: selectedMedia?.kind,
+    sectionOffer,
+    sectionDisabled,
+    sectionDisabledReason,
+  });
   $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
 
   async function ensurePreviewVisible(): Promise<void> {
@@ -6352,7 +5696,7 @@
     patchOpener = '';
     patchBPick = null;
     suggestionPick = null;
-    patchForceNext = false;
+    previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
     if (wasOn) void queuePatchShown(false);
   }
@@ -6462,25 +5806,6 @@
   let patchLinkOffer: 'photo' | 'example' | '';
   $: patchLinkOffer = patchAvailable ? (patchMedia ? 'photo' : 'example') : '';
 
-  /** The host's answer for a slot, or a failed state when the host refused the request. */
-  function patchAnswer(
-    answer: PatchState | undefined,
-    error: string,
-    mediaId: string | undefined,
-    region: PatchRegion | null,
-  ): PatchState | null {
-    if (error && mediaId) {
-      return {
-        state: 'failed',
-        media_id: mediaId,
-        region,
-        estimate_seconds: 0,
-        error,
-        steps: [],
-      };
-    }
-    return answer ?? null;
-  }
   $: patchAnswerA = patchAnswer(
     snapshot.runtime.patches?.a,
     patchErrors.a,
@@ -6494,80 +5819,6 @@
     patchRegion,
   );
 
-  function sendPatch(request: PatchWanted, force: boolean): void {
-    const { slot } = request;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    patchTimers[slot] = undefined;
-    if (!api.isTauri()) return;
-    const forced = force || patchForceNext;
-    patchForceNext = false;
-    const sentAt = ++patchSentCount[slot];
-    patchInFlight[slot] = { force: forced };
-    patchRedo[slot] = null;
-    const sentKey = patchRequestKey(request);
-    if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-    const before = snapshot.runtime.patches?.[slot];
-    const hadPicture = Boolean(
-      before &&
-      before.media_id === request.mediaId &&
-      before.region?.x === request.region.x &&
-      before.region?.y === request.region.y &&
-      before.steps.some((step) => step.url !== ''),
-    );
-    api
-      .requestPatchPreview({
-        mediaId: request.mediaId,
-        slot,
-        region: request.region,
-        frameIndex: request.frameIndex ?? null,
-        input: request.input,
-        replace: request.replace ?? null,
-        alternative: request.alternative ?? null,
-        stageLimit: request.stageLimit ?? null,
-        force: forced,
-      })
-      .then(() => {
-        if (sentAt !== patchSentCount[slot]) return;
-        patchInFlight[slot] = null;
-        patchAnsweredKey[slot] = sentKey;
-        // The host reports the run a moment after it has answered; only an older picture at this
-        // place needs to stay marked while waiting for that report.
-        clearTimeout(patchSettleTimers[slot]);
-        if (!hadPicture) {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-          return;
-        }
-        patchSettleTimers[slot] = setTimeout(() => {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-        }, PATCH_REPORT_DELAY);
-      })
-      .catch((error) => {
-        console.error('Could not ask for the preview patch', error);
-        // Only the newest request of a slot says what is on screen.
-        if (sentAt === patchSentCount[slot]) patchInFlight[slot] = null;
-        if (patchOn && sentAt === patchSentCount[slot]) {
-          patchErrors = { ...patchErrors, [slot]: String(error) };
-        }
-      });
-  }
-
-  const PATCH_DRAG_INTERVAL = 100;
-  const patchDragSent: Record<PatchSlot, number> = { a: 0, b: 0 };
-
-  /** The slot shows the stage a slider moves for this photo and position, finished. */
-  function patchStepDone(
-    state: PatchState | undefined,
-    mediaId: string,
-    region: PatchRegion,
-    stageLimit: number,
-  ): boolean {
-    if (!state || state.media_id !== mediaId || !state.region) return false;
-    if (state.region.x !== region.x || state.region.y !== region.y) return false;
-    return state.steps[stageLimit - 1]?.state === 'done';
-  }
-
   function syncPatch(
     slot: PatchSlot,
     request: PatchWanted | null,
@@ -6575,80 +5826,21 @@
     renewed = false,
     dragReady = false,
   ): void {
-    patchLatest[slot] = request;
-    if (!request) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = null;
-      patchWantedKey[slot] = '';
-      patchAnsweredKey[slot] = '';
-      clearTimeout(patchSettleTimers[slot]);
-      patchSettleTimers[slot] = undefined;
-      setPatchPending(slot, false);
-      if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      if (patchKeys[slot] && api.isTauri()) {
-        void api.cancelPatchPreview(slot).catch(() => undefined);
-      }
-      patchKeys[slot] = '';
-      patchPlaces[slot] = '';
-      return;
-    }
-    patchWantedKey[slot] = patchRequestKey(request);
-    markPatchPending(slot);
-    const key = `${patchRequestKey(request)}|${installed}`;
-    if (key === patchKeys[slot]) return;
-    if (request.stageLimit != null) {
-      // The slider moves: at most one request every 100 ms, the last one always, and only
-      // once the photo has been analysed (the step is done), so the model runs no more.
-      if (!dragReady) return;
-      patchKeys[slot] = key;
-      patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - patchDragSent[slot]));
-      const fire = (): void => {
-        patchTimers[slot] = undefined;
-        const latest = patchLatest[slot];
-        if (!latest || latest.stageLimit == null) return;
-        patchDragSent[slot] = Date.now();
-        sendPatch(latest, false);
-      };
-      if (wait === 0) fire();
-      else patchTimers[slot] = setTimeout(fire, wait);
-      return;
-    }
-    patchKeys[slot] = key;
-    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    const redo = patchRedo[slot];
-    if (place !== patchPlaces[slot] || renewed) {
-      // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
-      patchPlaces[slot] = place;
-      sendPatch(request, true);
-    } else if (redo) {
-      // The answer of the request before was dropped: it goes out again as it was.
-      sendPatch(request, redo.force);
-    } else {
-      patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
-    }
+    previewSquare.syncPatch(slot, request, installed, renewed, dragReady);
   }
 
   function updatePatch(): void {
     // A move the bar has just reported reaches the requests on the next update of the window.
-    void tick().then(() => {
-      for (const slot of ['a', 'b'] as const) {
-        const request = patchLatest[slot];
-        if (request) sendPatch(request, true);
-      }
-    });
+    void tick().then(() => previewSquare.updatePatch());
   }
 
   async function downloadPatchModel(): Promise<void> {
     const target = patchMissingTarget;
     if (!target) return;
-    patchForceNext = true;
+    previewSquare.patchForceNext = true;
     await runDownload(target);
-    if (!findDownloadModel(snapshot, target.model_id)?.installed) patchForceNext = false;
+    if (!findDownloadModel(snapshot, target.model_id)?.installed)
+      previewSquare.patchForceNext = false;
   }
 
   const {
@@ -6909,6 +6101,7 @@
     expectedSettings?: UiSettings,
     adding = false,
     chosenFolder?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
@@ -6943,9 +6136,10 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
-    rememberedFailureIds = [];
+    modelDownloads.clearRememberedFailures();
     // Start runs the whole video: the section preview ends.
     sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
@@ -6955,7 +6149,8 @@
     try {
       measurementAnnouncement.set('');
       await settleSettingsForDestination();
-      await api.startJobs(input);
+      if (pressedAt === undefined) await api.startJobs(input);
+      else await api.startJobs(input, pressedAt);
       keepBenchmarkModelsUsed([
         input.model_id,
         input.video_model_id,
@@ -7023,7 +6218,7 @@
     chosenFolder?: string,
   ): Promise<boolean> {
     if (!editModel || !editingDevice || !ids.length) return false;
-    rememberedFailureIds = [];
+    modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
     startingJob = true;
@@ -7633,11 +6828,19 @@
 
   function showPerformance(): void {
     void refreshCrashReports();
-    showModal(
-      'Performance & Diagnostics',
-      'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
-      'performance',
-    );
+    const openPerformanceModal = () =>
+      showModal(
+        'Performance & Diagnostics',
+        'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
+        'performance',
+      );
+    if (performanceDialogComponent) {
+      openPerformanceModal();
+      return;
+    }
+    void ensurePerformanceDialog().then((ready) => {
+      if (ready) openPerformanceModal();
+    });
   }
 
   async function showIntegrations(): Promise<void> {
@@ -7660,7 +6863,7 @@
 
   async function copyDiagnostics(): Promise<void> {
     try {
-      diagnostics = await api.diagnosticSummary();
+      diagnostics = await api.diagnosticSummary(true);
       await navigator.clipboard.writeText(diagnostics);
       showModal(
         'Diagnostics copied',
@@ -7694,14 +6897,13 @@
         if (
           snapshot.runtime.active_job_id ||
           activeDownload ||
-          inflightDownloads.has(model.model_id)
+          modelDownloads.hasInflightDownload(model.model_id)
         )
           return;
         benchmarkDownloadId = model.model_id;
         let request: Promise<void> | undefined;
         try {
-          request = api.downloadModel(model.model_id, false);
-          inflightDownloads.set(model.model_id, request);
+          request = modelDownloads.beginBenchmarkDownload(model.model_id);
           await request;
           setBenchmarkAdded([...new Set([...benchmarkAddedIds, model.model_id])]);
           await refresh();
@@ -7709,14 +6911,13 @@
         } catch (error) {
           if (!benchmarkCancelled && !String(error).includes('download cancelled')) {
             benchmarkError =
-              downloadFailures[model.model_id]?.reason === 'offline'
+              $downloadFailures[model.model_id]?.reason === 'offline'
                 ? 'Could not reach the model server. Check your connection, or a firewall or antivirus that blocks it.'
                 : `Could not download ${model.name}. Check your connection.`;
           }
           return;
         } finally {
-          if (request && inflightDownloads.get(model.model_id) === request)
-            inflightDownloads.delete(model.model_id);
+          modelDownloads.forgetInflightDownload(model.model_id, request);
           benchmarkDownloadId = '';
         }
       }
@@ -7730,14 +6931,7 @@
       )
         return;
       benchmarkSetup = 'starting';
-      let modelSpeeds = true;
-      let kandinsky = false;
-      try {
-        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
-        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
-      } catch {
-        /* Use the defaults when storage is unavailable. */
-      }
+      const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
         model_speeds: modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
@@ -7982,6 +7176,7 @@
 
   async function removeMedia(id: string): Promise<void> {
     if (
+      inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
       showModal('Could not remove the item', CANNOT_REMOVE);
@@ -8070,11 +7265,13 @@
   function openRecipesLibrary(): void {
     recipesLibraryGroup = undefined;
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function openWorkflows(): void {
     recipesLibraryGroup = 'recommended';
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function closeRecipesLibrary(): void {
@@ -8308,7 +7505,7 @@
     videoAvailable,
     activeDevice,
     downloadMap,
-    downloadFailures,
+    downloadFailures: $downloadFailures,
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
@@ -8416,7 +7613,7 @@
     preparingCancelled,
     activeDownloads,
     preparingPendingIds,
-    cancellingDownloads,
+    cancellingDownloads: $cancellingDownloads,
     squareOffered,
     sectionOffer,
     anyPreviewOn,
@@ -8485,8 +7682,8 @@
     busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
     bind:updateNoticeVisible
     {engineOffer}
-    {engineError}
-    {linuxMenuBusy}
+    engineError={$engineError.message}
+    linuxMenuBusy={$linuxMenuBusy}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -8496,7 +7693,10 @@
   />
   <main
     class="workspace"
-    class:compare-media-hidden={mainTab === 'compare' && compactLayout && compareMediaHidden}
+    class:compare-media-hidden={mainTab === 'compare' &&
+      compactLayout &&
+      compareMediaHidden &&
+      page !== 'media'}
     class:photo-focus={photoFocus}
   >
     <MediaQueue
@@ -8538,7 +7738,7 @@
       {selectQueueMedia}
       {addFiles}
       {addFolder}
-      locked={workLocked}
+      locked={settingsLocked}
       {removeMedia}
       clearMedia={askClearMedia}
     />
@@ -8654,6 +7854,11 @@
           onRetryTextFind={() => {
             if (selectedImage) void ensureTextLines(selectedImage.id, textSensitivity, true);
           }}
+          catalogModels={snapshot.catalog.models}
+          stepSettings={settings}
+          updateStepSettings={updateSettings}
+          {settingsLocked}
+          {activeDevice}
           {removeMethod}
           removeBlocked={removeFillBlocked}
           onRemoveMethod={chooseRemoveMethod}
@@ -8784,8 +7989,9 @@
   {@render statusBar()}
 </div>
 
-{#if libraryOpen}
-  <ModelLibrary
+{#if libraryOpen && modelLibraryComponent}
+  <svelte:component
+    this={modelLibraryComponent}
     {snapshot}
     {settings}
     context={{
@@ -8799,8 +8005,8 @@
     }}
     device={activeDevice}
     downloads={activeDownloads}
-    {downloadErrors}
-    {downloadFailures}
+    downloadErrors={$downloadErrors}
+    downloadFailures={$downloadFailures}
     {downloadDetails}
     cancelDownload={cancelDownloadById}
     {retryDownload}
@@ -8849,8 +8055,9 @@
   />
 {/if}
 
-{#if recipesLibraryOpen}
-  <RecipesLibrary
+{#if recipesLibraryOpen && recipesLibraryComponent}
+  <svelte:component
+    this={recipesLibraryComponent}
     {snapshot}
     {settings}
     {activeRecipeIds}
@@ -8870,8 +8077,9 @@
   />
 {/if}
 
-{#if settingsOpen}
-  <SettingsSheet
+{#if settingsOpen && settingsSheetComponent}
+  <svelte:component
+    this={settingsSheetComponent}
     {snapshot}
     settings={defaultSettings}
     capabilities={snapshot.capabilities}
@@ -8904,7 +8112,7 @@
     linuxMenuAvailable={Boolean(snapshot.linux_menu_available)}
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
-    {linuxMenuBusy}
+    linuxMenuBusy={$linuxMenuBusy}
     portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
@@ -8987,16 +8195,16 @@
   />
 {/if}
 
-{#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
+{#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
     processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    actionBusy={engineActionBusy}
-    refreshingCatalog={engineRefreshingCatalog}
-    errorMessage={engineError}
-    errorBackend={engineErrorBackend}
-    errorAction={engineErrorAction}
-    verifiedBackend={engineVerifiedBackend}
+    actionBusy={$engineActionBusy}
+    refreshingCatalog={$engineRefreshingCatalog}
+    errorMessage={$engineError.message}
+    errorBackend={$engineError.backend}
+    errorAction={$engineError.action}
+    verifiedBackend={$engineVerifiedBackend}
     onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
@@ -9058,8 +8266,9 @@
           {/each}
         </ul>
       {/if}
-      {#if modalKind === 'performance'}
-        <PerformanceDialog
+      {#if modalKind === 'performance' && performanceDialogComponent}
+        <svelte:component
+          this={performanceDialogComponent}
           {snapshot}
           {settings}
           {cancelling}
@@ -9111,9 +8320,7 @@
         {#if modalConfirm}
           <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
           <button
-            class="button"
-            class:primary={Boolean(modalConfirm.primary)}
-            class:danger={!modalConfirm.primary}
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
           >
         {:else}

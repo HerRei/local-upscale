@@ -485,7 +485,7 @@ it('opens the full details of a slot whose lines are cut, from More and with the
         { ...item('two', 'a'), details: ['Models: Second'] },
       ],
     });
-    const more = await screen.findByRole('button', { name: 'All details of slot 1' });
+    const more = await screen.findByRole('button', { name: 'More details of slot 1' });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.details-full')).toBeNull();
     await fireEvent.click(more);
@@ -742,7 +742,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     close.mockClear();
     const full = () => document.querySelector('.details-full');
     // Opened by a click that leaves the focus where it was, as in WebKit.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(full()).toBeNull();
@@ -755,7 +755,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     expect(full()).toBeNull();
     expect(close).not.toHaveBeenCalled();
     // A click elsewhere closes a list that More keeps open.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.pointerDown(screen.getByRole('region', { name: 'Compare canvas' }));
     expect(full()).toBeNull();

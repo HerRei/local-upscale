@@ -38,7 +38,7 @@ file --read_raw--> mosaic + metadata
        v
    develop_linear(white=...)      camera white balance, camera to sRGB, brightness, BT.709 curve
        v
-   uint16 sRGB  --> the existing pipeline (Low light, Blur, JPEG, Noise, Colour, upscale, Faces ...)
+   uint16 sRGB  --> the existing pipeline (Low light, JPEG, Noise, Blur, Colour, upscale, Faces ...)
 ```
 
 The host leaves RAW noise out for non-RAW photos. It runs ahead of Low light, Noise and the

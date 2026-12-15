@@ -17,7 +17,7 @@ test('browse a finished photo while a video continues running', async ({ page })
     outputs: { 1: [{ id: 'old', label: 'SPAN ×4' }] },
   });
   await page.getByRole('tab', { name: /^Outputs/ }).click();
-  await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+  await page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ }).click();
   await expect(page.locator('.preview-header')).toContainText('Alpine lake 1.jpg');
   await expect(page.locator('.result-image')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible();

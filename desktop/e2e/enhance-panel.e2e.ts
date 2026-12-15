@@ -106,8 +106,8 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     await showPane(page, 'enhance');
     const notNow = page.getByRole('button', { name: 'Not now' });
     if (await notNow.isVisible()) await notNow.click();
-    const task = page.getByRole('group', { name: 'Task' });
-    const quality = page.getByRole('group', { name: 'Preset' });
+    const task = page.getByRole('radiogroup', { name: 'Task' });
+    const quality = page.getByRole('radiogroup', { name: 'Preset' });
     if (scenario === empty) {
       await expect(quality).toHaveCount(0);
       continue;
@@ -119,15 +119,15 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     // The next row after Task (the recipe buttons sit between them), before the photo's own
     // section and before Size.
     const rows = page.locator('.inspector-scroll .panel-row');
-    await expect(rows.nth(0).getByRole('group', { name: 'Task' })).toBeVisible();
-    await expect(rows.nth(1).getByRole('group', { name: 'Preset' })).toBeVisible();
+    await expect(rows.nth(0).getByRole('radiogroup', { name: 'Task' })).toBeVisible();
+    await expect(rows.nth(1).getByRole('radiogroup', { name: 'Preset' })).toBeVisible();
     const content = page.getByRole('combobox', { name: 'Content' });
     if (await content.isVisible())
       expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
     const size = page.getByRole('radiogroup', { name: 'Size' });
     if (await size.isVisible()) expect((await size.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
-    await expect(quality.getByRole('button', { name: 'Quick' })).toBeVisible();
-    await expect(quality.getByRole('button', { name: 'Best' })).toBeVisible();
+    await expect(quality.getByRole('radio', { name: 'Quick' })).toBeVisible();
+    await expect(quality.getByRole('radio', { name: 'Best' })).toBeVisible();
   }
 });
 
@@ -137,9 +137,15 @@ test('pressing Best changes the Noise row to SCUNet Color', async ({ page }) => 
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
-  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }).click();
+  await page
+    .getByRole('radiogroup', { name: 'Preset' })
+    .getByRole('radio', { name: 'Best' })
+    .click();
   await expect(value(page, 'Noise')).toHaveText('SCUNet Color');
-  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }).click();
+  await page
+    .getByRole('radiogroup', { name: 'Preset' })
+    .getByRole('radio', { name: 'Quick' })
+    .click();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
 });
 
@@ -286,7 +292,7 @@ test('fix options open and close by keyboard from the value', async ({ page, bro
 test('loading and failed plans prevent a premature start', async ({ page }) => {
   await openApp(page, { ...ready, plan: { delayMs: 1500 } });
   await showPane(page, 'enhance');
-  await expect(page.locator('.foot-plan')).toHaveAccessibleName(/Working out the plan/);
+  await expect(page.locator('.foot-plan')).toHaveAccessibleDescription(/Working out the plan/);
   await expect.poll(() => planText(page)).toContain('Upscale');
   await page.evaluate(() =>
     (
@@ -523,7 +529,7 @@ test('Backgr.: Remove fills the plan, the Output line and the cost', async ({ pa
         el.closest('.inspector-scroll')!.scrollTop,
     );
   const size = page.getByRole('radiogroup', { name: 'Size' });
-  const quality = page.getByRole('group', { name: 'Preset' });
+  const quality = page.getByRole('radiogroup', { name: 'Preset' });
   const sizeTop = await top(size);
   const qualityTop = await top(quality);
   await background(page).check();
@@ -992,15 +998,8 @@ test('Dust & scratches: every control of the bar is reached by Tab and shows a f
       browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
     );
   }
-  // Undo has nothing to take yet, so it is off and out of the order.
-  expect(names).toEqual([
-    'Paint',
-    'Erase',
-    'Brush size',
-    'Clear',
-    'About Dust & scratches',
-    'Done',
-  ]);
+  // Undo is disabled, Erase shares a roving-tabindex radiogroup with Paint, and the ? tip is out of Tab order.
+  expect(names).toEqual(['Paint', 'Brush size', 'Clear', 'Done']);
 });
 
 test('Dust & scratches: the ring is as wide as the brush at the current zoom', async ({ page }) => {
@@ -1225,11 +1224,14 @@ test('Reflections: the arrow keys choose a size and the cost follows', async ({
   await openApp(page, asPhoto(glass));
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  // Ticking opens the options; Tab goes from the value to the first size.
+  // Ticking opens the options; Tab goes from the value to the checked size (Medium).
   await reflections(page).check();
   await reflectionsValue(page).focus();
   await page.keyboard.press(tabKey(browserName));
-  await expect(size(page, 'Small')).toBeFocused();
+  await expect(size(page, 'Medium')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(size(page, 'Small')).toBeChecked();
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
   await page.keyboard.press('ArrowRight');
   await expect(size(page, 'Medium')).toBeChecked();
   await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
@@ -1732,9 +1734,46 @@ test('panel chrome text is not selectable while messages and text fields stay se
   expect(warnSelect).not.toBe('none');
 
   // Edit prompt textarea stays selectable.
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('radio', { name: 'Edit', exact: true }).click();
   const prompt = page.locator('textarea');
   await expect(prompt).toBeVisible();
   const promptSelect = await prompt.evaluate((el) => getComputedStyle(el).userSelect);
   expect(promptSelect).not.toBe('none');
+});
+
+test('a stand-in is listed and cannot be chosen', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  await bar.getByRole('button', { name: /2 lines/ }).click();
+
+  const popover = page.getByRole('group', { name: 'Find text' });
+  const menu = popover.getByRole('menu', { name: 'Redraw' });
+  await expect(menu).toBeVisible();
+  const options = menu.getByRole('menuitemradio');
+  await expect(options).toHaveCount(2);
+  await expect(options.nth(0)).toHaveText(/Standard/);
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveText(/LocalSR Text v3 · soon/);
+  await expect(options.nth(1)).toBeDisabled();
+  await expect(options.nth(1)).toHaveAttribute('title', 'Coming in an update.');
+
+  const savesBefore = (await hostCalls(page, 'save_settings')).length;
+  // Pointer cannot choose the stand-in.
+  await options.nth(1).click({ force: true });
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveAttribute('aria-checked', 'false');
+
+  // Keyboard navigation skips the disabled stand-in and never selects it.
+  await options.nth(0).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(options.nth(0)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(options.nth(0)).toBeFocused();
+  expect((await hostCalls(page, 'save_settings')).length).toBe(savesBefore);
 });

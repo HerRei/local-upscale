@@ -350,6 +350,9 @@ pub fn step_stage_model<'a>(
 /// holds the camera's colours, which only a RAW photo has. Mirrors `NOT_RAW_FORMAT` in plan.ts.
 pub const NOT_RAW_FORMAT: &str = "tif";
 
+/// The format a photo that is not a FITS file saves in when the chosen format is FITS (W-04).
+pub const NOT_FITS_FORMAT: &str = "tif";
+
 /// The bit depth a job saves at: a DNG is always 16-bit, and so is the PNG a DNG job becomes when
 /// a step sets alpha (the photo is 16-bit data; dropping to 8 bits would throw away precision the
 /// user chose a DNG to keep); any other format keeps the chosen depth. Mirrors `outputBitDepthFor`
@@ -359,6 +362,33 @@ pub fn output_bit_depth_for(chosen: &str, saved: &str, setting: u8) -> u8 {
         16
     } else {
         setting
+    }
+}
+
+/// Resolves a photo job's `output_bit_depth` from `photo_bit_depth` (`auto` | `8` | `16`),
+/// the chosen `output_format`, legacy `output_bit_depth`, and the source photo's `bits` (C6 / W-07).
+pub fn resolve_photo_bit_depth(
+    output_format: &str,
+    photo_bit_depth: Option<&str>,
+    legacy_output_bit_depth: u8,
+    source_bits: Option<u8>,
+) -> u8 {
+    match output_format {
+        "dng" => 16,
+        "fits" => 16,
+        "png" | "tif" => match photo_bit_depth {
+            Some("16") => 16,
+            Some("8") => 8,
+            Some("auto") | None => {
+                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits >= 16) {
+                    16
+                } else {
+                    8
+                }
+            }
+            _ => legacy_output_bit_depth,
+        },
+        _ => 8,
     }
 }
 
@@ -1111,6 +1141,7 @@ pub fn build_start_input(
         && settings.video_av1_film_grain
         && step_stages.iter().any(|stage| stage.step == "grain");
     StartBatchInput {
+        append: false,
         name_by_model: false,
         ui: Some(ResultUi {
             quality: settings.quality.clone(),
@@ -1119,6 +1150,7 @@ pub fn build_start_input(
             fixes: settings.fixes.clone(),
             launch_folder: false,
             trial: false,
+            ..ResultUi::default()
         }),
         media_ids: request.media_ids.clone(),
         launch_ids: Vec::new(),
@@ -1215,6 +1247,10 @@ pub fn build_start_input(
             &output_format,
             settings.output_bit_depth,
         ),
+        photo_bit_depth: (settings.photo_bit_depth != "auto"
+            && !settings.photo_bit_depth.is_empty())
+        .then(|| settings.photo_bit_depth.clone()),
+        fits_stretch: settings.fits_stretch.clone(),
     }
 }
 
@@ -1302,7 +1338,12 @@ mod tests {
         );
 
         let base_catalog = crate::catalog::bundled_catalog().unwrap();
-        let base_edit_models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG_JSON).unwrap();
+        let base_edit_doc: serde_json::Value = serde_json::from_str(EDIT_CATALOG_JSON).unwrap();
+        let base_edit_models: Vec<EditModel> = if base_edit_doc.is_array() {
+            serde_json::from_value(base_edit_doc).unwrap()
+        } else {
+            serde_json::from_value(base_edit_doc["models"].clone()).unwrap()
+        };
         let steps = crate::steps::registry();
 
         for case in &fixture.cases {

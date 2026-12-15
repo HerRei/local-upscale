@@ -357,7 +357,7 @@ const DOMAIN_CONTENT: &str = "content_domain";
 
 fn write_domain_content(value: &mut Value) {
     for holder in precision_holders(value) {
-        if let Some(domain @ ("film" | "old_video")) = holder
+        if let Some(domain @ ("film" | "old_video" | "astro" | "scan")) = holder
             .get("content")
             .and_then(Value::as_str)
             .map(str::to_owned)
@@ -372,7 +372,7 @@ fn write_domain_content(value: &mut Value) {
 fn read_domain_content(value: &mut Value) {
     for holder in precision_holders(value) {
         if let Some(Value::String(domain)) = holder.remove(DOMAIN_CONTENT) {
-            if matches!(domain.as_str(), "film" | "old_video") {
+            if matches!(domain.as_str(), "film" | "old_video" | "astro" | "scan") {
                 holder.insert("content".into(), Value::String(domain));
             }
         }
@@ -400,8 +400,13 @@ fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
 
 fn write_v070_format_and_edit_shims(value: &mut Value) {
     for holder in precision_holders(value) {
-        if holder.get("output_format").and_then(Value::as_str) == Some("dng") {
-            holder.insert(OUTPUT_FORMAT_070.into(), "dng".into());
+        if let Some(fmt @ ("dng" | "fits")) = holder
+            .get("output_format")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .as_deref()
+        {
+            holder.insert(OUTPUT_FORMAT_070.into(), fmt.into());
             holder.insert("output_format".into(), "tif".into());
         }
         let container = holder
@@ -451,7 +456,7 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
 fn read_v070_format_and_edit_shims(value: &mut Value) {
     for holder in precision_holders(value) {
         if let Some(Value::String(fmt)) = holder.remove(OUTPUT_FORMAT_070) {
-            if fmt == "dng" {
+            if matches!(fmt.as_str(), "dng" | "fits") {
                 holder.insert("output_format".into(), fmt.into());
             }
         }
@@ -2128,5 +2133,64 @@ mod recipe_list_tests {
             assert!(reject_engine_folder(&link, "output folder", &roots).is_err());
             assert!(reject_engine_folder(&link.join("nested"), "model folder", &roots).is_err());
         }
+    }
+
+    #[test]
+    fn loading_old_recipe_and_settings_keeps_stored_blur_jpeg_noise_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let payload = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "task": "upscale",
+                "selected_model_id": "realplksr_nomoswebphoto_x4",
+                "output_scale": 4,
+                "fixes": ["blur", "jpeg", "noise"],
+                "fix_stages": [
+                    {"fix": "blur", "model_id": "nafnet_gopro_deblur"},
+                    {"fix": "jpeg", "model_id": "fbcnn_color"},
+                    {"fix": "noise", "model_id": "scunet_color_real_psnr"}
+                ]
+            },
+            "recipes": [
+                {
+                    "id": "old-order",
+                    "name": "Old order",
+                    "task": "upscale",
+                    "model_id": "realplksr_nomoswebphoto_x4",
+                    "output_scale": 4,
+                    "tile_size": 256,
+                    "halo": 32,
+                    "precision": "fp16",
+                    "safe_memory": false,
+                    "fixes": ["blur", "jpeg", "noise"],
+                    "stages": [
+                        {"kind": "restore", "model_id": "nafnet_gopro_deblur", "fix": "blur"},
+                        {"kind": "deblock", "model_id": "fbcnn_color", "fix": "jpeg"},
+                        {"kind": "restore", "model_id": "scunet_color_real_psnr", "fix": "noise"},
+                        {"kind": "upscale", "model_id": "realplksr_nomoswebphoto_x4"}
+                    ]
+                }
+            ]
+        });
+        write(&paths, payload);
+
+        let (loaded_ui, loaded_recipes) = load(&paths);
+        let ui_order: Vec<&str> = loaded_ui
+            .fix_stages
+            .iter()
+            .map(|stage| stage.fix.as_str())
+            .collect();
+        assert_eq!(ui_order, ["blur", "jpeg", "noise"]);
+        assert_eq!(loaded_recipes.len(), 1);
+        let recipe_order: Vec<Option<&str>> = loaded_recipes[0]
+            .stages
+            .iter()
+            .map(|stage| stage.fix.as_deref())
+            .collect();
+        assert_eq!(
+            recipe_order,
+            [Some("blur"), Some("jpeg"), Some("noise"), None]
+        );
     }
 }

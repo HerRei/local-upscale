@@ -28,6 +28,8 @@ use crate::{
 pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
 /// The host feature the window reads from `engine.features`: Text mask strokes and edit mask.
 pub(crate) const HOST_TEXT_MASK_FEATURE: &str = "text_mask";
+/// The host feature the window reads from `engine.features`: Remove objects' Find date stamps / text (C13).
+pub(crate) const HOST_REMOVE_FIND_FEATURE: &str = "remove_find";
 
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
@@ -45,6 +47,7 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
     pub exit_requested: AtomicU64,
@@ -83,6 +86,7 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
             disk_stop: AtomicBool::new(false),
@@ -123,6 +127,8 @@ pub struct AppState {
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
     pub scheduler: Mutex<()>,
+    pub(crate) quit: Mutex<crate::QuitProgress>,
+    pub(crate) photo_timings: Option<Mutex<crate::run_report::PhotoTimings>>,
     // One writer of the settings file at a time, from taking the copy to writing it, so an
     // older copy can never land after a newer one.
     pub settings_io: Mutex<()>,
@@ -177,6 +183,8 @@ pub struct AppState {
     pub found_marks: crate::found_marks::FoundBook,
     /// The text line searches waiting for the engine (text_detect.rs).
     pub text_detect: crate::found_marks::FoundBook,
+    /// The date-stamp and text searches waiting for the engine (stamps_find.rs, C13).
+    pub stamps_find: crate::found_marks::FoundBook,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
@@ -289,6 +297,8 @@ impl AppState {
         if let Err(error) = database.backfill_beside_folders(&folders) {
             eprintln!("LocalSR could not recover previous save folders: {error}");
         }
+        let timing_stamps_enabled =
+            std::env::var_os("LOCALSR_TIMING_STAMPS").as_deref() == Some(std::ffi::OsStr::new("1"));
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
@@ -305,6 +315,7 @@ impl AppState {
             engine: Mutex::new(None),
             runtime: Mutex::new(RuntimeStatus {
                 resumed_queued_jobs,
+                timing_stamps_enabled,
                 ..RuntimeStatus::default()
             }),
             latest_benchmark: Mutex::new(latest_benchmark),
@@ -314,6 +325,8 @@ impl AppState {
             bundled_engine_path: Mutex::new(None),
             worker,
             scheduler: Mutex::new(()),
+            quit: Mutex::default(),
+            photo_timings: timing_stamps_enabled.then(Mutex::default),
             settings_io: Mutex::new(()),
             downloads: Mutex::new(HashMap::new()),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -344,6 +357,7 @@ impl AppState {
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),
+            stamps_find: crate::found_marks::FoundBook::default(),
             output_fallback,
             last_saved_copy: Mutex::new(None),
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
@@ -411,10 +425,19 @@ impl AppState {
             .collect();
         {
             let reasons = lock(&self.skip_reasons)?;
-            if !reasons.is_empty() {
-                for item in &mut media {
-                    item.skip_reason = reasons.get(&item.id).cloned();
-                }
+            let mut latest = HashMap::new();
+            for job in &jobs {
+                latest.entry(&job.media_id).or_insert(job);
+            }
+            for item in &mut media {
+                item.skip_reason = reasons.get(&item.id).cloned().or_else(|| {
+                    let job = latest.get(&item.id)?;
+                    if !matches!(job.status.as_str(), "cancelled" | "failed") {
+                        return None;
+                    }
+                    crate::cancellation::SkipReason::from_sentence(&job.error)
+                        .map(|reason| reason.sentence().to_owned())
+                });
             }
         }
         let patching = lock(&self.engine)?
@@ -457,6 +480,7 @@ impl AppState {
             models: edit_models,
             addons: edit_addons,
             step_models: edit_step_models,
+            edit_kinds: crate::editing::bundled_edit_kinds()?.to_vec(),
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
             references: lock(&self.edit_references)?
@@ -515,6 +539,15 @@ impl AppState {
                 .any(|feature| feature == HOST_TEXT_MASK_FEATURE)
             {
                 engine.features.push(HOST_TEXT_MASK_FEATURE.into());
+            }
+            if engine.features.iter().any(|feature| {
+                feature == crate::text_detect::FEATURE || feature == HOST_REMOVE_FIND_FEATURE
+            }) && !engine
+                .features
+                .iter()
+                .any(|feature| feature == HOST_REMOVE_FIND_FEATURE)
+            {
+                engine.features.push(HOST_REMOVE_FIND_FEATURE.into());
             }
             engine
         });
@@ -1443,8 +1476,12 @@ mod tests {
 
         let legacy_3x = |root: &Path| {
             let one = || -> Vec<crate::editing::EditModel> {
-                let mut models: Vec<crate::editing::EditModel> =
-                    serde_json::from_str(raw_catalog).unwrap();
+                let raw_val: serde_json::Value = serde_json::from_str(raw_catalog).unwrap();
+                let mut models: Vec<crate::editing::EditModel> = if raw_val.is_array() {
+                    serde_json::from_value(raw_val).unwrap()
+                } else {
+                    serde_json::from_value(raw_val["models"].clone()).unwrap()
+                };
                 let root_present = root.is_dir();
                 for model in &mut models {
                     model.total_size_bytes = model.files.iter().map(|f| f.size_bytes).sum();

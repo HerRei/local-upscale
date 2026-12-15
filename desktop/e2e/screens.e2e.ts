@@ -1160,7 +1160,8 @@ test.describe('screens @visual', () => {
 
   test('Edit with twelve photos while the batch runs: the rows and the bar', async ({ page }) => {
     await page.clock.install();
-    await openApp(page, editBatchRunning);
+    // Keep the running queue's timings and leave the separate Start estimate to the ready screenshot.
+    await openApp(page, { ...editBatchRunning, editEstimate: null });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page

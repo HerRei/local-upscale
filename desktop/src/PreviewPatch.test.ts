@@ -96,7 +96,7 @@ describe('PreviewPatch', () => {
     const frame = screen.getByTestId('patch-frame');
     const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
     expect(frame.getAttribute('aria-label')).toBe('Preview square');
-    expect(frame.getAttribute('role')).toBeNull();
+    expect(frame.getAttribute('role')).toBe('group');
     expect(frame.getAttribute('aria-pressed')).toBeNull();
     expect(frame.getAttribute('title')).toBeNull();
     expect(frame.querySelector('img')).toBeTruthy();

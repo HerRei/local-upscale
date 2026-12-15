@@ -214,6 +214,8 @@ def _signals_record(signals: diagnosis._SceneSignals | None) -> dict[str, Any] |
             else None
         ),
         "shake": signals.shake,
+        "marks_found": signals.marks_found,
+        "glass": signals.glass,
     }
 
 
@@ -247,6 +249,8 @@ def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
         scan=raw.get("scan"),
         flicker=flicker,
         shake=raw.get("shake"),
+        marks_found=raw.get("marks_found"),
+        glass=raw.get("glass"),
     )
 
 
@@ -266,6 +270,8 @@ def measurement_record(item_id: str, m: diagnosis.Measurement) -> dict[str, Any]
         reading["ext_severity"] = list(r.ext_severity)
     if r.content_probs is not None:
         reading["content_probs"] = list(r.content_probs)
+    if r.glass_score is not None:
+        reading["glass_score"] = r.glass_score
     record: dict[str, Any] = {
         "id": item_id,
         "model_sha256": m.model_sha256,
@@ -300,6 +306,7 @@ def measurement_of(record: dict[str, Any], path: str) -> diagnosis.Measurement:
             shadow_noise=r.get("shadow_noise"),
             ext_severity=tuple(ext) if ext is not None else None,
             content_probs=tuple(probs) if probs is not None else None,
+            glass_score=r.get("glass_score"),
         ),
         model_sha256=record["model_sha256"],
         model_id=record["model_id"],
