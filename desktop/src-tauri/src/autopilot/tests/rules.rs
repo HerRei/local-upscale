@@ -514,6 +514,46 @@ fn colour_offer_only_triggers_for_bw_never_for_tinted_or_colour() {
 }
 
 #[test]
+fn lowlight_keeps_0_5_default_and_pairs_with_noise_when_flagged() {
+    let harness = photo();
+    harness.checked(json!({
+        "content": {"level": "none", "sure": true, "severity": 0.0, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false}},
+        "lowlight": {"severity": 0.829, "level": "strong", "sure": true, "evidence": {"median_luma": 26.0, "dark_share": 0.751}},
+        "noise": {"severity": 1.0, "level": "strong", "sure": true, "evidence": {"crops_over": 9}},
+        "jpeg": found("none", true),
+    }));
+    let change = harness
+        .plan()
+        .change
+        .expect("expected lowlight + noise plan");
+    let lowlight = change
+        .steps
+        .iter()
+        .find(|step| step.step == "lowlight")
+        .expect("expected lowlight step");
+    assert_eq!(
+        lowlight
+            .params
+            .as_ref()
+            .and_then(|p| p.get("lowlight_strength"))
+            .and_then(Value::as_f64),
+        Some(0.5)
+    );
+    let noise = change
+        .fixes
+        .iter()
+        .find(|fix| fix.fix == "noise")
+        .expect("expected noise fix alongside lowlight");
+    assert_eq!(noise.strength, 0.7);
+    let reg = crate::steps::registry();
+    let ll_phase = reg
+        .phase_index(&reg.step("lowlight").unwrap().phase)
+        .unwrap();
+    let noise_phase = reg.phase_index(&reg.step("noise").unwrap().phase).unwrap();
+    assert!(ll_phase < noise_phase, "lowlight must run before noise");
+}
+
+#[test]
 fn old_scan_does_not_change_rule_choices() {
     let harness = photo();
     let mut defects = damaged_photo();

@@ -1960,11 +1960,7 @@ fn decide_full_recipe(
                 && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
         }) {
-            let strength = if level_of("lowlight") == "strong" {
-                0.7
-            } else {
-                0.5
-            };
+            let strength = rules.lowlight_strength(level_of("lowlight"));
             let mut params = serde_json::Map::new();
             params.insert("lowlight_strength".into(), json!(strength));
             if !settings.step_stages.iter().any(|s| s.step == "lowlight") {

@@ -89,6 +89,20 @@
       }
     },
     {
+      "id": "lowlight_strength",
+      "trigger": { "finding": "lowlight" },
+      "action": { "strength": 0.5 },
+      "live": true,
+      "evidence": {
+        "n": 31, "kinds": 4,
+        "medians": {
+          "real_night_01_luma": 26.0,
+          "real_night_01_dark_share": 0.751
+        },
+        "source": "guide/restore/FINDINGS.md (Low light); results/check_photo_real_0.jsonl"
+      }
+    },
+    {
       "id": "no_dehalo_from_halos",
       "trigger": { "finding": "halos" },
       "action": { "suggest": false },

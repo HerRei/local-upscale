@@ -53,6 +53,10 @@ enum RuleKind {
         trigger: ColourTrigger,
         action: SuggestAction,
     },
+    LowlightStrength {
+        trigger: FindingTrigger,
+        action: StrengthAction,
+    },
     NoDehaloFromHalos {
         trigger: FindingTrigger,
         action: SuggestAction,
@@ -245,6 +249,17 @@ impl Rules {
             }
         }
         true
+    }
+
+    pub(super) fn lowlight_strength(&self, level: &str) -> f64 {
+        self.live()
+            .find_map(|rule| match rule {
+                RuleKind::LowlightStrength { trigger, action } if trigger.finding == "lowlight" => {
+                    Some(action.strength)
+                }
+                _ => None,
+            })
+            .unwrap_or(if level == "strong" { 0.7 } else { 0.5 })
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {
