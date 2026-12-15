@@ -275,11 +275,129 @@ def gather_attention(
     return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
 
 
+def gather_attention_bucketed(
+    q,
+    k,
+    v,
+    mask,
+    *,
+    precision: str = "native",
+    chunk_bytes: int = GATHER_CHUNK_BYTES,
+):
+    """Count-bucketed pure-PyTorch block-sparse attention with mask-free SDPA on full blocks.
+
+    Groups query-block rows by their exact active key-block count ``c`` using a single tiny
+    CPU transfer of the 1-D ``counts`` vector. When ``Sk`` is a multiple of ``BLOCK_SIZE``
+    (always true in FlashVSR), every row in bucket ``c`` attends to exactly ``c * BLOCK_SIZE``
+    valid keys, so ``attn_mask=None`` and SDPA dispatches directly to FlashAttention / AOTriton
+    with zero wasted padded keys and zero additive bias allocation.
+    """
+    if chunk_bytes <= 0:
+        raise ValueError(f"chunk_bytes must be positive, got {chunk_bytes}")
+    B, H, Sq, D = q.shape
+    Sk = k.shape[2]
+    if Sq == 0 or Sk == 0 or B == 0 or H == 0:
+        return torch.zeros_like(q)
+
+    n_q = (Sq + BLOCK_SIZE - 1) // BLOCK_SIZE
+    n_k = (Sk + BLOCK_SIZE - 1) // BLOCK_SIZE
+    pad_q = n_q * BLOCK_SIZE - Sq
+    pad_k = n_k * BLOCK_SIZE - Sk
+    q_pad = F.pad(q, (0, 0, 0, pad_q)) if pad_q else q
+    k_pad = F.pad(k, (0, 0, 0, pad_k)) if pad_k else k
+    v_pad = F.pad(v, (0, 0, 0, pad_k)) if pad_k else v
+
+    q_blocks = q_pad.reshape(B, H, n_q, BLOCK_SIZE, D)
+    k_blocks = k_pad.reshape(B, H, n_k, BLOCK_SIZE, D)
+    v_blocks = v_pad.reshape(B, H, n_k, BLOCK_SIZE, D)
+
+    out_dtype = q.dtype
+    compute_dtype = cpu_sdpa_compute_dtype(out_dtype, q.device, precision=precision)
+    elem_bytes = 4 if compute_dtype == torch.float32 else q.element_size()
+
+    R_total = B * H * n_q
+    out_blocks = torch.zeros((R_total, BLOCK_SIZE, D), dtype=out_dtype, device=q.device)
+    flat_mask = mask.reshape(R_total, n_k)
+    counts = flat_mask.sum(dim=-1)
+
+    # Single tiny host transfer to discover active bucket sizes without per-chunk GPU syncs.
+    counts_cpu = counts.to(device="cpu", dtype=torch.int64).tolist()
+    buckets: dict[int, list[int]] = {}
+    for row_id, cnt in enumerate(counts_cpu):
+        if cnt > 0:
+            buckets.setdefault(cnt, []).append(row_id)
+
+    if not buckets:
+        return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
+
+    tail_len = Sk % BLOCK_SIZE
+    tok_arange = torch.arange(BLOCK_SIZE, device=q.device) if tail_len else None
+
+    for c_val, row_ids in buckets.items():
+        row_tensor = torch.tensor(row_ids, dtype=torch.long, device=q.device)
+        n_rows_bucket = len(row_ids)
+        per_row_bytes = (
+            2 * BLOCK_SIZE * D * elem_bytes + c_val * BLOCK_SIZE * (2 * D + 1) * elem_bytes
+        )
+        max_chunk_rows = max(1, chunk_bytes // max(1, per_row_bytes))
+
+        for start in range(0, n_rows_bucket, max_chunk_rows):
+            r_slice = row_tensor[start : start + max_chunk_rows]
+            rows = int(r_slice.numel())
+            b_slice = r_slice // (H * n_q)
+            h_slice = (r_slice // n_q) % H
+            q_slice = r_slice % n_q
+
+            m_slice = flat_mask.index_select(0, r_slice)
+            # Every row in this bucket has exactly c_val True entries.
+            blk_nz = m_slice.nonzero(as_tuple=True)[1].reshape(rows, c_val)
+
+            k_g = k_blocks[b_slice[:, None], h_slice[:, None], blk_nz].reshape(
+                rows, 1, c_val * BLOCK_SIZE, D
+            )
+            v_g = v_blocks[b_slice[:, None], h_slice[:, None], blk_nz].reshape(
+                rows, 1, c_val * BLOCK_SIZE, D
+            )
+            q_c = q_blocks[b_slice, h_slice, q_slice].unsqueeze(1)
+            if compute_dtype != out_dtype:
+                q_c = q_c.to(compute_dtype)
+                k_g = k_g.to(compute_dtype)
+                v_g = v_g.to(compute_dtype)
+
+            if tail_len == 0:
+                attn_bias = None
+            else:
+                assert tok_arange is not None
+                tok_valid = (blk_nz[:, :, None] != (n_k - 1)) | (
+                    tok_arange[None, None, :] < tail_len
+                )
+                tok_valid_flat = tok_valid.reshape(rows, c_val * BLOCK_SIZE)
+                attn_bias = torch.zeros(
+                    (rows, 1, 1, c_val * BLOCK_SIZE), dtype=compute_dtype, device=q.device
+                )
+                attn_bias.masked_fill_(~tok_valid_flat[:, None, None, :], float("-inf"))
+
+            with _cpu_sdpa_context(q.device):
+                res = F.scaled_dot_product_attention(
+                    q_c, k_g, v_g, attn_mask=attn_bias, dropout_p=0.0
+                )
+            out_blocks.index_copy_(0, r_slice, res.squeeze(1).to(out_dtype))
+
+    return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
+
+
 @lru_cache(maxsize=1)
 def _compiled_attention():
     from torch.nn.attention.flex_attention import flex_attention
 
     return torch.compile(flex_attention, dynamic=False, fullgraph=True)
+
+
+@lru_cache(maxsize=1)
+def _compiled_attention_dynamic():
+    from torch.nn.attention.flex_attention import flex_attention
+
+    return torch.compile(flex_attention, dynamic=True, fullgraph=True)
 
 
 def sparse_attention(q, k, v, mask):
@@ -293,8 +411,10 @@ def sparse_attention(q, k, v, mask):
         raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
 
     backend = os.environ.get("FLASHVSR_ATTENTION", "gather")
-    if backend not in ("gather", "flex", "reference"):
-        raise ValueError("FLASHVSR_ATTENTION must be gather, flex, or reference")
+    if backend not in ("gather", "gather_bucket", "flex", "flex_dynamic", "reference"):
+        raise ValueError(
+            "FLASHVSR_ATTENTION must be gather, gather_bucket, flex, flex_dynamic, or reference"
+        )
     precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
     if precision not in ("native", "fp32"):
         raise ValueError("FLASHVSR_ROCM_PRECISION must be native or fp32")
@@ -303,10 +423,12 @@ def sparse_attention(q, k, v, mask):
         return reference_attention(q, k, v, mask)
     if backend == "gather":
         return gather_attention(q, k, v, mask, precision=precision)
+    if backend == "gather_bucket":
+        return gather_attention_bucketed(q, k, v, mask, precision=precision)
 
     from torch.nn.attention.flex_attention import BlockMask
 
-    counts = mask.sum(-1).to(torch.int32)
+    counts = mask.sum(-1, dtype=torch.int32)
     indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
         torch.int32
     )
@@ -319,16 +441,17 @@ def sparse_attention(q, k, v, mask):
         BLOCK_SIZE=BLOCK_SIZE,
         seq_lengths=(q.shape[2], k.shape[2]),
     )
+    flex_fn = _compiled_attention_dynamic() if backend == "flex_dynamic" else _compiled_attention()
     compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
     if compute_dtype != q.dtype:
-        out = _compiled_attention()(
+        out = flex_fn(
             q.to(compute_dtype),
             k.to(compute_dtype),
             v.to(compute_dtype),
             block_mask=block_mask,
         ).to(q.dtype)
     else:
-        out = _compiled_attention()(q, k, v, block_mask=block_mask)
+        out = flex_fn(q, k, v, block_mask=block_mask)
     # Empty rows have no allowed keys and return zero, rather than NaN.
     valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
     return torch.where(valid[..., None], out, 0)
