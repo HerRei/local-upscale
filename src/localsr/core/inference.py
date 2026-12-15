@@ -1503,6 +1503,10 @@ class InferenceEngine:
             model, _ = self.model_adapter.load(model_path, device, precision)
             if architecture == "SPAN":
                 _fuse_span_once(model)
+            else:
+                from .restore_kernels import accelerate_restoration_model
+
+                accelerate_restoration_model(model, architecture)
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -2625,6 +2629,7 @@ class InferenceEngine:
                 img_tensor,
                 device=device,
                 cancel_event=cancel_event,
+                compute_output_chroma=False,
                 **({"bit_depth": 16} if bit_depth == 16 else {}),
             )
             if result.already_colorful and result.note:
@@ -2792,6 +2797,19 @@ class InferenceEngine:
                             halo,
                             model,
                             cancel_event,
+                        )
+                        ahead = self._tiles_ahead(
+                            model,
+                            tiles,
+                            img_tensor,
+                            model_info,
+                            device,
+                            precision,
+                            halo,
+                            safe_memory=safe_memory,
+                            bit_depth=output_bit_depth,
+                            photo=True,
+                            tile_size=current_tile_size,
                         )
 
                     for i, t in enumerate(tiles):

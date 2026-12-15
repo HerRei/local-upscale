@@ -263,7 +263,7 @@ def test_the_network_gets_the_iso_and_the_middle_value_when_there_is_none(
         identity_network.instances.clear()
         raw_denoise.develop(str(path), request(iso=iso))
         (session,) = identity_network.instances
-        assert session.providers == ["CPUExecutionProvider"]
+        assert session.providers == raw_denoise._onnx_providers()
         assert float(session.feeds[0]["cond"][0, 0]) == pytest.approx(value, rel=1e-3)
         assert session.feeds[0]["input"].dtype == np.float16
         assert session.feeds[0]["input"].shape == (1, 3, 256, 256)

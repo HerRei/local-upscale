@@ -800,12 +800,15 @@ def _run_fix_model_stage(
             if restored.shape != tuple(image["tensor"].shape):
                 raise ValueError("A fix must preserve the working image dimensions and channels.")
             divisor = 65535.0 if restored.dtype == np.uint16 else 255.0
+            # Convert directly from the memmap into the new float32 tensor (1 allocation
+            # instead of memmap -> uint8/16 RAM copy -> float32) before writer.cleanup() runs.
+            restored_tensor = torch.from_numpy(restored).to(torch.float32).div_(divisor)
             return {
                 **image,
                 "grayscale": False
                 if clear_grayscale or info.architecture == "DDColor"
                 else image.get("grayscale", False),
-                "tensor": torch.from_numpy(np.array(restored, copy=True)).float().div_(divisor),
+                "tensor": restored_tensor,
                 "_skip_preview": info.architecture == "DDColor",
             }
     except UnstableRestorationError as error:
@@ -915,6 +918,37 @@ def encode_stage_picture(
     """8-bit CHW ``pixels`` reduced to ``max_dimension`` on the long side, as a Base64 JPEG
     with its width and height. A picture with a transparent pixel (``alpha``, its plane) is a
     PNG instead, so the viewer can show the transparency."""
+    arr = np.asarray(pixels)
+    if (
+        alpha is None
+        and arr.ndim == 3
+        and arr.dtype == np.uint8
+        and arr.shape[0] >= 3
+        and max(arr.shape[1], arr.shape[2]) > max_dimension
+    ):
+        try:
+            import cv2
+
+            height, width = int(arr.shape[1]), int(arr.shape[2])
+            scale = max_dimension / max(height, width)
+            new_w = max(1, round(width * scale))
+            new_h = max(1, round(height * scale))
+            # Resize each 8-bit plane with SIMD INTER_AREA before merging into a small Pillow
+            # image, avoiding a full-resolution Pillow merge + single-threaded Lanczos pass.
+            planes = [
+                cv2.resize(
+                    np.ascontiguousarray(arr[c]), (new_w, new_h), interpolation=cv2.INTER_AREA
+                )
+                for c in range(3)
+            ]
+            picture = Image.fromarray(np.stack(planes, axis=-1), mode="RGB")
+            return (
+                encode_picture(picture, STAGE_PICTURE_JPEG_QUALITY),
+                picture.width,
+                picture.height,
+            )
+        except ImportError:
+            pass
     picture = _rgb_picture_of_chw(pixels)
     if alpha is not None:
         plane = _alpha_plane_8bit(alpha)
@@ -2201,12 +2235,25 @@ class ImageJobRunner:
                 skipped_note = output_image.pop("_skipped_note", None)
                 variations = output_image.pop("_variations", [])
                 if skipped_note is None and stage_strength(stage) < 1.0:
-                    mixed = apply_strength(
-                        stage_strength(stage), image["tensor"], output_image["tensor"]
-                    )
+                    s_val = stage_strength(stage)
+                    in_t = image["tensor"]
+                    out_t = output_image["tensor"]
+                    if (
+                        isinstance(in_t, torch.Tensor)
+                        and isinstance(out_t, torch.Tensor)
+                        and in_t.shape == out_t.shape
+                        and in_t.dtype == torch.float32
+                        and out_t.dtype == torch.float32
+                    ):
+                        mixed_tensor = torch.lerp(
+                            in_t.detach().cpu(), out_t.detach().cpu(), float(s_val)
+                        ).clamp_(0.0, 1.0)
+                    else:
+                        mixed = apply_strength(s_val, in_t, out_t)
+                        mixed_tensor = torch.from_numpy(np.ascontiguousarray(mixed))
                     output_image = {
                         **output_image,
-                        "tensor": torch.from_numpy(np.array(mixed, copy=True)),
+                        "tensor": mixed_tensor,
                     }
                 if stage.mask_path and not (
                     step is not None and (step.blends_mask_itself or step.mask_edits_detection)
@@ -2214,7 +2261,7 @@ class ImageJobRunner:
                     blended = _apply_stage_mask(stage, image["tensor"], output_image["tensor"])
                     output_image = {
                         **output_image,
-                        "tensor": torch.from_numpy(np.array(blended, copy=True)),
+                        "tensor": torch.from_numpy(np.ascontiguousarray(blended)),
                     }
             pixels: np.ndarray | None = None
             if make_preview and not skip_preview:

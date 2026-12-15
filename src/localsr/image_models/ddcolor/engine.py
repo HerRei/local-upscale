@@ -316,6 +316,7 @@ def colorize_rgb_array(
     input_size: tuple[int, int] | None = None,
     device: torch.device | None = None,
     cancel_event: threading.Event | None = None,
+    compute_output_chroma: bool = True,
 ) -> ColorizeResult:
     """Colorize an RGB image (uint8, uint16, or float32 [0, 1]) via DDColor Lab inference."""
     if rgb.ndim != 3 or rgb.shape[2] != 3:
@@ -351,7 +352,11 @@ def colorize_rgb_array(
 
     output_lab = np.concatenate((orig_l, ab_hw2), axis=-1)
     output_rgb_float = lab_to_rgb(output_lab)
-    output_chroma = mean_lab_chroma(rgb_to_lab(output_rgb_float)[:, :, 1:])
+    output_chroma = (
+        mean_lab_chroma(rgb_to_lab(output_rgb_float)[:, :, 1:])
+        if compute_output_chroma
+        else mean_lab_chroma(ab_hw2)
+    )
 
     if orig_dtype == np.uint8:
         output_rgb = np.rint(output_rgb_float * 255.0).clip(0, 255).astype(np.uint8)
@@ -376,10 +381,17 @@ def colorize_tensor(
     device: torch.device | None = None,
     cancel_event: threading.Event | None = None,
     bit_depth: int = 8,
+    compute_output_chroma: bool = True,
 ) -> ColorizeResult:
     """Colorize a (3, H, W) float32 [0, 1] RGB tensor and return uint8 or uint16 (3, H, W)."""
     rgb_hwc = img_tensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy().astype(np.float32)
-    result = colorize_rgb_array(model, rgb_hwc, device=device, cancel_event=cancel_event)
+    result = colorize_rgb_array(
+        model,
+        rgb_hwc,
+        device=device,
+        cancel_event=cancel_event,
+        compute_output_chroma=compute_output_chroma,
+    )
     if bit_depth == 16:
         quantized = np.rint(result.rgb * 65535.0).clip(0, 65535).astype(np.uint16)
     else:
