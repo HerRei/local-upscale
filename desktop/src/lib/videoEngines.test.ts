@@ -9,6 +9,7 @@ import {
   videoModelSummary,
   videoModelUnavailable,
   videoModelsForJob,
+  videoUnavailableSummary,
 } from './videoEngines';
 
 const GIB = 1024 ** 3;
@@ -27,8 +28,15 @@ const seed = {
 const seedFp8 = {
   model_id: 'seedvr2_3b_fp8',
   engine_kind: 'seedvr2',
-  min_unified_memory_gb: 24,
+  min_unified_memory_gb: 0,
   min_vram_gb: 12,
+  unsupported_backends: ['mps'],
+};
+const seedQ4 = {
+  model_id: 'seedvr2_3b_q4',
+  engine_kind: 'seedvr2',
+  min_unified_memory_gb: 16,
+  min_vram_gb: 8,
 };
 
 function device(id: string, totalGb = 0): DeviceInfo {
@@ -145,11 +153,12 @@ describe('SeedVR2 availability', () => {
   const wrongDevice =
     'SeedVR2 cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.';
 
-  it.each(['mps', 'cpu', 'cuda', 'cuda:0', 'cuda:1'])('runs on %s when listed', (id) => {
-    expect(videoModelUnavailable(seed, seedOnly, pc, id)).toBeUndefined();
+  it.each(['mps', 'cuda', 'cuda:0', 'cuda:1'])('runs on %s when listed and memory fits', (id) => {
+    const caps = id === 'mps' ? mac(16) : pc;
+    expect(videoModelUnavailable(seed, seedOnly, caps, id)).toBeUndefined();
   });
 
-  it.each(['directml:0', 'xpu:0', 'xpu', 'openvino:GPU'])('does not run on %s', (id) => {
+  it.each(['cpu', 'directml:0', 'xpu:0', 'xpu', 'openvino:GPU'])('does not run on %s', (id) => {
     expect(videoModelUnavailable(seed, seedOnly, pc, id)).toEqual({
       reason: wrongDevice,
       tag: 'Unavailable',
@@ -163,8 +172,34 @@ describe('SeedVR2 availability', () => {
     expect(videoModelUnavailable(seed, null, pc, 'cuda:0')).toEqual(state);
   });
 
-  it('has no memory rule of its own: an 8 GB Mac may still choose it', () => {
-    expect(videoModelUnavailable(seed, macEngine, mac(8), 'mps')).toBeUndefined();
+  it('applies min_vram_gb on CUDA/ROCm: 4 GB GPU shows Needs 8 GB GPU for 3B Q4', () => {
+    const pc4 = { devices: [device('cpu', 16), device('cuda:0', 4)], system_ram_total: 16 * GIB };
+    expect(videoModelUnavailable(seedQ4, seedOnly, pc4, 'cuda:0')).toEqual({
+      reason: 'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
+      tag: 'Needs 8 GB GPU',
+    });
+    const pc8 = { devices: [device('cpu', 16), device('cuda:0', 8)], system_ram_total: 16 * GIB };
+    expect(videoModelUnavailable(seedQ4, seedOnly, pc8, 'cuda:0')).toBeUndefined();
+  });
+
+  it('applies min_unified_memory_gb on Apple Silicon: 8 GB Mac is unavailable', () => {
+    expect(videoModelUnavailable(seedQ4, macEngine, mac(8), 'mps')).toEqual({
+      reason: 'SeedVR2 needs 16 GB of memory. This Mac has 8 GB.',
+      tag: 'Needs 16 GB memory',
+    });
+    expect(videoModelUnavailable(seed, macEngine, mac(8), 'mps')).toEqual({
+      reason: 'SeedVR2 needs 16 GB of memory. This Mac has 8 GB.',
+      tag: 'Needs 16 GB memory',
+    });
+  });
+
+  it('refuses seedvr2_3b_fp8 on Apple GPUs from the catalog data', () => {
+    const catalogVideoModels = rawCatalog.video_models as unknown as CatalogVideoModel[];
+    const catalogFp8 = catalogVideoModels.find((model) => model.model_id === 'seedvr2_3b_fp8')!;
+    const onMac32 = videoModelUnavailable(catalogFp8, macEngine, mac(32), 'mps');
+    expect(onMac32).toBeDefined();
+    expect(onMac32?.reason).toMatch(/NVIDIA|AMD/i);
+    expect(videoModelUnavailable(catalogFp8, macEngine, pc, 'cuda:0')).toBeUndefined();
   });
 });
 
@@ -175,7 +210,8 @@ describe('per-model availability and library helpers', () => {
 
   it('judges each model by its own engine', () => {
     const onMac = videoAvailability(models, macEngine, mac(16), 'mps');
-    expect(ids(onMac)).toEqual([]);
+    expect(ids(onMac)).toEqual(['seedvr2_3b_fp8']);
+    expect(onMac.seedvr2_3b_fp8?.tag).toBe('Not on Mac');
 
     const onPc = videoAvailability(models, seedOnly, pc, 'cuda:0');
     expect(ids(onPc)).toEqual(['flashvsr_v11']);
@@ -196,7 +232,23 @@ describe('per-model availability and library helpers', () => {
     expect(new Set(comingSoon(allVideoModels).map((model) => model.model_id)).size).toBe(6);
     const state = videoAvailability(shipped, macEngine, mac(16), 'mps');
     expect(Object.keys(state)).toContain('flashvsr_v11');
-    expect(ids(state)).toEqual([]);
+    expect(ids(state)).toEqual(['seedvr2_3b_fp8', 'seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']);
+    expect(state.seedvr2_7b_q4?.tag).toBe('Needs 24 GB memory');
+
+    const onMac32 = videoAvailability(shipped, macEngine, mac(32), 'mps');
+    expect(ids(onMac32)).toEqual(['seedvr2_3b_fp8']);
+
+    const pc4 = { devices: [device('cpu', 16), device('cuda:0', 4)], system_ram_total: 16 * GIB };
+    const onCuda4 = videoAvailability(shipped, macEngine, pc4, 'cuda:0');
+    expect(ids(onCuda4)).toHaveLength(shipped.length);
+    expect(videoUnavailableSummary(shipped, onCuda4, 'cuda:0')).toBe(
+      'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
+    );
+    const onMac8 = videoAvailability(shipped, macEngine, mac(8), 'mps');
+    expect(ids(onMac8)).toHaveLength(shipped.length);
+    expect(videoUnavailableSummary(shipped, onMac8, 'mps')).toBe(
+      'SeedVR2 needs 16 GB of memory. This Mac has 8 GB.',
+    );
 
     const byId = Object.fromEntries(shipped.map((model) => [model.model_id, model]));
     expect([byId.seedvr2_3b.quality_tier, byId.seedvr2_3b.speed_tier]).toEqual([4, 0]);

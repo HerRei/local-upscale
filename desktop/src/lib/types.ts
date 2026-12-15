@@ -285,6 +285,8 @@ export interface CatalogVideoModel {
   peak_vram_bytes?: number;
   /** The licence of each part of a bundle whose parts have different ones. */
   licenses?: ComponentLicense[];
+  /** Backends this checkpoint cannot run on (e.g. `['mps']` for FP8 on Apple GPUs). */
+  unsupported_backends?: string[];
 }
 
 /** The licence of one part of a bundle (Kandinsky ImageSR: MIT transformer, Apache-2.0 VAE). */

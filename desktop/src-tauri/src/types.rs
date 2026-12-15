@@ -208,6 +208,9 @@ pub struct CatalogVideoModel {
     /// The licence of each part of a bundle whose parts have different ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<ComponentLicense>,
+    /// Backends this checkpoint cannot run on (e.g. `["mps"]` for FP8 on Apple GPUs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_backends: Vec<String>,
 }
 
 impl CatalogVideoModel {
