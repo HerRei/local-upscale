@@ -244,7 +244,6 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   });
   await shot(page, 'kb-start-focused__dark__1280x800');
   await emit(page, 'native-menu-action', 'file.start');
-  const startCalls = await hostCalls(page, 'start_jobs');
   saveJson('keyboard-list-start', log);
   expect(errors, 'page errors').toEqual([]);
   expect(log, 'steps recorded').toHaveLength(4);
@@ -256,5 +255,9 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
     presses,
     `${browserName} (${fullNavKey}) Tab stops from list to Start`,
   ).toBeLessThanOrEqual(30);
-  expect(startCalls.length, 'Cmd+R / file.start menu action starts jobs').toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(async () => (await hostCalls(page, 'start_jobs')).length, {
+      message: 'Cmd+R / file.start menu action starts jobs',
+    })
+    .toBeGreaterThanOrEqual(1);
 });

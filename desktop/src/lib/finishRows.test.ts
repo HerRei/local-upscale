@@ -308,4 +308,12 @@ describe("the Faces row's model", () => {
     );
     expect(faceModel(masked)).toBeUndefined();
   });
+
+  it('excludes Faces on 2 GB and 3 GB GPUs and admits it on 4 GB GPUs', () => {
+    const model = faceModel(catalog);
+    expect(model?.vram_estimate_mb).toBe(3200);
+    expect(faceFit(model, device(2 * 1024 ** 3, 'cuda'))).toBe('too_heavy');
+    expect(faceFit(model, device(3 * 1024 ** 3, 'cuda'))).toBe('too_heavy');
+    expect(faceFit(model, device(4 * 1024 ** 3, 'cuda'))).toBe('runs');
+  });
 });

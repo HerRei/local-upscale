@@ -167,6 +167,8 @@ export interface EditModel {
   parameters?: string[];
   installed: boolean;
   total_size_bytes: number;
+  /** Bytes still missing on disk for this bundle (excluding shared family files already present). */
+  missing_size_bytes?: number;
 }
 
 export interface CustomEditModel {
@@ -271,6 +273,8 @@ export interface CatalogVideoModel {
   availability?: ModelAvailability;
   expected_size_bytes?: number;
   total_size_bytes: number;
+  /** Bytes still missing on disk for this bundle (excluding shared family files already present). */
+  missing_size_bytes?: number;
   installed: boolean;
   installed_path?: string;
   /** Multi-frame video upscaler that replaces only the upscale step; Scan, Clean up and Frames stay (C7). */
