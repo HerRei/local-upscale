@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .pread_loader import (
+    DEFAULT_QUANT_CHUNK_ROWS,
     Q8_BLOCK,
     PreadSafetensorsReader,
     assert_no_meta_tensors,
@@ -700,12 +701,16 @@ class _QwenDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
     ) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.self_attn(self.input_layernorm(hidden_states), position_embeddings)
-        hidden_states = residual + hidden_states
-        residual = hidden_states
-        hidden_states = self.mlp(self.post_attention_layernorm(hidden_states))
-        return residual + hidden_states
+        hidden_states = self.attend(hidden_states, position_embeddings)
+        return self.feed_forward(hidden_states)
+
+    def attend(self, hidden_states, position_embeddings):
+        return hidden_states + self.self_attn(
+            self.input_layernorm(hidden_states), position_embeddings
+        )
+
+    def feed_forward(self, hidden_states):
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class _QwenLanguageModel(nn.Module):
@@ -729,6 +734,8 @@ class Qwen2_5_VLTextEncoder(nn.Module):
         ) = None
         self._stream_device: torch.device | None = None
         self._stream_dtype: torch.dtype | None = None
+        self._stream_int8 = False
+        self._embedding_source: PreadSafetensorsReader | None = None
 
     def _compute_mrope(
         self,
@@ -802,7 +809,11 @@ class Qwen2_5_VLTextEncoder(nn.Module):
         image_grid_thw: torch.Tensor,
     ) -> torch.Tensor:
         device = input_ids.device
-        inputs_embeds = self.model.embed_tokens(input_ids)
+        if self._embedding_source is None:
+            inputs_embeds = self.model.embed_tokens(input_ids)
+        else:
+            inputs_embeds = self._embedding_source.get_rows("model.embed_tokens.weight", input_ids)
+            inputs_embeds = inputs_embeds.to(device=device, dtype=self._stream_dtype)
         image_embeds = self.visual(pixel_values, image_grid_thw).to(inputs_embeds.dtype)
         image_mask = input_ids == self.cfg.image_token_id
         n_img_tokens = int(image_mask.sum().item())
@@ -822,19 +833,61 @@ class Qwen2_5_VLTextEncoder(nn.Module):
             for layer_idx in range(self.cfg.num_hidden_layers):
                 with torch.device("meta"):
                     layer = _QwenDecoderLayer(self.cfg)
-                for reader, full_key, rel_key in self._stream_layer_sources[layer_idx]:
-                    t = reader.get_tensor(full_key, clone=False).to(
-                        device=stream_dev, dtype=stream_dtype
-                    )
-                    assign_tensor(layer, rel_key, t)
-                assert_no_meta_tensors(layer, f"Qwen2.5-VL layer {layer_idx}")
+                sources = self._stream_layer_sources[layer_idx]
                 layer.eval()
-                hidden_states = layer(hidden_states, position_embeddings)
+                if self._embedding_source is None:
+                    _load_decoder_weights(
+                        layer, sources, stream_dev, stream_dtype, self._stream_int8
+                    )
+                    assert_no_meta_tensors(layer, f"Qwen2.5-VL layer {layer_idx}")
+                    hidden_states = layer(hidden_states, position_embeddings)
+                else:
+                    attention, mlp = [], []
+                    for source in sources:
+                        group = (
+                            attention
+                            if source[2].startswith(("self_attn.", "input_layernorm."))
+                            else mlp
+                        )
+                        group.append(source)
+                    _load_decoder_weights(
+                        layer, attention, stream_dev, stream_dtype, self._stream_int8
+                    )
+                    hidden_states = layer.attend(hidden_states, position_embeddings)
+                    layer.self_attn.to("meta")
+                    layer.input_layernorm.to("meta")
+                    _load_decoder_weights(layer, mlp, stream_dev, stream_dtype, self._stream_int8)
+                    hidden_states = layer.feed_forward(hidden_states)
                 del layer
         else:
             for layer in self.model.layers:
                 hidden_states = layer(hidden_states, position_embeddings)
         return self.model.norm(hidden_states)
+
+
+def _load_qwen_weight(model, reader, full_key, rel_key, device, dtype, quantize, chunk_rows):
+    value = reader.get_tensor(full_key, clone=False)
+    if (
+        quantize
+        and full_key.endswith(".weight")
+        and value.ndim == 2
+        and value.shape[1] % Q8_BLOCK == 0
+        and (".self_attn." in full_key or ".mlp." in full_key or ".attn." in full_key)
+        and "embed_tokens" not in full_key
+        and "patch_embed" not in full_key
+    ):
+        replace_linear_with_q8(
+            model, rel_key, value, device=device, compute_dtype=dtype, chunk_rows=chunk_rows
+        )
+    else:
+        assign_tensor(
+            model, rel_key, value.to(device=device, dtype=dtype, copy=device.type == "cpu")
+        )
+
+
+def _load_decoder_weights(layer, sources, device, dtype, quantize):
+    for reader, full_key, rel_key in sources:
+        _load_qwen_weight(layer, reader, full_key, rel_key, device, dtype, quantize, 512)
 
 
 def load_qwen2_5_vl_encoder(
@@ -843,6 +896,8 @@ def load_qwen2_5_vl_encoder(
     compute_dtype: torch.dtype,
     *,
     stream_layers: bool = False,
+    stream_int8: bool = False,
+    tight_memory: bool = False,
     quantize_int8: bool = True,
     config: Qwen2_5_VLConfig | None = None,
 ) -> tuple[Qwen2_5_VLTextEncoder, list[PreadSafetensorsReader]]:
@@ -852,51 +907,47 @@ def load_qwen2_5_vl_encoder(
     on disk and ``open_readers`` remain open until the caller closes them after Phase 1.
     """
     cfg = config or Qwen2_5_VLConfig()
+    stream_layers = stream_layers or tight_memory
     with torch.device("meta"):
         model = Qwen2_5_VLTextEncoder(cfg)
 
-    readers = [PreadSafetensorsReader(p) for p in shard_paths]
+    readers: list[PreadSafetensorsReader] = []
     stream_sources: dict[int, list[tuple[PreadSafetensorsReader, str, str]]] = (
         {i: [] for i in range(cfg.num_hidden_layers)} if stream_layers else {}
     )
     try:
+        for path in shard_paths:
+            readers.append(PreadSafetensorsReader(path))
         for reader in readers:
             for key in reader.keys():
                 if key == "lm_head.weight":
+                    continue
+                if tight_memory and key == "model.embed_tokens.weight":
+                    model._embedding_source = reader
+                    model.model.embed_tokens = nn.Identity()
                     continue
                 if stream_layers and key.startswith("model.layers."):
                     parts = key.split(".", 3)
                     layer_idx = int(parts[2])
                     stream_sources[layer_idx].append((reader, key, parts[3]))
                     continue
-                tensor = reader.get_tensor(key, clone=False)
-                # Quantise 2-D linear weights when in-process int8 is active and dimensions fit.
-                can_q8 = (
-                    not stream_layers
-                    and quantize_int8
-                    and key.endswith(".weight")
-                    and tensor.ndim == 2
-                    and tensor.shape[1] % Q8_BLOCK == 0
-                    and (".self_attn." in key or ".mlp." in key or ".attn." in key)
-                    and "embed_tokens" not in key
-                    and "patch_embed" not in key
+                _load_qwen_weight(
+                    model,
+                    reader,
+                    key,
+                    key,
+                    device,
+                    compute_dtype,
+                    stream_int8 if stream_layers else quantize_int8,
+                    512 if stream_layers else DEFAULT_QUANT_CHUNK_ROWS,
                 )
-                if can_q8:
-                    replace_linear_with_q8(
-                        model,
-                        key,
-                        tensor,
-                        device=device,
-                        compute_dtype=compute_dtype,
-                    )
-                else:
-                    assign_tensor(model, key, tensor.to(device=device, dtype=compute_dtype))
         if stream_layers:
             # Drop meta decoder shells; layers are materialized one at a time in forward().
             model.model.layers = nn.ModuleList()
             model._stream_layer_sources = stream_sources
             model._stream_device = device
             model._stream_dtype = compute_dtype
+            model._stream_int8 = stream_int8
         assert_no_meta_tensors(model, "Qwen2.5-VL text encoder")
         model.requires_grad_(False).eval()
         if not stream_layers:
@@ -1115,6 +1166,8 @@ def encode_prompts_phase1(
     device: torch.device,
     compute_dtype: torch.dtype,
     stream_text_encoder: bool = False,
+    stream_int8: bool = False,
+    tight_memory: bool = False,
     qwen_config: Qwen2_5_VLConfig | None = None,
     clip_config: CLIPTextConfig | None = None,
     max_sequence_length: int = 1024,
@@ -1161,6 +1214,8 @@ def encode_prompts_phase1(
         device=device,
         compute_dtype=compute_dtype,
         stream_layers=stream_text_encoder,
+        stream_int8=stream_int8,
+        tight_memory=tight_memory,
         quantize_int8=not stream_text_encoder,
         config=q_cfg,
     )
