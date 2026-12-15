@@ -370,8 +370,18 @@ def windowseat_entries(vae: dict) -> list[dict]:
     return entries
 
 
+def load_catalog_entries() -> list[dict]:
+    raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    return raw["models"] if isinstance(raw, dict) else raw
+
+
 def write_catalog(entries: list[dict]) -> None:
-    CATALOG_PATH.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    existing = (
+        json.loads(CATALOG_PATH.read_text(encoding="utf-8")) if CATALOG_PATH.is_file() else {}
+    )
+    edit_kinds = existing.get("edit_kinds", []) if isinstance(existing, dict) else []
+    payload = {"models": entries, "edit_kinds": edit_kinds}
+    CATALOG_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     FIXTURE_PATH.write_text(fixture_text(memory_cases(entries)), encoding="utf-8")
 
 
@@ -515,7 +525,7 @@ def fixture_text(cases: dict) -> str:
 def refresh_memory() -> None:
     """Offline: recompute the memory numbers of the pinned catalog and the parity cases from
     the engine's constants (core/edit_memory.py, core/dereflect.py)."""
-    entries = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    entries = load_catalog_entries()
     apply_memory(entries)
     write_catalog(entries)
     print(f"Memory numbers of {len(entries)} catalog entries and {FIXTURE_PATH.name} refreshed.")

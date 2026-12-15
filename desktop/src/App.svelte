@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Progress from './Progress.svelte';
+  import StatusBar from './StatusBar.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -10,15 +10,21 @@
     resultActionLabels,
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
-  import { DownloadRun } from './lib/downloadSummary';
-  import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
+  import { createModelDownloads } from './lib/modelDownloads';
+  import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
-  import { radioGroupKeydown, tabFromKey } from './lib/keyboard';
-  import { buildRecipe, picksOfRecipe, recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import { isShortcutBlockedTarget, radioGroupKeydown, tabFromKey } from './lib/keyboard';
+  import {
+    buildRecipe,
+    picksOfRecipe,
+    qualitySlot,
+    recipeMatches,
+    recipeSettingsPatch,
+  } from './lib/recipes';
   import { normalizedSettingsPatch } from './lib/settingsMigration';
-  import { autoStartVerdict, type AutoStartVerdict } from './lib/launchIntents';
+  import { createLaunchIntentsController } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
   import { duplicateName, recordUse, togglePin } from './lib/recipeList';
@@ -34,6 +40,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { writable } from 'svelte/store';
   import { available } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
@@ -74,9 +81,7 @@
   import {
     CANNOT_REMOVE,
     beingWorkedOn,
-    interruptedReason,
     isSaving,
-    keptPartialLabel,
     photoRuns,
     plainFailureReason,
   } from './lib/rowRun';
@@ -89,35 +94,26 @@
     type PatchStepId,
   } from './lib/enhancePanel';
   import FFmpegNotice from './FFmpegNotice.svelte';
+  import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
-  import PerformanceDialog from './PerformanceDialog.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
+  import TopNotices from './TopNotices.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
-  import UpdateNotice from './UpdateNotice.svelte';
-  import GpuDownloadNotice from './GpuDownloadNotice.svelte';
-  import LinuxMenuNotice from './LinuxMenuNotice.svelte';
-  import EngineRecommendationCard from './EngineRecommendationCard.svelte';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
-  import SettingsSheet from './SettingsSheet.svelte';
-  import UpdatePanel from './UpdatePanel.svelte';
   import SetupScreen from './SetupScreen.svelte';
-  import WelcomeNotice from './WelcomeNotice.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { crashTitle, redactDiagnostics, reportUrl } from './lib/report';
+  import { createCrashReports } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
-  import ModelLibrary from './ModelLibrary.svelte';
-  import RecipesLibrary from './RecipesLibrary.svelte';
   import {
+    editBlockMemoryMessage as editBlockMemoryText,
     editDevice,
     editDimensions,
     editExpert,
     editFitFor,
-    editHardwareLabel,
-    editNeededMemory,
     editModelFits,
     editModelOverMinimum,
     editRunsQuick,
@@ -127,6 +123,7 @@
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
+    isEditModelId,
     recommendAnyEditModel,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
@@ -134,17 +131,14 @@
   import {
     activeStepStages,
     choosePresetModel,
-    displayName,
     effectiveVideoTask,
     fixesOf,
-    FIX_LABELS,
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
     isSlowMotionResult,
     stageTargets,
     stepStagesReady,
-    withKeptBytes,
     presetSlot,
     photoModel,
     photoModelRunsAt1x,
@@ -168,58 +162,29 @@
     startRepairStage,
     withStepStage,
   } from './lib/stepRows';
-  import {
-    answerSearch,
-    DEFAULT_SENSITIVITY,
-    failSearch,
-    idleSearches,
-    searchOf,
-    startSearch,
-  } from './lib/foundMarks';
+  import { searchOf } from './lib/foundMarks';
   import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
+  import { textSearchState, textSensitivityOf } from './lib/textLines';
   import {
-    answerTextSearch,
-    DEFAULT_TEXT_SENSITIVITY,
-    emptyTextLines,
-    failTextSearch,
-    keptTextLines,
-    startTextSearch,
-    textSearchState,
-    textSensitivityOf,
-  } from './lib/textLines';
-  import {
-    fillBlock,
     paintedSteps,
     REMOVE_STEP,
     removeMethodOf,
     REPAIR_STEP,
     type MediaFacts,
-    type RemoveMethod,
   } from './lib/fixRows';
   import {
-    commit,
-    defaultBrushSize,
     EDIT_MASK_STEP,
-    emptyHistory,
-    lastPaintCentre,
     paintBounds,
     paintKey,
     paintMarks,
     stepMarks,
     targetStep,
     type AreaFacts,
-    type PaintHistory,
-    type PaintTarget,
   } from './lib/maskPaint';
+  import { createPaintSession } from './lib/paintSession';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
-  import {
-    frameRange,
-    sectionEstimate,
-    sectionPhase,
-    splitSections,
-    type FrameRange,
-    type SectionRange,
-  } from './lib/videoSection';
+  import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
+  import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
     changedPicks,
@@ -240,7 +205,6 @@
   import { FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
   import {
     applyWorkerEnvelope,
-    formatEngineStatus,
     resultPreviewForSelectedMedia,
     withFinishedTiles,
     withoutProbeJob,
@@ -255,13 +219,10 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
+  import { createEngineManager } from './lib/engineManager';
   import { setErrorContext } from './lib/errorContext';
-  import {
-    choosePhotoBundleForPreset,
-    chooseVideoBundleForPreset,
-    planHardwareTag,
-  } from './lib/hardwarePreset';
+  import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
     guessContentFromMetadata,
@@ -272,17 +233,54 @@
   import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
-  import { timeText } from './lib/timeText';
+  import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
-  import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
-  import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
+  import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
+  import {
+    PreviewSquare,
+    draftSettingsFor,
+    followAutopilotSuggestionPick,
+    footPreviewTitleFor,
+    isFootPreviewDisabled,
+    isPatchActive,
+    isSectionDisabled,
+    isSectionOffer,
+    isSectionSequence,
+    isSquareDisabled,
+    isSquareOffered,
+    patchActiveAnswerFor,
+    patchBBundleFor,
+    patchBModelFor,
+    patchBNameFor,
+    patchCompareFor,
+    patchDownloadSizeFor,
+    patchDragReadyFor,
+    patchEstimateSecondsFor,
+    patchInputFor,
+    patchMissingModelFor,
+    patchMissingStageFor,
+    patchMissingStepIdFor,
+    patchMissingTargetFor,
+    patchRowLabel,
+    patchSlotStageFor,
+    patchStageLimitFor,
+    patchSyncPlanFor,
+    previewMediaReasonFor,
+    sectionDisabledReasonFor,
+    squareDisabledReasonFor,
+    suggestionModelNameFor,
+    type PatchSlot,
+    type PatchWanted,
+    type StepDraft,
+    type SuggestionPick,
+  } from './lib/previewSquare';
+  import { carriesOn, strongestPlace, suggestionHolds } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
-  import { cpuHint, groupedHardware } from './lib/hardwareRoutes';
+  import { groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
-    AutopilotChange,
     AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
@@ -291,19 +289,14 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
-    EngineDownloadStatus,
     FixKind,
-    FoundMark,
-    FixStageSelection,
     IntegrationStatus,
     JobRecord,
     JobStep,
-    LaunchIntent,
     MediaItem,
     MediaResults,
     ModelDownloadStatus,
     PatchRegion,
-    PatchState,
     PatchReplace,
     ModelMoveProgress,
     PairChoice,
@@ -318,7 +311,14 @@
     WorkerEnvelope,
   } from './lib/types';
   import { errorMessageText } from './lib/plainError';
-  import { resultKindMatchesTask } from './lib/statusText';
+  import * as statusText from './lib/statusText';
+  import * as startReasons from './lib/startReasons';
+  import {
+    readBenchmarkAdded,
+    readBenchmarkRunPrefs,
+    writeBenchmarkAdded,
+  } from './lib/benchmarkPrefs';
+  import { createHostNotices } from './lib/hostNotices';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -328,30 +328,15 @@
   let customEditOpen = false;
   let benchmarkRenders: BenchmarkRender[] = [];
   let benchmarkSetup: 'idle' | 'downloading' | 'starting' | 'removing' = 'idle';
-  const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
   let benchmarkAddedIds: string[] = readBenchmarkAdded();
   let benchmarkDownloadId = '';
   let benchmarkCancelled = false;
   let benchmarkRemovalMessage = '';
   let benchmarkRemovalTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function readBenchmarkAdded(): string[] {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(BENCHMARK_ADDED_KEY) ?? '[]');
-      return Array.isArray(value)
-        ? [...new Set(value.filter((id): id is string => typeof id === 'string'))]
-        : [];
-    } catch {
-      return [];
-    }
-  }
   function setBenchmarkAdded(ids: string[]): void {
     benchmarkAddedIds = ids;
-    try {
-      localStorage.setItem(BENCHMARK_ADDED_KEY, JSON.stringify(ids));
-    } catch {
-      /* Keep in memory. */
-    }
+    writeBenchmarkAdded(ids);
   }
   function keepBenchmarkModelsUsed(ids: (string | undefined)[]): void {
     if (ids.some((id) => id && benchmarkAddedIds.includes(id))) setBenchmarkAdded([]);
@@ -359,23 +344,69 @@
 
   let benchmarkError = '';
   let benchmarkTile: WorkerEnvelope | undefined;
-  let downloadErrors: Record<string, string> = {};
-  let downloadFailures: Record<string, DownloadFailure> = {};
-  /** What an interrupted or cancelled download kept per model id, until it completes. */
-  let keptDownloadBytes: Record<string, number> = {};
-  let downloadAcceptedTerms: Record<string, boolean> = {};
-  let rememberedFailureIds: string[] = [];
-  const cancelledDownloads = new Set<string>();
-  const inflightDownloads = new Map<string, Promise<void>>();
-  const downloadWaiters = new Map<string, Array<() => void>>();
-  let cancellingDownloads = false;
-  const downloadRun = new DownloadRun();
+  const modelDownloads = createModelDownloads({
+    getSnapshot: () => snapshot,
+    getDownloadMap: () => downloadMap,
+    getActiveDownloads: () => activeDownloads,
+    getActiveDownload: () => activeDownload,
+    hasAcceptedTerms: (modelId) => Boolean(termsAccepted[modelId]),
+    getPreparation: () => ({ preparing, preparingCancelled, preparingPendingIds }),
+    setPreparation: (next) => {
+      if (next.preparing !== undefined) preparing = next.preparing;
+      if (next.preparingCancelled !== undefined) preparingCancelled = next.preparingCancelled;
+      if (next.preparingThen !== undefined) preparingThen = next.preparingThen;
+      if (next.preparingTotalBytes !== undefined) preparingTotalBytes = next.preparingTotalBytes;
+      if (next.preparingPendingIds !== undefined) preparingPendingIds = next.preparingPendingIds;
+    },
+    clearStartAfterDownload: (modelId) => {
+      if (modelId === undefined || (startAfterDownload && startAfterIds.includes(modelId))) {
+        startAfterDownload = '';
+        startAfterIds = [];
+      }
+    },
+    refresh,
+    showModal,
+    attempt,
+  });
+  const {
+    downloadErrors,
+    downloadFailures,
+    rememberedFailureIds,
+    cancellingDownloads,
+    keptDownloadBytes,
+    downloadRun,
+    downloadWaiters,
+    settleDownloadWaiters,
+    cancelPreparation,
+    cancelDownloadById,
+    cancelAllDownloads,
+    retryDownload,
+    dismissDownloadError,
+  } = modelDownloads;
   $: benchmarkScores = snapshot.latest_benchmark?.device_history?.length
     ? snapshot.latest_benchmark.device_history
     : (snapshot.latest_benchmark?.device_results ?? []);
 
   let page: 'media' | 'preview' | 'enhance' = 'preview';
   let mainTab: 'preview' | 'compare' = 'preview';
+  let lastMainTab: 'preview' | 'compare' = 'preview';
+  let windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  let windowHeight = typeof window !== 'undefined' ? window.innerHeight : 900;
+  let compareDetailsFolded: boolean | null = null;
+  let compareMediaHidden = false;
+  let photoFocus = false;
+  let photoFocusReturn: HTMLElement | null = null;
+  $: effectiveCompareDetailsFolded =
+    compareDetailsFolded ?? (windowHeight > 0 && windowHeight < 720);
+  $: if (mainTab !== lastMainTab) {
+    if (mainTab === 'compare') {
+      compareMediaHidden = windowWidth > 0 && windowWidth < 1100 && comparePicks.length >= 3;
+    } else {
+      compareMediaHidden = false;
+    }
+    lastMainTab = mainTab;
+  }
+  $: if (compactLayout && page !== 'preview' && photoFocus) photoFocus = false;
   let mediaQueue: MediaQueue | undefined;
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
@@ -448,15 +479,71 @@
   let mainTabs: HTMLElement | undefined;
   // The update notice docks over the bottom of the stage; what sits there moves up by this.
 
+  async function switchMainTab(next: 'preview' | 'compare', focusTab = false): Promise<void> {
+    if (next === 'compare' && comparePicks.length < 2) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const shouldRestoreFocus = focusTab || Boolean(active && mainTabs?.contains(active));
+    mainTab = next;
+    if (shouldRestoreFocus) {
+      await tick();
+      mainTabs
+        ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+        [next === 'preview' ? 0 : 1]?.focus();
+    }
+  }
+
   async function mainTabKey(event: KeyboardEvent): Promise<void> {
     const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
     if (next === null) return;
     if (next === 1 && comparePicks.length < 2) return;
     event.preventDefault();
-    mainTab = next === 0 ? 'preview' : 'compare';
-    // The tabs sit in the header of the pane they show, so they are drawn anew.
-    await tick();
-    mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+    await switchMainTab(next === 0 ? 'preview' : 'compare', true);
+  }
+
+  function exitPhotoFocus(): void {
+    if (!photoFocus) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const restore = photoFocusReturn;
+    photoFocusReturn = null;
+    photoFocus = false;
+    if (
+      restore &&
+      restore.isConnected &&
+      (!active || active === document.body || active.classList.contains('photo-focus-restore'))
+    ) {
+      void tick().then(() => {
+        if (restore.isConnected) restore.focus();
+      });
+    }
+  }
+
+  function togglePhotoFocus(): void {
+    if (photoFocus) {
+      exitPhotoFocus();
+      return;
+    }
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    photoFocusReturn = active;
+    photoFocus = true;
+    if (compactLayout) page = 'preview';
+    if (active?.closest('.media-pane, .enhance-pane')) {
+      void tick().then(() => {
+        document.querySelector<HTMLButtonElement>('.photo-focus-restore')?.focus();
+      });
+    }
+  }
+
+  function appShortcutKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
+      return;
+    }
+    if (event.key.toLowerCase() === 'f' && !isShortcutBlockedTarget(event.target)) {
+      event.preventDefault();
+      togglePhotoFocus();
+    }
   }
   async function loadBulkHistories(key: string): Promise<void> {
     bulkKey = key;
@@ -502,13 +589,38 @@
           ),
       ),
     );
-  // Compare is open only while there is something to compare.
-  $: if (mainTab === 'compare' && comparePicks.length < 2) mainTab = 'preview';
+  // Compare is open only while there is something to compare; keep focus on Preview when Compare closes.
+  $: if (mainTab === 'compare' && comparePicks.length < 2) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadCompareFocus = Boolean(
+      active && (mainTabs?.contains(active) || active.closest?.('.compare-pane')),
+    );
+    mainTab = 'preview';
+    if (hadCompareFocus) {
+      void tick().then(() => {
+        const current = document.activeElement;
+        if (!current || current === document.body) {
+          mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
+        }
+      });
+    }
+  }
   function setComparePicks(picks: ComparePick[]): void {
     if (picks.length >= 3 && comparePicks.length < 3) compareLayout = 'boxes';
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const compareTabFocused = Boolean(
+      picks.length < 2 &&
+      active &&
+      mainTabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1] === active,
+    );
     comparePicks = picks;
     compareRevision++;
     void sendComparePicks();
+    if (compareTabFocused) {
+      void tick().then(() => {
+        mainTabs?.querySelector<HTMLButtonElement>('[role="tab"]:not(:disabled)')?.focus();
+      });
+    }
   }
   async function sendComparePicks(): Promise<void> {
     if (comparePending || !api.isTauri()) return;
@@ -581,115 +693,30 @@
     trackedStepStates = nextStates;
   }
   let diagnostics = '';
-  let reportOpen = false;
-  let reportDiagnostics = '';
-  let reportLoading = false;
-  let reportIncludeDiagnostics = true;
-  let reportHappened = '';
-  let reportMessage = '';
-  let crashReports: api.StoredCrashReport[] = [];
-  let crashNotice = false;
-  let reviewedCrash: api.StoredCrashReport | null = null;
-
-  async function showReport(): Promise<void> {
-    if (modalTitle) closeModal();
-    reviewedCrash = null;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = '';
-    reportMessage = '';
-    reportDiagnostics = '';
-    reportLoading = true;
-    try {
-      reportDiagnostics = redactDiagnostics(await api.diagnosticSummary());
-    } catch (error) {
-      reportDiagnostics = '';
-      reportMessage = String(error);
-    } finally {
-      reportLoading = false;
-    }
-  }
-  async function refreshCrashReports(): Promise<void> {
-    crashReports = await api.listCrashReports();
-  }
-  function closeReport(): void {
-    reportOpen = false;
-    reviewedCrash = null;
-  }
-  function reviewCrash(): void {
-    const crash = crashReports[0];
-    if (!crash) return;
-    if (modalTitle) closeModal();
-    crashNotice = false;
-    reviewedCrash = crash;
-    reportOpen = true;
-    reportIncludeDiagnostics = true;
-    reportHappened = crashTitle(crash);
-    reportDiagnostics = redactDiagnostics(JSON.stringify(crash.report, null, 2));
-    reportMessage = '';
-    reportLoading = false;
-  }
-  async function discardCrash(): Promise<void> {
-    const crash = crashReports[0];
-    if (!crash) return;
-    try {
-      await api.deleteCrashReport(crash.id);
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete report', String(error));
-    }
-  }
-  async function removeAllCrashes(): Promise<void> {
-    try {
-      await api.deleteAllCrashReports();
-      await refreshCrashReports();
-      crashNotice = false;
-    } catch (error) {
-      showModal('Could not delete reports', String(error));
-    }
-  }
-  async function openReport(): Promise<void> {
-    try {
-      let platform = '';
-      try {
-        const parsed = JSON.parse(reportDiagnostics);
-        const value = parsed.platform ?? parsed.os;
-        platform =
-          value === 'macos'
-            ? 'macOS'
-            : value === 'windows'
-              ? 'Windows'
-              : value === 'linux'
-                ? 'Linux'
-                : '';
-      } catch {
-        /* No diagnostic platform available. */
-      }
-      const title = reviewedCrash
-        ? reportHappened.startsWith('Crash:')
-          ? reportHappened
-          : crashTitle(reviewedCrash)
-        : '';
-      let body = reportIncludeDiagnostics ? reportDiagnostics : '';
-      let url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      if (url.length > 7000 && body) {
-        await navigator.clipboard.writeText(body);
-        body = 'Diagnostics were copied to your clipboard; paste them here.';
-        reportMessage = body;
-        url = reportUrl(reportHappened, snapshot.app_version, platform, body, title);
-      }
-      await api.openBugReport(url);
-      if (reviewedCrash) {
-        await api.deleteCrashReport(reviewedCrash.id);
-        await refreshCrashReports();
-        reviewedCrash = null;
-        reportOpen = false;
-      }
-    } catch (error) {
-      reportMessage = String(error);
-    }
-  }
+  const {
+    crashReports,
+    crashNotice,
+    reportOpen,
+    reportLoading,
+    reportMessage,
+    reportDiagnostics,
+    reportIncludeDiagnostics,
+    reportHappened,
+    reviewedCrash,
+    showReport,
+    refreshCrashReports,
+    closeReport,
+    reviewCrash,
+    discardCrash,
+    removeAllCrashes,
+    openReport,
+  } = createCrashReports({
+    api,
+    showModal,
+    closeModal: () => {
+      if (modalTitle) closeModal();
+    },
+  });
   let setupAppearance: UiSettings['appearance'] = 'dark';
   let setupColourBlind = false;
   let setupContrast: NonNullable<UiSettings['contrast']> = 'system';
@@ -848,22 +875,8 @@
   let stateRefresh: ReturnType<typeof setTimeout> | undefined;
   let runtimePulseTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingRuntimePulses: WorkerEnvelope[] = [];
-  let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingAutoStartIds: string[] = [];
-  let stagedAutoStartIds: string[] = [];
-  // Requests from request files (`LaunchIntent.launch_id`) start one by one, each with its own
-  // media, settings, and edit prompt so one request never runs with another's choices and only
-  // its own start uses the output folders it asked for.
-  type PendingRequest = {
-    mediaIds: string[];
-    launchId: string;
-    settings: UiSettings;
-    editPrompt: string;
-  };
-  let pendingRequests: PendingRequest[] = [];
   let startingRequest = false;
   let handlingLaunchIntents = false;
-  let queuedLaunchIntake = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
   let livePreviewWarning = '';
@@ -871,7 +884,6 @@
   let preparingCancelled = false;
   let preparingThen = '';
   let preparingTotalBytes = 0;
-  let preparingIds: string[] = [];
   let preparingPendingIds: string[] = [];
   /** Set when a "Download …, then …" finished but the task or the pictures it was pressed for
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
@@ -886,6 +898,62 @@
   let settingsOpen = false;
   let settingsSection: SettingsSection = 'general';
   let settingsFocusTarget: 'hardware' | 'ffmpeg' | null = null;
+  let modelLibraryComponent: typeof import('./ModelLibrary.svelte').default | null = null;
+  let recipesLibraryComponent: typeof import('./RecipesLibrary.svelte').default | null = null;
+  let settingsSheetComponent: typeof import('./SettingsSheet.svelte').default | null = null;
+  let performanceDialogComponent: typeof import('./PerformanceDialog.svelte').default | null = null;
+
+  function createLazyDialog<T>(
+    name: string,
+    load: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+    onFail: () => void,
+  ): () => Promise<boolean> {
+    let loaded = false;
+    let pending: Promise<boolean> | null = null;
+    return () => {
+      if (loaded) return Promise.resolve(true);
+      pending ??= load()
+        .then((mod) => {
+          loaded = true;
+          assign(mod.default);
+          return true;
+        })
+        .catch((error) => {
+          pending = null;
+          onFail();
+          showModal(`Could not open ${name}`, String(error));
+          return false;
+        });
+      return pending;
+    };
+  }
+
+  const ensureModelLibrary = createLazyDialog(
+    'Model library',
+    () => import('./ModelLibrary.svelte'),
+    (component) => (modelLibraryComponent = component),
+    () => (libraryOpen = false),
+  );
+  const ensureRecipesLibrary = createLazyDialog(
+    'Recipes',
+    () => import('./RecipesLibrary.svelte'),
+    (component) => (recipesLibraryComponent = component),
+    () => (recipesLibraryOpen = false),
+  );
+  const ensureSettingsSheet = createLazyDialog(
+    'Settings',
+    () => import('./SettingsSheet.svelte'),
+    (component) => (settingsSheetComponent = component),
+    () => (settingsOpen = false),
+  );
+  const ensurePerformanceDialog = createLazyDialog(
+    'Performance & Diagnostics',
+    () => import('./PerformanceDialog.svelte'),
+    (component) => (performanceDialogComponent = component),
+    () => {},
+  );
+
   function openSettings(
     section: SettingsSection = 'general',
     focusTarget: 'hardware' | 'ffmpeg' | null = null,
@@ -893,6 +961,7 @@
     settingsSection = section;
     settingsFocusTarget = focusTarget;
     settingsOpen = true;
+    ensureSettingsSheet();
   }
   let startingJob = false;
   let requestingCancel = false;
@@ -1125,26 +1194,19 @@
                     (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
                   ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
                   : '';
-  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
-  function editNeedsText(model: EditModel, device: DeviceInfo): string {
-    const need = editNeededMemory(model, device, snapshot.capabilities, editExpertState);
-    if (need.where === 'unified') return `${need.gb} GB of unified memory`;
-    return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
-  }
   function editBlockMemoryMessage(
     model: EditModel,
     device: DeviceInfo,
     sysState?: ReturnType<typeof editSystemMemoryState>,
   ): string {
-    const pickLine = editModels.some((candidate) =>
-      editModelFits(candidate, snapshot.capabilities, device),
-    )
-      ? 'Choose a smaller model.'
-      : 'No listed model fits this computer yet.';
-    if (sysState?.minimumExceedsTotal) {
-      return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
-    }
-    return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
+    return editBlockMemoryText({
+      model,
+      device,
+      capabilities: snapshot.capabilities,
+      editModels,
+      expert: editExpertState,
+      sysState,
+    });
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
@@ -1329,7 +1391,7 @@
   const downloadClock = (_downloads: ModelDownloadStatus[], _second: number) =>
     performance.now() / 1000;
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
-  $: if (activeDownloads.length === 0) cancellingDownloads = false;
+  $: if (activeDownloads.length === 0) $cancellingDownloads = false;
   $: downloadNow = downloadClock(activeDownloads, etaSecond);
   $: downloadRun.observe(activeDownloads, downloadNow);
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
@@ -2454,7 +2516,7 @@
   }
   $: downloads = pendingDownloads(
     startRepairDownload ? [...plan, startRepairDownload] : plan,
-    keptDownloadBytes,
+    $keptDownloadBytes,
   );
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
   // Every model the plan still needs is already downloading (started from the library, say):
@@ -2488,7 +2550,7 @@
         editBlockReason ||
         (editModel?.terms_acceptance_required && !termsAccepted[editModel.model_id]))
     );
-  $: if (startAfterDownload && startAfterIds.some((id) => downloadErrors[id])) {
+  $: if (startAfterDownload && startAfterIds.some((id) => $downloadErrors[id])) {
     startAfterDownload = '';
     startAfterIds = [];
   }
@@ -2529,8 +2591,8 @@
     else downloadedNote = 'Downloaded. Press Start.';
   }
   $: downloadFailureLine = (() => {
-    const failures = rememberedFailureIds
-      .map((id) => downloadFailures[id])
+    const failures = $rememberedFailureIds
+      .map((id) => $downloadFailures[id])
       .filter((entry): entry is DownloadFailure => Boolean(entry));
     if (!failures.length) return null;
     const first = failures[0];
@@ -2596,34 +2658,21 @@
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   let lastCompletedMediaId = '';
   let lastFailureMediaId = '';
-  $: selectedLatestJob = selectedMedia
-    ? snapshot.jobs
-        .filter((job) => job.media_id === selectedMedia?.id)
-        .reduce<JobRecord | undefined>(
-          (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
-          undefined,
-        )
-    : undefined;
-  $: completedMediaId =
-    lastCompletedMediaId ||
-    (snapshot.runtime.last_output_path
-      ? (snapshot.jobs.find((job) => job.output_path === snapshot.runtime.last_output_path)
-          ?.media_id ?? '')
-      : '');
-  $: completeBelongsElsewhere =
-    (snapshot.runtime.status_title === 'Complete' ||
-      snapshot.runtime.status_title.startsWith('Stopped, kept ')) &&
-    !selectedOutputPath &&
-    (!selectedMedia || selectedMedia.id !== completedMediaId);
-  $: idleHardwareTag =
-    settings.task === 'edit' && !editingDevice
-      ? 'no supported GPU'
-      : planHardwareTag(
-          plan,
-          settings,
-          snapshot.capabilities,
-          settings.task === 'edit' ? editingDevice : activeDevice,
-        ) || 'detecting hardware';
+  $: selectedLatestJob = statusText.selectedLatestJob({ selectedMedia, snapshot });
+  $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
+  $: completeBelongsElsewhere = statusText.completeBelongsElsewhere({
+    snapshot,
+    selectedOutputPath,
+    selectedMedia,
+    completedMediaId,
+  });
+  $: idleHardwareTag = statusText.idleHardwareTag({
+    settings,
+    editingDevice,
+    plan,
+    snapshot,
+    activeDevice,
+  });
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
   // the status line moves on to "Starting engine" and "Ready".
@@ -2644,43 +2693,26 @@
       ? engineDisplayName(snapshot.engines.active_backend)
       : '',
   });
-  $: failedMediaId =
-    lastFailureMediaId ||
-    (lastFailureJobId
-      ? snapshot.jobs.find((job) => job.id === lastFailureJobId)?.media_id
-      : undefined) ||
-    snapshot.jobs
-      .filter((job) => job.status === 'failed')
-      .reduce<JobRecord | undefined>(
-        (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
-        undefined,
-      )?.media_id ||
-    '';
+  $: failedMediaId = statusText.failedMediaId({ lastFailureMediaId, lastFailureJobId, snapshot });
+  // The job-kind fallback reads the current catalog without making snapshot a dependency.
   function jobOutcomeKind(job: JobRecord | undefined): string | undefined {
-    if (!job) return undefined;
-    if (job.media_kind === 'video') return 'video';
-    if (job.work_key?.includes('"edit_job_request"')) return 'edit';
-    if (job.work_key?.includes('"job_request"')) return 'upscale';
-    if (job.model_id && snapshot.edit.models.some((model) => model.model_id === job.model_id))
-      return 'edit';
-    if (job.model_id && snapshot.catalog.models.some((model) => model.model_id === job.model_id))
-      return 'upscale';
-    return undefined;
+    return statusText.jobOutcomeKind({ job, snapshot });
   }
   $: shownOutcomeKind =
-    (selectedMedia?.kind === 'video' ? videoResult?.kind : showingRow?.kind) ||
+    statusText.shownOutcomeKind({ selectedMedia, videoResult, showingRow }) ||
     jobOutcomeKind(selectedLatestJob);
-  $: outcomeFromOtherTask = Boolean(
-    selectedMedia?.kind === 'image' &&
-    !selectedPinned &&
-    settings.task &&
-    shownOutcomeKind &&
-    !resultKindMatchesTask(shownOutcomeKind, settings.task),
-  );
-  $: failureBelongsElsewhere =
-    outcomeFromOtherTask ||
-    Boolean(failedMediaId && (!selectedMedia || selectedMedia.id !== failedMediaId)) ||
-    Boolean(selectedLatestJob && selectedLatestJob.status !== 'failed');
+  $: outcomeFromOtherTask = statusText.outcomeFromOtherTask({
+    selectedMedia,
+    selectedPinned,
+    settings,
+    shownOutcomeKind,
+  });
+  $: failureBelongsElsewhere = statusText.failureBelongsElsewhere({
+    outcomeFromOtherTask,
+    failedMediaId,
+    selectedMedia,
+    selectedLatestJob,
+  });
   let resumedQueueNote = '';
   let savingResultCopy = false;
   let savedCopyNote = '';
@@ -2718,343 +2750,251 @@
   ) {
     resumedQueueNote = '';
   }
-  $: batchFailureTitle = /^\d+ of \d+ could not be saved$/.test(snapshot.runtime.status_title);
-  $: selectedPinned = Boolean(
-    selectedMedia?.kind === 'video'
-      ? videoChoice.pinned
-      : selectedMedia && pairChoices[selectedMedia.id]?.pinned,
-  );
-  $: selectedCancelled = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'cancelled' &&
-    !selectedPinned &&
-    !outcomeFromOtherTask,
-  );
-  $: latestJobFailed = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'failed' &&
-    !pairChoices[selectedLatestJob.media_id]?.pinned,
-  );
-  $: selectedFailed = Boolean(
-    latestJobFailed &&
-    !outcomeFromOtherTask &&
-    (snapshot.runtime.status_title === 'Could not finish' || batchFailureTitle),
-  );
-  $: selectedInterrupted = Boolean(
-    !snapshot.runtime.active_job_id &&
-    selectedLatestJob?.status === 'interrupted' &&
-    !selectedPinned &&
-    !outcomeFromOtherTask &&
-    snapshot.runtime.worker === 'ready' &&
-    snapshot.runtime.status_title !== 'Warning',
-  );
-  $: statusOutcomeElsewhere =
-    completeBelongsElsewhere ||
-    (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere) ||
-    (snapshot.runtime.status_title === 'Cancelled' && !selectedCancelled);
-  $: selectedKeptTitle =
-    selectedOutputPath && !outcomeFromOtherTask
-      ? keptPartialLabel(videoResult?.notes) ||
-        keptPartialLabel(showingRow?.notes) ||
-        keptPartialLabel(selectedLatestJob?.error)
-      : '';
-  $: outcomeTitleOnRuntime =
-    snapshot.runtime.status_title === 'Complete' ||
-    snapshot.runtime.status_title.startsWith('Stopped, kept ') ||
-    snapshot.runtime.status_title === 'Could not finish' ||
-    snapshot.runtime.status_title === 'Cancelled';
-  $: effectiveStatusTitle = selectedCancelled
-    ? 'Cancelled'
-    : selectedInterrupted
-      ? 'Interrupted'
-      : selectedFailed
-        ? batchFailureTitle
-          ? snapshot.runtime.status_title
-          : 'Could not finish'
-        : outcomeFromOtherTask
-          ? outcomeTitleOnRuntime || batchFailureTitle
-            ? 'Ready'
-            : snapshot.runtime.status_title
-          : batchFailureTitle
-            ? snapshot.runtime.status_title
-            : selectedKeptTitle &&
-                (statusOutcomeElsewhere ||
-                  (snapshot.runtime.last_output_path &&
-                    selectedOutputPath !== snapshot.runtime.last_output_path) ||
-                  snapshot.runtime.status_title === 'Complete')
-              ? selectedKeptTitle
-              : statusOutcomeElsewhere
-                ? selectedOutputPath
-                  ? 'Complete'
-                  : 'Ready'
-                : snapshot.runtime.status_title;
-  $: effectiveStatusDetail = selectedCancelled
-    ? selectedLatestJob?.error || 'Cancelled.'
-    : selectedInterrupted
-      ? interruptedReason(selectedLatestJob?.error)
-      : selectedFailed
-        ? plainFailureReason(selectedLatestJob?.error || snapshot.runtime.status_detail) ||
-          'Could not finish the job.'
-        : outcomeFromOtherTask
-          ? outcomeTitleOnRuntime ||
-            batchFailureTitle ||
-            (selectedOutputPath &&
-              snapshot.runtime.last_output_path &&
-              selectedOutputPath !== snapshot.runtime.last_output_path)
-            ? snapshot.runtime.worker === 'ready'
-              ? 'The isolated inference engine is ready.'
-              : ''
-            : runningStatusDetail
-          : batchFailureTitle
-            ? plainFailureReason(snapshot.runtime.status_detail) ||
-              'One or more items could not be saved.'
-            : statusOutcomeElsewhere
-              ? selectedOutputPath
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-                : snapshot.runtime.worker === 'ready'
-                  ? 'The isolated inference engine is ready.'
-                  : ''
-              : selectedOutputPath &&
-                  snapshot.runtime.last_output_path &&
-                  selectedOutputPath !== snapshot.runtime.last_output_path &&
-                  (effectiveStatusTitle === 'Complete' ||
-                    effectiveStatusTitle.startsWith('Stopped, kept '))
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-                : effectiveStatusTitle === 'Could not finish'
-                  ? plainFailureReason(runningStatusDetail)
-                  : runningStatusDetail;
+  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot });
+  $: selectedPinned = statusText.selectedPinned({ selectedMedia, videoChoice, pairChoices });
+  $: selectedCancelled = statusText.selectedCancelled({
+    snapshot,
+    selectedLatestJob,
+    selectedPinned,
+    outcomeFromOtherTask,
+  });
+  $: latestJobFailed = statusText.latestJobFailed({ snapshot, selectedLatestJob, pairChoices });
+  $: selectedFailed = statusText.selectedFailed({
+    latestJobFailed,
+    outcomeFromOtherTask,
+    snapshot,
+    batchFailureTitle,
+  });
+  $: selectedInterrupted = statusText.selectedInterrupted({
+    snapshot,
+    selectedLatestJob,
+    selectedPinned,
+    outcomeFromOtherTask,
+  });
+  $: statusOutcomeElsewhere = statusText.statusOutcomeElsewhere({
+    completeBelongsElsewhere,
+    snapshot,
+    failureBelongsElsewhere,
+    selectedCancelled,
+  });
+  $: selectedKeptTitle = statusText.selectedKeptTitle({
+    selectedOutputPath,
+    outcomeFromOtherTask,
+    videoResult,
+    showingRow,
+    selectedLatestJob,
+  });
+  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot });
+  $: effectiveStatusTitle = statusText.effectiveStatusTitle({
+    selectedCancelled,
+    selectedInterrupted,
+    selectedFailed,
+    batchFailureTitle,
+    snapshot,
+    outcomeFromOtherTask,
+    outcomeTitleOnRuntime,
+    selectedKeptTitle,
+    statusOutcomeElsewhere,
+    selectedOutputPath,
+  });
+  $: effectiveStatusDetail = statusText.effectiveStatusDetail({
+    selectedCancelled,
+    selectedLatestJob,
+    selectedInterrupted,
+    selectedFailed,
+    snapshot,
+    outcomeFromOtherTask,
+    outcomeTitleOnRuntime,
+    batchFailureTitle,
+    selectedOutputPath,
+    runningStatusDetail,
+    statusOutcomeElsewhere,
+    showingRow,
+    videoResult,
+    effectiveStatusTitle,
+  });
   // A finished job keeps its own message while its result is selected.
-  $: idleSummary =
-    selectedMedia &&
-    (['Ready', 'Model ready', 'Download paused', 'Download stopped', 'Cancelled'].includes(
-      effectiveStatusTitle,
-    ) ||
-      (effectiveStatusTitle === 'Complete' && !selectedOutputPath)) &&
-    !activeDownload &&
-    !preparing &&
-    !booting
-      ? selectedMedia.probe_status === 'failed' && selectedMedia.error
-        ? selectedMedia.error
-        : sizeProblem
-          ? selectedMedia.width > 0 && selectedMedia.height > 0
-            ? `${selectedMedia.width} × ${selectedMedia.height} → Invalid size · ${sizeProblem}`
-            : `Invalid size · ${sizeProblem}`
-          : canStart || canPrepare
-            ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
-            : ''
-      : '';
-  $: failedJobIdForRetry =
-    lastFailureJobId || snapshot.jobs.find((job) => job.status === 'failed')?.id || '';
+  $: idleSummary = statusText.idleSummary({
+    selectedMedia,
+    effectiveStatusTitle,
+    selectedOutputPath,
+    activeDownload,
+    preparing,
+    booting,
+    sizeProblem,
+    canStart,
+    canPrepare,
+    outputDimensions,
+    idleHardwareTag,
+  });
+  $: failedJobIdForRetry = startReasons.failedJobIdForRetry({ lastFailureJobId, snapshot });
   // A GPU or NPU that failed (a rejected check, a driver reset) can be retried once on the CPU;
   // editing needs a GPU, so it gets no such button.
-  $: acceleratorFailure =
-    settings.task !== 'edit' &&
-    settings.device_id !== 'cpu' &&
-    Boolean(failedJobIdForRetry) &&
-    /\b[GN]PU\b|graphics driver/.test(lastFailureRaw);
+  $: acceleratorFailure = startReasons.acceleratorFailure({
+    settings,
+    failedJobIdForRetry,
+    lastFailureRaw,
+  });
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
-  $: formattedHardwareNote =
-    snapshot.runtime.active_job_id && snapshot.runtime.hardware_note
-      ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot) ?? '')
-      : '';
-  $: hardwareNote =
-    formattedHardwareNote && formattedHardwareNote !== snapshot.runtime.status_detail
-      ? formattedHardwareNote
-      : '';
+  $: formattedHardwareNote = startReasons.formattedHardwareNote({ snapshot });
+  $: hardwareNote = startReasons.hardwareNote({ formattedHardwareNote, snapshot });
   // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
-  $: cudaUnavailableReason = snapshot.engines?.recommendation.cuda_unavailable_reason;
-  $: hardwareHint =
-    snapshot.runtime.worker === 'ready' &&
-    !snapshot.runtime.active_job_id &&
-    !activeDownload &&
-    !preparing &&
-    !booting &&
-    !lastFailure &&
-    !downloadFailureLine &&
-    snapshot.runtime.status_title !== 'Warning'
-      ? cudaUnavailableReason
-        ? engineOffer || snapshot.gpu_download_notice
-          ? null
-          : { text: cudaUnavailableReason, downloads: false }
-        : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
-          ? cpuHint(snapshot.capabilities, detectPlatform())
-          : null
-      : null;
-  $: unreadyMedia = queueSelection.find((media) => media.probe_status !== 'ready');
-  const preparingNote = (media: MediaItem): string =>
-    media.probe_status === 'failed'
-      ? `“${media.name}” cannot be processed: ${media.error}`
-      : `Preparing preview… Wait for “${media.name}” before starting.`;
-  $: incompatibleNote =
-    settings.task && taskMedia.length < snapshot.media.length
-      ? `${queueableMedia.length} ${settings.task === 'video' ? 'video' : 'image'} item${queueableMedia.length === 1 ? '' : 's'} can be queued with this setup; select the other media type to configure it separately.`
-      : '';
+  $: cudaUnavailableReason = startReasons.cudaUnavailableReason({ snapshot });
+  $: hardwareHint = startReasons.hardwareHint({
+    snapshot,
+    activeDownload,
+    preparing,
+    booting,
+    lastFailure,
+    downloadFailureLine,
+    cudaUnavailableReason,
+    engineOffer,
+    settings,
+    get platform() {
+      return detectPlatform();
+    },
+  });
+  $: unreadyMedia = startReasons.unreadyMedia({ media: queueSelection });
+  const preparingNote = (media: MediaItem): string => startReasons.preparingNote({ media });
+  $: incompatibleNote = startReasons.incompatibleNote({
+    settings,
+    taskMedia,
+    snapshot,
+    queueableMedia,
+  });
   // What the choice alone does not say; empty when there is nothing to explain.
-  $: scopeHint = unreadyMedia
-    ? preparingNote(unreadyMedia)
-    : settings.batch_mode
-      ? queueableMedia.length === 0 && runnableMedia.length > 0
-        ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-        : incompatibleNote
-      : selectedMedia && !mediaMatchesTask
-        ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
-        : '';
-  $: mismatchNote =
-    selectedMedia && !mediaMatchesTask
-      ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
-      : '';
+  $: scopeHint = startReasons.scopeHint({
+    unreadyMedia,
+    settings,
+    queueableMedia,
+    runnableMedia,
+    incompatibleNote,
+    selectedMedia,
+    mediaMatchesTask,
+  });
+  $: mismatchNote = startReasons.mismatchNote({ selectedMedia, mediaMatchesTask, settings });
   // The lone start button of several inputs says what limits it; with a choice of two
   // buttons each carries its own note.
-  $: singleHint =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : sizeProblemQueue
-        ? sizeProblemQueue
-        : hasNothingToRun
-          ? nothingToRunReason
-          : anyDownloadBlockingStart
-            ? 'Wait for the download to finish.'
-            : snapshot.media.length < 2
-              ? ''
-              : unreadyMedia
-                ? preparingNote(unreadyMedia)
-                : mismatchNote ||
-                  (queueableMedia.length === 0 && runnableMedia.length > 0
-                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                    : canStart || canPrepare
-                      ? incompatibleNote
-                      : '');
-  $: oneUnready = selectedOnly.find((media) => media.probe_status !== 'ready');
-  $: allUnready = queueableMedia.find((media) => media.probe_status !== 'ready');
-  $: oneTitle =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : sizeProblemOne
-          ? sizeProblemOne
-          : oneUnready
-            ? preparingNote(oneUnready)
-            : hasNothingToRun
-              ? nothingToRunReason
-              : mismatchNote ||
-                (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
-  $: skippedUnreadableNote =
-    snapshot.media.length > 1 &&
-    !snapshot.runtime.active_job_id &&
-    unreadableTaskMedia.length > 0 &&
-    queueableMedia.length > 0
-      ? unreadableTaskMedia.length === 1
-        ? "1 file can't be read and is skipped."
-        : `${unreadableTaskMedia.length} files can't be read and are skipped.`
-      : '';
-  $: hasReadableTaskMedia = taskMedia.some((media) => media.probe_status !== 'failed');
-  $: allTitle =
-    $planState.status === 'error'
-      ? 'Could not work out the plan. Try again.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : sizeProblemAll
-          ? sizeProblemAll
-          : allUnready
-            ? preparingNote(allUnready)
-            : queueHasNothingToRun && hasReadableTaskMedia
-              ? nothingToRunReason
-              : !queueableMedia.length && unreadableTaskMedia.length
-                ? preparingNote(unreadableTaskMedia[0])
-                : queueHasNothingToRun
-                  ? nothingToRunReason
-                  : canStartAll || canPrepareAll
-                    ? skippedUnreadableNote ||
-                      incompatibleNote ||
-                      (settings.task === 'edit'
-                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                        : '')
-                    : queueableMedia.length === 0 && runnableMedia.length > 0
-                      ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                      : '';
+  $: singleHint = startReasons.singleHint({
+    planState: $planState,
+    sizeProblemQueue,
+    hasNothingToRun,
+    nothingToRunReason,
+    anyDownloadBlockingStart,
+    snapshot,
+    unreadyMedia,
+    mismatchNote,
+    queueableMedia,
+    runnableMedia,
+    canStart,
+    canPrepare,
+    incompatibleNote,
+  });
+  $: oneUnready = startReasons.unreadyMedia({ media: selectedOnly });
+  $: allUnready = startReasons.unreadyMedia({ media: queueableMedia });
+  $: oneTitle = startReasons.oneTitle({
+    planState: $planState,
+    anyDownloadBlockingStart,
+    sizeProblemOne,
+    oneUnready,
+    hasNothingToRun,
+    nothingToRunReason,
+    mismatchNote,
+    canPrepareOne,
+    downloads,
+  });
+  $: skippedUnreadableNote = startReasons.skippedUnreadableNote({
+    snapshot,
+    unreadableTaskMedia,
+    queueableMedia,
+  });
+  $: hasReadableTaskMedia = startReasons.hasReadableTaskMedia({ taskMedia });
+  $: allTitle = startReasons.allTitle({
+    planState: $planState,
+    anyDownloadBlockingStart,
+    sizeProblemAll,
+    allUnready,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    queueableMedia,
+    unreadableTaskMedia,
+    canStartAll,
+    canPrepareAll,
+    skippedUnreadableNote,
+    incompatibleNote,
+    settings,
+    runnableMedia,
+  });
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
-  $: allPhrase = `${
-    startVerb === 'start video' ? 'start' : startVerb
-  } all ${queueableMedia.length}${
-    settings.task === 'video' ? (queueableMedia.length === 1 ? ' video' : ' videos') : ''
-  }`;
-  $: lockReason = cancelling
-    ? 'Stopping your queue… Controls unlock when processing has stopped and temporary output is removed.'
-    : 'Finish or cancel the run to change settings.';
-  $: headBlockReason = snapshot.runtime.active_job_id
-    ? 'Wait for the current job to finish.'
-    : movingModels
-      ? 'Wait for models to finish moving.'
-      : anyDownloadBlockingStart
-        ? 'Wait for the download to finish.'
-        : $planState.status === 'error'
-          ? 'Could not work out the plan. Try again.'
-          : $planState.status === 'loading' && $planState.first
-            ? 'Working out the plan…'
-            : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
-              ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
-              : snapshot.runtime.worker !== 'ready'
-                ? 'The processing engine is not ready yet.'
-                : !settings.task
-                  ? 'Choose a task before starting.'
-                  : '';
-  $: tailBlockReason =
-    editBlockReason ||
-    editReferenceReason ||
-    videoFormatBlockReason ||
-    (settings.task === 'edit' && !editInstructionReady
-      ? 'Write what to change first.'
-      : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-        ? 'Choose or download the required models before starting.'
-        : 'The current settings are not ready to start.');
-  $: startBlockReason =
-    headBlockReason ||
-    (!queueSelection.length
-      ? hasNothingToRun &&
-        (settings.batch_mode ? hasReadableTaskMedia : selectedMedia?.probe_status !== 'failed')
-        ? nothingToRunReason
-        : unreadableTaskMedia.length
-          ? preparingNote(unreadableTaskMedia[0])
-          : 'Select a compatible item before starting.'
-      : unreadyMedia
-        ? scopeHint
-        : sizeProblemQueue || (hasNothingToRun ? nothingToRunReason : tailBlockReason));
-  $: allBlockReason =
-    headBlockReason ||
-    (!queueableMedia.length
-      ? queueHasNothingToRun && hasReadableTaskMedia
-        ? nothingToRunReason
-        : unreadableTaskMedia.length
-          ? preparingNote(unreadableTaskMedia[0])
-          : queueHasNothingToRun
-            ? nothingToRunReason
-            : 'Select a compatible item before starting.'
-      : allUnready
-        ? preparingNote(allUnready)
-        : sizeProblemAll || (queueHasNothingToRun ? nothingToRunReason : tailBlockReason));
+  $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
+  $: lockReason = startReasons.lockReason({ cancelling });
+  $: headBlockReason = startReasons.headBlockReason({
+    snapshot,
+    movingModels,
+    anyDownloadBlockingStart,
+    planState: $planState,
+    settings,
+  });
+  $: tailBlockReason = startReasons.tailBlockReason({
+    editBlockReason,
+    editReferenceReason,
+    videoFormatBlockReason,
+    settings,
+    editInstructionReady,
+    modelReady,
+    fixesReady,
+    interpolationReady,
+    stepsReady,
+  });
+  $: startBlockReason = startReasons.startBlockReason({
+    headBlockReason,
+    queueSelection,
+    hasNothingToRun,
+    settings,
+    hasReadableTaskMedia,
+    selectedMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    unreadyMedia,
+    scopeHint,
+    sizeProblemQueue,
+    tailBlockReason,
+  });
+  $: allBlockReason = startReasons.allBlockReason({
+    headBlockReason,
+    queueableMedia,
+    queueHasNothingToRun,
+    hasReadableTaskMedia,
+    nothingToRunReason,
+    unreadableTaskMedia,
+    allUnready,
+    sizeProblemAll,
+    tailBlockReason,
+  });
   // Show why the all-button is disabled in the status bar whenever nothing runs and the reason
   // is not already shown in the status detail or panel foot (e.g. another photo in the batch
   // exceeds the output format limit while a smaller photo is selected).
-  $: allBlockedCandidate =
-    scopeChoice &&
-    !canStartAll &&
-    !canPrepareAll &&
-    !booting &&
-    !activeDownload &&
-    !preparing &&
-    !downloadStatus &&
-    !downloadFailureLine
-      ? allTitle || allBlockReason
-      : '';
-  $: allBlockedNote =
-    allBlockedCandidate &&
-    !(idleSummary && idleSummary.includes(allBlockedCandidate)) &&
-    allBlockedCandidate !== effectiveStatusDetail &&
-    !(hasNothingToRun && allBlockedCandidate === nothingToRunReason)
-      ? allBlockedCandidate
-      : '';
+  $: allBlockedCandidate = startReasons.allBlockedCandidate({
+    scopeChoice,
+    canStartAll,
+    canPrepareAll,
+    booting,
+    activeDownload,
+    preparing,
+    downloadStatus,
+    downloadFailureLine,
+    allTitle,
+    allBlockReason,
+  });
+  $: allBlockedNote = startReasons.allBlockedNote({
+    allBlockedCandidate,
+    idleSummary,
+    effectiveStatusDetail,
+    hasNothingToRun,
+    nothingToRunReason,
+  });
 
   let themeForRefresh: (
     settings: Pick<
@@ -3083,9 +3023,18 @@
       typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
     const syncCompact = (): void => {
       compactLayout = Boolean(compactQuery?.matches);
+      windowWidth = window.innerWidth;
+      windowHeight = window.innerHeight;
+    };
+    const syncWindowSize = (): void => {
+      windowWidth = window.innerWidth;
+      windowHeight = window.innerHeight;
+      compactLayout = compactQuery ? Boolean(compactQuery.matches) : windowWidth < 1280;
     };
     syncCompact();
     compactQuery?.addEventListener?.('change', syncCompact);
+    window.addEventListener('resize', syncWindowSize);
+    window.addEventListener('keydown', appShortcutKeyDown);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
       const unlisten = await register();
@@ -3119,7 +3068,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice = crashReports.length > 0;
+          crashNotice.set($crashReports.length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
@@ -3205,14 +3154,16 @@
       if (stateRefresh) clearTimeout(stateRefresh);
       if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
-      if (autoStartTimer) clearTimeout(autoStartTimer);
+      launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
-      for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
+      previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
       startEstimate.dispose();
       editEstimate.dispose();
       compactQuery?.removeEventListener?.('change', syncCompact);
+      window.removeEventListener('resize', syncWindowSize);
+      window.removeEventListener('keydown', appShortcutKeyDown);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -3302,7 +3253,7 @@
       // from it, as it is.
       if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
-        crashNotice = false;
+        crashNotice.set(false);
       }
       if (modalKind === 'performance') {
         void refreshCrashReports();
@@ -3529,7 +3480,7 @@
     if (message.type === 'job_started') {
       lastCompletedMediaId = '';
       lastFailureMediaId = '';
-      rememberedFailureIds = [];
+      modelDownloads.clearRememberedFailures();
       livePreviewWarning = '';
       if (!pinned) resetView();
       resetProgressivePreview(messageJob);
@@ -3573,75 +3524,8 @@
     if (message.type === 'job_completed' || message.type === 'video_job_completed') {
       scheduleRefresh();
     }
-    if (
-      message.type === 'download-queued' ||
-      message.type === 'download-started' ||
-      message.type === 'download-completed' ||
-      message.type === 'download-cancelled'
-    ) {
-      const id = String(message.data.model_id ?? '');
-      if (message.type === 'download-queued' || message.type === 'download-started') {
-        if (!hadActiveDownloads) {
-          rememberedFailureIds = [];
-        } else if (id) {
-          rememberedFailureIds = rememberedFailureIds.filter((item) => item !== id);
-        }
-        if (id) {
-          cancelledDownloads.delete(id);
-        }
-      } else if (message.type === 'download-completed' && id) {
-        downloadRun.completed(id);
-        settleDownloadWaiters(id);
-      } else if (message.type === 'download-cancelled' && id) {
-        cancelledDownloads.delete(id);
-        if (startAfterDownload && startAfterIds.includes(id)) {
-          startAfterDownload = '';
-          startAfterIds = [];
-        }
-        downloadRun.dropped(id);
-        settleDownloadWaiters(id);
-      }
-      if (id && (message.type === 'download-completed' || message.type === 'download-cancelled')) {
-        keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
-      }
-      if (id && id in downloadErrors) {
-        const nextErrors = { ...downloadErrors };
-        delete nextErrors[id];
-        downloadErrors = nextErrors;
-      }
-      if (id && id in downloadFailures) {
-        const nextFailures = { ...downloadFailures };
-        delete nextFailures[id];
-        downloadFailures = nextFailures;
-      }
-      if (message.type === 'download-completed') scheduleRefresh();
-    } else if (message.type === 'download-failed') {
-      const id = String(message.data.model_id ?? '');
-      if (id) settleDownloadWaiters(id);
-      if (id && !cancelledDownloads.has(id)) {
-        downloadRun.dropped(id);
-        keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
-        const errorMessage = String(message.data.error_message ?? 'Download failed.');
-        downloadErrors = {
-          ...downloadErrors,
-          [id]: errorMessage,
-        };
-        downloadFailures = {
-          ...downloadFailures,
-          [id]: {
-            modelId: id,
-            name: modelDisplayName(snapshot, id),
-            reason: parseFailureReason(message.data.reason),
-            done: Number(message.data.downloaded_bytes ?? 0) || 0,
-            total: Number(message.data.total_bytes ?? 0) || modelDownloadSize(snapshot, id),
-            message: errorMessage,
-          },
-        };
-        if (!rememberedFailureIds.includes(id)) {
-          rememberedFailureIds = [...rememberedFailureIds, id];
-        }
-      }
-    }
+    modelDownloads.handleWorkerDownload(message, hadActiveDownloads);
+    if (message.type === 'download-completed') scheduleRefresh();
   }
 
   function queueRuntimePulse(message: WorkerEnvelope): void {
@@ -3756,27 +3640,6 @@
   }
 
   /**
-   * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
-   * 4.3): a later tick or Quality changes the other rows but not this one.
-   */
-  function suggestionHolds(selection: FixStageSelection): boolean {
-    const applied = snapshot.runtime.autopilot?.applied;
-    const photo = snapshot.media.find((media) => media.selected);
-    if (!applied || !photo || applied.media_id !== photo.id) return false;
-    if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
-      return true;
-    }
-    const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
-    return fixes.some(
-      (entry) =>
-        entry &&
-        typeof entry === 'object' &&
-        (entry as Record<string, unknown>).fix === selection.fix &&
-        (entry as Record<string, unknown>).model_id === selection.model_id,
-    );
-  }
-
-  /**
    * Resolve the plan for the active recipe from the catalog. Reads
    * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
    * can chain it after a task or content change within the same tick.
@@ -3788,8 +3651,7 @@
     const current = { ...snapshot.settings, ...patch };
     const task = current.task;
     if (!task || task === 'edit') return;
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const quality = qualitySlot(current.quality);
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
@@ -3802,6 +3664,8 @@
       !isRestoring &&
       current.selected_video_model_id !== 'frame_by_frame' &&
       Boolean(options.keepVideoEngine);
+    const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+    const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
     // Quick and Best choose every fix model again; a job set up by hand keeps each one
     // that still fixes its problem.
     const chosen = new Set<Exclude<FixKind, 'faces'>>();
@@ -3820,7 +3684,7 @@
       )
         return { ...selection, model_id: picked.model_id };
       // What Use wrote for this photo (a suggestion's model) stays until the row changes or Undo.
-      if (suggestionHolds(selection)) return selection;
+      if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
       chosen.add(selection.fix);
       return {
         ...selection,
@@ -4174,6 +4038,7 @@
     trialMedia =
       trialBase && selectedImage ? { id: selectedImage.id, name: selectedImage.name } : undefined;
     libraryOpen = true;
+    ensureModelLibrary();
   }
 
   let trialBase: StartBatchInput | undefined;
@@ -4263,162 +4128,17 @@
     }
   }
 
-  const FAILURE_REASONS = new Set<DownloadFailure['reason']>([
-    'offline',
-    'server',
-    'damaged',
-    'disk_full',
-    'folder',
-    'other',
-  ]);
-
-  function parseFailureReason(raw: unknown): DownloadFailure['reason'] {
-    return typeof raw === 'string' && FAILURE_REASONS.has(raw as DownloadFailure['reason'])
-      ? (raw as DownloadFailure['reason'])
-      : 'other';
-  }
-
-  function recordDownloadFailure(modelId: string, error: unknown): void {
-    const message = errorMessageText(error);
-    if (!(modelId in downloadFailures)) {
-      downloadFailures = {
-        ...downloadFailures,
-        [modelId]: {
-          modelId,
-          name: modelDisplayName(snapshot, modelId),
-          reason: 'other',
-          done: 0,
-          total: modelDownloadSize(snapshot, modelId),
-          message,
-        },
-      };
-    }
-    if (!rememberedFailureIds.includes(modelId)) {
-      rememberedFailureIds = [...rememberedFailureIds, modelId];
-    }
-  }
-
-  async function downloadModels(
+  function downloadModels(
     models: (CatalogModel | CatalogVideoModel | EditModel | undefined)[],
     thenText = startVerb,
   ): Promise<boolean> {
-    const uniqueTargets = new Map<string, CatalogModel | CatalogVideoModel | EditModel>();
-    for (const model of models) {
-      if (model && !model.installed && model.automated_download_allowed) {
-        uniqueTargets.set(model.model_id, model);
-      }
-    }
-    const targets = [...uniqueTargets.values()];
-    if (!targets.length) return true;
-    preparing = true;
-    preparingCancelled = false;
-    preparingThen = thenText;
-    preparingTotalBytes = targets.reduce((sum, model) => {
-      const size = 'size_bytes' in model ? model.size_bytes : model.total_size_bytes;
-      return sum + (size || 0);
-    }, 0);
-    preparingIds = targets.map((model) => model.model_id);
-    preparingPendingIds = [...preparingIds];
-    rememberedFailureIds = [];
-    let results: PromiseSettledResult<void>[] = [];
-    try {
-      results = await Promise.allSettled(
-        targets.map(async (model) => {
-          const existing = inflightDownloads.get(model.model_id);
-          if (existing) {
-            try {
-              await existing;
-              return;
-            } finally {
-              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-            }
-          }
-          if (downloadMap.has(model.model_id)) {
-            try {
-              await waitForExternalDownload(model.model_id);
-              if (downloadErrors[model.model_id]) {
-                throw new Error(downloadErrors[model.model_id]);
-              }
-              return;
-            } finally {
-              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-            }
-          }
-          dismissDownloadError(model.model_id);
-          cancelledDownloads.delete(model.model_id);
-          let requestPromise: Promise<void> | undefined;
-          try {
-            const accepted = Boolean(termsAccepted[model.model_id]);
-            downloadAcceptedTerms[model.model_id] = accepted;
-            requestPromise = (async () => {
-              await api.downloadModel(model.model_id, accepted);
-              await refresh();
-              await tick();
-            })();
-            inflightDownloads.set(model.model_id, requestPromise);
-            await requestPromise;
-          } catch (error) {
-            const message = errorMessageText(error);
-            const modelCancelled = cancelledDownloads.delete(model.model_id);
-            const wasCancelled =
-              preparingCancelled || modelCancelled || message.includes('download cancelled');
-            if (!wasCancelled) {
-              downloadErrors = { ...downloadErrors, [model.model_id]: message };
-              recordDownloadFailure(model.model_id, error);
-            }
-            throw error;
-          } finally {
-            if (requestPromise && inflightDownloads.get(model.model_id) === requestPromise) {
-              inflightDownloads.delete(model.model_id);
-            }
-            preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
-          }
-        }),
-      );
-    } finally {
-      preparing = false;
-      preparingThen = '';
-      preparingTotalBytes = 0;
-      preparingIds = [];
-      preparingPendingIds = [];
-    }
-    const ok = !preparingCancelled && results.every((result) => result.status === 'fulfilled');
-    await refresh();
-    return ok;
+    return modelDownloads.downloadModels(models, thenText);
   }
 
-  /** Stop the downloads Start began; nothing starts afterwards. */
-  async function cancelPreparation(): Promise<void> {
-    preparingCancelled = true;
-    const remaining = new Set(
-      preparingIds.length ? preparingIds : activeDownloads.map((item) => item.model_id),
-    );
-    for (const id of remaining) {
-      inflightDownloads.delete(id);
-      cancelledDownloads.add(id);
-    }
-    // The host registers a download a moment after Start asks for it.
-    for (let attempt = 0; attempt < 30 && preparing && remaining.size > 0; attempt += 1) {
-      await Promise.all(
-        [...remaining].map(async (modelId) => {
-          if (!preparingPendingIds.includes(modelId) && !downloadMap.has(modelId)) {
-            remaining.delete(modelId);
-            return;
-          }
-          try {
-            await api.cancelDownload(modelId);
-            remaining.delete(modelId);
-          } catch {
-            // Not registered yet; try again shortly.
-          }
-        }),
-      );
-      if (remaining.size === 0 || !preparing) return;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-
-  async function prepareAndStart(thenText?: string): Promise<void> {
+  async function prepareAndStart(
+    thenText?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+  ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4444,7 +4164,7 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start(undefined, [], undefined, undefined, false, chosen);
+    if (canStart) await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -4470,6 +4190,7 @@
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
   async function startScope(batch: boolean): Promise<void> {
+    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
     if (!flushTargetSizeDraft()) return;
     await tick();
     const settled = await planClient.settled();
@@ -4480,8 +4201,8 @@
     const settledAfter = await planClient.settled();
     if (settledAfter.status === 'error') return;
     await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb);
-    else await start();
+    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -5002,24 +4723,30 @@
 
   let folderScanNote = '';
   async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
     try {
-      await settleSettingsForDestination();
+      if (!duringRun) await settleSettingsForDestination();
       const folder = await api.chooseMediaFolder();
       if (!folder) return;
       folderScanNote = folder.resultsLeftOut
         ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
         : '';
       if (!folder.paths.length) return;
+      duringRun ||= Boolean(folder.queueRunning) || runBusy;
       await api.addMedia(folder.paths, false);
-      await api.saveSettings({
-        ...snapshot.settings,
-        batch_mode: true,
-        ...(!runBusy &&
-        (settings.output_location ?? 'folder') === 'folder' &&
-        folder.outputDirectory
-          ? { output_directory: folder.outputDirectory }
-          : {}),
-      });
+      duringRun ||= runBusy;
+      if (!duringRun) {
+        await api.saveSettings(
+          {
+            ...snapshot.settings,
+            batch_mode: true,
+            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+              ? { output_directory: folder.outputDirectory }
+              : {}),
+          },
+          true,
+        );
+      }
     } catch (error) {
       showModal('Could not add the folder', errorMessageText(error));
       return;
@@ -5027,7 +4754,7 @@
     mainTab = 'preview';
     page = 'preview';
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
@@ -5105,255 +4832,45 @@
   }
 
   let updateNoticeVisible = false;
-  let engineDialogOpen = false;
-  let engineActionBusy = false;
-  let engineRefreshingCatalog = false;
-  let engineError = '';
-  let engineErrorBackend = '';
-  let engineErrorAction: 'download' | 'use' | 'remove' | 'verify' | '' = '';
-  let engineVerifiedBackend = '';
+  const {
+    engineDialogOpen,
+    engineActionBusy,
+    engineRefreshingCatalog,
+    engineError,
+    engineVerifiedBackend,
+    handleEngineStatus,
+    refreshEngineCatalogList,
+    openEngineManager,
+    closeEngineManager,
+    downloadEngine,
+    cancelEngineDownload,
+    activateEngine,
+    verifyInstalledEngine,
+    deleteEngine,
+    importEngineFromFile,
+  } = createEngineManager({
+    api,
+    getSnapshot: () => snapshot,
+    refresh,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+  });
   $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
 
-  function handleEngineStatus(status: EngineDownloadStatus): void {
-    if (!snapshot.engines) return;
-    snapshot = {
-      ...snapshot,
-      engines: {
-        ...snapshot.engines,
-        download: status,
-      },
-    };
-    if (status.stage === 'error') {
-      engineError = status.error ? plainEngineError(status.error) : 'Engine installation failed.';
-      engineErrorBackend = status.backend;
-      engineErrorAction = 'download';
-    } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
-    } else if (status.stage === 'installed') {
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
-      void refresh();
-    }
-  }
-
-  async function refreshEngineCatalogList(): Promise<void> {
-    if (engineRefreshingCatalog) return;
-    engineRefreshingCatalog = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    try {
-      const catalog = await api.refreshEngineCatalog();
-      if (snapshot.engines) {
-        snapshot = {
-          ...snapshot,
-          engines: {
-            ...snapshot.engines,
-            catalog,
-            catalog_error: null,
-          },
-        };
-      }
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineRefreshingCatalog = false;
-    }
-  }
-
-  async function openEngineManager(): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    engineVerifiedBackend = '';
-    engineDialogOpen = true;
-    if (
-      snapshot.engines?.supported &&
-      snapshot.engines.configured &&
-      !snapshot.engines.catalog.length
-    ) {
-      await refreshEngineCatalogList();
-    }
-  }
-
-  async function downloadEngine(backend: string): Promise<void> {
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    try {
-      await api.installEngine(backend);
-      await refresh();
-    } catch (error) {
-      if (snapshot.engines?.download.stage !== 'cancelled' && !/cancelled/i.test(String(error))) {
-        engineError = plainEngineError(error);
-        engineErrorBackend = backend;
-        engineErrorAction = 'download';
-      }
-      await refresh().catch(() => undefined);
-    }
-  }
-
-  async function cancelEngineDownload(): Promise<void> {
-    try {
-      await api.cancelEngineInstall();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    }
-  }
-
-  async function activateEngine(backend: string): Promise<void> {
-    if (engineActionBusy) return;
-    engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    engineVerifiedBackend = '';
-    try {
-      await api.useEngine(backend);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = backend;
-      engineErrorAction = 'use';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function verifyInstalledEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    engineVerifiedBackend = '';
-    try {
-      await api.verifyEngine(id);
-      engineVerifiedBackend = targetBackend;
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'verify';
-      await refresh().catch(() => undefined);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function deleteEngine(id: string): Promise<void> {
-    if (engineActionBusy) return;
-    const targetBackend = snapshot.engines?.installed.find((item) => item.id === id)?.backend ?? '';
-    engineActionBusy = true;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    engineVerifiedBackend = '';
-    try {
-      await api.removeEngine(id);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      engineErrorBackend = targetBackend;
-      engineErrorAction = 'remove';
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  async function importEngineFromFile(): Promise<void> {
-    if (engineActionBusy) return;
-    engineError = '';
-    engineErrorBackend = '';
-    engineErrorAction = '';
-    let path: string | null = null;
-    try {
-      path = await api.chooseEngineManifest();
-    } catch (error) {
-      engineError = plainEngineError(error);
-      return;
-    }
-    if (!path) return;
-    engineActionBusy = true;
-    try {
-      await api.importEngine(path);
-      await refresh();
-    } catch (error) {
-      engineError = plainEngineError(error);
-    } finally {
-      engineActionBusy = false;
-    }
-  }
-
-  let linuxMenuBusy = false;
-
-  async function acceptLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.installLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_offer: false,
-        linux_menu_installed: true,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not add to applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function removeLinuxMenu(): Promise<void> {
-    if (linuxMenuBusy) return;
-    linuxMenuBusy = true;
-    try {
-      await api.uninstallLinuxMenu();
-      snapshot = {
-        ...snapshot,
-        linux_menu_installed: false,
-        settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-      };
-    } catch (error) {
-      showModal('Could not remove from applications menu', String(error));
-    } finally {
-      linuxMenuBusy = false;
-    }
-  }
-
-  async function dismissLinuxMenu(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      linux_menu_offer: false,
-      settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissLinuxMenuPrompt()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
-
-  async function dismissGpuDownloadNotice(): Promise<void> {
-    snapshot = {
-      ...snapshot,
-      settings: { ...snapshot.settings, gpu_download_notice_dismissed: true },
-      gpu_download_notice: null,
-      // Not now also turns down the engine a moved portable folder is offered.
-      engines: snapshot.engines && { ...snapshot.engines, offer_after_move: null },
-    };
-    if (api.isTauri()) {
-      await api
-        .dismissGpuDownloadNotice()
-        .catch((error) => showModal('Could not save settings', String(error)));
-    }
-  }
+  const {
+    linuxMenuBusy,
+    acceptLinuxMenu,
+    removeLinuxMenu,
+    dismissLinuxMenu,
+    dismissGpuDownloadNotice,
+  } = createHostNotices({
+    getSnapshot: () => snapshot,
+    onSnapshot: (next) => {
+      snapshot = next;
+    },
+    showModal,
+  });
 
   let consentPath = '';
   let consentRequest = 0;
@@ -5449,8 +4966,7 @@
 
   function useVideoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = chooseVideoBundleForPreset(
       availableVideoBundlesForDevice(),
       presetKind,
@@ -5468,8 +4984,7 @@
   /** Kandinsky ImageSR for this job: an upscale model of a photo, Same size included. */
   function usePhotoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
-    const presetKind: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetKind = qualitySlot(activeQuality);
     const presetBundle = choosePhotoBundleForPreset(
       availablePhotoBundlesForDevice(),
       presetKind,
@@ -5490,8 +5005,7 @@
   /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
   function setUpscaleMethod(method: 'faithful' | 'generative', preserveSize = false): void {
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
-    const targetQuality: 'quick' | 'best' =
-      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const targetQuality = qualitySlot(activeQuality);
     if (method === 'generative') {
       if (settings.task === 'video') {
         const bundle = chooseVideoBundleForPreset(
@@ -5620,8 +5134,10 @@
         kind,
         presetDevice,
       );
+      const appliedSuggestion = snapshot.runtime.autopilot?.applied;
+      const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
       const fix_stages = settings.fix_stages.map((selection) => {
-        if (suggestionHolds(selection)) return selection;
+        if (suggestionHolds(selection, appliedSuggestion, selectedPhotoId)) return selection;
         return {
           ...selection,
           model_id:
@@ -5642,149 +5158,11 @@
     resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
-  function dismissDownloadError(modelId: string): void {
-    if (modelId in downloadErrors) {
-      const nextErrors = { ...downloadErrors };
-      delete nextErrors[modelId];
-      downloadErrors = nextErrors;
-    }
-    if (modelId in downloadFailures) {
-      const nextFailures = { ...downloadFailures };
-      delete nextFailures[modelId];
-      downloadFailures = nextFailures;
-    }
-    if (rememberedFailureIds.includes(modelId)) {
-      rememberedFailureIds = rememberedFailureIds.filter((id) => id !== modelId);
-    }
-  }
-
-  function settleDownloadWaiters(modelId: string): void {
-    const waiters = downloadWaiters.get(modelId);
-    if (!waiters) return;
-    downloadWaiters.delete(modelId);
-    for (const wake of waiters) wake();
-  }
-
-  function waitForExternalDownload(modelId: string): Promise<void> {
-    if (!downloadMap.has(modelId)) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const list = downloadWaiters.get(modelId) ?? [];
-      list.push(resolve);
-      downloadWaiters.set(modelId, list);
-    });
-  }
-
-  async function cancelDownloadById(modelId: string): Promise<void> {
-    if (startAfterDownload && startAfterIds.includes(modelId)) {
-      startAfterDownload = '';
-      startAfterIds = [];
-    }
-    inflightDownloads.delete(modelId);
-    cancelledDownloads.add(modelId);
-    await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
-  }
-
-  async function cancelAllDownloads(): Promise<void> {
-    const ids = activeDownloads.map((item) => item.model_id);
-    if (!ids.length) return;
-    startAfterDownload = '';
-    startAfterIds = [];
-    cancellingDownloads = true;
-    for (const id of ids) {
-      inflightDownloads.delete(id);
-      cancelledDownloads.add(id);
-    }
-    await Promise.allSettled(ids.map((id) => api.cancelDownload(id)));
-    cancellingDownloads = false;
-  }
-
-  async function runDownload(
+  function runDownload(
     target: CatalogModel | CatalogVideoModel | EditModel | undefined = currentDownloadTarget,
     accepted?: boolean,
   ): Promise<void> {
-    if (!target) return;
-    const existing = inflightDownloads.get(target.model_id);
-    if (existing) {
-      try {
-        await existing;
-      } catch {
-        /* handled by the request that started it */
-      }
-      return;
-    }
-    if (downloadMap.has(target.model_id)) {
-      await waitForExternalDownload(target.model_id);
-      return;
-    }
-    accepted ??= Boolean(termsAccepted[target.model_id]);
-    if (target.terms_acceptance_required && !accepted) {
-      showModal('Review the model terms', 'Confirm the model-specific license before downloading.');
-      return;
-    }
-    if (target.automated_download_allowed) {
-      downloadAcceptedTerms[target.model_id] = accepted;
-    }
-    dismissDownloadError(target.model_id);
-    if (!activeDownload) {
-      rememberedFailureIds = [];
-    }
-    cancelledDownloads.delete(target.model_id);
-    let requestPromise: Promise<void> | undefined;
-    try {
-      if (!target.automated_download_allowed) {
-        const sourcePath = await api.chooseCustomModel();
-        if (!sourcePath) return;
-        await api.importCatalogModel(target.model_id, sourcePath, accepted);
-        await refresh();
-      } else {
-        requestPromise = (async () => {
-          await api.downloadModel(target.model_id, accepted);
-          await refresh();
-          await tick();
-        })();
-        inflightDownloads.set(target.model_id, requestPromise);
-        await requestPromise;
-      }
-    } catch (error) {
-      const message = errorMessageText(error);
-      const wasCancelled =
-        cancelledDownloads.delete(target.model_id) || message.includes('download cancelled');
-      if (wasCancelled) {
-        await refresh();
-        return;
-      }
-      downloadErrors = { ...downloadErrors, [target.model_id]: message };
-      if (!target.automated_download_allowed) {
-        showModal('Import failed', message);
-        return;
-      }
-      recordDownloadFailure(target.model_id, error);
-    } finally {
-      if (requestPromise && inflightDownloads.get(target.model_id) === requestPromise) {
-        inflightDownloads.delete(target.model_id);
-      }
-    }
-  }
-
-  function findDownloadModel(
-    modelId: string,
-  ): CatalogModel | CatalogVideoModel | EditModel | undefined {
-    return (
-      snapshot.catalog.models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.photo_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
-      snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.models.find((item) => item.model_id === modelId) ??
-      snapshot.edit.addons?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.step_models?.find((item) => item.model_id === modelId)
-    );
-  }
-
-  async function retryDownload(modelId: string): Promise<void> {
-    const target = findDownloadModel(modelId);
-    if (!target || !target.automated_download_allowed) return;
-    await runDownload(target, downloadAcceptedTerms[modelId] ?? Boolean(termsAccepted[modelId]));
+    return modelDownloads.runDownload(target, accepted);
   }
 
   function makeStartInput(
@@ -5808,39 +5186,25 @@
   // here the plan and the settings turn into requests for the host, which decides whether to run.
   let patchRegions: Record<string, PatchRegion> = {};
   let patchFrames: Record<string, number> = {};
-  // Per slot: the last request's key and place, its pending timer, and the request itself.
-  const patchKeys: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchPlaces: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const patchLatest: Record<PatchSlot, PatchWanted | null> = { a: null, b: null };
-  // Set by Download and preview: the request that follows the install must run, not wait.
-  let patchForceNext = false;
-  // A request the host refused: shown as that slot's failed state until the next request.
-  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
-  // The request of a slot that the host has not answered yet, and the force flag a request has to
-  // go out with again once its answer was dropped (the plan was worked out again meanwhile).
-  const patchInFlight: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  const patchRedo: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
-  // The picture on a slot is of earlier settings from the moment the wanted request differs from
-  // the last one the host answered, until the host has had time to report the new run.
-  const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchAnsweredKey: Record<PatchSlot, string> = { a: '', b: '' };
-  const patchSettleTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
-    a: undefined,
-    b: undefined,
-  };
-  const PATCH_REPORT_DELAY = 300;
   let patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
+  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchPendingStore = writable(patchPending);
+  const patchErrorsStore = writable(patchErrors);
+  patchPendingStore.subscribe((value) => (patchPending = value));
+  patchErrorsStore.subscribe((value) => (patchErrors = value));
+  const previewSquare: PreviewSquare = new PreviewSquare({
+    isOpen: () => patchOn,
+    patchState: (slot) => snapshot.runtime.patches?.[slot],
+    setPending: patchPendingStore.set,
+    setErrors: patchErrorsStore.set,
+    // Keep the settle effect's legacy invalidations at the same writes to these records.
+    onWantedKeyChange: () => (patchWantedKey = previewSquare.patchWantedKey),
+    onAnsweredKeyChange: () => (patchAnsweredKey = previewSquare.patchAnsweredKey),
+    onSettleTimersChange: () => (patchSettleTimers = previewSquare.patchSettleTimers),
+  });
+  let { patchWantedKey, patchAnsweredKey, patchSettleTimers } = previewSquare;
   function setPatchPending(slot: PatchSlot, pending: boolean): void {
-    if (patchPending[slot] !== pending) patchPending = { ...patchPending, [slot]: pending };
-  }
-  function markPatchPending(slot: PatchSlot): void {
-    const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
-    if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
+    previewSquare.setPatchPending(slot, pending);
   }
   $: for (const slot of ['a', 'b'] as const) {
     const state = snapshot.runtime.patches?.[slot]?.state;
@@ -5854,25 +5218,10 @@
       setPatchPending(slot, false);
     }
   }
-  type PatchSlot = 'a' | 'b';
-  type PatchWanted = {
-    mediaId: string;
-    slot: PatchSlot;
-    region: PatchRegion;
-    frameIndex?: number;
-    input: StartBatchInput;
-    replace?: PatchReplace;
-    alternative?: string;
-    repairRev?: number;
-    removeRev?: number;
-    /** A slider is moving: only the stages up to and including this many are mixed again. */
-    stageLimit?: number | null;
-  };
   // Two models: the library's candidate for one slot of the plan, shown as variant B. `fix` is
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
   // hides the patch, and ends with Done, Use B, or when the plan no longer has that slot.
   let patchBPick: PatchReplace | null = null;
-  type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
@@ -5919,96 +5268,9 @@
   // and the Compare tab end it.
   let sectionOn = false;
   let sectionRanges: Record<string, SectionRange> = {};
-  $: sectionOffered =
-    settings.task === 'video' &&
-    selectedMedia?.kind === 'video' &&
-    selectedMedia.probe_status === 'ready' &&
-    (selectedMedia.frame_count ?? 0) > 0 &&
-    (selectedMedia.fps ?? 0) > 0;
-  // The run of the preview: one job of this video with a frame range. While it runs or waits the
-  // bar stays; any other job ends the preview.
-  type SectionRun = {
-    mediaId: string;
-    jobId: string;
-    frames: FrameRange;
-    key: string;
-    failure: string;
-    /** The ids of the jobs there were before it started: its own is the first new one of its video. */
-    before: string[];
-    /** Stop was pressed: the job winds down and nothing of it shows. */
-    stopped?: boolean;
-  };
   let sectionRun: SectionRun | null = null;
   /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
-  let sectionClip: { mediaId: string; jobId: string; key: string; offset: number } | null = null;
-  $: sectionJob = sectionRun?.jobId
-    ? snapshot.jobs.find((job) => job.id === sectionRun?.jobId)
-    : undefined;
-  $: sectionClipRow =
-    sectionRun && sectionJob?.status === 'completed'
-      ? (sectionClips[sectionRun.mediaId] ?? []).find(
-          (row) => row.job_id === sectionRun?.jobId && row.available,
-        )
-      : undefined;
-  // The clips are listed once the job is done: until they are, the run is still finishing.
-  $: sectionAwaitsClip = Boolean(
-    sectionRun &&
-    sectionJob?.status === 'completed' &&
-    !sectionClipRow &&
-    bulkLoadedKey !== desiredBulkKey,
-  );
-  $: sectionRunning = Boolean(
-    sectionRun &&
-    !sectionRun.stopped &&
-    !sectionRun.failure &&
-    !sectionClipRow &&
-    (sectionAwaitsClip ||
-      !sectionJob ||
-      ['queued', 'starting', 'running', 'cancelling'].includes(sectionJob.status)),
-  );
-  // Another job than the preview's own: it runs, waits, or is being started.
-  $: otherJobBusy = (() => {
-    const own = (job: { id: string; media_id: string }): boolean =>
-      Boolean(
-        sectionRun &&
-        sectionRun.mediaId === job.media_id &&
-        (!sectionRun.jobId || sectionRun.jobId === job.id),
-      );
-    const active = snapshot.runtime.active_job_id;
-    const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
-    // The host reports the running job before the list of jobs has its row: while the preview is
-    // still being started, that job is its own.
-    const startingOwn = Boolean(sectionRun && !sectionRun.jobId);
-    return Boolean(
-      (active && !(activeJob ? own(activeJob) : startingOwn)) ||
-      snapshot.jobs.some(
-        (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
-      ) ||
-      (startingJob && !sectionRun),
-    );
-  })();
-  // The row of the preview's own job may reach the list after the start has answered.
-  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
-    const run = sectionRun;
-    const own = snapshot.jobs.find(
-      (job) => job.media_id === run.mediaId && !run.before.includes(job.id),
-    );
-    if (own) sectionRun = { ...run, jobId: own.id };
-  }
-  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
-    sectionClip = {
-      mediaId: sectionRun.mediaId,
-      jobId: sectionClipRow.job_id,
-      key: sectionRun.key,
-      offset: sectionRun.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
-    };
-  }
-  $: sectionFailure = sectionRun?.stopped
-    ? ''
-    : sectionRun?.failure ||
-      (sectionJob && ['failed', 'cancelled', 'interrupted'].includes(sectionJob.status)
-        ? sectionJob.error || 'The preview did not finish.'
-        : '');
+  let sectionClip: SectionClip | null = null;
   /** What the plan and the range say now: a clip made from anything else is out of date. */
   function sectionKeyFor(media: MediaItem, range: SectionRange, current: UiSettings): string {
     return JSON.stringify([
@@ -6016,308 +5278,173 @@
       range,
     ]);
   }
-  $: sectionKeyNow =
-    sectionOn &&
-    sectionClip &&
-    selectedMedia?.id === sectionClip.mediaId &&
-    settings.task &&
-    sectionRanges[selectedMedia.id]
-      ? sectionKeyFor(selectedMedia, sectionRanges[selectedMedia.id], settings)
-      : '';
-  $: sectionOpenClip =
-    sectionClip && selectedMedia?.id === sectionClip.mediaId ? sectionClip : null;
-  $: sectionRangeNow = selectedMedia ? sectionRanges[selectedMedia.id] : undefined;
-  $: sectionState = sectionPhase({
-    emptyReason: hasNothingToRun ? nothingToRunReason : '',
-    running: sectionRunning,
-    frame:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? (snapshot.runtime.frames_processed ?? 0)
-        : 0,
-    frames:
-      (snapshot.runtime.active_job_id === sectionRun?.jobId ? snapshot.runtime.total_frames : 0) ||
-      (sectionRun ? sectionRun.frames.end_frame - sectionRun.frames.start_frame : 0),
-    secondsLeft:
-      snapshot.runtime.active_job_id === sectionRun?.jobId
-        ? snapshot.runtime.estimated_remaining_seconds
-        : null,
-    failure: sectionFailure,
-    clip: Boolean(sectionOpenClip),
-    stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
-    download: canPrepare && downloads.bytes > 0 ? formatBytes(downloads.bytes) : '',
-    estimate:
-      sectionRangeNow && selectedMedia
-        ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
-        : null,
-  });
-
-  async function startSection(): Promise<void> {
-    const media = selectedMedia;
-    if (
-      !media ||
-      media.kind !== 'video' ||
-      !settings.task ||
-      startingJob ||
-      sectionRunning ||
-      preparing
-    )
-      return;
-    const range = sectionRanges[media.id];
-    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
-    if (!range || !frames) return;
-    const task = settings.task;
-    // Models that are not downloaded yet come first, as they do for Start.
-    if (canPrepare) {
-      const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
-      if (!(await downloadModels(targets, 'preview'))) return;
+  const sectionPreview = createSectionPreview({
+    getSnapshot: () => snapshot,
+    getSettings: () => settings,
+    getSelectedMedia: () => selectedMedia,
+    getStartingJob: () => startingJob,
+    setStartingJob: (value) => (startingJob = value),
+    getPreparing: () => preparing,
+    getCanPrepare: () => canPrepare,
+    getDownloads: () => downloads,
+    getShown: () => sectionOn,
+    getRanges: () => sectionRanges,
+    getRun: () => sectionRun,
+    setRun: (next) => (sectionRun = next),
+    getClip: () => sectionClip,
+    setClip: (next) => (sectionClip = next),
+    getSectionRunning: () => sectionRunning,
+    sectionKeyFor,
+    makeStartInput,
+    downloadModels,
+    waitForPlan: async () => {
       await tick();
       await planClient.settled();
       await tick();
-      // Another file, task or job meanwhile: the click is not for this any more.
-      if (!sectionOn || selectedMedia?.id !== media.id || settings.task !== task) return;
-    }
-    const before = new Set(snapshot.jobs.map((job) => job.id));
-    sectionRun = {
-      mediaId: media.id,
-      jobId: '',
-      frames,
-      key: sectionKeyFor(media, range, settings),
-      failure: '',
-      before: [...before],
-    };
-    startingJob = true;
-    try {
-      measurementAnnouncement.set('');
-      const input = makeStartInput([media.id], task, false, frames);
-      await api.startJobs(input);
-      keepBenchmarkModelsUsed([
-        input.model_id,
-        input.video_model_id,
-        ...input.fix_stages.map((stage) => stage.model_id),
-        ...(input.step_stages ?? []).map((stage) => stage.model_id),
-      ]);
-      await refresh();
-      const job = snapshot.jobs.find(
-        (entry) => entry.media_id === media.id && !before.has(entry.id),
-      );
-      if (sectionRun && job) sectionRun = { ...sectionRun, jobId: job.id };
-    } catch (error) {
-      // The host's own sentence, as it is.
-      if (sectionRun)
-        sectionRun = { ...sectionRun, failure: String(error).replace(/^Error: /, '') };
-    } finally {
-      startingJob = false;
-    }
+    },
+    keepBenchmarkModelsUsed,
+    refresh,
+    showModal,
+  });
+  $: sectionOffered = sectionPreview.isOffered(selectedMedia, settings);
+  $: sectionJob = sectionPreview.jobFor(sectionRun, snapshot);
+  $: sectionClipRow = sectionPreview.clipRowFor(sectionRun, sectionJob, sectionClips);
+  $: sectionAwaitsClip = sectionPreview.awaitsClip(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    bulkLoadedKey,
+    desiredBulkKey,
+  );
+  $: sectionRunning = sectionPreview.isRunning(
+    sectionRun,
+    sectionJob,
+    sectionClipRow,
+    sectionAwaitsClip,
+  );
+  $: otherJobBusy = sectionPreview.isOtherJobBusy(sectionRun, snapshot, startingJob);
+  // The row of the preview's own job may reach the list after the start has answered.
+  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
+    const next = sectionPreview.resolveJobId(sectionRun, snapshot);
+    if (next) sectionRun = next;
   }
+  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
+    sectionClip = sectionPreview.clipFromRow(sectionRun, sectionClipRow, selectedMedia);
+  }
+  $: sectionFailure = sectionPreview.failureFor(sectionRun, sectionJob);
+  $: sectionKeyNow = sectionPreview.keyNow(
+    sectionOn,
+    sectionClip,
+    selectedMedia,
+    sectionRanges,
+    settings,
+  );
+  $: sectionOpenClip = sectionPreview.openClipFor(sectionClip, selectedMedia);
+  $: sectionRangeNow = sectionPreview.rangeFor(sectionRanges, selectedMedia);
+  $: sectionState = sectionPreview.stateFor({
+    hasNothingToRun,
+    nothingToRunReason,
+    sectionRunning,
+    snapshot,
+    sectionRun,
+    sectionFailure,
+    sectionOpenClip,
+    sectionKeyNow,
+    canPrepare,
+    downloads,
+    sectionRangeNow,
+    selectedMedia,
+    startSeconds: $startSeconds,
+  });
 
-  async function stopSection(): Promise<void> {
-    const media = sectionRun?.mediaId;
-    // The job winds down; until it has, it is still the preview's own.
-    if (sectionRun) sectionRun = { ...sectionRun, stopped: true };
-    if (!media) return;
-    try {
-      await api.cancelJobsForMedia(media);
-    } catch (error) {
-      showModal('Could not stop the preview', String(error));
-    }
-  }
-
-  // The preview ends: a run that still goes on stops with it, a clip is forgotten.
-  function endSection(): void {
-    if (!sectionRun && !sectionClip) return;
-    if (sectionRunning) void stopSection();
-    sectionRun = null;
-    sectionClip = null;
-  }
+  const startSection = (): Promise<void> => sectionPreview.start();
+  const stopSection = (): Promise<void> => sectionPreview.stop();
+  const endSection = (): void => sectionPreview.end();
   $: if (!sectionOn) endSection();
   $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
     sectionOn = false;
   }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
-  $: patchMissingStage = plan.find(
-    (stage) =>
-      (stage.model || stage.photoModel || (stage.role === 'step' && stage.editModel)) &&
-      !stage.installed &&
-      stage.canDownload,
-  );
-  $: patchActiveAnswer =
-    (patchBPick || suggestionPick) && patchSide === 'b' ? patchAnswerB : patchAnswerA;
-  $: patchMissingStepId =
-    patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
-  $: patchMissingModel =
-    patchMissingStepId && snapshot ? findDownloadModel(patchMissingStepId) : undefined;
-  $: patchMissingTarget =
-    (patchMissingModel &&
-    !patchMissingModel.installed &&
-    patchMissingModel.automated_download_allowed
-      ? patchMissingModel
-      : undefined) ??
-    patchMissingStage?.model ??
-    patchMissingStage?.photoModel ??
-    patchMissingStage?.editModel;
-  $: patchDownloadSize = (() => {
-    if (
-      patchMissingModel &&
-      !patchMissingModel.installed &&
-      patchMissingModel.automated_download_allowed
-    ) {
-      const bytes =
-        'size_bytes' in patchMissingModel
-          ? patchMissingModel.size_bytes
-          : patchMissingModel.total_size_bytes;
-      return bytes > 0 ? formatBytes(bytes) : '';
-    }
-    return patchMissingStage && patchMissingStage.sizeBytes > 0
-      ? formatBytes(patchMissingStage.sizeBytes)
-      : '';
-  })();
+  $: patchMissingStage = patchMissingStageFor(plan);
+  $: patchActiveAnswer = patchActiveAnswerFor({
+    patchBPick,
+    suggestionPick,
+    patchSide,
+    patchAnswerA,
+    patchAnswerB,
+  });
+  $: patchMissingStepId = patchMissingStepIdFor(patchActiveAnswer);
+  $: patchMissingModel = patchMissingModelFor(snapshot, patchMissingStepId);
+  $: patchMissingTarget = patchMissingTargetFor(patchMissingModel, patchMissingStage);
+  $: patchDownloadSize = patchDownloadSizeFor(patchMissingModel, patchMissingStage);
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
-  $: patchActive =
-    patchAvailable &&
-    patchOn &&
-    !patchJobBusy &&
-    snapshot.runtime.speed_probe?.state !== 'running' &&
-    patchMedia?.probe_status === 'ready' &&
-    (patchPlan.length > 0 || Boolean(suggestionPick)) &&
-    patchRegion !== null &&
-    !paintingRepair &&
-    $planState.status === 'ready';
-  $: patchEstimateSeconds = (() => {
-    if (!patchActive || !patchMedia || !patchRegion) return 0;
-    const full = $startSeconds;
-    if (full === null || !(full > 0)) return 0;
-    const areaRatio = Math.min(
-      1,
-      ((patchRegion.width + 64) * (patchRegion.height + 64)) /
-        Math.max(1, patchMedia.width * patchMedia.height),
-    );
-    if (patchMedia.kind === 'video') {
-      if (usingTemporalVideo) {
-        const totalFrames = Math.max(1, patchMedia.frame_count || 37);
-        const previewFrames = Math.min(totalFrames, 5);
-        return Math.max(1, full * (previewFrames / totalFrames) * Math.max(0.18, areaRatio));
-      }
-      const perFrame = full / Math.max(1, patchMedia.frame_count || 1);
-      return perFrame * Math.max(0.15, areaRatio);
-    }
-    return full * Math.max(0.15, areaRatio);
-  })();
+  $: patchActive = isPatchActive({
+    patchAvailable,
+    patchOn,
+    patchJobBusy,
+    speedProbeState: snapshot.runtime.speed_probe?.state,
+    patchMedia,
+    patchPlan,
+    suggestionPick,
+    patchRegion,
+    paintingRepair,
+    planStatus: $planState.status,
+  });
+  $: patchEstimateSeconds = patchEstimateSecondsFor({
+    patchActive,
+    patchMedia,
+    patchRegion,
+    startSeconds: $startSeconds,
+    usingTemporalVideo,
+  });
   // A step's parameters while its slider moves (Low light): the patch follows them, nothing
   // is saved. A job that starts ends the draft.
-  let stepDraft: { step: string; params: Record<string, unknown> } | null = null;
+  let stepDraft: StepDraft | null = null;
   function previewStepParams(step: string, params: Record<string, unknown> | null): void {
     stepDraft = params ? { step, params } : null;
   }
   $: if (patchJobBusy) stepDraft = null;
-  $: draftSettings = stepDraft
-    ? {
-        ...settings,
-        step_stages: (settings.step_stages ?? []).map((entry) =>
-          entry.step === stepDraft?.step
-            ? { ...entry, params: { ...entry.params, ...stepDraft.params } }
-            : entry,
-        ),
-      }
-    : settings;
-  $: patchStageLimit = (() => {
-    if (!stepDraft) return null;
-    const at = plan.findIndex((stage) => stage.kind === stepDraft?.step);
-    return at < 0 ? null : at + 1;
-  })();
+  $: draftSettings = draftSettingsFor(settings, stepDraft);
+  $: patchStageLimit = patchStageLimitFor(plan, stepDraft);
   // A moving slider asks only once the stage it moves is finished for this photo and position
   // (the photo is analysed) and the request before it is answered: the host takes a stage that
   // is still running for a stage to run again. The answer lets the latest request go out.
-  $: patchDragReady = {
-    a: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.a, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-    b: Boolean(
-      patchStageLimit !== null &&
-      patchMedia &&
-      patchRegion &&
-      patchStepDone(snapshot.runtime.patches?.b, patchMedia.id, patchRegion, patchStageLimit),
-    ),
-  };
-  $: patchInput =
-    patchActive && patchMedia
-      ? buildStartInput(draftSettings, {
-          mediaIds: [patchMedia.id],
-          task: settings.task as TaskKind,
-          batchMode: false,
-          hasAudio: audioHasSource,
-        })
-      : null;
+  $: patchDragReady = patchDragReadyFor({
+    patches: snapshot.runtime.patches,
+    patchMedia,
+    patchRegion,
+    patchStageLimit,
+  });
+  $: patchInput = patchInputFor({
+    patchActive,
+    patchMedia,
+    draftSettings,
+    task: settings.task as TaskKind,
+    audioHasSource,
+  });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.
   $: if ($planState.status !== 'loading') {
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
-    const pickKey = patchBPick
-      ? `replace:${patchBPick.fix}|${patchBPick.model_id}`
-      : suggestionPick
-        ? `alt:${suggestionPick.planId}`
-        : '';
-    const renewed = Boolean(pickKey) && pickKey !== patchSeen.pick;
-    patchSeen.pick = pickKey;
-    const bInstalled = suggestionPick
-      ? [
-          suggestionPick.change.model_id,
-          suggestionPick.change.upscaler_model_id,
-          ...(suggestionPick.change.fixes ?? []).map((entry) => entry.model_id),
-          ...(suggestionPick.change.steps ?? []).map((entry) => entry.model_id ?? ''),
-        ]
-          .filter(Boolean)
-          .every(
-            (id) =>
-              snapshot.catalog.models.some((model) => model.model_id === id && model.installed) ||
-              (snapshot.catalog.photo_models ?? []).some(
-                (model) => model.model_id === id && model.installed,
-              ),
-          )
-        ? '1'
-        : '0'
-      : '';
-    syncPatch(
-      'a',
-      patchInput && patchMedia && patchRegion && patchPlan.length > 0
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'a',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
+    const sync = patchSyncPlanFor({
       installed,
-      false,
-      patchDragReady.a,
-    );
-    syncPatch(
-      'b',
-      patchInput && patchMedia && patchRegion && (patchBPick || suggestionPick)
-        ? {
-            mediaId: patchMedia.id,
-            slot: 'b',
-            region: patchRegion,
-            frameIndex: patchFrame,
-            input: patchInput,
-            ...(patchBPick ? { replace: patchBPick } : { alternative: suggestionPick!.planId }),
-            repairRev: patchMedia.repair_rev ?? 0,
-            removeRev: patchMedia.remove_rev ?? 0,
-            stageLimit: patchStageLimit,
-          }
-        : null,
-      `${installed}|${bInstalled}`,
-      renewed,
-      patchDragReady.b,
-    );
+      seenPick: patchSeen.pick,
+      patchBPick,
+      suggestionPick,
+      catalog: snapshot.catalog,
+      patchInput,
+      patchMedia,
+      patchRegion,
+      patchFrame,
+      patchPlan,
+      patchStageLimit,
+      patchDragReady,
+    });
+    patchSeen.pick = sync.pickKey;
+    syncPatch('a', sync.a.request, sync.a.installed, sync.a.renewed, sync.a.dragReady);
+    syncPatch('b', sync.b.request, sync.b.installed, sync.b.renewed, sync.b.dragReady);
   } else {
     // The plan of a newer change is being worked out: what waits for its delay, and what was
     // sent before, belongs to the settings that are going away.
@@ -6325,44 +5452,15 @@
     holdPatch('b');
   }
   function holdPatch(slot: PatchSlot): void {
-    patchLatest[slot] = null;
-    patchSentCount[slot]++;
-    // The answer of a request still on its way is dropped now: the plan that follows asks again.
-    const flying = patchInFlight[slot];
-    if (flying) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = flying;
-      patchKeys[slot] = '';
-    }
-    // What is on the square is about to be of earlier settings.
-    if (patchWantedKey[slot]) setPatchPending(slot, true);
-    if (patchTimers[slot]) {
-      clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      // Never sent: the request is made again from the plan that follows.
-      patchKeys[slot] = '';
-    }
+    previewSquare.holdPatch(slot);
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
-    return plan.find((stage) =>
-      fix === 'upscale' ? stage.kind === 'upscale' && stage.role === 'primary' : stage.fix === fix,
-    );
+    return patchSlotStageFor(plan, fix);
   }
-  $: patchBModel = patchBPick
-    ? snapshot.catalog.models.find((model) => model.model_id === patchBPick?.model_id)
-    : undefined;
+  $: patchBModel = patchBModelFor(snapshot.catalog, patchBPick);
   // A photo bundle (Kandinsky ImageSR) can be B for the size step too.
-  $: patchBBundle =
-    patchBPick && patchBPick.fix === 'upscale'
-      ? (snapshot.catalog.photo_models ?? []).find(
-          (model) => model.model_id === patchBPick?.model_id,
-        )
-      : undefined;
-  $: patchBName = patchBModel
-    ? displayName(patchBModel)
-    : patchBBundle
-      ? patchBBundle.name.split(' — ')[0]
-      : '';
+  $: patchBBundle = patchBBundleFor(snapshot.catalog, patchBPick);
+  $: patchBName = patchBNameFor(patchBModel, patchBBundle);
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
@@ -6395,85 +5493,30 @@
       !carriesOn(suggestionPick, snapshot.runtime.autopilot))
   ) {
     suggestionPick = null;
-  } else if (
-    suggestionPick &&
-    snapshot.runtime.autopilot &&
-    snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
-    !snapshot.runtime.autopilot.alternatives?.some(
-      (alternative) => alternative.plan_id === suggestionPick?.planId,
-    ) &&
-    snapshot.runtime.autopilot.change
-  ) {
-    suggestionPick = {
-      ...suggestionPick,
-      planId: snapshot.runtime.autopilot.plan_id,
-      change: { ...snapshot.runtime.autopilot.change },
-    };
+  } else if (suggestionPick) {
+    const next = followAutopilotSuggestionPick(suggestionPick, snapshot.runtime.autopilot);
+    if (next !== suggestionPick) suggestionPick = next;
   }
   $: if (!patchBPick && !suggestionPick) patchSide = 'a';
-  $: suggestionModelName = suggestionPick
-    ? (() => {
-        const id = suggestionPick.change.model_id || suggestionPick.change.upscaler_model_id || '';
-        if (!id) return '';
-        const name = modelDisplayName(snapshot, id, true);
-        return name === 'a model' ? id : name;
-      })()
-    : '';
-  $: patchCompare =
-    patchBPick && (patchBModel || patchBBundle)
-      ? {
-          kind: 'model' as const,
-          label:
-            patchBPick.fix === 'upscale'
-              ? 'Upscaler'
-              : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
-          aName: patchSlotStage(patchBPick.fix)?.model
-            ? displayName(patchSlotStage(patchBPick.fix)!.model!)
-            : patchSlotStage(patchBPick.fix)?.photoModel
-              ? patchSlotStage(patchBPick.fix)!.photoModel!.name.split(' — ')[0]
-              : 'Current',
-          bName: patchBName,
-          fix: patchBPick.fix,
-          modelId: patchBPick.model_id,
-        }
-      : suggestionPick
-        ? {
-            kind: 'plan' as const,
-            label: 'Plan',
-            groupLabel: 'Compare plans',
-            aName: 'As set',
-            bName: 'Suggested',
-            bEntries: suggestedEntries(
-              patchPlan,
-              patchAnswerB?.steps,
-              suggestionPick.change,
-              suggestionModelName,
-              (id) => {
-                const name = modelDisplayName(snapshot, id, true);
-                return name === 'a model' ? id : name;
-              },
-            ),
-          }
-        : null;
+  $: suggestionModelName = suggestionModelNameFor(snapshot, suggestionPick);
+  $: patchCompare = patchCompareFor({
+    patchBPick,
+    patchBModel,
+    patchBBundle,
+    patchBName,
+    getSlotStage: patchSlotStage,
+    suggestionPick,
+    patchPlan,
+    patchAnswerB,
+    suggestionModelName,
+    snapshot,
+  });
 
   // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
   // row that opened it, and to the panel for a step that needs a file.
   let compactLayout = false;
   // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
   let patchOpener = '';
-  const PATCH_ROW_LABELS: Record<string, string> = {
-    lowlight: 'Low light',
-    dereflect: 'Reflections',
-    upscale: 'Upscaler',
-    dehalo: 'Dehalo',
-    sharpen: 'Natural sharpen',
-    grain: 'Film grain',
-    faces: 'Faces',
-    text: 'Text',
-  };
-  function patchRowLabel(key: string): string {
-    return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
-  }
   $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
 
   /** `Back to Noise`: the Enhance page, with focus on the row the preview was opened from. */
@@ -6517,92 +5560,79 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
-  $: previewMediaReason =
-    selectedMedia && selectedMedia.probe_status !== 'ready' ? preparingNote(selectedMedia) : '';
-  $: squareOffered = Boolean(
-    settings.task !== 'edit' &&
-    !shownView.singleFrame &&
-    patchAvailable &&
-    (patchMedia || patchSequence),
-  );
-  $: sectionOffer = Boolean(
-    (sectionOffered ||
-      (settings.task === 'video' &&
-        selectedMedia?.kind === 'video' &&
-        selectedMedia.probe_status !== 'ready')) &&
-    settings.task !== 'edit' &&
-    selectedMedia?.kind === 'video',
-  );
+  $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
+  $: squareOffered = isSquareOffered({
+    task: settings.task,
+    singleFrame: Boolean(shownView.singleFrame),
+    patchAvailable,
+    patchMedia,
+    patchSequence,
+  });
+  $: sectionOffer = isSectionOffer({
+    sectionOffered,
+    task: settings.task,
+    selectedMedia,
+  });
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled =
-    patchJobBusy ||
-    Boolean(previewMediaReason) ||
-    patchSequence ||
-    (patchPlan.length === 0 && !suggestionPick);
-  $: squareDisabledReason = patchJobBusy
-    ? 'Available when the job finishes.'
-    : previewMediaReason
-      ? previewMediaReason
-      : patchSequence
-        ? 'Not available for an image sequence.'
-        : patchPlan.length === 0 && !suggestionPick
-          ? 'Tick a tool or choose a larger size first.'
-          : '';
+  $: squareDisabled = isSquareDisabled({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
+  $: squareDisabledReason = squareDisabledReasonFor({
+    patchJobBusy,
+    previewMediaReason,
+    patchSequence,
+    patchPlan,
+    suggestionPick,
+  });
   // A section is chosen in the player, and a folder of frames does not play (yet).
-  $: sectionSequence = Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
-  $: sectionDisabled =
-    otherJobBusy ||
-    Boolean(previewMediaReason) ||
-    sectionSequence ||
-    previewVideoWaiting ||
-    !previewVideoReady ||
-    hasNothingToRun;
-  $: sectionDisabledReason =
-    otherJobBusy || previewVideoWaiting
-      ? 'Available when the job finishes.'
-      : previewMediaReason
-        ? previewMediaReason
-        : sectionSequence
-          ? 'Not available for an image sequence.'
-          : !previewVideoReady
-            ? 'Available once video playback loads.'
-            : hasNothingToRun
-              ? 'Tick a fix or choose a larger size first.'
-              : '';
-  $: footPreviewDisabled = anyPreviewOn
-    ? false
-    : bothPreviewsOffered
-      ? (patchJobBusy && otherJobBusy) || Boolean(previewMediaReason)
-      : squareOffered
-        ? squareDisabled
-        : sectionDisabled;
-  $: footPreviewTitle = anyPreviewOn
-    ? patchOn
-      ? 'Close the one-square preview (P or Esc)'
-      : 'Close the preview (P or Esc)'
-    : bothPreviewsOffered
-      ? patchJobBusy && otherJobBusy
-        ? 'Available when the job finishes.'
-        : previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
-      : squareOffered
-        ? squareDisabled
-          ? patchJobBusy
-            ? 'Available when the job finishes.'
-            : previewMediaReason
-              ? previewMediaReason
-              : patchSequence
-                ? 'Not available for an image sequence.'
-                : 'Choose a larger size or tick a tool first.'
-          : selectedMedia?.kind === 'video'
-            ? 'Drag or place one square on this video frame to preview the final output (P)'
-            : 'Drag or place one square on this photo to preview the final output (P)'
-        : sectionOffer
-          ? sectionDisabled
-            ? sectionDisabledReason
-            : 'Runs the plan on a few seconds of this video (P)'
-          : '';
+  $: sectionSequence = isSectionSequence(selectedMedia);
+  $: sectionDisabled = isSectionDisabled({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: sectionDisabledReason = sectionDisabledReasonFor({
+    otherJobBusy,
+    previewMediaReason,
+    sectionSequence,
+    previewVideoWaiting,
+    previewVideoReady,
+    hasNothingToRun,
+  });
+  $: footPreviewDisabled = isFootPreviewDisabled({
+    anyPreviewOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    sectionDisabled,
+  });
+  $: footPreviewTitle = footPreviewTitleFor({
+    anyPreviewOn,
+    patchOn,
+    bothPreviewsOffered,
+    patchJobBusy,
+    otherJobBusy,
+    previewMediaReason,
+    squareOffered,
+    squareDisabled,
+    patchSequence,
+    selectedMediaKind: selectedMedia?.kind,
+    sectionOffer,
+    sectionDisabled,
+    sectionDisabledReason,
+  });
   $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
 
   async function ensurePreviewVisible(): Promise<void> {
@@ -6666,7 +5696,7 @@
     patchOpener = '';
     patchBPick = null;
     suggestionPick = null;
-    patchForceNext = false;
+    previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
     if (wasOn) void queuePatchShown(false);
   }
@@ -6776,25 +5806,6 @@
   let patchLinkOffer: 'photo' | 'example' | '';
   $: patchLinkOffer = patchAvailable ? (patchMedia ? 'photo' : 'example') : '';
 
-  /** The host's answer for a slot, or a failed state when the host refused the request. */
-  function patchAnswer(
-    answer: PatchState | undefined,
-    error: string,
-    mediaId: string | undefined,
-    region: PatchRegion | null,
-  ): PatchState | null {
-    if (error && mediaId) {
-      return {
-        state: 'failed',
-        media_id: mediaId,
-        region,
-        estimate_seconds: 0,
-        error,
-        steps: [],
-      };
-    }
-    return answer ?? null;
-  }
   $: patchAnswerA = patchAnswer(
     snapshot.runtime.patches?.a,
     patchErrors.a,
@@ -6808,80 +5819,6 @@
     patchRegion,
   );
 
-  function sendPatch(request: PatchWanted, force: boolean): void {
-    const { slot } = request;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    patchTimers[slot] = undefined;
-    if (!api.isTauri()) return;
-    const forced = force || patchForceNext;
-    patchForceNext = false;
-    const sentAt = ++patchSentCount[slot];
-    patchInFlight[slot] = { force: forced };
-    patchRedo[slot] = null;
-    const sentKey = patchRequestKey(request);
-    if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-    const before = snapshot.runtime.patches?.[slot];
-    const hadPicture = Boolean(
-      before &&
-      before.media_id === request.mediaId &&
-      before.region?.x === request.region.x &&
-      before.region?.y === request.region.y &&
-      before.steps.some((step) => step.url !== ''),
-    );
-    api
-      .requestPatchPreview({
-        mediaId: request.mediaId,
-        slot,
-        region: request.region,
-        frameIndex: request.frameIndex ?? null,
-        input: request.input,
-        replace: request.replace ?? null,
-        alternative: request.alternative ?? null,
-        stageLimit: request.stageLimit ?? null,
-        force: forced,
-      })
-      .then(() => {
-        if (sentAt !== patchSentCount[slot]) return;
-        patchInFlight[slot] = null;
-        patchAnsweredKey[slot] = sentKey;
-        // The host reports the run a moment after it has answered; only an older picture at this
-        // place needs to stay marked while waiting for that report.
-        clearTimeout(patchSettleTimers[slot]);
-        if (!hadPicture) {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-          return;
-        }
-        patchSettleTimers[slot] = setTimeout(() => {
-          patchSettleTimers[slot] = undefined;
-          markPatchPending(slot);
-        }, PATCH_REPORT_DELAY);
-      })
-      .catch((error) => {
-        console.error('Could not ask for the preview patch', error);
-        // Only the newest request of a slot says what is on screen.
-        if (sentAt === patchSentCount[slot]) patchInFlight[slot] = null;
-        if (patchOn && sentAt === patchSentCount[slot]) {
-          patchErrors = { ...patchErrors, [slot]: String(error) };
-        }
-      });
-  }
-
-  const PATCH_DRAG_INTERVAL = 100;
-  const patchDragSent: Record<PatchSlot, number> = { a: 0, b: 0 };
-
-  /** The slot shows the stage a slider moves for this photo and position, finished. */
-  function patchStepDone(
-    state: PatchState | undefined,
-    mediaId: string,
-    region: PatchRegion,
-    stageLimit: number,
-  ): boolean {
-    if (!state || state.media_id !== mediaId || !state.region) return false;
-    if (state.region.x !== region.x || state.region.y !== region.y) return false;
-    return state.steps[stageLimit - 1]?.state === 'done';
-  }
-
   function syncPatch(
     slot: PatchSlot,
     request: PatchWanted | null,
@@ -6889,95 +5826,97 @@
     renewed = false,
     dragReady = false,
   ): void {
-    patchLatest[slot] = request;
-    if (!request) {
-      patchInFlight[slot] = null;
-      patchRedo[slot] = null;
-      patchWantedKey[slot] = '';
-      patchAnsweredKey[slot] = '';
-      clearTimeout(patchSettleTimers[slot]);
-      patchSettleTimers[slot] = undefined;
-      setPatchPending(slot, false);
-      if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      patchTimers[slot] = undefined;
-      if (patchKeys[slot] && api.isTauri()) {
-        void api.cancelPatchPreview(slot).catch(() => undefined);
-      }
-      patchKeys[slot] = '';
-      patchPlaces[slot] = '';
-      return;
-    }
-    patchWantedKey[slot] = patchRequestKey(request);
-    markPatchPending(slot);
-    const key = `${patchRequestKey(request)}|${installed}`;
-    if (key === patchKeys[slot]) return;
-    if (request.stageLimit != null) {
-      // The slider moves: at most one request every 100 ms, the last one always, and only
-      // once the photo has been analysed (the step is done), so the model runs no more.
-      if (!dragReady) return;
-      patchKeys[slot] = key;
-      patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
-      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-      const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - patchDragSent[slot]));
-      const fire = (): void => {
-        patchTimers[slot] = undefined;
-        const latest = patchLatest[slot];
-        if (!latest || latest.stageLimit == null) return;
-        patchDragSent[slot] = Date.now();
-        sendPatch(latest, false);
-      };
-      if (wait === 0) fire();
-      else patchTimers[slot] = setTimeout(fire, wait);
-      return;
-    }
-    patchKeys[slot] = key;
-    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
-    if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
-    const redo = patchRedo[slot];
-    if (place !== patchPlaces[slot] || renewed) {
-      // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
-      patchPlaces[slot] = place;
-      sendPatch(request, true);
-    } else if (redo) {
-      // The answer of the request before was dropped: it goes out again as it was.
-      sendPatch(request, redo.force);
-    } else {
-      patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
-    }
+    previewSquare.syncPatch(slot, request, installed, renewed, dragReady);
   }
 
   function updatePatch(): void {
     // A move the bar has just reported reaches the requests on the next update of the window.
-    void tick().then(() => {
-      for (const slot of ['a', 'b'] as const) {
-        const request = patchLatest[slot];
-        if (request) sendPatch(request, true);
-      }
-    });
+    void tick().then(() => previewSquare.updatePatch());
   }
 
   async function downloadPatchModel(): Promise<void> {
     const target = patchMissingTarget;
     if (!target) return;
-    patchForceNext = true;
+    previewSquare.patchForceNext = true;
     await runDownload(target);
-    if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
+    if (!findDownloadModel(snapshot, target.model_id)?.installed)
+      previewSquare.patchForceNext = false;
   }
 
-  // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
-  // of the window, not a setting. Each photo keeps its strokes and undo history for every target
-  // here for the session; the host keeps the strokes, sent 300 ms after each change and on Done.
-  const PAINT_SAVE_DELAY = 300;
-  const NO_PAINT = emptyHistory();
-  /** The target being painted; null when nothing is. One target is painted at a time. */
-  let paintTarget: PaintTarget | null = null;
-  $: paintingRepair = paintTarget !== null;
-  let paintingId = '';
-  let paintHistories: Record<string, PaintHistory> = {};
-  let paintBrush = 0;
-  let paintBrushes: Record<string, number> = {};
-  const paintSaves = new Map<string, ReturnType<typeof setTimeout>>();
+  const {
+    noPaint: NO_PAINT,
+    editMaskTarget,
+    paintTarget,
+    paintHistories,
+    paintBrush,
+    lastEditMaskMediaId,
+    editMaskHover,
+    editMaskLinger,
+    editMaskLingerTimer,
+    searches,
+    findSensitivity,
+    answeredSearches,
+    textLines,
+    foundMask,
+    foundBoxes,
+    foundMaskKey,
+    cropGuide,
+    resetEditMask,
+    showEditMask,
+    removeFillBlocked,
+    chooseRemoveMethod,
+    previewRemoval,
+    paintRepair,
+    paintRemove,
+    paintText,
+    paintArea,
+    clearArea,
+    loadPaint,
+    followPaintedPhoto,
+    paintChanged,
+    setPaintSize,
+    ensureTextLines,
+    setTextSensitivity,
+    findMarksOpen,
+    setFindSensitivity,
+    loadFoundMask,
+    stopFind,
+    clearFound,
+    savePaints,
+    endPainting,
+    showCropGuide,
+    seeFixOnPhoto,
+  } = createPaintSession({
+    read: () => ({
+      snapshot,
+      settings,
+      selectedImage,
+      settingsLocked,
+      paintClosedHere,
+      editMaskOpen,
+      editMasked,
+      repairOpen: repairFacts.open,
+      removeEntry,
+      removeGan,
+      removeGenerativeInstalled,
+      openPaint,
+      removePreviewBlocked,
+      textEntry,
+      textOffered,
+      textSensitivity,
+      mainTab,
+      previewPane,
+      patchOn,
+    }),
+    refresh,
+    showModal,
+    updateSettings,
+    onMainTab: (tab) => (mainTab = tab),
+    onPage: (next) => (page = next),
+    onPatchOpener: (step) => (patchOpener = step),
+  });
+
+  $: paintingRepair = $paintTarget !== null;
   $: repairTicked = (settings.step_stages ?? []).some(
     (selection) => selection.step === REPAIR_STEP,
   );
@@ -6989,12 +5928,11 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
-  const editMaskTarget: PaintTarget = { kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' };
   $: editMaskOpen = Boolean(
     selectedImage && settings.task === 'edit' && snapshot.engine?.features.includes('edit_mask'),
   );
   $: editMaskHistory = selectedImage
-    ? paintHistories[paintKey(editMaskTarget, selectedImage.id)]
+    ? $paintHistories[paintKey(editMaskTarget, selectedImage.id)]
     : undefined;
   $: editMaskStrokes = editMaskHistory ? editMaskHistory.strokes : [];
   $: editMasked = Boolean(
@@ -7014,54 +5952,35 @@
   $: if (editMaskOpen && selectedImage && (selectedImage.step_areas?.edit ?? 0) > 0) {
     void loadPaint(editMaskTarget, selectedImage.id);
   }
-  let editMaskHover = false;
-  let editMaskLinger = false;
-  let editMaskLingerTimer: ReturnType<typeof setTimeout> | undefined;
-  let suppressEditMaskFocus = false;
-  let lastEditMaskMediaId = '';
   $: if (
-    (selectedImage?.id ?? '') !== lastEditMaskMediaId ||
+    (selectedImage?.id ?? '') !== $lastEditMaskMediaId ||
     settings.task !== 'edit' ||
     !editMasked
   ) {
-    lastEditMaskMediaId = selectedImage?.id ?? '';
-    editMaskHover = false;
-    if (settings.task !== 'edit' || !editMasked) {
-      editMaskLinger = false;
-      clearTimeout(editMaskLingerTimer);
-    }
-  }
-  function flashEditMask(): void {
-    clearTimeout(editMaskLingerTimer);
-    editMaskLinger = true;
-    editMaskLingerTimer = setTimeout(() => {
-      editMaskLinger = false;
-    }, 900);
-  }
-  function showEditMask(on: boolean): void {
-    if (on) {
-      if (suppressEditMaskFocus) return;
-      editMaskHover = true;
-      if (selectedImage?.step_areas?.edit) void loadPaint(editMaskTarget, selectedImage.id);
-    } else {
-      editMaskHover = false;
-    }
+    resetEditMask(
+      selectedImage?.id ?? '',
+      settings.task === 'edit' && editMasked,
+      $editMaskLingerTimer,
+    );
   }
   $: peekEditMask = Boolean(
-    settings.task === 'edit' && !paintingRepair && editMasked && (editMaskHover || editMaskLinger),
+    settings.task === 'edit' &&
+    !paintingRepair &&
+    editMasked &&
+    ($editMaskHover || $editMaskLinger),
   );
   $: openPaint =
-    selectedImage && paintTarget
-      ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
+    selectedImage && $paintTarget
+      ? ($paintHistories[paintKey($paintTarget, selectedImage.id)] ?? NO_PAINT)
       : NO_PAINT;
   // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
   $: paintTicked =
-    paintTarget !== null &&
-    ((targetStep(paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
+    $paintTarget !== null &&
+    ((targetStep($paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
       (settings.step_stages ?? []).some(
-        (selection) => selection.step === targetStep(paintTarget!),
+        (selection) => selection.step === targetStep($paintTarget!),
       ) ||
-      settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
+      settings.fix_stages.some((selection) => selection.fix === targetStep($paintTarget!)));
   // The area of a step: the host feature, an open photo and the strokes of each painted area.
   let areaFacts: AreaFacts;
   $: areaFacts = {
@@ -7088,21 +6007,6 @@
   $: removeGenerativeInstalled = (snapshot.edit.step_models ?? []).some(
     (model) => model.kind === 'step_model' && model.task === 'remove' && model.installed,
   );
-  function removeFillBlocked(method: RemoveMethod): string {
-    return fillBlock(method, {
-      features: snapshot.engine?.features ?? [],
-      ganModel: removeGan,
-      generativeInstalled: removeGenerativeInstalled,
-    });
-  }
-  function chooseRemoveMethod(method: RemoveMethod): void {
-    updateSettings({
-      step_stages: withStepStage(settings.step_stages, REMOVE_STEP, {
-        step: REMOVE_STEP,
-        params: { ...removeEntry?.params, remove_method: method },
-      }),
-    });
-  }
   $: removePreviewOffered = Boolean(
     snapshot.engine?.features.includes('patch_preview') &&
     snapshot.engine?.features.includes('patch_remove'),
@@ -7113,145 +6017,25 @@
       ? 'Paint over something first.'
       : '';
 
-  async function previewRemoval(): Promise<void> {
-    const photo = selectedImage;
-    const centre = lastPaintCentre(openPaint.strokes);
-    if (!photo || !centre || removePreviewBlocked) return;
-    await savePaint({ kind: 'remove' }, photo.id);
-    await endPainting(false);
-    await tick();
-    previewPane?.showPatchStep(REMOVE_STEP, centre);
-  }
   // The viewer shows the running job's result as it arrives: its photo takes no paint until the
   // job is done. Every other photo does (EQ-1).
   $: paintClosedHere = Boolean(
     snapshot.runtime.active_job_id && selectedImage && selectedImage.id === activeJobMediaId,
   );
   $: if (
-    paintTarget &&
+    $paintTarget &&
     (!paintTicked ||
       settingsLocked ||
       paintClosedHere ||
-      (targetStep(paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
+      (targetStep($paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
   ) {
     void endPainting(false);
   }
-  $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
+  $: if ($paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
 
-  /**
-   * Opens painting a target on the open photo, with its strokes from the host. Choosing another
-   * target while one is open keeps the first one's paint and ends it.
-   */
-  async function paint(target: PaintTarget): Promise<void> {
-    const photo = selectedImage;
-    const allowed = targetStep(target) === EDIT_MASK_STEP ? editMaskOpen : repairFacts.open;
-    if (!photo || settingsLocked || paintClosedHere || !allowed) return;
-    if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
-    const step = targetStep(target);
-    if (!paintBrushes[step]) {
-      paintBrushes = { ...paintBrushes, [step]: defaultBrushSize(target, photo) };
-    }
-    paintBrush = paintBrushes[step];
-    paintingId = photo.id;
-    paintTarget = target;
-    page = 'preview';
-    await loadPaint(target, photo.id);
-    if (target.kind === 'text') void ensureTextLines(photo.id, textSensitivity);
-  }
-
-  async function paintRepair(): Promise<void> {
-    await paint({ kind: 'repair' });
-  }
-
-  async function paintRemove(): Promise<void> {
-    await paint({ kind: 'remove' });
-  }
-
-  async function paintText(): Promise<void> {
-    await paint({ kind: 'text' });
-  }
-
-  async function paintArea(step: string, label: string): Promise<void> {
-    await paint({ kind: 'area', step, label });
-  }
-
-  /** The open photo's area of a step goes: its strokes are an empty list, which undo can bring back. */
-  async function clearArea(step: string): Promise<void> {
-    const photo = selectedImage;
-    if (!photo || settingsLocked) return;
-    const target: PaintTarget = { kind: 'area', step, label: '' };
-    const key = paintKey(target, photo.id);
-    const history = paintHistories[key];
-    if (history) {
-      paintHistories = { ...paintHistories, [key]: commit(history, []) };
-      paintTargets.set(key, { target, id: photo.id });
-      await savePaint(target, photo.id);
-      return;
-    }
-    try {
-      await api.setStepStrokes(photo.id, step, []);
-      await refresh();
-    } catch (error) {
-      showModal('Could not keep the marks', String(error));
-    }
-  }
-
-  async function loadPaint(target: PaintTarget, id: string): Promise<void> {
-    const key = paintKey(target, id);
-    if (paintHistories[key]) return;
-    try {
-      const strokes = await api.getStepStrokes(id, targetStep(target));
-      if (!paintHistories[key])
-        paintHistories = { ...paintHistories, [key]: emptyHistory(strokes) };
-    } catch (error) {
-      void endPainting(false);
-      showModal('Could not open the marks', String(error));
-    }
-  }
-
-  /** Another photo keeps painting on with its own paint; a removed photo or a video ends it. */
-  function followPaintedPhoto(id: string, media: readonly MediaItem[]): void {
-    if (id === paintingId) return;
-    const previous = paintingId;
-    if (!id || !media.some((item) => item.id === previous)) {
-      void endPainting(false);
-      return;
-    }
-    if (paintTarget && paintSaves.has(paintKey(paintTarget, previous))) {
-      void savePaint(paintTarget, previous);
-    }
-    paintingId = id;
-    if (paintTarget) void loadPaint(paintTarget, id);
-    if (paintTarget?.kind === 'text') void ensureTextLines(id, textSensitivity);
-  }
-
-  function paintChanged(history: PaintHistory): void {
-    const id = selectedImage?.id;
-    if (!id || !paintTarget) return;
-    const key = paintKey(paintTarget, id);
-    // Until the host's strokes are in, a change would replace them.
-    if (!paintHistories[key]) return;
-    const target = paintTarget;
-    paintHistories = { ...paintHistories, [key]: history };
-    clearTimeout(paintSaves.get(key));
-    paintSaves.set(
-      key,
-      setTimeout(() => void savePaint(target, id), PAINT_SAVE_DELAY),
-    );
-    paintTargets.set(key, { target, id });
-  }
-
-  // Find marks (`dust_find`). The search of a photo is the window's state per photo for the
-  // session; paint made while it runs is sent after its answer.
-  let searches = idleSearches();
-  let findSensitivity = DEFAULT_SENSITIVITY;
-  let answeredSearches = new Set<string>();
-  const heldSaves = new Set<string>();
   $: findOffered = Boolean(snapshot.engine?.features.includes('dust_find'));
-  $: openSearch = selectedImage ? searchOf(searches, selectedImage.id) : searchOf(searches, '');
+  $: openSearch = selectedImage ? searchOf($searches, selectedImage.id) : searchOf($searches, '');
 
-  // Found lines of text (`text_detect`): kept in memory per photo and sensitivity for the session.
-  let textLines = emptyTextLines();
   $: textEntry = (settings.step_stages ?? []).find((selection) => selection.step === TEXT_STEP);
   $: textSensitivity = textSensitivityOf(textEntry);
   $: textOffered = Boolean(
@@ -7259,196 +6043,17 @@
     snapshot.engine?.features.includes(TEXT_DETECT_FEATURE),
   );
   $: openTextSearch = selectedImage
-    ? textSearchState(textLines, selectedImage.id, textSensitivity)
+    ? textSearchState($textLines, selectedImage.id, textSensitivity)
     : ({ status: 'idle' } as const);
   $: openTextLines = openTextSearch.status === 'found' ? openTextSearch.result.lines : [];
 
-  async function ensureTextLines(id: string, sensitivity: number, force = false): Promise<void> {
-    if (!id || !textOffered) return;
-    if (!force && keptTextLines(textLines, id, sensitivity)) return;
-    if (textSearchState(textLines, id, sensitivity).status === 'searching') return;
-    textLines = startTextSearch(textLines, id, sensitivity);
-    try {
-      const answer = await api.textDetect(id, sensitivity);
-      textLines = answerTextSearch(textLines, id, sensitivity, answer);
-    } catch (error) {
-      textLines = failTextSearch(textLines, id, sensitivity, String(error));
-    }
-  }
-
-  function setTextSensitivity(value: number): void {
-    const entry = textEntry ?? { step: TEXT_STEP };
-    const params = { ...entry.params };
-    if (Math.abs(value - DEFAULT_TEXT_SENSITIVITY) <= 0.005) {
-      delete params.text_sensitivity;
-    } else {
-      params.text_sensitivity = value;
-    }
-    updateSettings({
-      step_stages: withStepStage(settings.step_stages, TEXT_STEP, {
-        step: TEXT_STEP,
-        ...(Object.keys(params).length > 0 ? { params } : {}),
-      }),
-    });
-    if (paintTarget?.kind === 'text' && selectedImage) {
-      void ensureTextLines(selectedImage.id, value);
-    }
-  }
-
-  async function findMarksOpen(): Promise<void> {
-    const photo = selectedImage;
-    if (!photo || searchOf(searches, photo.id).status === 'searching') return;
-    const id = photo.id;
-    searches = startSearch(searches, id);
-    try {
-      const answer = await api.findMarks(id, findSensitivity);
-      searches = answerSearch(searches, id, answer);
-      answeredSearches = new Set(answeredSearches).add(id);
-      await refresh();
-    } catch (error) {
-      searches = failSearch(searches, id, String(error).replace(/^Error: /, ''));
-    }
-    // What was painted while it looked goes to the host now.
-    const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
-    for (const key of waiting) {
-      heldSaves.delete(key);
-      const entry = paintTargets.get(key);
-      if (entry) void savePaint(entry.target, entry.id);
-    }
-  }
-
   // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
   // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
-  let foundMask = '';
-  let foundBoxes: FoundMark[] = [];
-  let foundMaskKey = '';
   $: foundKey =
-    paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
+    $paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
       ? `${selectedImage.id}:${selectedImage.repair_rev ?? 0}`
       : '';
-  $: if (foundKey !== foundMaskKey) void loadFoundMask(foundKey);
-
-  async function loadFoundMask(key: string): Promise<void> {
-    foundMaskKey = key;
-    if (!key) {
-      foundMask = '';
-      foundBoxes = [];
-      return;
-    }
-    try {
-      const id = key.slice(0, key.lastIndexOf(':'));
-      const [picture, boxes] = await Promise.all([api.getFoundMask(id), api.getFoundMarks(id)]);
-      // A late answer for another photo or revision is dropped.
-      if (key === foundMaskKey) {
-        foundMask = picture ?? '';
-        foundBoxes = boxes;
-      }
-    } catch (error) {
-      if (key === foundMaskKey) {
-        foundMask = '';
-        foundBoxes = [];
-      }
-      showModal('Could not show the found marks', String(error));
-    }
-  }
-
-  async function stopFind(): Promise<void> {
-    try {
-      await api.cancelFindMarks();
-    } catch (error) {
-      showModal('Could not stop the search', String(error));
-    }
-  }
-
-  async function clearFound(): Promise<void> {
-    const photo = selectedImage;
-    if (!photo) return;
-    try {
-      await api.clearFoundMarks(photo.id);
-      await refresh();
-    } catch (error) {
-      showModal('Could not take the marks off', String(error));
-    }
-  }
-
-  async function savePaint(target: PaintTarget, id: string): Promise<void> {
-    const key = paintKey(target, id);
-    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
-    if (searchOf(searches, id).status === 'searching') {
-      clearTimeout(paintSaves.get(key));
-      paintSaves.delete(key);
-      heldSaves.add(key);
-      paintTargets.set(key, { target, id });
-      return;
-    }
-    clearTimeout(paintSaves.get(key));
-    paintSaves.delete(key);
-    paintTargets.delete(key);
-    const history = paintHistories[key];
-    // A photo taken out of the queue took its paint with it.
-    if (!history || !snapshot.media.some((media) => media.id === id)) return;
-    try {
-      await api.setStepStrokes(id, targetStep(target), history.strokes);
-      await refresh();
-    } catch (error) {
-      showModal('Could not keep the marks', String(error));
-    }
-  }
-
-  /** Every paint waiting to be sent, whichever target it belongs to. */
-  const paintTargets = new Map<string, { target: PaintTarget; id: string }>();
-
-  async function savePaints(): Promise<void> {
-    await Promise.all(
-      [...paintSaves.keys()].map((key) => {
-        const waiting = paintTargets.get(key);
-        return waiting ? savePaint(waiting.target, waiting.id) : undefined;
-      }),
-    );
-  }
-
-  async function endPainting(focusValue: boolean): Promise<void> {
-    if (!paintTarget) return;
-    const ended = targetStep(paintTarget);
-    paintTarget = null;
-    paintingId = '';
-    const saved = savePaints();
-    if (ended === EDIT_MASK_STEP && editMasked) {
-      flashEditMask();
-    }
-    if (focusValue) {
-      await tick();
-      const focusTarget =
-        document.querySelector<HTMLElement>(`.composer-tool[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`);
-      if (ended === EDIT_MASK_STEP) {
-        suppressEditMaskFocus = true;
-        focusTarget?.focus();
-        suppressEditMaskFocus = false;
-      } else {
-        focusTarget?.focus();
-      }
-    }
-    await saved;
-  }
-
-  let cropGuide: number | null = null;
-
-  function showCropGuide(fraction: number | null): void {
-    cropGuide = fraction;
-  }
-
-  async function seeFixOnPhoto(fix: PatchStepId): Promise<void> {
-    if (mainTab === 'compare') {
-      mainTab = 'preview';
-      await tick();
-    }
-    page = 'preview';
-    previewPane?.showPatchStep(fix);
-    // Only a preview that opened remembers the row (a refused one leaves nothing behind).
-    if (patchOn) patchOpener = fix;
-  }
+  $: if (foundKey !== $foundMaskKey) void loadFoundMask(foundKey);
 
   let pickingStartFolder = false;
   /** Undefined means no picker is needed; null means the action was cancelled. */
@@ -7496,6 +6101,7 @@
     expectedSettings?: UiSettings,
     adding = false,
     chosenFolder?: string,
+    pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
     const settled = await planClient.settled();
@@ -7530,9 +6136,10 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
     if (chosenFolder) input.ask_output_directory = chosenFolder;
-    rememberedFailureIds = [];
+    modelDownloads.clearRememberedFailures();
     // Start runs the whole video: the section preview ends.
     sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
@@ -7542,7 +6149,8 @@
     try {
       measurementAnnouncement.set('');
       await settleSettingsForDestination();
-      await api.startJobs(input);
+      if (pressedAt === undefined) await api.startJobs(input);
+      else await api.startJobs(input, pressedAt);
       keepBenchmarkModelsUsed([
         input.model_id,
         input.video_model_id,
@@ -7610,7 +6218,7 @@
     chosenFolder?: string,
   ): Promise<boolean> {
     if (!editModel || !editingDevice || !ids.length) return false;
-    rememberedFailureIds = [];
+    modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
     startingJob = true;
@@ -7670,17 +6278,9 @@
     libraryOpen = false;
   }
 
-  function isEditModelId(modelId: string): boolean {
-    return [
-      ...snapshot.edit.models,
-      ...(snapshot.edit.addons ?? []),
-      ...(snapshot.edit.step_models ?? []),
-    ].some((model) => model.model_id === modelId);
-  }
-
   function openAnyLicense(modelId: string, part?: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId)
+      isEditModelId(modelId, snapshot.edit)
         ? api.openEditLink(modelId, 'license')
         : part === undefined
           ? api.openModelLicense(modelId)
@@ -7690,7 +6290,9 @@
 
   function openAnySource(modelId: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId) ? api.openEditLink(modelId, 'source') : api.openModelSource(modelId),
+      isEditModelId(modelId, snapshot.edit)
+        ? api.openEditLink(modelId, 'source')
+        : api.openModelSource(modelId),
     );
   }
 
@@ -7884,31 +6486,6 @@
     }
   }
 
-  /** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
-  function buildEditRecipe(id: string, name: string): Recipe {
-    return {
-      id,
-      name,
-      task: 'edit',
-      // Read only by LocalSR 0.6 and earlier, which apply and save them when the recipe is
-      // chosen there: a new install's values, with FP32 as they know no `auto`. The host stores
-      // these whatever is sent.
-      model_id: '',
-      output_scale: 4,
-      tile_size: 256,
-      halo: 32,
-      precision: 'fp32',
-      safe_memory: false,
-      output_format: 'png',
-      edit_prompt: editPrompt.trim(),
-      edit_model_id: settings.edit_model_id,
-      ...(editSpeedNow ? { edit_speed: editSpeedNow } : {}),
-      edit_steps: settings.edit_steps,
-      edit_max_dimension: settings.edit_max_dimension,
-      edit_seed: settings.edit_seed,
-    };
-  }
-
   function buildCurrentRecipe(id: string, name: string): Recipe | undefined {
     return buildRecipe({
       id,
@@ -7922,7 +6499,8 @@
       activeQuality,
       noRestoreModel,
       chosenPhotoModel,
-      buildEditRecipe,
+      editPrompt,
+      editSpeedNow,
     });
   }
 
@@ -8068,280 +6646,61 @@
     }
   }
 
-  async function consumeLaunchIntents(): Promise<void> {
-    if (!api.isTauri()) return;
-    if (handlingLaunchIntents || startingRequest) {
-      queuedLaunchIntake = true;
-      return;
-    }
-    handlingLaunchIntents = true;
-    try {
-      while (!startingRequest) {
-        queuedLaunchIntake = false;
-        const intents = await api.takeLaunchIntents();
-        if (!intents.length) break;
-        // Each request on its own: one that fails does not drop the others.
-        for (const intent of intents) {
-          try {
-            await applyLaunchIntent(intent);
-          } catch (error) {
-            showModal('Could not open requested media', errorMessageText(error));
-          }
-        }
-      }
-    } catch (error) {
-      showModal('Could not open requested media', errorMessageText(error));
-    } finally {
-      handlingLaunchIntents = false;
-      if (queuedLaunchIntake && !startingRequest) {
-        queuedLaunchIntake = false;
-        void consumeLaunchIntents();
-      } else if (pendingRequests.length || pendingAutoStartIds.length) {
-        void maybeAutoStart();
-      }
-    }
-  }
-
-  async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
-    if (intent.refused) {
-      showModal('Request not taken', intent.refused);
-      return;
-    }
-    if (intent.untrusted_run_file) {
-      const requestId = intent.untrusted_request_id;
-      if (!requestId || !intent.files.length) {
-        showModal(
-          'Request file opened',
-          'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
-        );
-        return;
-      }
-      showModal(
-        'Add photos from external request file?',
-        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read all ${intent.files.length} path${intent.files.length === 1 ? '' : 's'} listed below:`,
-      );
-      modalDetails = [...intent.files];
-      modalConfirm = {
-        label: intent.files.length === 1 ? 'Add photo' : 'Add photos',
-        primary: true,
-        cancel: () => {
-          void api.dismissUntrustedLaunchRequest(requestId).catch(() => {});
-        },
-        run: async () => {
-          try {
-            const approvedIds = await api.approveUntrustedLaunchRequest(requestId);
-            mainTab = 'preview';
-            page = 'preview';
-            await refresh();
-            if (approvedIds.length) {
-              try {
-                // The square keeps the photo it shows.
-                if (!patchOn) {
-                  await api.selectMedia(approvedIds[0]);
-                  await refresh();
-                }
-              } catch {
-                // The photos were added; the list shows them.
-              }
-              if (!workLocked) ensureTaskMatchesSelection();
-            } else {
-              showModal(
-                'No photos were added',
-                'None of the paths in this request file were eligible local photo files.',
-              );
-            }
-          } catch (error) {
-            showModal('Could not add photos from request file', String(error));
-          }
-        },
-      };
-      return;
-    }
-    const previousIds = new Set(snapshot.media.map((media) => media.id));
-    // The host names the items it added or found for the request's files: their paths in the
-    // list are canonical and need not be spelled as the request spelled them.
-    let addedIds: string[] = [];
-    if (intent.files.length) {
-      // A signed request file's files go through the host's photos-only, launch-bound path.
-      addedIds = intent.from_request_file
-        ? await api.addRequestMedia(intent.files, intent.launch_id ?? undefined)
-        : await api.addMedia(intent.files, false);
-      mainTab = 'preview';
-      page = 'preview';
-      await refresh();
-    }
-    const added = snapshot.media.filter((media) => !previousIds.has(media.id));
-    const requested = intent.files.length
-      ? snapshot.media.filter((media) => addedIds.includes(media.id))
-      : added;
-    // A photo that is only opened stays in the list while a square is open: the square keeps the
-    // photo it shows. A launch that starts its files has them run, which ends the square anyway.
-    if (requested.length && !(patchOn && !intent.auto_start)) {
-      await api.selectMedia(requested[0].id);
-      await refresh();
-    }
-
-    // Native/file-manager launches must reconcile persisted task state even
-    // when the caller did not provide a preset. Otherwise a newly opened
-    // photo could leave the disabled Video card selected (and vice versa).
-    if (!workLocked || intent.preset || intent.recipe) {
-      ensureTaskMatchesSelection();
-      await tick();
-      if (intent.preset) applyPreset(intent.preset);
-      if (intent.recipe) {
-        const requested = snapshot.recipes.find(
-          (recipe) => recipe.name.toLocaleLowerCase() === intent.recipe?.toLocaleLowerCase(),
-        );
-        if (!requested) {
-          showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
-          // A request file's own start is dropped; other requests keep theirs.
-          if (!intent.launch_id) continueWithoutAutoStart();
-          return;
-        }
-        applyRecipe(requested);
-      }
-      await api.saveSettings(snapshot.settings);
-    }
-
-    if (!intent.auto_start) return;
-    // A request whose files could not be added starts nothing, never what is selected now.
-    const candidates = intent.files.length
-      ? requested
-      : settings.batch_mode
-        ? runnableMedia
-        : selectedMedia
-          ? [selectedMedia]
-          : [];
-    if (!candidates.length) {
-      showModal('Nothing to start', 'The launch request did not contain compatible media.');
-      return;
-    }
-    if (new Set(candidates.map((media) => media.kind)).size > 1) {
-      showModal(
-        'Mixed media needs two runs',
-        'Images and videos use different tasks. They were added safely; choose one media type and start it from LocalSR.',
-      );
-      return;
-    }
-    if (candidates.length > 1 && !workLocked) {
-      updateSettings({ batch_mode: true });
-      await tick();
-      await api.saveSettings(snapshot.settings);
-    }
-    if (intent.launch_id) {
-      pendingRequests = [
-        ...pendingRequests,
-        {
-          mediaIds: candidates.map((media) => media.id),
-          launchId: intent.launch_id,
-          settings: structuredClone(snapshot.settings),
-          editPrompt,
-        },
-      ];
-      void maybeAutoStart();
-      return;
-    }
-    stagedAutoStartIds = Array.from(
-      new Set([...stagedAutoStartIds, ...candidates.map((media) => media.id)]),
-    );
-    if (stagedAutoStartIds.length > 1 && !settings.batch_mode) {
-      updateSettings({ batch_mode: true });
-    }
-    if (autoStartTimer) clearTimeout(autoStartTimer);
-    // File managers may forward a multi-selection as several rapid launches.
-    // Debouncing collects them into one native queue transaction.
-    autoStartTimer = setTimeout(() => {
-      autoStartTimer = undefined;
-      pendingAutoStartIds = [...new Set([...pendingAutoStartIds, ...stagedAutoStartIds])];
-      stagedAutoStartIds = [];
-      void maybeAutoStart();
-    }, 300);
-  }
-
-  function checkAutoStart(ids: string[]): AutoStartVerdict {
-    const { verdict, notice } = autoStartVerdict({
-      ids,
+  const launchIntents = createLaunchIntentsController({
+    getContext: () => ({
       snapshot,
-      task: settings.task,
+      settings,
+      editPrompt,
+      patchOn,
+      workLocked,
+      runnableMedia,
+      selectedMedia,
+      movingModels,
+      startingJob,
       ffmpegNotice: Boolean(ffmpegNotice),
       modelReady,
       hdrModelCompatible,
       fixesReady,
       interpolationReady,
       stepsReady,
-    });
-    if (notice) showModal(notice.title, notice.message);
-    return verdict;
+    }),
+    showModal: (title, message) => showModal(title, message),
+    setModalDetails: (details) => {
+      modalDetails = details;
+    },
+    setModalConfirm: (confirm) => {
+      modalConfirm = confirm;
+    },
+    setMainTab: (tab) => {
+      mainTab = tab;
+    },
+    setPage: (nextPage) => {
+      page = nextPage;
+    },
+    setEditPrompt: (value) => {
+      editPrompt = value;
+    },
+    setHandlingLaunchIntents: (value) => {
+      handlingLaunchIntents = value;
+    },
+    setStartingRequest: (value) => {
+      startingRequest = value;
+    },
+    refresh,
+    ensureTaskMatchesSelection,
+    applyPreset: (kind) => applyPreset(kind),
+    applyRecipe,
+    updateSettings,
+    start: (mediaIds, launchIds, editPromptOverride, expectedSettings) =>
+      start(mediaIds, launchIds, editPromptOverride, expectedSettings),
+  });
+
+  function consumeLaunchIntents(): Promise<void> {
+    return launchIntents.consumeLaunchIntents();
   }
 
-  async function maybeAutoStart(): Promise<void> {
-    await tick();
-    if (movingModels || handlingLaunchIntents || startingRequest) return;
-    if (pendingAutoStartIds.length) {
-      const verdict = checkAutoStart(pendingAutoStartIds);
-      if (verdict === 'drop') pendingAutoStartIds = [];
-      if (verdict !== 'ready') return;
-      const mediaIds = [...pendingAutoStartIds];
-      pendingAutoStartIds = [];
-      await start(mediaIds);
-      return;
-    }
-    if (!pendingRequests.length) return;
-    // Lock settings and incoming launch intake for the entire restore -> verdict -> start
-    // transition so no concurrent launch or UI edit can swap settings mid-start.
-    const request = pendingRequests[0];
-    const busyWithOtherWork =
-      startingJob ||
-      movingModels ||
-      Boolean(snapshot.runtime.active_job_id) ||
-      snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
-    if (
-      JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings) &&
-      busyWithOtherWork
-    ) {
-      return;
-    }
-    startingRequest = true;
-    let shouldReenterAutoStart = false;
-    try {
-      let restored = false;
-      if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
-        updateSettings(request.settings);
-        restored = true;
-      }
-      if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
-        editPrompt = request.editPrompt;
-        restored = true;
-      }
-      if (restored) await tick();
-      const verdict = checkAutoStart(request.mediaIds);
-      if (verdict === 'wait') return;
-      pendingRequests = pendingRequests.slice(1);
-      shouldReenterAutoStart = true;
-      if (verdict === 'ready') {
-        await start(
-          request.mediaIds,
-          [request.launchId],
-          request.settings.task === 'edit' ? request.editPrompt : undefined,
-          request.settings,
-        );
-      }
-    } finally {
-      startingRequest = false;
-      if (queuedLaunchIntake) {
-        queuedLaunchIntake = false;
-        void consumeLaunchIntents();
-      } else if (shouldReenterAutoStart) {
-        void maybeAutoStart();
-        void consumeLaunchIntents();
-      }
-    }
-  }
-
-  function continueWithoutAutoStart(): void {
-    pendingAutoStartIds = [];
-    stagedAutoStartIds = [];
-    if (autoStartTimer) clearTimeout(autoStartTimer);
+  function maybeAutoStart(): Promise<void> {
+    return launchIntents.maybeAutoStart();
   }
 
   async function handleNativeMenuAction(action: string): Promise<void> {
@@ -8349,7 +6708,7 @@
     if (
       (modalTitle ||
         stopPrompt ||
-        reportOpen ||
+        $reportOpen ||
         settings.privacy_choice_made === false ||
         libraryOpen ||
         recipesLibraryOpen ||
@@ -8469,11 +6828,19 @@
 
   function showPerformance(): void {
     void refreshCrashReports();
-    showModal(
-      'Performance & Diagnostics',
-      'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
-      'performance',
-    );
+    const openPerformanceModal = () =>
+      showModal(
+        'Performance & Diagnostics',
+        'Live values come from the isolated inference worker. Temperature is shown only when a supported backend reports it.',
+        'performance',
+      );
+    if (performanceDialogComponent) {
+      openPerformanceModal();
+      return;
+    }
+    void ensurePerformanceDialog().then((ready) => {
+      if (ready) openPerformanceModal();
+    });
   }
 
   async function showIntegrations(): Promise<void> {
@@ -8496,7 +6863,7 @@
 
   async function copyDiagnostics(): Promise<void> {
     try {
-      diagnostics = await api.diagnosticSummary();
+      diagnostics = await api.diagnosticSummary(true);
       await navigator.clipboard.writeText(diagnostics);
       showModal(
         'Diagnostics copied',
@@ -8530,14 +6897,13 @@
         if (
           snapshot.runtime.active_job_id ||
           activeDownload ||
-          inflightDownloads.has(model.model_id)
+          modelDownloads.hasInflightDownload(model.model_id)
         )
           return;
         benchmarkDownloadId = model.model_id;
         let request: Promise<void> | undefined;
         try {
-          request = api.downloadModel(model.model_id, false);
-          inflightDownloads.set(model.model_id, request);
+          request = modelDownloads.beginBenchmarkDownload(model.model_id);
           await request;
           setBenchmarkAdded([...new Set([...benchmarkAddedIds, model.model_id])]);
           await refresh();
@@ -8545,14 +6911,13 @@
         } catch (error) {
           if (!benchmarkCancelled && !String(error).includes('download cancelled')) {
             benchmarkError =
-              downloadFailures[model.model_id]?.reason === 'offline'
+              $downloadFailures[model.model_id]?.reason === 'offline'
                 ? 'Could not reach the model server. Check your connection, or a firewall or antivirus that blocks it.'
                 : `Could not download ${model.name}. Check your connection.`;
           }
           return;
         } finally {
-          if (request && inflightDownloads.get(model.model_id) === request)
-            inflightDownloads.delete(model.model_id);
+          modelDownloads.forgetInflightDownload(model.model_id, request);
           benchmarkDownloadId = '';
         }
       }
@@ -8566,14 +6931,7 @@
       )
         return;
       benchmarkSetup = 'starting';
-      let modelSpeeds = true;
-      let kandinsky = false;
-      try {
-        modelSpeeds = localStorage.getItem('localsr.benchmark.model-speeds') !== 'false';
-        kandinsky = localStorage.getItem('localsr.benchmark.kandinsky') === 'true';
-      } catch {
-        /* Use the defaults when storage is unavailable. */
-      }
+      const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
         model_speeds: modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
@@ -8818,6 +7176,7 @@
 
   async function removeMedia(id: string): Promise<void> {
     if (
+      inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
       showModal('Could not remove the item', CANNOT_REMOVE);
@@ -8906,11 +7265,13 @@
   function openRecipesLibrary(): void {
     recipesLibraryGroup = undefined;
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function openWorkflows(): void {
     recipesLibraryGroup = 'recommended';
     recipesLibraryOpen = true;
+    ensureRecipesLibrary();
   }
 
   function closeRecipesLibrary(): void {
@@ -8982,6 +7343,33 @@
     }
   }
 
+  const statusBarActions: StatusBarActions = {
+    openDownloadLibrary: (modelId) => openLibrary('browse', undefined, modelId),
+    revealSavedCopy: () => attempt('Could not show the saved copy', () => api.revealSavedCopy()),
+    openDownloadPage: () =>
+      attempt('Could not open the download page', () => api.openDownloadPage()),
+    retryEngine,
+    revealResult: () =>
+      attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
+    openResult: () =>
+      attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
+    saveResultAs,
+    useResultAsInput,
+    addToQueue,
+    cancelSelectedImage,
+    cancelWork,
+    cancelPreparation,
+    cancelAllDownloads,
+    clickFootPreview,
+    openSquarePreview,
+    openSectionPreview,
+    startScope,
+    startEditRest,
+    prepareAndStart,
+    armStartAfterDownload,
+    start,
+  };
+
   const enhanceActions: EnhancePanelActions = {
     setTask,
     updateSettings,
@@ -9027,7 +7415,7 @@
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
     paintEditMask: () => {
-      if (paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP) {
+      if ($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP) {
         void endPainting(true);
       } else {
         void paintArea(EDIT_MASK_STEP, 'Edit');
@@ -9117,7 +7505,7 @@
     videoAvailable,
     activeDevice,
     downloadMap,
-    downloadFailures,
+    downloadFailures: $downloadFailures,
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
@@ -9153,7 +7541,7 @@
     textFacts,
     areaFacts,
     editMasked,
-    editMaskPainting: Boolean(paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP),
+    editMaskPainting: Boolean($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP),
     editMaskBounds,
     editSeveral: queueSelection.length > 1,
     editReferences,
@@ -9173,6 +7561,101 @@
 
 <svelte:window on:pointerdown={previewMenuPointerDown} on:keydown={previewMenuKeyDown} />
 
+{#snippet statusBar()}
+  {@const statusBarView = {
+    runtime: snapshot.runtime,
+    settings,
+    booting,
+    cancelling,
+    saving,
+    activeStepTitle,
+    downloadStatus,
+    preparing,
+    downloadFailureLine,
+    effectiveStatusTitle,
+    queuedCount,
+    activityDetail,
+    downloadedNote,
+    visibleStoppedNote,
+    idleSummary,
+    runningStatusDetail,
+    effectiveStatusDetail,
+    downloadDetailText,
+    folderScanNote,
+    resumedQueueNote,
+    addNote,
+    skippedUnreadableNote,
+    allBlockedNote,
+    savedCopyNote,
+    hardwareNote,
+    hardwareHint,
+    queueEta,
+    nextQueueEstimate,
+    shownEta,
+    livePreviewWarning,
+    retryingEngine,
+    resultActionsVisible,
+    selectedOutputName,
+    resultActions,
+    canSaveResultAs,
+    savingResultCopy,
+    queueStuck,
+    addLabel,
+    addSingleDisabled,
+    addSingleTitle,
+    canAddMore,
+    addMoreTitle,
+    canCancelSelectedImage,
+    cancellingImage,
+    selectedIsRunning,
+    selectedMedia,
+    inflightJobCount,
+    preparingCancelled,
+    activeDownloads,
+    preparingPendingIds,
+    cancellingDownloads: $cancellingDownloads,
+    squareOffered,
+    sectionOffer,
+    anyPreviewOn,
+    bothPreviewsOffered,
+    footPreviewDisabled,
+    footPreviewTitle,
+    squareDisabled,
+    squareDisabledReason,
+    sectionDisabled,
+    sectionDisabledReason,
+    scopeChoice,
+    canStartOne,
+    canPrepareOne,
+    oneTitle,
+    startBlockReason,
+    offerEditRest,
+    canStartAll,
+    canPrepareAll,
+    allTitle,
+    allBlockReason,
+    downloads,
+    allPhrase,
+    canStartRest,
+    editBatchLeft,
+    canPrepare,
+    singleHint,
+    startVerb,
+    startAfterOffer,
+    batchLabel,
+    queueSelection,
+    startAfterDownload,
+    canStart,
+  } satisfies StatusBarView}
+  <StatusBar
+    view={statusBarView}
+    actions={statusBarActions}
+    bind:anchor={previewMenuAnchor}
+    bind:button={previewMenuBtn}
+    bind:previewMenuOpen
+  />
+{/snippet}
+
 <svelte:head
   ><title>{selectedMedia ? `${selectedMedia.name} — LocalSR` : 'LocalSR'}</title></svelte:head
 >
@@ -9191,93 +7674,31 @@
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
   {/if}
-  <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
-  <header class="toolbar" data-tauri-drag-region>
-    <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
-      <button class:active={page === 'media'} on:click={() => (page = 'media')}
-        >Media <span>{snapshot.media.length}</span></button
-      >
-      <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
-      <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
-    </nav>
-    {#if compactLayout}
-      <button
-        type="button"
-        class="button icon-only top-settings-btn toolbar-settings-btn"
-        aria-label="Settings"
-        aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
-        title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
-        on:click={() => openSettings('general')}
-      >
-        <svg
-          aria-hidden="true"
-          xmlns="http://www.w3.org/2000/svg"
-          width="15"
-          height="15"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          ><circle cx="12" cy="12" r="3" /><path
-            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
-          /></svg
-        >
-      </button>
-    {/if}
-  </header>
+  <AppToolbar {snapshot} bind:page {compactLayout} {openSettings} />
 
-  <UpdatePanel
-    processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    portableFolder={snapshot.portable?.folder_name ?? ''}
+  <TopNotices
+    {snapshot}
+    {settings}
+    busy={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    bind:updateNoticeVisible
+    {engineOffer}
+    engineError={$engineError.message}
+    linuxMenuBusy={$linuxMenuBusy}
+    {downloadEngine}
+    {cancelEngineDownload}
+    {dismissGpuDownloadNotice}
+    {acceptLinuxMenu}
+    {dismissLinuxMenu}
+    {attempt}
   />
-  <WelcomeNotice
-    anonymousUpdateCount={settings.anonymous_update_count ?? false}
-    checkAtLaunch={settings.check_updates_at_launch ?? true}
-  />
-
-  <div class="top-notices">
-    <UpdateNotice
-      bind:visible={updateNoticeVisible}
-      processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-      portableFolder={snapshot.portable?.folder_name ?? ''}
-    />
-    {#if !updateNoticeVisible}
-      {#if engineOffer}
-        <EngineRecommendationCard
-          offer={engineOffer}
-          download={snapshot.engines?.download ?? {
-            stage: 'idle',
-            backend: '',
-            engine_id: '',
-            downloaded: 0,
-            total: 0,
-          }}
-          processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-          error={engineError}
-          onDownload={() => void downloadEngine(engineOffer.backend)}
-          onCancel={() => void cancelEngineDownload()}
-          onDismiss={() => void dismissGpuDownloadNotice()}
-        />
-      {:else if settings.privacy_choice_made !== false && snapshot.gpu_download_notice && !settings.gpu_download_notice_dismissed}
-        <GpuDownloadNotice
-          message={snapshot.gpu_download_notice}
-          onOpenDownloadPage={() =>
-            attempt('Could not open the download page', () => api.openDownloadPage())}
-          onDismiss={() => void dismissGpuDownloadNotice()}
-        />
-      {/if}
-      {#if settings.privacy_choice_made !== false && snapshot.linux_menu_offer && !settings.linux_menu_prompt_dismissed}
-        <LinuxMenuNotice
-          busy={linuxMenuBusy}
-          onAdd={() => void acceptLinuxMenu()}
-          onDismiss={() => void dismissLinuxMenu()}
-        />
-      {/if}
-    {/if}
-  </div>
-  <main class="workspace">
+  <main
+    class="workspace"
+    class:compare-media-hidden={mainTab === 'compare' &&
+      compactLayout &&
+      compareMediaHidden &&
+      page !== 'media'}
+    class:photo-focus={photoFocus}
+  >
     <MediaQueue
       bind:this={mediaQueue}
       groups={compareGroups}
@@ -9317,7 +7738,7 @@
       {selectQueueMedia}
       {addFiles}
       {addFolder}
-      locked={workLocked}
+      locked={settingsLocked}
       {removeMedia}
       clearMedia={askClearMedia}
     />
@@ -9337,18 +7758,16 @@
             aria-selected={mainTab === 'preview'}
             tabindex={mainTab === 'preview' ? 0 : -1}
             class:active={mainTab === 'preview'}
-            on:click={() => (mainTab = 'preview')}>Preview</button
+            on:click={() => void switchMainTab('preview')}>Preview</button
           >
           <button
             role="tab"
             aria-selected={mainTab === 'compare'}
             tabindex={mainTab === 'compare' ? 0 : -1}
             class:active={mainTab === 'compare'}
-            disabled={mainTab === 'preview' && comparePicks.length < 2}
-            title={mainTab === 'preview' && comparePicks.length < 2
-              ? 'Tick two outputs to compare'
-              : undefined}
-            on:click={() => (mainTab = 'compare')}>Compare</button
+            disabled={comparePicks.length < 2}
+            title={comparePicks.length < 2 ? 'Tick two outputs to compare' : undefined}
+            on:click={() => void switchMainTab('compare')}>Compare</button
           >
         </div>
       {/snippet}
@@ -9368,10 +7787,24 @@
           swapItems={(first, second) => setComparePicks(swapSlots(comparePicks, first, second))}
           removeItem={(key) =>
             setComparePicks(comparePicks.filter((pick) => pickKey(pick) !== key))}
-          close={() => (mainTab = 'preview')}
+          close={() => void switchMainTab('preview', true)}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
+          detailsFolded={effectiveCompareDetailsFolded}
+          setDetailsFolded={(folded) => (compareDetailsFolded = folded)}
+          showMediaToggle={compactLayout}
+          mediaHidden={compareMediaHidden}
+          toggleMedia={() => {
+            if (photoFocus) {
+              photoFocus = false;
+              compareMediaHidden = false;
+            } else {
+              compareMediaHidden = !compareMediaHidden;
+            }
+          }}
+          {photoFocus}
+          onExitPhotoFocus={exitPhotoFocus}
           asTab
         >
           <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
@@ -9389,30 +7822,27 @@
             !(selectedMedia.kind === 'video' && videoChoice.pinned),
           )}
           {videoEngineBusy}
-          {cropGuide}
+          cropGuide={$cropGuide}
           painting={paintingRepair}
-          paintTarget={paintTarget ?? { kind: 'repair' }}
+          paintTarget={$paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
           peekMask={peekEditMask}
           peekStrokes={editMaskStrokes}
           editMaskStrokes={editMasked ? editMaskStrokes : []}
-          paintSize={paintBrush}
+          paintSize={$paintBrush}
           onPaint={paintChanged}
-          onPaintSize={(size) => {
-            paintBrush = size;
-            if (paintTarget) paintBrushes = { ...paintBrushes, [targetStep(paintTarget)]: size };
-          }}
+          onPaintSize={setPaintSize}
           onPaintDone={() => void endPainting(true)}
           {findOffered}
-          found={foundMask}
-          foundMarks={foundBoxes}
+          found={$foundMask}
+          foundMarks={$foundBoxes}
           findFound={selectedImage?.repair_found ?? 0}
           findStatus={openSearch.status}
           findMany={openSearch.many}
           findMessage={openSearch.message}
-          findSearched={selectedImage ? answeredSearches.has(selectedImage.id) : false}
-          {findSensitivity}
-          onFindSensitivity={(value) => (findSensitivity = value)}
+          findSearched={selectedImage ? $answeredSearches.has(selectedImage.id) : false}
+          findSensitivity={$findSensitivity}
+          onFindSensitivity={setFindSensitivity}
           onFind={() => void findMarksOpen()}
           onStopFind={() => void stopFind()}
           onClearFound={() => void clearFound()}
@@ -9424,6 +7854,11 @@
           onRetryTextFind={() => {
             if (selectedImage) void ensureTextLines(selectedImage.id, textSensitivity, true);
           }}
+          catalogModels={snapshot.catalog.models}
+          stepSettings={settings}
+          updateStepSettings={updateSettings}
+          {settingsLocked}
+          {activeDevice}
           {removeMethod}
           removeBlocked={removeFillBlocked}
           onRemoveMethod={chooseRemoveMethod}
@@ -9534,6 +7969,8 @@
           downloadPatchModel={() => void downloadPatchModel()}
           hidePatchToggle={!compactLayout}
           hideSectionToggle={!compactLayout}
+          {photoFocus}
+          onExitPhotoFocus={exitPhotoFocus}
           tabs={paneTabs}
         />
       {/if}
@@ -9549,393 +7986,12 @@
     />
   </main>
 
-  <footer class="status-bar">
-    <div class="status-copy">
-      <i class:working={Boolean(snapshot.runtime.active_job_id)}></i>
-      <div>
-        <strong
-          >{booting
-            ? 'Starting'
-            : cancelling && snapshot.runtime.active_job_id
-              ? 'Stopping…'
-              : saving
-                ? 'Saving the result'
-                : snapshot.runtime.active_job_id
-                  ? activeStepTitle || snapshot.runtime.status_title
-                  : downloadStatus
-                    ? `${downloadStatus.title} · ${Math.round(downloadStatus.percent)}%`
-                    : !preparing && downloadFailureLine
-                      ? downloadFailureLine.title
-                      : effectiveStatusTitle}{snapshot.runtime.active_job_id &&
-          snapshot.runtime.progress > 0 &&
-          !saving &&
-          !cancelling
-            ? ` · ${Math.round(snapshot.runtime.progress)}%`
-            : ''}{queuedCount ? ` · ${queuedCount} queued` : ''}</strong
-        ><span
-          class="status-detail"
-          role={activityDetail
-            ? 'status'
-            : !snapshot.runtime.active_job_id &&
-                !downloadStatus &&
-                !preparing &&
-                downloadFailureLine
-              ? 'alert'
-              : downloadedNote
-                ? 'status'
-                : undefined}
-          title={booting
-            ? undefined
-            : snapshot.runtime.active_job_id
-              ? activityDetail ||
-                visibleStoppedNote ||
-                idleSummary ||
-                runningStatusDetail ||
-                undefined
-              : downloadStatus || preparing
-                ? downloadStatus?.names || undefined
-                : downloadFailureLine
-                  ? downloadFailureLine.tooltip || undefined
-                  : downloadedNote ||
-                    visibleStoppedNote ||
-                    idleSummary ||
-                    effectiveStatusDetail ||
-                    undefined}
-          >{#if booting}Starting the engine…{:else if snapshot.runtime.active_job_id}{activityDetail ||
-              visibleStoppedNote ||
-              idleSummary ||
-              runningStatusDetail}{:else if downloadStatus || preparing}{downloadDetailText}{:else if downloadFailureLine}{downloadFailureLine.detail}{#if !downloadFailureLine.inPlan}{' '}<button
-                class="link-button"
-                type="button"
-                on:click={() => openLibrary('browse', undefined, downloadFailureLine.modelId)}
-                >Open library</button
-              >{/if}{:else}{downloadedNote ||
-              visibleStoppedNote ||
-              idleSummary ||
-              effectiveStatusDetail}{/if}</span
-        >
-        {#if snapshot.runtime.active_job_id && downloadStatus}<span
-            class="status-note"
-            title={downloadStatus.detail || undefined}
-            >{downloadStatus.count === 1
-              ? `Also downloading ${downloadStatus.title.slice('Downloading '.length)}`
-              : `Also downloading ${downloadStatus.count} models`} · {Math.round(
-              downloadStatus.percent,
-            )}%</span
-          >{/if}
-        {#each snapshot.runtime.output_fallbacks ?? [] as fallback}<span
-            class="status-note"
-            role="status">{fallback.message}</span
-          >{/each}
-        {#if folderScanNote}<span class="status-note" role="status">{folderScanNote}</span>{/if}
-        {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
-        {#if addNote}<span class="status-note" role="status">{addNote}</span>{/if}
-        {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
-        {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
-            >{allBlockedNote}</span
-          >{/if}
-        {#if savedCopyNote}<span
-            class="status-note"
-            role="status"
-            title={`Saved a copy as ${savedCopyNote}`}
-            >Saved a copy as {savedCopyNote}{' '}<button
-              class="link-button"
-              type="button"
-              title={`Show it in ${fileManagerName(systemPlatform())}`}
-              on:click={() => attempt('Could not show the saved copy', () => api.revealSavedCopy())}
-              >Show</button
-            ></span
-          >{/if}
-        {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
-        {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
-        {#if hardwareHint}<span class="status-note" title={hardwareHint.text}
-            >{hardwareHint.text}
-            {#if hardwareHint.downloads}<button
-                class="link-button"
-                type="button"
-                on:click={() =>
-                  attempt('Could not open the download page', () => api.openDownloadPage())}
-                >Download page</button
-              >{/if}</span
-          >{/if}
-        {#if queueEta && !saving && !cancelling}<span
-            class="queue-eta"
-            title={nextQueueEstimate
-              ? timeText(nextQueueEstimate, { form: 'line' }).title
-              : 'Approximate timings from measured jobs with the same model and settings. Model loading and export can change the estimate.'}
-          >
-            Current item: {shownEta.current === null ? 'measuring…' : `≈ ${shownEta.current}`} · Whole
-            queue: {shownEta.queue === null
-              ? `measuring ${queueEta.unknownItems} item${queueEta.unknownItems === 1 ? '' : 's'}…`
-              : `≈ ${shownEta.queue}`}
-          </span><span class="queue-next"
-            >Next: {queueEta.nextName} · {shownEta.next === null
-              ? 'time not yet measured'
-              : `≈ ${shownEta.next}`}</span
-          >{/if}
-      </div>
-    </div>
-    {#if livePreviewWarning}<span class="inline-warning preview-warning" role="status"
-        >Preview warning: {livePreviewWarning} Processing continues normally.</span
-      >{/if}
-    {#if snapshot.runtime.active_job_id}<Progress
-        class="progress"
-        edge="top"
-        sheen
-        label="Job progress"
-        value={snapshot.runtime.progress / 100}
-      />{:else if downloadStatus}<Progress
-        class="progress"
-        edge="top"
-        label="Download progress"
-        value={downloadStatus.percent / 100}
-        valueText={[
-          `${Math.round(downloadStatus.percent)}%`,
-          downloadStatus.detail.replace(/ · /g, ', '),
-        ]
-          .filter(Boolean)
-          .join(', ')}
-      />{/if}
-    <div class="status-actions">
-      {#if snapshot.runtime.engine_retry}<button
-          class="button"
-          disabled={retryingEngine}
-          title="Start the inference engine again"
-          on:click={() => void retryEngine()}>Try again</button
-        >{/if}
-      {#if resultActionsVisible}<button
-          class="button"
-          title={`Show ${selectedOutputName} in its folder`}
-          on:click={() =>
-            attempt('Could not show the result', () => api.revealResult(selectedOutputPath))}
-          >{resultActions.reveal}</button
-        ><button
-          class="button"
-          title={`Open ${selectedOutputName}`}
-          on:click={() =>
-            attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
-          >{resultActions.open}</button
-        >{#if canSaveResultAs}<button
-            class="button"
-            disabled={savingResultCopy}
-            aria-busy={savingResultCopy ? 'true' : undefined}
-            title={`Save a copy of ${selectedOutputName} under another name or in another folder`}
-            on:click={() => void saveResultAs()}>{savingResultCopy ? 'Saving…' : 'Save as…'}</button
-          >{/if}<button
-          class="button result-last"
-          title="Add this result to Inputs so it can be processed again"
-          on:click={() => void useResultAsInput()}>Use as input</button
-        >{/if}
-      {#if snapshot.runtime.active_job_id || queueStuck}
-        <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
-        {#if addLabel.pair}<button
-            type="button"
-            class="button queue-more"
-            disabled={addSingleDisabled}
-            title={addSingleTitle}
-            on:click={() => void addToQueue(false)}>Add this one</button
-          ><button
-            type="button"
-            class="button primary queue-more"
-            disabled={!canAddMore}
-            title={addMoreTitle}
-            on:click={() => void addToQueue(true)}>{addLabel.rest}</button
-          >{:else}<button
-            type="button"
-            class="button primary queue-more"
-            disabled={addSingleDisabled}
-            title={addSingleTitle}
-            on:click={() => void addToQueue(false)}>Add to queue</button
-          >{/if}
-        {#if canCancelSelectedImage}
-          <button
-            class="button"
-            disabled={cancelling || cancellingImage}
-            title={selectedIsRunning
-              ? "Cancel this file's queued runs and stop its running one. Other files stay queued; finished results stay."
-              : 'Cancel the queued runs of the selected file. The running file and the rest of the queue go on.'}
-            on:click={() => void cancelSelectedImage()}
-            >{!selectedIsRunning
-              ? 'Take selected out of queue'
-              : selectedMedia?.kind === 'video'
-                ? 'Cancel runs for this file'
-                : 'Cancel runs for this photo'}</button
-          >
-        {/if}
-        <button class="button danger" disabled={cancelling} on:click={cancelWork}
-          >{cancelling ? 'Stopping…' : inflightJobCount > 1 ? 'Cancel queue' : 'Cancel'}</button
-        >
-      {:else if preparing}
-        <button
-          class="button danger start"
-          title="Stops the download. What is already downloaded is kept, and the next download continues from there."
-          on:click={() => void cancelPreparation()}
-          >{preparingCancelled
-            ? 'Cancelling…'
-            : Math.max(activeDownloads.length, preparingPendingIds.length) > 1
-              ? 'Cancel downloads'
-              : 'Cancel download'}</button
-        >
-      {:else}
-        {#if downloadStatus}<button
-            class="button"
-            title="Stops the download. What is already downloaded is kept, and the next download continues from there."
-            on:click={() => void cancelAllDownloads()}
-            >{cancellingDownloads
-              ? 'Cancelling…'
-              : activeDownloads.length > 1
-                ? 'Cancel downloads'
-                : 'Cancel download'}</button
-          >{/if}
-        {#if squareOffered || sectionOffer || anyPreviewOn}
-          <span class="pop-anchor" bind:this={previewMenuAnchor}>
-            <button
-              bind:this={previewMenuBtn}
-              type="button"
-              class="button foot-preview-btn"
-              class:active={anyPreviewOn}
-              aria-pressed={bothPreviewsOffered && !anyPreviewOn ? undefined : anyPreviewOn}
-              aria-haspopup={bothPreviewsOffered && !anyPreviewOn ? 'menu' : undefined}
-              aria-expanded={bothPreviewsOffered && !anyPreviewOn ? previewMenuOpen : undefined}
-              disabled={footPreviewDisabled}
-              title={footPreviewTitle}
-              on:click={() => void clickFootPreview()}
-            >
-              <span>{anyPreviewOn ? 'Preview on' : 'Preview'}</span>
-              {#if bothPreviewsOffered && !anyPreviewOn}
-                <svg
-                  class="pop-chevron"
-                  aria-hidden="true"
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></svg
-                >
-              {/if}
-            </button>
-            {#if previewMenuOpen && bothPreviewsOffered && !anyPreviewOn}
-              <div class="pop above preview-menu" role="menu" aria-label="Preview options">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={squareDisabled}
-                  title={squareDisabledReason || undefined}
-                  on:click={() => {
-                    previewMenuOpen = false;
-                    void openSquarePreview();
-                  }}
-                >
-                  <span>Square on this frame</span>
-                  <kbd>P</kbd>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={sectionDisabled}
-                  title={sectionDisabledReason || undefined}
-                  on:click={() => {
-                    previewMenuOpen = false;
-                    void openSectionPreview();
-                  }}
-                >
-                  <span>A few seconds of video</span>
-                  <kbd>⇧P</kbd>
-                </button>
-              </div>
-            {/if}
-          </span>
-        {/if}
-        {#if scopeChoice}
-          <button
-            type="button"
-            class="button start scope-one"
-            disabled={!canStartOne && !canPrepareOne}
-            title={oneTitle ||
-              (!canStartOne && !canPrepareOne ? startBlockReason : '') ||
-              undefined}
-            on:click={() => void startScope(false)}
-            >Only this one{settings.output_location === 'ask' ? '…' : ''}</button
-          >
-          <button
-            type="button"
-            class="button start"
-            class:primary={!offerEditRest}
-            disabled={!canStartAll && !canPrepareAll}
-            title={allTitle || (!canStartAll && !canPrepareAll ? allBlockReason : '') || undefined}
-            on:click={() => void startScope(true)}
-            >{canPrepareAll
-              ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`
-              : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}{settings.output_location ===
-            'ask'
-              ? '…'
-              : ''}</button
-          >
-          {#if offerEditRest}
-            <button
-              type="button"
-              class="button primary start"
-              disabled={!canStartRest}
-              title={canStartRest
-                ? `Edits the ${editBatchLeft.length === 1 ? 'photo' : `${editBatchLeft.length} photos`} of the last batch that ${editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${settings.edit_seed}.`
-                : startBlockReason}
-              on:click={() => void startEditRest()}
-              >Edit the other {editBatchLeft.length}{settings.output_location === 'ask'
-                ? '…'
-                : ''}</button
-            >
-          {/if}
-        {:else if canPrepare}
-          <button
-            type="button"
-            class="button primary start"
-            title={singleHint || undefined}
-            on:click={() => void prepareAndStart()}
-            >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}{settings.output_location ===
-            'ask'
-              ? '…'
-              : ''}</button
-          >
-        {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
-          <button
-            type="button"
-            class="button primary start"
-            aria-pressed={Boolean(startAfterDownload)}
-            title={startAfterDownload
-              ? 'Starts by itself when the download is done. Press again to not start.'
-              : 'The model is downloading. Press to start by itself when it is done.'}
-            on:click={armStartAfterDownload}
-            >{startAfterDownload
-              ? 'Starts when downloaded'
-              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded${settings.output_location === 'ask' ? '…' : ''}`}</button
-          >
-        {:else if !batchLabel || queueSelection.length}
-          <button
-            type="button"
-            class="button primary start"
-            disabled={!canStart}
-            title={singleHint || (!canStart ? startBlockReason : '') || undefined}
-            on:click={() => start()}
-            >{settings.task === 'video'
-              ? 'Start selected video'
-              : settings.task === 'denoise' || startVerb === 'restore'
-                ? 'Restore selected'
-                : settings.task === 'edit'
-                  ? 'Edit selected'
-                  : 'Upscale selected'}{settings.output_location === 'ask' ? '…' : ''}</button
-          >
-        {/if}
-      {/if}
-    </div>
-  </footer>
+  {@render statusBar()}
 </div>
 
-{#if libraryOpen}
-  <ModelLibrary
+{#if libraryOpen && modelLibraryComponent}
+  <svelte:component
+    this={modelLibraryComponent}
     {snapshot}
     {settings}
     context={{
@@ -9949,8 +8005,8 @@
     }}
     device={activeDevice}
     downloads={activeDownloads}
-    {downloadErrors}
-    {downloadFailures}
+    downloadErrors={$downloadErrors}
+    downloadFailures={$downloadFailures}
     {downloadDetails}
     cancelDownload={cancelDownloadById}
     {retryDownload}
@@ -9999,8 +8055,9 @@
   />
 {/if}
 
-{#if recipesLibraryOpen}
-  <RecipesLibrary
+{#if recipesLibraryOpen && recipesLibraryComponent}
+  <svelte:component
+    this={recipesLibraryComponent}
     {snapshot}
     {settings}
     {activeRecipeIds}
@@ -10020,8 +8077,9 @@
   />
 {/if}
 
-{#if settingsOpen}
-  <SettingsSheet
+{#if settingsOpen && settingsSheetComponent}
+  <svelte:component
+    this={settingsSheetComponent}
     {snapshot}
     settings={defaultSettings}
     capabilities={snapshot.capabilities}
@@ -10054,7 +8112,7 @@
     linuxMenuAvailable={Boolean(snapshot.linux_menu_available)}
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
-    {linuxMenuBusy}
+    linuxMenuBusy={$linuxMenuBusy}
     portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
@@ -10116,44 +8174,38 @@
   />
 {/if}
 
-{#if crashNotice && settings.crash_reports && !reportOpen && !booting && settings.privacy_choice_made !== false}
+{#if $crashNotice && settings.crash_reports && !$reportOpen && !booting && settings.privacy_choice_made !== false}
   <CrashNotice
-    onClose={() => (crashNotice = false)}
+    onClose={() => crashNotice.set(false)}
     onDiscard={discardCrash}
     onReview={reviewCrash}
   />
 {/if}
 
-{#if reportOpen}
+{#if $reportOpen}
   <ReportDialog
-    {reportDiagnostics}
-    {reportLoading}
-    {reportMessage}
-    {reviewedCrash}
-    bind:reportIncludeDiagnostics
-    bind:reportHappened
+    reportDiagnostics={$reportDiagnostics}
+    reportLoading={$reportLoading}
+    reportMessage={$reportMessage}
+    reviewedCrash={$reviewedCrash}
+    bind:reportIncludeDiagnostics={$reportIncludeDiagnostics}
+    bind:reportHappened={$reportHappened}
     onClose={closeReport}
-    onOpenReport={openReport}
+    onOpenReport={() => openReport(snapshot.app_version)}
   />
 {/if}
 
-{#if engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
+{#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}
   <EngineManagerDialog
     engines={snapshot.engines}
     processing={workLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
-    actionBusy={engineActionBusy}
-    refreshingCatalog={engineRefreshingCatalog}
-    errorMessage={engineError}
-    errorBackend={engineErrorBackend}
-    errorAction={engineErrorAction}
-    verifiedBackend={engineVerifiedBackend}
-    onClose={() => {
-      engineDialogOpen = false;
-      engineError = '';
-      engineErrorBackend = '';
-      engineErrorAction = '';
-      engineVerifiedBackend = '';
-    }}
+    actionBusy={$engineActionBusy}
+    refreshingCatalog={$engineRefreshingCatalog}
+    errorMessage={$engineError.message}
+    errorBackend={$engineError.backend}
+    errorAction={$engineError.action}
+    verifiedBackend={$engineVerifiedBackend}
+    onClose={closeEngineManager}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
     onCancelDownload={() => void cancelEngineDownload()}
@@ -10214,15 +8266,16 @@
           {/each}
         </ul>
       {/if}
-      {#if modalKind === 'performance'}
-        <PerformanceDialog
+      {#if modalKind === 'performance' && performanceDialogComponent}
+        <svelte:component
+          this={performanceDialogComponent}
           {snapshot}
           {settings}
           {cancelling}
           {downloadMap}
           {activeDevice}
           {shownEta}
-          {crashReports}
+          crashReports={$crashReports}
           {benchmarkScores}
           {benchmarkSetup}
           {benchmarkDownloadId}
@@ -10267,9 +8320,7 @@
         {#if modalConfirm}
           <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
           <button
-            class="button"
-            class:primary={Boolean(modalConfirm.primary)}
-            class:danger={!modalConfirm.primary}
+            class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
           >
         {:else}

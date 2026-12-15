@@ -1786,7 +1786,7 @@ fn use_ticks_the_fix_at_its_place_in_the_default_order() {
         },
     );
     let order: Vec<&str> = stages.iter().map(|stage| stage.fix.as_str()).collect();
-    assert_eq!(order, ["blur", "jpeg", "colour"]);
+    assert_eq!(order, ["jpeg", "blur", "colour"]);
 }
 
 /// EQ H-5: settings change while a job runs; the job keeps the request it was queued with.
@@ -2212,6 +2212,7 @@ fn applying_suggestion_preserves_custom_step_parameters_and_undoes_cleanly() {
         "stage_params_and_masks",
         "image_multi_fix",
         "image_lowlight",
+        "image_sharpen",
         "image_text",
     ]);
     let mut ll_params = serde_json::Map::new();

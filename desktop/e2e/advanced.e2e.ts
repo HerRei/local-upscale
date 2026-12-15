@@ -315,6 +315,7 @@ test.describe('Video audio cleanup', () => {
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DeepFilterNet3');
     await page.keyboard.press('Escape');
 
+    await row.locator('.fix-value').click();
     const group = page.getByRole('radiogroup', { name: 'Audio model' });
     await expect(group).toContainText('Speech noise removal');
     await group.getByRole('radio', { name: /DPDFNet/ }).click();
@@ -322,6 +323,7 @@ test.describe('Video audio cleanup', () => {
       .poll(async () => (await lastSaved(page)).video_audio_model)
       .toBe('dpdfnet8_48khz_hr');
     await expect(group).toContainText('Stronger speech noise removal');
+    await page.keyboard.press('Escape');
     await openPlanSheet(page);
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DPDFNet');
     await page.keyboard.press('Escape');
@@ -347,14 +349,14 @@ test.describe('Video audio cleanup', () => {
       settings: { ...video.settings, video_interpolation: 'off' },
     });
     await showPane(page, 'enhance');
-    await page
-      .locator('[data-step="audio_denoise"]')
-      .getByRole('checkbox', { name: 'Audio noise' })
-      .check();
+    const audioRow = page.locator('[data-step="audio_denoise"]');
+    await audioRow.getByRole('checkbox', { name: 'Audio noise' }).check();
+    await audioRow.locator('.fix-value').click();
     await page
       .getByRole('radiogroup', { name: 'Audio model' })
       .getByRole('radio', { name: /DPDFNet/ })
       .click();
+    await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: /Download .* start video/i }).click();
     await expect

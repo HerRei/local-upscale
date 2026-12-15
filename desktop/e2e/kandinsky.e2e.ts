@@ -141,7 +141,7 @@ test.describe('Kandinsky ImageSR', () => {
           el.closest('.inspector-scroll')!.scrollTop,
       );
     const tops = async () => ({
-      preset: await top(page.getByRole('group', { name: 'Preset' })),
+      preset: await top(page.getByRole('radiogroup', { name: 'Preset' })),
       method: await top(page.getByRole('radiogroup', { name: 'Method' })),
       background: await top(
         page

@@ -96,7 +96,7 @@ describe('PreviewPatch', () => {
     const frame = screen.getByTestId('patch-frame');
     const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
     expect(frame.getAttribute('aria-label')).toBe('Preview square');
-    expect(frame.getAttribute('role')).toBeNull();
+    expect(frame.getAttribute('role')).toBe('group');
     expect(frame.getAttribute('aria-pressed')).toBeNull();
     expect(frame.getAttribute('title')).toBeNull();
     expect(frame.querySelector('img')).toBeTruthy();
@@ -380,8 +380,10 @@ describe('PreviewPatch', () => {
       // Hint stays hidden while running.
       expect(container.querySelector('.hold-m-hint')).toBeNull();
 
-      // Finishing reveals the hold-M pill once; no element mentions Space.
+      // Finishing keeps hint hidden until pointer-over; then reveals once with no mention of Space.
       await rerender({ patch: donePatch() });
+      expect(container.querySelector('.hold-m-hint')).toBeNull();
+      await fireEvent.pointerEnter(frame);
       const hint = container.querySelector('.hold-m-hint');
       expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
       expect(hint?.querySelector('kbd')?.textContent).toBe('M');
@@ -427,6 +429,7 @@ describe('PreviewPatch', () => {
     try {
       const { container, rerender } = renderPatch({ patch: runningPatch() });
       await rerender({ patch: donePatch() });
+      await fireEvent.pointerEnter(screen.getByTestId('patch-frame'));
       expect(container.querySelector('.hold-m-hint')).toBeTruthy();
       await vi.advanceTimersByTimeAsync(3900);
       expect(container.querySelector('.hold-m-hint')).toBeTruthy();

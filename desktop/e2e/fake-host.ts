@@ -2588,6 +2588,15 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'save_settings': {
         if (
+          args.onlyIfQueueIdle &&
+          (snapshot.runtime.active_job_id ||
+            snapshot.jobs.some((job) =>
+              ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
+            ))
+        ) {
+          return null;
+        }
+        if (
           scenario.suggestions?.lookDelayMs &&
           args.settings?.suggest_look !== snapshot.settings.suggest_look
         ) {
@@ -2981,7 +2990,7 @@ function hostScript(scenario: Scenario): void {
           ) {
             throw 'The photo or the settings changed.';
           }
-          const FIX_ORDER = ['blur', 'jpeg', 'noise', 'colour'];
+          const FIX_ORDER = ['jpeg', 'noise', 'blur', 'colour'];
           const next = structuredClone(effectiveInput);
           const stages: Json[] = (next.fix_stages ??= []);
           const change = selectedAlternative?.change ?? altPlan.change;

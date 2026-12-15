@@ -15,6 +15,7 @@ import {
   libraryModelsForTask,
   NOT_RAW_FORMAT,
   outputBitDepthFor,
+  modelsAvailableBeyondSelection,
   modelsForTask,
   pendingDownloads,
   photoModel,
@@ -384,8 +385,8 @@ describe('model library resolution', () => {
   it('maps fix chips to restoration checkpoints by quality', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'jpeg', 'best')?.model_id).toBe('fbcnn_color');
-    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_reds_deblur');
-    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_reds_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_gopro_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_gopro_deblur');
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
     // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
@@ -432,12 +433,12 @@ describe('model library resolution', () => {
     // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
     for (const quality of ['quick', 'best'] as const) {
-      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
+      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_gopro_deblur');
       expect(
         chooseFixModel(snapshot, 'blur', quality, {
-          [`fix/blur/${quality}`]: 'nafnet_gopro_deblur',
+          [`fix/blur/${quality}`]: 'nafnet_reds_deblur',
         })?.model_id,
-      ).toBe('nafnet_gopro_deblur');
+      ).toBe('nafnet_reds_deblur');
       expect(chooseFixModel(snapshot, 'jpeg', quality)?.model_id).toBe('fbcnn_color');
       expect(chooseFixModel(snapshot, 'colour', quality)?.model_id).toBe('ddcolor_modelscope');
     }
@@ -1171,5 +1172,86 @@ describe('the Quick add-on stage of an Edit', () => {
     );
     expect(planned.every((stage) => stage.model?.availability !== 'coming_soon')).toBe(true);
     expect(planned.find((stage) => stage.role === 'primary')?.model).toBeUndefined();
+  });
+
+  it('never counts coming-soon stand-ins in modelsAvailableBeyondSelection', () => {
+    const snapshot = demoSnapshot();
+    const first = snapshot.catalog.models.find((m) => m.availability !== 'coming_soon')!;
+    const second = snapshot.catalog.models.find(
+      (m) => m.availability !== 'coming_soon' && m.model_id !== first.model_id,
+    )!;
+    const standIn = snapshot.catalog.models.find((m) => m.availability === 'coming_soon')!;
+    expect(
+      modelsAvailableBeyondSelection(
+        [{ ...first, installed: true }, { ...second, installed: false }, standIn],
+        first.model_id,
+      ),
+    ).toBe(1);
+  });
+
+  it('includes a chosen not-downloaded step model in resolvePlan and pendingDownloads', () => {
+    const base = demoSnapshot();
+    const sample = base.catalog.models[0];
+    const vdModel = {
+      ...structuredClone(sample),
+      model_id: 'vid_denoise_26m',
+      name: 'LocalSR Video Denoise',
+      display_name: 'LocalSR Video Denoise',
+      purposes: ['video_denoise'],
+      native_scale: 1,
+      installed: false,
+      automated_download_allowed: true,
+      size_bytes: 26_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const flickerModel = {
+      ...structuredClone(sample),
+      model_id: 'flicker_12m',
+      name: 'LocalSR Flicker',
+      display_name: 'LocalSR Flicker',
+      purposes: ['flicker'],
+      native_scale: 1,
+      installed: false,
+      automated_download_allowed: true,
+      size_bytes: 12_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const snapshot = {
+      ...base,
+      catalog: {
+        ...base.catalog,
+        models: [
+          ...base.catalog.models.map((m) => ({ ...m, installed: true })),
+          vdModel,
+          flickerModel,
+        ],
+      },
+    };
+    const primary = snapshot.catalog.models.find((m) => m.native_scale === 4 && m.installed)!;
+    const stages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        deflicker: true,
+        step_stages: [
+          { step: 'temporal_denoise', params: { strength: 75 }, model_id: vdModel.model_id },
+          { step: 'deflicker', model_id: flickerModel.model_id },
+        ],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(stages.find((stage) => stage.kind === 'temporal_denoise')?.model?.model_id).toBe(
+      vdModel.model_id,
+    );
+    expect(stages.find((stage) => stage.kind === 'deflicker')?.model?.model_id).toBe(
+      flickerModel.model_id,
+    );
+    expect(pendingDownloads(stages).bytes).toBe(38_000_000);
   });
 });

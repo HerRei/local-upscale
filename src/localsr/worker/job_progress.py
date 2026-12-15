@@ -27,6 +27,7 @@ from localsr.protocol.messages import (
     StageStarted,
     TileUpdate,
     WorkerMessage,
+    timing_now_ns,
 )
 
 # What the steps already finished in this job took against what the table expected moves the
@@ -66,11 +67,12 @@ SAVE_SECONDS_PER_MP: dict[tuple[str, int], float] = {
 DEFAULT_SAVE_SECONDS_PER_MP = 0.05
 
 # The table is one Mac's. Other computers save slower or faster (a 31 MP PNG took 2 s on the M1
-# Pro and 8 s on a Linux CPU), so the first save scales it by a short PNG encode timed once per
-# engine (`machine_save_factor`), and every finished save replaces the estimate for its format
-# with its own measured rate. PROBE_REFERENCE_SECONDS is the probe's fastest of 12 runs on the
-# M1 Pro that measured the table.
-PROBE_REFERENCE_SECONDS = 0.029
+# Pro and 8-10 s on a Linux CPU), so the first save scales it by timing the whole save path once
+# per engine (`machine_save_factor`: pixel conversion, PNG encode, temp-file write + flush/fsync,
+# SHA-256 hash, and atomic replace), and every finished save replaces the estimate for its format
+# with its own measured rate. PROBE_REFERENCE_SECONDS is the probe's fastest run on the M1 Pro
+# that measured the table.
+PROBE_REFERENCE_SECONDS = 0.030
 PROBE_SIZE = (816, 612)
 _machine_factor: float | None = None
 _measured_rates: dict[tuple[str, int], float] = {}
@@ -111,18 +113,40 @@ def _probe_image() -> Any:
 
 
 def machine_save_factor() -> float:
-    """How much slower this computer saves than the Mac that measured the table (once per engine)."""
+    """How much slower this computer saves than the Mac that measured the table (once per engine).
+
+    Times the whole save path (array-to-PIL conversion, PNG encode, temp-file write + flush/fsync,
+    SHA-256 digest, and atomic replace) rather than an in-memory BytesIO encode (080-list.md:83).
+    """
     global _machine_factor
     if _machine_factor is None:
-        import io
+        import hashlib
+        import os
+        import tempfile
+
+        from PIL import Image
 
         try:
             image = _probe_image()
+            pixels = np.asarray(image)
             fastest = math.inf
-            for _ in range(2):
-                started = time.perf_counter()
-                image.save(io.BytesIO(), format="PNG")
-                fastest = min(fastest, time.perf_counter() - started)
+            with tempfile.TemporaryDirectory(prefix="localsr-save-probe-") as tmpdir:
+                tmp_path = Path(tmpdir) / "probe.png.tmp"
+                dst_path = Path(tmpdir) / "probe.png"
+                for _ in range(2):
+                    started = time.perf_counter()
+                    encoded = Image.fromarray(pixels)
+                    with open(tmp_path, "wb") as handle:
+                        encoded.save(handle, format="PNG")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    digest = hashlib.sha256()
+                    with open(tmp_path, "rb") as handle:
+                        for chunk in iter(lambda: handle.read(65536), b""):
+                            digest.update(chunk)
+                    digest.hexdigest()
+                    os.replace(tmp_path, dst_path)
+                    fastest = min(fastest, time.perf_counter() - started)
             _machine_factor = min(10.0, max(0.5, fastest / PROBE_REFERENCE_SECONDS))
         except Exception:
             _machine_factor = 1.0
@@ -857,6 +881,7 @@ class ImageJobProgress:
         output_height: int,
         active_tile_size: int,
     ) -> None:
+        timing_ns = timing_now_ns() if phase in {"started", "completed"} else None
         if phase == "started" and self.inference_started_at is None:
             # Model loading must not count as time spent on the first tile.
             self.inference_started_at = self.clock()
@@ -922,5 +947,6 @@ class ImageJobProgress:
                 image_height=int(output_height),
                 active_tile_size=int(active_tile_size),
                 jpeg_base64="",
+                timing_ns=timing_ns,
             )
         )

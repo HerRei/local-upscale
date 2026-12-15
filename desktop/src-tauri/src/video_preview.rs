@@ -24,6 +24,9 @@ use tempfile::TempDir;
 const COPY_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const CACHE_LIMIT: u64 = 6 * 1024 * 1024 * 1024;
 const COMPARE_CACHE_DIR: &str = "compare-playback";
+/// User-facing wording when a playback conversion is stopped (W-22).
+pub(crate) const PLAYBACK_CANCELLED_MESSAGE: &str =
+    "Stopped making the playback copy. The saved file is not affected.";
 /// The converter prints one small JSON progress object per line; a line this long is a
 /// fault, not progress.
 const MAX_CONVERTER_LINE_BYTES: usize = 1024 * 1024;
@@ -147,9 +150,7 @@ impl VideoPreviewControl {
         let _guard = lock(&self.gate)?;
         check_cancelled(&cancel)?;
         if self.closed.load(Ordering::SeqCst) {
-            return Err(AppError::Validation(
-                "Playback conversion cancelled.".into(),
-            ));
+            return Err(AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()));
         }
         let mut cache = lock(&self.cache)?;
         if cache.is_none() {
@@ -233,9 +234,7 @@ impl VideoPreviewControl {
         let _guard = lock(&self.gate)?;
         check_cancelled(&cancel)?;
         if self.closed.load(Ordering::SeqCst) {
-            return Err(AppError::Validation(
-                "Playback conversion cancelled.".into(),
-            ));
+            return Err(AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()));
         }
         let (key, slot_to_unique, canonical) = canonicalize_compare_inputs(inputs, prefer_mp4)?;
         let compare_root = root.join(COMPARE_CACHE_DIR);
@@ -809,9 +808,7 @@ fn stsd_has_clap_crop(stsd: &[u8]) -> bool {
 
 fn check_cancelled(cancel: &AtomicBool) -> AppResult<()> {
     if cancel.load(Ordering::SeqCst) {
-        Err(AppError::Validation(
-            "Playback conversion cancelled.".into(),
-        ))
+        Err(AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()))
     } else {
         Ok(())
     }
@@ -933,7 +930,7 @@ fn run_conversion_with_pid(
     let result = loop {
         let bytes = tree_bytes(work);
         let problem = if cancel.load(Ordering::SeqCst) {
-            Some("Playback conversion cancelled.")
+            Some(PLAYBACK_CANCELLED_MESSAGE)
         } else if started.elapsed() > timeout {
             Some("Playback conversion exceeded 30 minutes. Open the saved video in an external player.")
         } else if overflowed.load(Ordering::SeqCst) {
@@ -1049,7 +1046,7 @@ mod tests {
             Duration::from_secs(5),
             1024,
         );
-        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(result.unwrap_err().to_string(), PLAYBACK_CANCELLED_MESSAGE);
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
@@ -1109,7 +1106,7 @@ mod tests {
             Duration::from_secs(20),
             1 << 30,
         );
-        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(result.unwrap_err().to_string(), PLAYBACK_CANCELLED_MESSAGE);
         // The helper holds the converter's output pipe; ending it frees the reader.
         assert!(started.elapsed() < Duration::from_secs(10));
         let helper: u32 = fs::read_to_string(&pid_file)

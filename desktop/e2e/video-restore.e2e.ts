@@ -19,7 +19,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
       'denoise_realplksr_1x',
       'scunet_color_real_psnr',
       'fbcnn_color',
-      'nafnet_reds_deblur',
+      'nafnet_gopro_deblur',
     ],
     settings: {
       task: 'video',
@@ -147,7 +147,7 @@ test('video Same size with nothing picked disables Start until a fix or video op
     video: true,
     worker: 'ready',
     features: ['image_multi_fix', 'video_interpolation'],
-    installed: ['localsr_quick_x4_v1', 'scunet_color_real_psnr', 'nafnet_reds_deblur'],
+    installed: ['localsr_quick_x4_v1', 'scunet_color_real_psnr', 'nafnet_gopro_deblur'],
     settings: {
       task: 'video',
       video_task: 'upscale',

@@ -5,18 +5,7 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [
-    svelte(),
-    svelteTesting(),
-    {
-      name: 'localsr-classic-webview-entry',
-      apply: 'build',
-      enforce: 'post',
-      transformIndexHtml(html) {
-        return html.replace(/<script type="module"([^>]*)>/g, '<script defer$1>');
-      }
-    }
-  ],
+  plugins: [svelte(), svelteTesting()],
   clearScreen: false,
   server: {
     host: host || false,
@@ -36,8 +25,8 @@ export default defineConfig({
     modulePreload: false,
     rollupOptions: {
       output: {
-        format: 'iife'
-      }
-    }
-  }
+        format: 'es',
+      },
+    },
+  },
 });

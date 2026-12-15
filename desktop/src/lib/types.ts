@@ -182,12 +182,20 @@ export interface EditReference {
   error: string;
 }
 
+export interface EditKindRule {
+  kind: 'remove' | 'restyle' | 'light' | string;
+  family: string;
+  words: string[];
+}
+
 export interface EditSetup {
   models: EditModel[];
   /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
   addons?: EditModel[];
   /** The bundles pipeline steps run (Reflections), with their install state; absent from older hosts. */
   step_models?: EditModel[];
+  /** Instruction-kind hints for which edit model family fits better (C9). */
+  edit_kinds?: EditKindRule[];
   runtime_path: string;
   custom_model?: EditModel | null;
   references?: EditReference[];
@@ -196,6 +204,8 @@ export interface EditSetup {
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
+  then_upscale?: boolean;
+  then_scale?: number;
   media_id: string;
   /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
   media_ids?: string[];
@@ -298,6 +308,16 @@ export interface CatalogManifest {
   step_downloads?: CatalogModel[];
 }
 
+export interface FitsInfo {
+  linear: boolean;
+  mono: boolean;
+}
+
+export interface RemoveGenerativeLimit {
+  share: number;
+  limit: number;
+}
+
 export interface MediaItem {
   id: string;
   path: string;
@@ -314,6 +334,8 @@ export interface MediaItem {
   sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
+  /** The host's small media-list thumbnail, when available. */
+  thumbnail_data_url?: string;
   probe_status: 'pending' | 'ready' | 'failed';
   hdr_format?: '' | 'HLG' | 'PQ';
   audio_warning?: string;
@@ -335,6 +357,25 @@ export interface MediaItem {
   own_settings?: EnhanceSettings | null;
   /** Why the last Start left this file out; absent when it was not left out (C19). */
   skip_reason?: string;
+  /** Probed photo format, e.g. `fits`, `raw`, `tiff`, `png` (C4). */
+  source_format?: string;
+  /** Bit depth per channel of the source file (`8`, `16`, `32`) when known (C4). */
+  bits?: number;
+  /** Colour filter array of a camera RAW file (`bayer`, `xtrans`, `linear`, `other`) (C4). */
+  raw_cfa?: string;
+  /** FITS header properties when `source_format` is `fits` (C4). */
+  fits?: FitsInfo;
+  /** Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12). */
+  remove_generative?: RemoveGenerativeLimit | null;
+  /** Low-resolution playback proxy state for an image sequence (C16). */
+  proxy?: {
+    state: 'none' | 'making' | 'ready' | 'failed';
+    progress: number;
+    url?: string;
+    message?: string;
+  };
+  /** Coded probe failure for tailored UI wording (C20). */
+  probe_error_code?: 'no_video' | 'video_as_image' | string;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -370,6 +411,7 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  chained_from?: string;
   estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
@@ -448,7 +490,15 @@ export interface CapabilityInfo {
   media?: MediaCapabilities | null;
   gpu_suggestion?: { name: string; download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver' } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
-  npu_hint?: { name: string; missing: 'compiler' } | null;
+  npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
+  /** Model architectures the detected NPU supports, in display order (C24). */
+  npu_architectures?: string[];
+  /** Automatic default device choice and why it landed there (C24). */
+  device_choice?: {
+    device_id: string;
+    code: 'cpu_faster' | 'only_device' | 'picked';
+    slower_name?: string;
+  };
 }
 
 export interface EngineInfo {
@@ -518,6 +568,7 @@ export interface Recipe {
   custom_model_path?: string;
   output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
   preserve_metadata?: boolean;
   jpeg_quality?: number;
   deflicker?: boolean;
@@ -592,10 +643,14 @@ export interface RecipeStage {
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
 export interface UiSettings {
-  appearance: 'dark' | 'light' | 'system' | 'christmas';
+  appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
   contrast?: 'system' | 'standard' | 'high';
   viewer_background?: 'checker' | 'black' | 'grey' | 'white';
+  /** Interface typeface choice: IBM Plex Sans or Atkinson Hyperlegible (C22). */
+  interface_font?: 'plex' | 'legible';
+  /** How folders of >= 8 consecutive numbered frames are imported (C17). */
+  folder_frames?: 'ask' | 'sequence' | 'photos';
   /** When the preview patch updates; host-owned like `viewer_background`. */
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */
@@ -616,7 +671,7 @@ export interface UiSettings {
   /** Show subtle falling snow while the Christmas theme is active. */
   festive_snow?: boolean;
   accent?: 'system' | 'localsr';
-  interface_scale: 100 | 110 | 125;
+  interface_scale: 100 | 110 | 125 | 150;
   output_name_pattern?: string;
   batch_mode: boolean;
   task: TaskKind | '';
@@ -642,6 +697,8 @@ export interface UiSettings {
   output_location?: OutputLocation;
   output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
+  fits_stretch?: 'auto' | 'none';
   preserve_metadata: boolean;
   jpeg_quality: number;
   device_id: string;
@@ -697,6 +754,8 @@ export interface UiSettings {
   edit_max_dimension: number;
   edit_steps: number;
   edit_seed: number;
+  then_upscale?: boolean;
+  then_scale?: number;
   edit_text_encoder?: EditPlacement;
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
@@ -773,6 +832,8 @@ export interface JobStep {
   preview_url: string;
   /** A full-size file of the step's picture exists. */
   kept: boolean;
+  /** Known not to run before the job starts (unpainted Dust & scratches, C14). */
+  skipped_before_start?: boolean;
 }
 
 /**
@@ -917,6 +978,20 @@ export interface AutopilotApplied {
   fields: Record<string, unknown>;
 }
 
+/** One optional step offered alongside a suggestion (`colour`, `repair`, or `dereflect`, C8). */
+export interface AutopilotOffer {
+  step: 'colour' | 'repair' | 'dereflect' | string;
+  code: string;
+  args: Record<string, unknown>;
+}
+
+/** Time and download cost for a suggestion plan with optional selected offers (C8). */
+export interface AutopilotPlanCost {
+  added_cost: number;
+  download_bytes: number;
+  estimate?: Estimate | null;
+}
+
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
   estimate?: Estimate | null;
@@ -951,6 +1026,8 @@ export interface AutopilotPlan {
   added_cost: number;
   download_bytes: number;
   applied?: AutopilotApplied;
+  /** Optional steps the check saw that LocalSR does not switch on by itself (C8). */
+  offers?: AutopilotOffer[];
 }
 
 export interface PatchState {
@@ -1001,6 +1078,7 @@ export interface SpeedProbeProgress {
 export interface FolderScan {
   paths: string[];
   results_left_out: number;
+  queue_running?: boolean;
   /** When adding this folder should also change Save to. */
   output_directory?: string;
 }
@@ -1013,6 +1091,7 @@ export interface OutputFallbackNote {
 }
 
 export interface RuntimeStatus {
+  timing_stamps_enabled?: boolean;
   /** The picker choice from the current Ask run, for appending without another picker. */
   active_ask_output_directory?: string;
   /** Files redirected to the stored folder by the latest successful Start or Add. */
@@ -1389,6 +1468,10 @@ export interface AppSnapshot {
   engines?: EngineManagerSnapshot;
   /** A portable copy: its data folder beside the app. Null or absent for an installed copy. */
   portable?: PortableInfo | null;
+  /** About dialog copy for Windows and Linux (C21). */
+  about?: { version: string; licence_line: string; portable_line?: string };
+  /** Build architecture, Labs marker, and Windows ARM emulation flag (C25). */
+  build?: { arch: 'x64' | 'arm64'; labs: boolean; emulated: boolean };
 }
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
@@ -1410,6 +1493,7 @@ export interface BenchmarkModelSpeedEvent extends WorkerEnvelope {
 }
 
 export interface StartBatchInput {
+  append?: boolean;
   ui?: ResultUi;
   media_ids: string[];
   /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
@@ -1429,6 +1513,8 @@ export interface StartBatchInput {
   ask_output_directory?: string;
   output_format: string;
   output_bit_depth?: 8 | 16;
+  photo_bit_depth?: 'auto' | '8' | '16';
+  fits_stretch?: 'auto' | 'none';
   output_scale: number;
   /** Photos only; the engine is then sent this instead of `output_scale`. */
   target_size?: TargetSizeSetting | null;
@@ -1463,10 +1549,20 @@ export interface StartBatchInput {
   video_range?: VideoRange | null;
 }
 
+export interface RetryJobOptions {
+  safe_memory?: boolean;
+  scale?: number;
+}
+
 /** A part of a video in frames of the source; the end is exclusive. */
 export interface VideoRange {
   start_frame: number;
   end_frame: number;
+}
+
+export interface SkippedStep {
+  step: string;
+  reason: string;
 }
 
 /** The plan card's labels when a job was queued; host-only, never sent to the worker. */
@@ -1475,6 +1571,8 @@ export interface ResultUi {
   content: string;
   recipe_name: string;
   fixes?: string[];
+  skipped?: SkippedStep[];
+  skipped_before_start?: string[];
 }
 export interface ResultStage {
   kind: string;
@@ -1520,6 +1618,8 @@ export interface ResultSummary {
   references?: number;
   stages: ResultStage[];
   notes: string;
+  /** Fixes skipped during the run, each with its label and reason (W-12). */
+  skipped?: SkippedStep[];
   /** Run time including loading and saving; 0 when unknown. */
   elapsed_seconds: number;
   /** Requested device and Neural Engine preference, if recorded. */
@@ -1607,6 +1707,8 @@ export interface Estimate {
   measured_at: number | null;
   parts: EstimatePart[];
   whole_job?: boolean;
+  /** True when a marginal estimate is known to add 0 extra seconds (distinct from absent = unknown). */
+  zero_extra?: boolean;
   device_name?: string;
   class_name?: string;
   shared_count?: number;

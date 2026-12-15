@@ -129,7 +129,7 @@ test.describe('removing while a queue runs', () => {
   const sentence = 'Cannot remove while it is running. Cancel the run instead.';
   const queue = { ...batch(1), settings: { ...ready.settings } };
 
-  test('the running picture keeps its remove button inactive, the others can go', async ({
+  test('the running picture keeps its remove button inactive and finished pictures can go', async ({
     page,
   }) => {
     await openApp(page, queue);
@@ -140,23 +140,25 @@ test.describe('removing while a queue runs', () => {
     await expect(page.getByRole('dialog')).toContainText(sentence);
     await page.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' })).toBeEnabled();
     const clear = page.getByRole('button', { name: 'Clear' });
     await expect(clear).toBeDisabled();
     await expect(clear).toHaveAttribute('title', 'Cannot clear the list while a queue runs.');
   });
 
-  test('removing a queued picture asks the host to remove it', async ({ page }) => {
+  test('a waiting picture refuses removal from the media list', async ({ page }) => {
     await openApp(page, queue);
-    await page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' }).click();
-    const calls = await hostCalls(page, 'remove_media');
-    expect(calls.at(-1)?.args).toMatchObject({ id: 'photo-5' });
+    const waiting = page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' });
+    await expect(waiting).toHaveAttribute('aria-disabled', 'true');
+    await expect(waiting).toHaveAttribute('title', sentence);
+    await waiting.click({ force: true });
+    await expect(page.getByRole('dialog')).toContainText(sentence);
+    expect(await hostCalls(page, 'remove_media')).toEqual([]);
   });
 
   test('a refusal from the host shows its sentence', async ({ page }) => {
     await openApp(page, queue);
     await refuse(page, 'remove_media', sentence);
-    await page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' }).click();
+    await page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' }).click();
     await expect(page.getByRole('dialog')).toContainText(sentence);
   });
 });

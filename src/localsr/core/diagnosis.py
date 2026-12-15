@@ -93,6 +93,9 @@ PHOTO_DEFECT_KEYS = (
     "faces",
     "upscale",
     "content",
+    "monochrome",
+    "marks_found",
+    "glass",
 )
 VIDEO_DEFECT_KEYS = (
     "noise",
@@ -580,6 +583,7 @@ class _Reading:
     content_probs: tuple[float, float, float, float] | None = (
         None  # v3: photo, illustration, film, old_video
     )
+    glass_score: float | None = None  # optional reflection classifier score (0..1)
 
 
 def _grid_steps(
@@ -702,7 +706,13 @@ def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int
     if "severity" not in names:
         raise DiagnosisUnsupported("model", "The check's model has no severity output.")
     wanted = ["severity"]
-    for optional in ("log_variance", "extended_severity", "content_logits"):
+    for optional in (
+        "log_variance",
+        "extended_severity",
+        "content_logits",
+        "reflection_score",
+        "glass_score",
+    ):
         if optional in names:
             wanted.append(optional)
     feed = _network_input(crops, inputs[0].shape[0])
@@ -740,12 +750,20 @@ def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int
             shifted = np.exp(np.clip(logits - np.max(logits), -40.0, 0.0))
             probs = shifted / max(float(shifted.sum()), 1e-12)
             content_probs = tuple(float(v) for v in probs)
+    glass_score = None
+    for glass_key in ("reflection_score", "glass_score"):
+        if glass_key in by_name:
+            raw_glass = np.asarray(by_name[glass_key], dtype=np.float64).reshape(-1)
+            if raw_glass.size > 0 and np.isfinite(raw_glass[:n]).all():
+                glass_score = float(np.clip(np.median(raw_glass[:n]), 0.0, 1.0))
+                break
     return _Reading(
         noise=[float(v) for v in severity[:n, 0]],
         jpeg=[float(v) for v in severity[:n, 1]],
         variance=variance,
         ext_severity=ext_sev,
         content_probs=content_probs,
+        glass_score=glass_score,
     )
 
 
@@ -877,6 +895,8 @@ class _SceneSignals:
     scan: dict[str, Any] | None = None
     flicker: Any = None
     shake: dict[str, Any] | None = None
+    marks_found: dict[str, Any] | None = None
+    glass: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1045,6 +1065,83 @@ def _detect_text_readonly(view_rgb: np.ndarray) -> Any:
         except (ImportError, OSError, RuntimeError, ValueError):
             return measures.text_stroke_reading(view_rgb)
     return measures.text_stroke_reading(view_rgb)
+
+
+def _measure_marks_on_crops(crops: list[np.ndarray], stop: Callable[[], None]) -> dict[str, Any]:
+    """Lightweight dust/scratch check on the checked crops for Suggest's `marks_found` offer."""
+    try:
+        from localsr.core import dust_detect
+    except ImportError:
+        return {
+            "severity": 0.0,
+            "level": "none",
+            "sure": False,
+            "evidence": {
+                "count": 0,
+                "crops_with_marks": 0,
+                "marks_per_megapixel": 0.0,
+                "many": False,
+            },
+        }
+
+    total_marks = 0
+    crops_with_marks = 0
+    checked_pixels = 0
+    for crop in crops:
+        stop()
+        if min(crop.shape[:2]) < dust_detect.MEDIAN:
+            continue
+        checked_pixels += int(crop.shape[0]) * int(crop.shape[1])
+        detection = dust_detect.detect_marks(
+            crop, dust_detect.DEFAULT_SENSITIVITY, check_cancelled=stop
+        )
+        if detection.count > 0:
+            total_marks += int(detection.count)
+            crops_with_marks += 1
+
+    checked_mp = checked_pixels / 1_000_000.0
+    marks_per_mp = total_marks / max(checked_mp, 1e-6) if checked_pixels > 0 else 0.0
+    many = total_marks >= 40 and marks_per_mp > 200.0
+    if total_marks < 3:
+        severity, level, sure = 0.0, "none", True
+    elif total_marks < 6:
+        severity, level, sure = 0.30, "slight", not many
+    elif total_marks < 12:
+        severity, level, sure = 0.55, "clear", not many
+    else:
+        severity, level, sure = 0.80, "strong", not many
+    return {
+        "severity": severity,
+        "level": level,
+        "sure": bool(sure),
+        "evidence": {
+            "count": int(total_marks),
+            "crops_with_marks": int(crops_with_marks),
+            "marks_per_megapixel": round(float(marks_per_mp), 1),
+            "many": bool(many),
+        },
+    }
+
+
+def _measure_glass_signal(glass_score: float | None) -> dict[str, Any]:
+    """Reflection indicator from a diagnosis classifier head when available."""
+    from localsr.core import diagnosis_measures as measures
+
+    if glass_score is None:
+        return {
+            "severity": 0.0,
+            "level": "none",
+            "sure": False,
+            "evidence": {"score": 0.0, "available": False},
+        }
+    score = float(min(max(glass_score, 0.0), 1.0))
+    level = measures.level_for(score)
+    return {
+        "severity": round(score, 3),
+        "level": level,
+        "sure": bool(measures._away_from_boundary(score)),
+        "evidence": {"score": round(score, 4), "available": True},
+    }
 
 
 def _stopper(cancel: Any) -> Callable[[], None]:
@@ -1364,6 +1461,7 @@ def _measure_video(
                 rules_jpeg=rules_reading.jpeg,
                 ext_severity=net.ext_severity,
                 content_probs=net.content_probs,
+                glass_score=net.glass_score,
             )
             model_id = Path(model_path).stem
     stop()
@@ -1509,6 +1607,7 @@ def measure_photo(
                 rules_jpeg=rules_reading.jpeg,
                 ext_severity=net.ext_severity,
                 content_probs=net.content_probs,
+                glass_score=net.glass_score,
             )
             model_id = Path(model_path).stem
     stop()
@@ -1556,6 +1655,8 @@ def measure_photo(
     face_count, min_face_px, max_face_px, face_source = _detect_faces_readonly(
         [view_rgb], photo.width, photo.height
     )
+    marks_found = _measure_marks_on_crops(crops, stop)
+    glass = _measure_glass_signal(reading.glass_score)
     signals = _SceneSignals(
         is_video=False,
         width=photo.width,
@@ -1570,6 +1671,8 @@ def measure_photo(
         face_detector_source=face_source,
         lowlight=lowlight,
         text=text,
+        marks_found=marks_found,
+        glass=glass,
     )
     return Measurement(
         path,
@@ -1802,6 +1905,20 @@ def _attach_scene_signals(
                     "source": signals.text.source,
                 },
             }
+        is_mono = bool(signals.content.monochrome)
+        defects["monochrome"] = {
+            "severity": (0.9 if signals.content.tone == "bw" else 0.75) if is_mono else 0.0,
+            "level": "strong" if is_mono else "none",
+            "sure": True,
+            "evidence": {
+                "monochrome": is_mono,
+                "tone": signals.content.tone,
+            },
+        }
+        if signals.marks_found is not None:
+            defects["marks_found"] = signals.marks_found
+        if signals.glass is not None:
+            defects["glass"] = signals.glass
 
 
 def assess(measurement: Measurement, calibration: Calibration) -> dict[str, Any]:

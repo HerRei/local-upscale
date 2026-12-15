@@ -466,6 +466,12 @@ class AutomationRunner:
                     external_ffmpeg=user_ffmpeg,
                     temporary_directory=str(default_work_directory()),
                     keep_partial=False,
+                    primary_model_id=model_id if primary_info is not None else "",
+                    primary_fix=(
+                        "noise"
+                        if primary_info is not None and "noise" in getattr(model, "fixes", ())
+                        else None
+                    ),
                 ),
                 self.engine,
                 self.cancel_event,

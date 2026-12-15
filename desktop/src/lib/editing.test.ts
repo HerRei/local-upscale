@@ -9,6 +9,7 @@ import {
   EDIT_GIB,
   customEditFamilySpec,
   customEditPreviewModel,
+  editBlockMemoryMessage,
   editDevice,
   editDimensions,
   editExpert,
@@ -35,13 +36,14 @@ import {
   editSystemMemoryState,
   editVariantName,
   editVramOptions,
+  isEditModelId,
   recommendAnyEditModel,
   FREE_MEMORY_UNKNOWN,
 } from './editing';
 import type { DeviceInfo, EditModel } from './types';
 
 // The catalog file lists the bundles and the speed add-on; the host splits them.
-const entries = rawModels as unknown as EditModel[];
+const entries = (Array.isArray(rawModels) ? rawModels : rawModels.models) as unknown as EditModel[];
 const models = entries.filter((model) => !model.kind);
 const lightning = entries.find((model) => model.kind === 'speed_addon')!;
 const gpu = (id: string, capacity: number): DeviceInfo => ({
@@ -981,5 +983,87 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
       editSystemMemoryState(klein8b, tiny, gpu4, 512, autoExpert, undefined, FREE_MEMORY_UNKNOWN)
         .exceedsTotal,
     ).toBe(true);
+  });
+
+  it('editBlockMemoryMessage formats system-total, GPU, unified, and CPU-only block reasons', () => {
+    const qwen = models.find((model) => model.family === 'qwen-image-edit-2511')!;
+    const mage = models.find((model) => model.family === 'mage-flow-edit-turbo')!;
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const pc16 = {
+      ...demoSnapshot().capabilities,
+      system_ram_total: 16 * EDIT_GIB,
+      system_ram_available: 12 * EDIT_GIB,
+    };
+    const gpu4 = gpu('cuda:0', 4);
+
+    // Minimum system memory exceeds total RAM when another listed model fits.
+    const qwenSys = editSystemMemoryState(qwen, pc16, gpu4, 512, autoExpert);
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu4,
+        capabilities: pc16,
+        editModels: [qwen, fluxQ4],
+        expert: autoExpert,
+        sysState: { ...qwenSys, minimumExceedsTotal: true, neededGb: 24, totalGb: 16 },
+      }),
+    ).toBe(
+      `${qwen.name} needs about 24 GB of system memory; this computer has 16 GB. Choose a smaller model.`,
+    );
+
+    // GPU VRAM too small and no listed candidate fits.
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu4,
+        capabilities: pc16,
+        editModels: [qwen],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${qwen.name} needs a GPU with ${qwen.min_vram_gb} GB and Fixture GPU has 4 GB. No listed model fits this computer yet.`,
+    );
+
+    // Apple Silicon unified memory block message.
+    const mac16 = { ...pc16, system_ram_total: 16 * EDIT_GIB };
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu('mps', 16),
+        capabilities: mac16,
+        editModels: [qwen, fluxQ4],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${qwen.name} needs ${qwen.min_unified_memory_gb} GB of unified memory and this Mac has 16 GB of unified memory. Choose a smaller model.`,
+    );
+
+    // CPU-only bundle reports host memory need and computer RAM.
+    const tinyPc = { ...pc16, system_ram_total: 8 * EDIT_GIB };
+    expect(
+      editBlockMemoryMessage({
+        model: mage,
+        device: gpu4,
+        capabilities: tinyPc,
+        editModels: [mage],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${mage.name} needs 10 GB of memory and this computer has 8 GB of memory. No listed model fits this computer yet.`,
+    );
+  });
+
+  it('isEditModelId checks edit models, speed addons, and step models', () => {
+    const stepModel = { ...models[0], model_id: 'reflections_step_v1' };
+    const edit = {
+      models: [models[0]],
+      addons: [lightning],
+      step_models: [stepModel],
+    };
+    expect(isEditModelId(models[0].model_id, edit)).toBe(true);
+    expect(isEditModelId(lightning.model_id, edit)).toBe(true);
+    expect(isEditModelId('reflections_step_v1', edit)).toBe(true);
+    expect(isEditModelId('realplksr_nomoswebphoto_x4', edit)).toBe(false);
+    expect(isEditModelId(lightning.model_id, { models: [models[0]] })).toBe(false);
   });
 });

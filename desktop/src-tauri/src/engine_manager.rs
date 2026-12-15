@@ -206,29 +206,38 @@ pub(crate) async fn fetch_feed_json(
             "Signed updates have not been configured for this build",
         ));
     }
-    let endpoint = format!(
-        "{}/{}.json",
-        config.feed.trim_end_matches('/'),
-        feed_channel
-    );
-    let url: Url = endpoint
-        .parse()
-        .map_err(|e| invalid(format!("Invalid update feed URL: {e}")))?;
-    if !is_allowed_feed_or_download_url(&url, config) {
-        return Err(invalid("Update feeds require HTTPS"));
+    let urls = config.feed_urls(feed_channel)?;
+    for url in &urls {
+        if !is_allowed_feed_or_download_url(url, config) {
+            return Err(invalid("Update feeds require HTTPS"));
+        }
     }
     let client = http_client(config)?;
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await?
-        .error_for_status()?;
-    if !is_allowed_feed_or_download_url(response.url(), config) {
-        return Err(invalid("Update feed redirect left HTTPS"));
+    for url in &urls {
+        let Ok(response) = client
+            .get(url.clone())
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !is_allowed_feed_or_download_url(response.url(), config) {
+            return Err(invalid("Update feed redirect left HTTPS"));
+        }
+        let Ok(response) = response.error_for_status() else {
+            continue;
+        };
+        let Ok(bytes) = response.bytes().await else {
+            continue;
+        };
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            return Ok(parsed);
+        }
     }
-    let bytes = response.bytes().await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Err(updates::unreachable_feed_error(updates::feed_host_labels(
+        &urls,
+    )))
 }
 
 /// Extract and signature-verify all engine packages of the feed for `os`/`arch` and
@@ -1653,6 +1662,9 @@ pub async fn choose_engine_manifest(
 ) -> AppResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(None);
+    };
     let dialog = app
         .dialog()
         .file()

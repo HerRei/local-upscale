@@ -39,3 +39,19 @@ export function radioGroupKeydown(event: KeyboardEvent): void {
   buttons[nextIndex].focus();
   buttons[nextIndex].click();
 }
+
+const SHORTCUT_BLOCKED_SELECTOR =
+  'input, textarea, select, [contenteditable], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="listbox"], [role="combobox"], [role="menu"]';
+
+/** True when a single-key viewer shortcut must yield to text entry, menus, or open dialogs. */
+export function isShortcutBlockedTarget(target: EventTarget | null): boolean {
+  const element = target instanceof Element ? target : null;
+  if (element?.closest(SHORTCUT_BLOCKED_SELECTOR)) return true;
+  if (
+    typeof document !== 'undefined' &&
+    document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')
+  ) {
+    return true;
+  }
+  return false;
+}

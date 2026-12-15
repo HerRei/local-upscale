@@ -66,9 +66,9 @@ export function rightsAllowPreset(model: CatalogModel): boolean {
   return model.commercial_use_allowed === true;
 }
 
-/** Mirrors `presets.py`: a slow specialist the library offers is never picked by a preset. */
+/** Mirrors `presets.py`: a slow specialist or coming-soon stand-in is never picked by a preset. */
 export function presetMayPick(model: CatalogModel): boolean {
-  return rightsAllowPreset(model) && model.preset_eligible !== false;
+  return !isComingSoon(model) && rightsAllowPreset(model) && model.preset_eligible !== false;
 }
 
 function contentMatch(model: CatalogModel, content: ContentKind): number {
@@ -530,9 +530,26 @@ export function resolvePlan(
     }
     // Classic removal fills from the photo itself and carries no model, as Start queues it.
     const carriesNoModel = step.id === 'remove' && selection.params?.remove_method === 'classic';
-    const optional = carriesNoModel
-      ? undefined
-      : optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
+    if (!step.needs_model && step.model_task !== null && step.id !== 'remove') {
+      const explicitStandard = selection.model_id === 'standard';
+      const chosenModel = explicitStandard
+        ? undefined
+        : selection.model_id
+          ? stepStageModel(snapshot.catalog.models, step, selection)
+          : (available(snapshot.catalog.models).find(
+              (model) => servesStep(model, step) && model.preset_eligible === true,
+            ) ?? optionalStepModel(snapshot.catalog.models, step, options.features ?? []));
+      if (chosenModel) {
+        return attachStepDownloads(
+          stageFor(kind, 'step', step.label, chosenModel) ?? missingStage(kind, 'step', step.label),
+          step,
+        );
+      }
+    }
+    const optional =
+      carriesNoModel || step.id !== 'remove'
+        ? undefined
+        : optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
     if (optional) {
       // Runs without it, uses it when named: the row waits for the download like a fix.
       return attachStepDownloads(
@@ -679,15 +696,29 @@ export function resolvePlan(
   }
 
   if (settings.task === 'video' && !options.usingTemporalVideo && settings.deflicker) {
-    stages.push({
-      kind: 'deflicker',
-      role: 'step',
-      label: 'De-flicker',
-      installed: true,
-      canDownload: false,
-      needsFile: false,
-      sizeBytes: 0,
-    });
+    const deflickerStep = (options.steps ?? STEPS).find((step) => step.id === 'deflicker');
+    const deflickerSelection = (settings.step_stages ?? []).find(
+      (selection) => selection.step === 'deflicker',
+    );
+    const deflickerModel =
+      deflickerStep && deflickerSelection?.model_id !== 'standard'
+        ? deflickerSelection?.model_id
+          ? stepStageModel(snapshot.catalog.models, deflickerStep, deflickerSelection)
+          : available(snapshot.catalog.models).find(
+              (model) => servesStep(model, deflickerStep) && model.preset_eligible === true,
+            )
+        : undefined;
+    stages.push(
+      stageFor('deflicker', 'step', 'De-flicker', deflickerModel) ?? {
+        kind: 'deflicker',
+        role: 'step',
+        label: 'De-flicker',
+        installed: true,
+        canDownload: false,
+        needsFile: false,
+        sizeBytes: 0,
+      },
+    );
   }
 
   // Frame interpolation is a frame-by-frame video stage; the plan lists it where it runs.
@@ -938,8 +969,9 @@ export function libraryModelsForTask(
   content: ContentKind,
   fix?: Exclude<FixKind, 'faces'>,
   videoTask: 'upscale' | 'denoise' = 'upscale',
+  includeSoon = false,
 ): CatalogModel[] {
-  const usable = available(models);
+  const usable = includeSoon ? models : available(models);
   // A fix stage always chooses among 1× restoration models, whatever the task around it.
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise') || fix)
     return usable.filter(
@@ -975,7 +1007,8 @@ export function libraryModelsForTask(
 
 /** Count compatible choices beyond the installed current selection. */
 export function modelsAvailableBeyondSelection(models: CatalogModel[], selectedId: string): number {
-  return models.filter((model) => !model.installed || model.model_id !== selectedId).length;
+  return available(models).filter((model) => !model.installed || model.model_id !== selectedId)
+    .length;
 }
 
 /**

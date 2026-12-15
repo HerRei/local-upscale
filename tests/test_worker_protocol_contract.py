@@ -549,6 +549,15 @@ PATCH_MESSAGES = {
 # The speed probe's messages (engine feature speed_probe_v1), which the engine sends before the
 # host side (host task H3, Improve estimate) reads them.
 SPEED_PROBE_MESSAGES = {"speed_probe_item", "speed_probe_done"}
+# The find_stamps (C13) and sequence playback proxy (C16) messages, which the engine sends before
+# the host lane reads them; the check holds the same once the host handles them.
+STAMPS_AND_PROXY_MESSAGES = {
+    "stamps_found",
+    "find_stamps_failed",
+    "sequence_proxy_progress",
+    "sequence_proxy_ready",
+    "sequence_proxy_failed",
+}
 
 
 def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
@@ -561,7 +570,10 @@ def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
     unhandled = {
         name for name in response if f'"{name}"' not in host and f"'{name}'" not in reducer
     }
-    assert unhandled - PATCH_MESSAGES - SPEED_PROBE_MESSAGES == RESPONSES_NOBODY_HANDLES
+    assert (
+        unhandled - PATCH_MESSAGES - SPEED_PROBE_MESSAGES - STAMPS_AND_PROXY_MESSAGES
+        == RESPONSES_NOBODY_HANDLES
+    )
 
 
 def _rust_struct_fields(source: str) -> dict[str, set[str]]:

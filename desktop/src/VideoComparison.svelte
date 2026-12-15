@@ -3,7 +3,9 @@
   const dispatch = createEventDispatcher<{ compatibilityneeded: void }>();
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
   import CropGuide from './CropGuide.svelte';
-  import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import ViewerHud from './ViewerHud.svelte';
+  import SplitHandle from './SplitHandle.svelte';
+  import CornerLabels from './CornerLabels.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import VideoTransport from './VideoTransport.svelte';
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
@@ -40,6 +42,8 @@
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let peeking = false;
+  /** Label shown for the result side (model name or "Result"). */
+  export let resultLabel = 'Result';
   export let onCanvasPress: () => void = () => {};
   export let useWebgl = true;
 
@@ -310,7 +314,7 @@
 
   function compareKeyDown(event: KeyboardEvent): void {
     // Keys step through the visible frame, the range the slider reports.
-    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key);
+    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key, event.shiftKey);
     if (next === null) return;
     const x = comparison.left + ((comparison.right - comparison.left) * next) / 100;
     compare = (x / canvasWidth) * 100;
@@ -1133,7 +1137,7 @@
           syncCombinedAudio();
           scheduleCombinedClock();
         }}
-        on:error={(event) => mediaError('Enhanced', event)}
+        on:error={(event) => mediaError(resultLabel, event)}
       ></video>
       <audio
         class="compare-audio-source"
@@ -1234,32 +1238,30 @@
               }
             }}
             on:play={() => (playing = true)}
-            on:error={(event) => mediaError('Enhanced', event)}
+            on:error={(event) => mediaError(resultLabel, event)}
           ></video>
         </div>
       {/if}
       {#if single && cropGuide !== null}<CropGuide fraction={cropGuide} />{/if}
     </div>
-    {#if !single}<div
-        class="compare-line"
-        class:held={displayView !== 'split'}
-        role="slider"
-        tabindex={displayView === 'split' ? 0 : -1}
-        aria-hidden={displayView !== 'split'}
-        aria-label="Video before and after comparison"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(100 - comparison.enhancedPercent)}
-        aria-valuetext={`${Math.round(100 - comparison.enhancedPercent)}% original, ${Math.round(comparison.enhancedPercent)}% enhanced`}
-        style={`left:${comparison.x}px;top:${comparison.top}px;height:${comparison.bottom - comparison.top}px;--handle-top:${comparison.handleY - comparison.top}px`}
-        on:keydown={compareKeyDown}
-      >
-        <span aria-hidden="true">↔</span>
-      </div>{/if}
-    {#if !single && (displayView === 'original' || (peeking && displayView === 'enhanced'))}<span
-        class="original-chip"
-        role="status">{displayView === 'enhanced' ? 'Enhanced' : 'Original'}</span
-      >{/if}
+    {#if !single}
+      <SplitHandle
+        x={comparison.x}
+        top={comparison.top}
+        bottom={comparison.bottom}
+        handleY={comparison.handleY}
+        percent={Math.round(100 - comparison.enhancedPercent)}
+        hidden={displayView !== 'split'}
+        ariaLabel="Video before and after comparison"
+        ariaValuetext={`${Math.round(100 - comparison.enhancedPercent)}% original, ${Math.round(comparison.enhancedPercent)}% ${resultLabel.toLowerCase()}`}
+        onKeyDown={compareKeyDown}
+      />
+    {/if}
+    {#if !single && displayView === 'split' && !peeking}
+      <CornerLabels left="Original" right={resultLabel} />
+    {:else if !single && (displayView === 'original' || (peeking && displayView === 'enhanced'))}
+      <CornerLabels single={displayView === 'enhanced' ? resultLabel : 'Original'} />
+    {/if}
   </div>
   <div class="video-hud">
     <VideoTransport
@@ -1280,32 +1282,21 @@
       onSectionStep={stepSection}
       onSectionSet={markSection}
     />
-    <div class="zoom-hud" class:shown={pointerOver} role="group" aria-label="Video zoom">
-      <button
-        type="button"
-        aria-label="Zoom out"
-        disabled={zoom <= limits.min}
-        on:click={() => setZoom(zoom / 1.25)}>−</button
-      >
-      <span title={`Dynamic maximum ${Math.round(limits.max * 100)}%`}
-        >{Math.round(zoom * 100)}%</span
-      >
-      <button
-        type="button"
-        aria-label="Zoom in"
-        disabled={zoom >= limits.max}
-        on:click={() => setZoom(zoom * 1.25)}>+</button
-      >
-      <button type="button" class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button
-      >
-      <button
-        type="button"
-        class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
-        title="One source pixel per screen pixel"
-        on:click={actualSize}>1:1</button
-      >
-      <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-    </div>
+    <ViewerHud
+      placement="bar"
+      label="Video zoom"
+      {zoom}
+      minZoom={limits.min}
+      maxZoom={limits.max}
+      {actualPixelZoom}
+      onZoomOut={() => setZoom(zoom / 1.25)}
+      onZoomIn={() => setZoom(zoom * 1.25)}
+      onFit={fitView}
+      onActualSize={actualSize}
+      {viewerBackground}
+      {setViewerBackground}
+      stopEvents={false}
+    />
   </div>
   {#if playbackError}
     <div class="viewer-banner error video-error" role="alert">

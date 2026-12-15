@@ -524,3 +524,35 @@ export function patchRequestKey(request: {
     request.removeRev ?? 0,
   ]);
 }
+
+/** The host's answer for a slot, or a failed state when the host refused the request. */
+export function patchAnswer(
+  answer: PatchState | undefined,
+  error: string,
+  mediaId: string | undefined,
+  region: PatchRegion | null,
+): PatchState | null {
+  if (error && mediaId) {
+    return {
+      state: 'failed',
+      media_id: mediaId,
+      region,
+      estimate_seconds: 0,
+      error,
+      steps: [],
+    };
+  }
+  return answer ?? null;
+}
+
+/** The slot shows the stage a slider moves for this photo and position, finished. */
+export function patchStepDone(
+  state: PatchState | undefined,
+  mediaId: string,
+  region: PatchRegion,
+  stageLimit: number,
+): boolean {
+  if (!state || state.media_id !== mediaId || !state.region) return false;
+  if (state.region.x !== region.x || state.region.y !== region.y) return false;
+  return state.steps[stageLimit - 1]?.state === 'done';
+}

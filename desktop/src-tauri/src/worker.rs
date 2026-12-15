@@ -762,6 +762,18 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     if reader_state.worker.generation.load(Ordering::SeqCst) != generation {
                         break;
                     }
+                    if matches!(
+                        envelope.message_type.as_str(),
+                        "tile_update" | "result_picture_ready"
+                    ) {
+                        if let Some(mut timing) = reader_state
+                            .photo_timings
+                            .as_ref()
+                            .and_then(|timing| timing.lock().ok())
+                        {
+                            timing.worker_event(&envelope);
+                        }
+                    }
                     let Some(sent) = admit_into(&gate, envelope, Instant::now(), |envelope| {
                         handle_worker_envelope(&reader_state, &reader_app, envelope, generation)
                     }) else {
@@ -846,7 +858,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 break tree.wait(&mut child);
             }
             if let Ok(mut cancellation) = state.worker.cancellation.lock() {
-                if cancellation.expired(Instant::now()) {
+                if cancellation.expired(Instant::now())
+                    && state
+                        .runtime
+                        .lock()
+                        .is_ok_and(|runtime| runtime.saving.is_empty())
+                {
                     // This lock also protects terminal envelopes: a completion
                     // cannot dispatch another job while its process is killed.
                     cancellation.resetting = true;
@@ -895,6 +912,18 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .ok()
             .map(|tail| tail.text())
             .unwrap_or_default();
+        let crash = (!stopped_by_app && !state.worker.shutting_down.load(Ordering::SeqCst))
+            .then(|| classify_engine_exit(&status, &stderr_text))
+            .flatten();
+        if crash == Some(EngineCrash::Gpu) {
+            state
+                .worker
+                .crashed_engine
+                .store(engine_pid, Ordering::SeqCst);
+            if let Err(error) = remember_gpu_crash(&state.paths) {
+                eprintln!("LocalSR could not remember the GPU failure: {error}");
+            }
+        }
         record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
         clear_pending_on_engine_exit(&state);
         if supervisor_should_return(&state.worker, generation) {
@@ -907,8 +936,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             *sender = None;
         }
         let _ = state.worker.run_job_ids.lock().map(|mut ids| ids.clear());
+        let mut stopping = forced_jobs.clone();
         let cleanup_error = lock(&state.worker.cancellation)
-            .and_then(|mut cancellation| cancellation.finish())
+            .and_then(|mut cancellation| {
+                stopping = cancellation.requested_ids();
+                cancellation.finish()
+            })
             .err();
         let mut requested_restart = false;
         // Jobs to settle in the database once `runtime` is released: `snapshot()`
@@ -921,6 +954,9 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             let active = runtime.take_active_job();
             stale_steps = runtime.take_job_steps();
             // The engine wrote these; whatever it had not renamed into place is gone.
+            if !runtime.saving.is_empty() {
+                state.worker.save_failures.fetch_add(1, Ordering::SeqCst);
+            }
             stale_steps.extend(runtime.take_saving());
             if let Some(run) = runtime.step_files_run.take() {
                 let _ = std::fs::remove_dir_all(run.directory);
@@ -938,9 +974,17 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     format!("The inference engine could not report its exit status: {error}")
                 }
             };
-            let interruption = worker_interruption_detail(&exit_summary, &last_confirmed_stage);
+            let interruption = match crash {
+                Some(EngineCrash::Memory) => EngineCrash::Memory.reason().to_owned(),
+                Some(EngineCrash::Gpu) => {
+                    format!("{}. {GPU_CRASH_HINT}", EngineCrash::Gpu.reason())
+                }
+                None => worker_interruption_detail(&exit_summary, &last_confirmed_stage),
+            };
             runtime.worker = "unavailable".into();
-            if requested_restart {
+            if crash == Some(EngineCrash::Gpu) {
+                runtime.status_title = EngineCrash::Gpu.reason().into();
+            } else if requested_restart {
                 // Keep the failure that asked for the restart on screen; it already says
                 // that the engine restarts.
             } else {
@@ -951,7 +995,9 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 }
                 .into();
             }
-            runtime.status_detail = if requested_restart {
+            runtime.status_detail = if crash.is_some() {
+                interruption.clone()
+            } else if requested_restart {
                 std::mem::take(&mut runtime.status_detail)
             } else if forced_jobs.is_empty() {
                 format!("{interruption} Restarting…")
@@ -961,7 +1007,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 "Work stopped; temporary output removed. Restarting engine…".into()
             };
             runtime.estimated_remaining_seconds = 0.0;
-            to_settle = Some((active_ids, forced_jobs.clone(), interruption));
+            to_settle = Some((active_ids, stopping, interruption));
         }
         if let Some((active_ids, forced, interruption)) = to_settle {
             if let Ok(database) = state.database.lock() {
@@ -1335,7 +1381,10 @@ fn engine_busy(runtime: &RuntimeStatus) -> bool {
 }
 
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
-    if state.worker.shutting_down.load(Ordering::SeqCst) || engine_busy(&*lock(&state.runtime)?) {
+    if state.worker.shutting_down.load(Ordering::SeqCst)
+        || crate::quit_in_progress(state)
+        || engine_busy(&*lock(&state.runtime)?)
+    {
         return Ok(Dispatch::Idle);
     }
     if state.worker.queue_paused.load(Ordering::SeqCst) {
@@ -1352,12 +1401,11 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     // engine load a pickle-based checkpoint without an approval the user still holds, fails;
     // so does one whose photo was replaced since it was queued.
     let check = |job: &crate::database::PendingJob| {
-        let identity = crate::commands::check_queued_request(state, &job.id, &job.request_json)
-            .map_err(str::to_owned)?;
+        let identities = crate::commands::check_pending_job(state, job).map_err(str::to_owned)?;
         if let Some(reason) = crate::commands::queued_source_changed(&job.request_json) {
             return Err(reason);
         }
-        Ok(identity)
+        Ok(identities)
     };
     let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
         lock(&state.database)?.finish_job(id, "failed", "", reason)?;
@@ -1383,7 +1431,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let mut output_identities = Vec::with_capacity(window.len());
     for job in &window {
         let checked = check(job).and_then(|identity| {
-            match short_of_disk(state, &job.request_json).map_err(|error| error.to_string())? {
+            match short_of_disk(state, job).map_err(|error| error.to_string())? {
                 Some(reason) => Err(reason),
                 None => Ok(identity),
             }
@@ -1417,15 +1465,21 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    let pin_paths = |data: &mut Value, (output, source)| -> AppResult<()> {
+        data["expected_output_dir_identity"] = serde_json::to_value(output)?;
+        if let Some(source) = source {
+            data["expected_source_file_identity"] = serde_json::to_value(source)?;
+        }
+        Ok(())
+    };
     if message["type"] == "image_batch_request" {
         if let Some(jobs) = message["data"]["jobs"].as_array_mut() {
             for (job, identity) in jobs.iter_mut().zip(output_identities) {
-                job["expected_output_dir_identity"] = serde_json::to_value(identity)?;
+                pin_paths(job, identity)?;
             }
         }
     } else {
-        message["data"]["expected_output_dir_identity"] =
-            serde_json::to_value(output_identities[0])?;
+        pin_paths(&mut message["data"], output_identities[0])?;
     }
     if let Err(error) = crate::commands::use_current_programs(state, &mut message) {
         return fail(&ids[0], &error.to_string());
@@ -1463,8 +1517,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         }
         _ => vec![first.clone()],
     };
-    let (job_steps, job_step_names) = job_steps_for(&message);
-    let offered = offer_stage_pictures(state, &mut message, !job_steps.is_empty())?;
+    let skipped_before_start = lock(&state.database)?
+        .job_ui(&first)?
+        .map(|ui| ui.skipped_before_start)
+        .unwrap_or_default();
+    let (job_steps, job_step_names) = job_steps_for_with_skipped(&message, &skipped_before_start);
+    let has_active_steps = job_steps.iter().filter(|s| !s.skipped_before_start).count() >= 2;
+    let offered = offer_stage_pictures(state, &mut message, has_active_steps)?;
     let step_files_run = offer_step_files(state, &mut message, offered, &first, ids.len())?;
     let run_ids = ids.clone();
     {
@@ -1503,6 +1562,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     record_run_jobs(state, &run_ids)?;
     // The other photos of a batch stay queued until the engine starts each one.
     lock(&state.database)?.set_job_status(&first, "starting")?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        timing.call(&run_ids, Instant::now());
+    }
     if let Err(error) = send(state, &message) {
         lock(&state.worker.cancellation)?.finish()?;
         lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
@@ -1731,14 +1797,24 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
 }
 
 /// Why the job stored as `request_json` cannot be written, or None when it fits.
-pub(crate) fn short_of_disk(state: &AppState, request_json: &str) -> AppResult<Option<String>> {
-    let request: Value = serde_json::from_str(request_json)?;
+fn short_of_disk(state: &AppState, job: &crate::database::PendingJob) -> AppResult<Option<String>> {
+    let request: Value = serde_json::from_str(&job.request_json)?;
     let data = &request["data"];
     let source = data["image_path"]
         .as_str()
         .or_else(|| data["video_path"].as_str())
         .unwrap_or_default();
-    let media = lock(&state.database)?.get_media_by_path(source)?;
+    let media = {
+        let db = lock(&state.database)?;
+        if job.chained_from.is_some() {
+            db.job_media_id(&job.id)?
+                .map(|id| db.get_media(&id))
+                .transpose()?
+                .flatten()
+        } else {
+            db.get_media_by_path(source)?
+        }
+    };
     let (model_id, _) = crate::results::request_model(&request);
     let native = lock(&state.catalog)?
         .models
@@ -1777,10 +1853,17 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
         let batch_ids = cancellation.job_ids.clone();
         lock(&state.database)?
             .stop_queued_jobs_except(crate::disk_room::NOT_STARTED, &batch_ids)?;
-        let active = lock(&state.runtime)?.active_job_id.clone();
+        let (active, saving) = {
+            let runtime = lock(&state.runtime)?;
+            let active = runtime.active_job_id.clone();
+            let saving = runtime.saving.iter().any(|save| save.job_id == active);
+            (active, saving)
+        };
         if !active.is_empty() {
             let now = Instant::now();
-            cancellation.request(&active, now);
+            if !saving {
+                cancellation.request(&active, now);
+            }
             let db = lock(&state.database)?;
             // A photo saving its result is left to finish; see cancel_jobs_checked.
             for id in &batch_ids {
@@ -1788,8 +1871,8 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
                     cancellation.request(id, now);
                 }
             }
-            for id in &cancellation.job_ids {
-                db.mark_batch_cancelling(id)?;
+            for id in cancellation.requested_ids() {
+                db.mark_batch_cancelling(&id, crate::cancellation::SkipReason::Disk)?;
             }
             drop(db);
             let _ = send(
@@ -1855,7 +1938,7 @@ fn settle_stopped_jobs(
                 id,
                 "cancelled",
                 "",
-                "Cancelled by the user; inference engine restarted.",
+                "The inference engine stopped while this job was being cancelled.",
             )
         } else {
             database.interrupt_active_job(id, interruption)
@@ -1988,7 +2071,7 @@ fn handle_worker_envelope(
     if envelope.message_type == "video_stage_progress"
         && string(&envelope.data, "stage") == "partial_finalizing"
     {
-        cancellation.partial_finalizing(&job_id, Instant::now());
+        cancellation.partial_finalizing(&job_id);
     }
     // Once cancelling, late progress must not restore "Enhancing" or enable
     // controls. Measurements may still update while the GPU drains.
@@ -1998,6 +2081,8 @@ fn handle_worker_envelope(
             envelope.message_type.as_str(),
             "video_memory" | "speed_probe_item" | "benchmark_model_speed"
         )
+        && !(is_save_start(&envelope) && !cancellation.is_finishing_partial(&job_id))
+        && envelope.message_type != "result_picture_ready"
     {
         return;
     }
@@ -2162,7 +2247,7 @@ struct StderrTail {
 
 impl StderrTail {
     fn push(&mut self, raw: &str) {
-        if raw.trim().is_empty() {
+        if raw.trim().is_empty() || is_ignorable_engine_stderr_line(raw) {
             return;
         }
         let line: String = raw
@@ -2205,6 +2290,12 @@ impl StderrTail {
     }
 }
 
+/// Known benign stderr noise from bundled libraries (torch's bundled libdrm_amdgpu.so
+/// prints this when /opt/amdgpu/share/libdrm/amdgpu.ids does not exist on the host).
+fn is_ignorable_engine_stderr_line(text: &str) -> bool {
+    text.trim() == "(null): No such file or directory"
+}
+
 /// Whether an engine stderr line reports an error: a Python traceback, its exception, or a
 /// thread that stopped on one. The crop trace keeps these (#230).
 fn is_engine_error_line(text: &str) -> bool {
@@ -2233,6 +2324,10 @@ fn drain_engine_stderr<R: std::io::Read>(
             }
         }
         let text = String::from_utf8_lossy(&line);
+        if is_ignorable_engine_stderr_line(&text) {
+            line.shrink_to(MAX_STDERR_TAIL_BYTES);
+            continue;
+        }
         if !text.trim().is_empty() {
             if let Ok(mut guard) = tail.lock() {
                 guard.push(&text);
@@ -2270,6 +2365,70 @@ fn engine_exit_unexpected(
     !stopped_by_app
         && !worker.shutting_down.load(Ordering::SeqCst)
         && worker.exit_requested.load(Ordering::SeqCst) != generation
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EngineCrash {
+    Memory,
+    Gpu,
+}
+
+impl EngineCrash {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Memory => "ran out of memory, try Safe memory or a smaller tile",
+            Self::Gpu => "GPU failed",
+        }
+    }
+}
+
+const GPU_CRASH_HINT: &str = "Try CPU or a smaller tile.";
+const GPU_CRASH_MARKER: &str = "previous-gpu-crash";
+
+fn remember_gpu_crash(paths: &crate::paths::AppPaths) -> std::io::Result<()> {
+    tempfile::NamedTempFile::new_in(&paths.next_root)?
+        .persist(paths.next_root.join(GPU_CRASH_MARKER))?;
+    Ok(())
+}
+
+pub(crate) fn take_previous_gpu_crash(state: &AppState) {
+    if std::fs::remove_file(state.paths.next_root.join(GPU_CRASH_MARKER)).is_ok() {
+        state.add_startup_notice(format!(
+            "{} in the previous session. {GPU_CRASH_HINT}",
+            EngineCrash::Gpu.reason()
+        ));
+    }
+}
+
+fn classify_engine_exit(
+    status: &std::io::Result<std::process::ExitStatus>,
+    stderr: &str,
+) -> Option<EngineCrash> {
+    let exit = status.as_ref().ok()?;
+    #[cfg(unix)]
+    let signal = {
+        use std::os::unix::process::ExitStatusExt;
+        exit.signal()
+    };
+    #[cfg(not(unix))]
+    let signal = None;
+
+    if signal == Some(9) || exit.code() == Some(-9) {
+        return Some(EngineCrash::Memory);
+    }
+    let gpu_error = stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("hiperror")
+            || lower.contains("hip error")
+            || lower.contains("hip runtime error")
+            || lower.contains("rocm error")
+            || lower.contains("hsa_status_error")
+    });
+    let access_violation = cfg!(windows) && exit.code() == Some(0xC000_0005_u32 as i32);
+    if signal == Some(11) || access_violation || (!exit.success() && gpu_error) {
+        return Some(EngineCrash::Gpu);
+    }
+    None
 }
 
 /// Whether an engine that ended on its own died of a fault in native code, such as an
@@ -2598,7 +2757,17 @@ fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> Ap
         return Ok(());
     }
     apply_job_messages(state, envelope)?;
-    end_saving(state, envelope)
+    end_saving(state, envelope)?;
+    if envelope.message_type == "job_completed" {
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            timing.worker_event(envelope);
+        }
+    }
+    Ok(())
 }
 
 fn pixels(data: &Value, key: &str) -> u32 {
@@ -2684,6 +2853,9 @@ fn end_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
         let Some(at) = runtime.saving.iter().position(|entry| entry.job_id == id) else {
             return Ok(());
         };
+        if kind != "job_completed" {
+            state.worker.save_failures.fetch_add(1, Ordering::SeqCst);
+        }
         let url = runtime.saving.remove(at).preview_url;
         let shown = kind == "job_completed"
             && !data
@@ -2873,6 +3045,13 @@ pub(crate) fn apply_job_envelope(
                 runtime.status_title = "Checking engine".into();
                 runtime.status_detail = "Negotiating a compatible inference protocol.".into();
             }
+            if let Some(mut timing) = state
+                .photo_timings
+                .as_ref()
+                .and_then(|timing| timing.lock().ok())
+            {
+                timing.begin_handshake(Instant::now());
+            }
             send(
                 state,
                 &json!({
@@ -2894,6 +3073,13 @@ pub(crate) fn apply_job_envelope(
                     "inference protocol mismatch: app {}, engine {}–{}",
                     PROTOCOL_VERSION, info.minimum_protocol_version, info.protocol_version
                 )));
+            }
+            if let Some(mut timing) = state
+                .photo_timings
+                .as_ref()
+                .and_then(|timing| timing.lock().ok())
+            {
+                timing.finish_handshake(Instant::now(), data);
             }
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
             // A new engine has no model loaded yet.
@@ -2963,7 +3149,7 @@ pub(crate) fn apply_job_envelope(
             // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
             // job on the CPU and the interface shows the CPU.
             if state.choose_device.swap(false, Ordering::SeqCst) {
-                if let Some(replacement) = first_run_device(&capabilities.devices) {
+                if let Some(replacement) = first_run_device_for(&capabilities) {
                     let mut settings = lock(&state.settings)?;
                     if settings.device_id == "cpu" {
                         settings.device_id = replacement;
@@ -2989,6 +3175,12 @@ pub(crate) fn apply_job_envelope(
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded)
                     .unwrap_or_default()
             };
+            let thumbnail = if encoded.is_empty() {
+                String::new()
+            } else {
+                crate::preview_cache::save_thumbnail_base64(&state.paths.preview_root, &encoded)
+                    .unwrap_or_default()
+            };
             let mut stale = Vec::new();
             let old_media_preview = lock(&state.database)?.get_media_preview_by_path(&path)?;
             if let Some(old) = old_media_preview {
@@ -2996,22 +3188,51 @@ pub(crate) fn apply_job_envelope(
                     stale.push(old);
                 }
             }
-            lock(&state.database)?.update_media_probe(
-                &path,
-                &media_kind,
-                width,
-                height,
-                integer(data, "frame_count"),
-                number(data, "fps"),
-                number(data, "duration_seconds"),
-                &preview,
-                &string(data, "hdr_format"),
-                &string(data, "audio_warning"),
-                data.get("has_audio")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                &string(data, "field_order"),
-            )?;
+            let old_media_thumbnail = lock(&state.database)?.get_media_thumbnail_by_path(&path)?;
+            if let Some(old) = old_media_thumbnail {
+                if !old.is_empty() && old != thumbnail {
+                    stale.push(old);
+                }
+            }
+            {
+                let db = lock(&state.database)?;
+                db.update_media_probe(
+                    &path,
+                    &media_kind,
+                    width,
+                    height,
+                    integer(data, "frame_count"),
+                    number(data, "fps"),
+                    number(data, "duration_seconds"),
+                    &preview,
+                    &string(data, "hdr_format"),
+                    &string(data, "audio_warning"),
+                    data.get("has_audio")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    &string(data, "field_order"),
+                )?;
+                db.set_media_thumbnail(&path, &thumbnail)?;
+                let source_format = data.get("source_format").and_then(Value::as_str);
+                let bits = data
+                    .get("bits")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u8::try_from(v).ok());
+                let raw_cfa = data.get("raw_cfa").and_then(Value::as_str);
+                let fits = data
+                    .get("fits")
+                    .and_then(|v| serde_json::from_value::<crate::types::FitsInfo>(v.clone()).ok());
+                if source_format.is_some() || bits.is_some() || raw_cfa.is_some() || fits.is_some()
+                {
+                    db.update_media_probe_details(
+                        &path,
+                        source_format,
+                        bits,
+                        raw_cfa,
+                        fits.as_ref(),
+                    )?;
+                }
+            }
             let mut used_by_ref = false;
             {
                 let mut edit_refs = lock(&state.edit_references)?;
@@ -3057,13 +3278,28 @@ pub(crate) fn apply_job_envelope(
         "media_probe_failed" => {
             let path = string(data, "media_path");
             let error_message = string(data, "error_message");
-            lock(&state.database)?.fail_media_probe(&path, &error_message)?;
+            let explicit_code = data
+                .get("probe_error_code")
+                .or_else(|| data.get("error_code"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let probe_error_code =
+                explicit_code.or_else(|| classify_probe_error_code(&path, &error_message, data));
+            lock(&state.database)?.fail_media_probe_with_code(
+                &path,
+                &error_message,
+                probe_error_code.as_deref(),
+            )?;
             for entry in lock(&state.edit_references)?.iter_mut() {
                 if entry.path == path {
                     entry.status = "failed".into();
                     entry.error = error_message.clone();
                 }
             }
+        }
+        "sequence_proxy_progress" | "sequence_proxy_ready" | "sequence_proxy_failed" => {
+            crate::sequence_proxy::apply_message(state, envelope)?;
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
@@ -3073,6 +3309,9 @@ pub(crate) fn apply_job_envelope(
         "text_detected" | "text_detect_failed" => state
             .text_detect
             .deliver(data, envelope.message_type == "text_detect_failed")?,
+        "stamps_found" | "find_stamps_failed" => state
+            .stamps_find
+            .deliver(data, envelope.message_type == "find_stamps_failed")?,
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;
@@ -3278,8 +3517,16 @@ pub(crate) fn apply_job_envelope(
                 }
             }
             let name = runtime.job_step_names[at].clone();
-            runtime.status_title =
-                format!("Step {} of {} · {name}", at + 1, runtime.job_steps.len());
+            let active_count = runtime
+                .job_steps
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            let active_pos = runtime.job_steps[..=at]
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            runtime.status_title = format!("Step {active_pos} of {active_count} · {name}");
             runtime.status_detail = if model_name.is_empty() {
                 format!("Preparing {name}.")
             } else {
@@ -3490,7 +3737,8 @@ pub(crate) fn apply_job_envelope(
                     "ETA: measuring first clip…".into()
                 };
                 runtime.status_detail = format!("{steps}{frames}{eta}");
-                if string(data, "stage") == "audio_denoise" {
+                let stage = string(data, "stage");
+                if stage == "audio_denoise" {
                     let done = integer(data, "completed");
                     let total = integer(data, "total");
                     if total > 0 {
@@ -3506,8 +3754,12 @@ pub(crate) fn apply_job_envelope(
                     runtime.status_detail = format!("{chunks}{suffix}");
                     runtime.throughput_unit = String::new();
                 } else {
-                    if string(data, "stage") == "saving" {
-                        runtime.status_detail = "Finalizing video timing and audio…".into();
+                    if stage == "saving" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the result…".into();
+                    } else if stage == "partial_finalizing" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the finished part…".into();
                     }
                     runtime.throughput_unit = "frames/s".into();
                 }
@@ -3850,6 +4102,7 @@ pub(crate) fn apply_job_envelope(
                     format!("{stopped}. {notes}")
                 };
             }
+            let skipped_steps = collect_skipped_steps(state, &id, data, &notes);
             {
                 let database = lock(&state.database)?;
                 database.finish_job_with_sha256(
@@ -3859,6 +4112,9 @@ pub(crate) fn apply_job_envelope(
                     &notes,
                     &string(data, "output_sha256"),
                 )?;
+                if !skipped_steps.is_empty() {
+                    database.record_job_skipped(&id, &skipped_steps)?;
+                }
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
                 if partial {
                     database.record_partial(&id, &partial_record(data))?;
@@ -4152,12 +4408,30 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
 /// A media probe carries the user's optional FFmpeg for formats LocalSR omits, plus any verified
 /// source file identity pinned when a launch or approved unsigned request admitted `path`.
 pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::Value {
-    let external = state
+    let (external, fits_stretch) = state
         .settings
         .lock()
-        .map(|settings| settings.external_ffmpeg_path.clone())
-        .unwrap_or_default();
+        .map(|settings| {
+            (
+                settings.external_ffmpeg_path.clone(),
+                settings.fits_stretch.clone(),
+            )
+        })
+        .unwrap_or_else(|_| (String::new(), "auto".into()));
     let mut data = json!({"media_path": path, "max_dimension": 2048, "external_ffmpeg": external});
+    let supports_fits = state
+        .engine
+        .lock()
+        .ok()
+        .and_then(|engine| {
+            engine
+                .as_ref()
+                .map(|info| info.features.iter().any(|f| f == "image_fits"))
+        })
+        .unwrap_or(false);
+    if supports_fits && fits_stretch != "auto" {
+        data["fits_stretch"] = json!(fits_stretch);
+    }
     if let Some(media) = lock(&state.database)
         .ok()
         .and_then(|database| database.get_media_by_path(path).ok().flatten())
@@ -4442,7 +4716,8 @@ fn record_engine_exit_report(
     if stopped_by_app || state.worker.shutting_down.load(Ordering::SeqCst) {
         return;
     }
-    if status.as_ref().ok().and_then(|exit| exit.code()) == Some(75) {
+    let crash = classify_engine_exit(status, stderr_text);
+    if crash.is_none() && status.as_ref().ok().and_then(|exit| exit.code()) == Some(75) {
         return;
     }
     let cancelling = state
@@ -4464,16 +4739,21 @@ fn record_engine_exit_report(
             )
         })
         .unwrap_or((false, false));
-    if restarting {
+    if restarting && crash.is_none() {
         return;
     }
     let failed_exit = status.as_ref().map(|s| !s.success()).unwrap_or(true);
     if !active_job && !failed_exit {
         return;
     }
-    let mut report =
-        crate::crash_reports::CrashReport::new("engine", "The inference engine ended unexpectedly")
-            .with_job(state);
+    let mut report = crate::crash_reports::CrashReport::new(
+        "engine",
+        crash.map_or(
+            "The inference engine ended unexpectedly",
+            EngineCrash::reason,
+        ),
+    )
+    .with_job(state);
     report.exit = Some(match status {
         Ok(exit) => format!("{exit}"),
         Err(_) => "Exit status unavailable".into(),
@@ -4708,6 +4988,12 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     state
         .text_detect
         .fail_all("The engine stopped before it answered.");
+    state
+        .stamps_find
+        .fail_all("The engine stopped before it answered.");
+    if let Ok(mut proxies) = state.sequence_proxies.lock() {
+        proxies.fail_active("The engine stopped while making a playback copy.");
+    }
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
     crate::speed_probe::engine_exited(state);
@@ -4932,10 +5218,26 @@ fn plan_step_name(
 
 /// The steps of a photo job of two or more stages, as the engine will run them, with
 /// their plan-line names. Any other job has none.
+#[cfg_attr(not(test), allow(dead_code))]
 fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
+    job_steps_for_with_skipped(message, &[])
+}
+
+/// Like `job_steps_for`, also inserting steps known not to run before start (unpainted `repair`,
+/// C14) marked `skipped_before_start: true` so they are shown without being counted in `Step x of y`.
+pub(crate) fn job_steps_for_with_skipped(
+    message: &Value,
+    skipped_before_start: &[String],
+) -> (Vec<JobStep>, Vec<String>) {
     let data = &message["data"];
     let stages = match data["stages"].as_array() {
-        Some(stages) if message["type"] == "job_request" && stages.len() >= 2 => stages,
+        Some(stages)
+            if message["type"] == "job_request"
+                && (stages.len() >= 2
+                    || (!stages.is_empty() && !skipped_before_start.is_empty())) =>
+        {
+            stages
+        }
         _ => return (Vec::new(), Vec::new()),
     };
     let target_name =
@@ -4951,7 +5253,7 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
         target: target_name.as_deref(),
     };
     let steps = crate::steps::registry();
-    stages
+    let (mut job_steps, mut names): (Vec<JobStep>, Vec<String>) = stages
         .iter()
         .map(|stage| {
             let kind = string(stage, "kind");
@@ -4984,18 +5286,51 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
             };
             (job_step, name)
         })
-        .unzip()
+        .unzip();
+    for skipped_id in skipped_before_start {
+        if skipped_id == "repair" && !job_steps.iter().any(|s| s.kind == "repair") {
+            let label = steps
+                .step("repair")
+                .map_or("Dust & scratches", |definition| definition.label.as_str())
+                .to_owned();
+            job_steps.insert(
+                0,
+                JobStep {
+                    kind: "repair".into(),
+                    fix: String::new(),
+                    model_id: String::new(),
+                    state: "skipped".into(),
+                    note: "No marks painted on this photo.".into(),
+                    preview_url: String::new(),
+                    kept: false,
+                    skipped_before_start: true,
+                },
+            );
+            names.insert(0, label);
+        }
+    }
+    (job_steps, names)
 }
 
 /// The position in `job_steps` of the stage a message reports, when the steps describe
-/// the stages the engine runs.
+/// the stages the engine runs. Steps with `skipped_before_start` were never sent to the
+/// engine and are skipped when mapping `stage_index`.
 fn job_step_index(runtime: &RuntimeStatus, data: &Value) -> Option<usize> {
     let count = usize::try_from(integer(data, "stage_count")).ok()?;
     let index = usize::try_from(integer(data, "stage_index")).ok()?;
-    (count == runtime.job_steps.len()
-        && index < count
-        && runtime.active_job_id == string(data, "job_id"))
-    .then_some(index)
+    if runtime.active_job_id != string(data, "job_id") || index >= count {
+        return None;
+    }
+    let active_indices: Vec<usize> = runtime
+        .job_steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| (!step.skipped_before_start).then_some(i))
+        .collect();
+    if active_indices.len() != count {
+        return None;
+    }
+    active_indices.get(index).copied()
 }
 
 /// High-frequency inference messages are already delivered through the typed
@@ -5046,7 +5381,87 @@ fn with_completion_sound<R: tauri::Runtime>(
     })
 }
 
-fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
+fn parse_skipped_array(data: &Value) -> Vec<crate::results::SkippedStep> {
+    data.get("skipped")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let step = item.get("step").and_then(Value::as_str)?.trim();
+                    let reason = item
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    (!step.is_empty()).then(|| crate::results::SkippedStep {
+                        step: step.to_owned(),
+                        reason: if reason.is_empty() {
+                            "could not run".into()
+                        } else {
+                            reason.to_owned()
+                        },
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_skipped_steps(
+    state: &AppState,
+    job_id: &str,
+    data: &Value,
+    notes: &str,
+) -> Vec<crate::results::SkippedStep> {
+    let from_payload = parse_skipped_array(data);
+    if !from_payload.is_empty() {
+        return from_payload;
+    }
+    let Ok(runtime) = state.runtime.lock() else {
+        return Vec::new();
+    };
+    if runtime.active_job_id != job_id {
+        return Vec::new();
+    }
+    let steps_reg = crate::steps::registry();
+    let mut skipped = Vec::new();
+    for (idx, step) in runtime.job_steps.iter().enumerate() {
+        if step.state != "skipped" || step.skipped_before_start {
+            continue;
+        }
+        let label = runtime
+            .job_step_names
+            .get(idx)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                let id = if !step.fix.is_empty() {
+                    step.fix.as_str()
+                } else {
+                    step.kind.as_str()
+                };
+                steps_reg
+                    .step(id)
+                    .map_or_else(|| id.to_owned(), |def| def.label.clone())
+            });
+        let reason = step.note.trim();
+        let reason = if !reason.is_empty() {
+            reason.to_owned()
+        } else if !notes.trim().is_empty() {
+            notes.trim().to_owned()
+        } else {
+            "could not run".into()
+        };
+        skipped.push(crate::results::SkippedStep {
+            step: label,
+            reason,
+        });
+    }
+    skipped
+}
+
+pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     if !lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish) {
         return None;
     }
@@ -5069,15 +5484,38 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
                 .map(str::to_owned)
         })
         .filter(|name| !name.is_empty());
-    let base = match file_name {
-        Some(name) => format!("{name} is ready."),
-        None => "Your enhanced media is ready.".to_owned(),
-    };
-    // An edit's notes say where it ran; only an upscale's notes name a fix that was left out.
+    let mut skipped = parse_skipped_array(data);
+    if skipped.is_empty() && !job_id.is_empty() {
+        skipped = state
+            .database
+            .lock()
+            .ok()
+            .and_then(|database| database.job_ui(&job_id).ok().flatten())
+            .map(|ui| ui.skipped)
+            .unwrap_or_default();
+    }
     let notes_are_info = data
         .get("notes_are_info")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if !notes_are_info && !skipped.is_empty() {
+        let subject = file_name.as_deref().unwrap_or("Your enhanced media");
+        return Some(if skipped.len() == 1 {
+            format!(
+                "{subject}: done. {} was skipped: {}",
+                skipped[0].step, skipped[0].reason
+            )
+        } else {
+            format!(
+                "{subject}: done. {} fixes were skipped; the Outputs card lists them.",
+                skipped.len()
+            )
+        });
+    }
+    let base = match file_name {
+        Some(name) => format!("{name} is ready."),
+        None => "Your enhanced media is ready.".to_owned(),
+    };
     Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {
@@ -5143,6 +5581,106 @@ fn completion_preview_request(state: &AppState, envelope: &WorkerEnvelope) -> Op
         "video_job_completed" => Some(media_probe_request(state, &output_path)),
         _ => None,
     }
+}
+
+/// Classify a probe failure into a stable UI code (`no_video` or `video_as_image`, C20).
+pub(crate) fn classify_probe_error_code(
+    path: &str,
+    error_message: &str,
+    data: &Value,
+) -> Option<String> {
+    let reason = data.get("reason").and_then(Value::as_str).unwrap_or("");
+    let lower = error_message.to_ascii_lowercase();
+    if reason == "no_video"
+        || lower.contains("has no video")
+        || lower.contains("has no picture, only sound")
+        || lower.contains("no video stream")
+        || lower.contains("no video track")
+    {
+        return Some("no_video".into());
+    }
+    if reason == "video_as_image"
+        || (lower.contains("not a picture") && looks_like_video_container(Path::new(path)))
+    {
+        return Some("video_as_image".into());
+    }
+    None
+}
+
+/// Sniff the first bytes of a file to tell whether a video container was renamed with a picture
+/// extension (C20 / W-22). Never treats HEIF/HEIC/AVIF ISO BMFF images as video.
+fn looks_like_video_container(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    if read < 12 {
+        return false;
+    }
+    // ISO BMFF (`ftyp` at offset 4): MP4/MOV/M4V/3GP brands (excluding HEIF/HEIC/AVIF images).
+    if &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        let image_brand = matches!(
+            brand,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"mif1"
+                | b"msf1"
+                | b"avif"
+                | b"avis"
+        );
+        return !image_brand;
+    }
+    // Matroska / WebM EBML header.
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return true;
+    }
+    // AVI (`RIFF....AVI `).
+    if &header[0..4] == b"RIFF" && &header[8..12] == b"AVI " {
+        return true;
+    }
+    // FLV (`FLV\x01`).
+    if header.starts_with(b"FLV\x01") {
+        return true;
+    }
+    // Ogg container (`OggS`).
+    if header.starts_with(b"OggS") {
+        return true;
+    }
+    // ASF / WMV GUID.
+    if header.starts_with(&[
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA,
+    ]) {
+        return true;
+    }
+    false
+}
+
+/// Choose the first-run device, honouring C24 `device_choice` when the engine reports it.
+fn first_run_device_for(capabilities: &CapabilityInfo) -> Option<String> {
+    if let Some(choice) = &capabilities.device_choice {
+        if choice.code == "cpu_faster" || choice.device_id == "cpu" {
+            return None;
+        }
+        if !choice.device_id.is_empty()
+            && capabilities
+                .devices
+                .iter()
+                .any(|device| device.id == choice.device_id)
+        {
+            return Some(choice.device_id.clone());
+        }
+    }
+    first_run_device(&capabilities.devices)
 }
 
 /// The device a new installation starts on. DirectML adapters are ranked by

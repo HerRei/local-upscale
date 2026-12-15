@@ -6,7 +6,10 @@
    */
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
+  import StepModelSelect from './StepModelSelect.svelte';
   import { countText, SENSITIVITY_STOPS, triggerText } from './lib/foundMarks';
+  import { STEP_MODEL_TIPS } from './lib/stepRows';
+  import type { CatalogModel, DeviceInfo, UiSettings } from './lib/types';
 
   /** Marks the search found on the open photo (`repair_found`). */
   export let found = 0;
@@ -27,6 +30,11 @@
   /** The view can step through the found marks with N. */
   export let steppable = false;
   export let open = false;
+  export let models: readonly CatalogModel[] = [];
+  export let settings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let disabled = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
 
   $: searching = status === 'searching';
   $: warn = many && !searching && found > 0;
@@ -76,7 +84,7 @@
   <div class="fix-pop-head find-head">
     <span>Find marks</span><HelpTip
       label="Find marks"
-      text="Nothing is filled until you start. Careful marks clear dust specks, hairs, and scratches in their own colour, and Thorough catches fainter marks where stars, eyelashes, or small glints can get flagged too."
+      text="Nothing is filled until you start. Careful marks clear dust specks and short hairs in their own colour, and Thorough catches fainter marks where foliage, stars, eyelashes, or small glints can get flagged too. Find marks misses long thin scratches, so paint those by hand."
     />
   </div>
   {#if searching}
@@ -101,6 +109,18 @@
         >
       {/each}
     </div>
+    {#if settings && updateSettings}
+      <StepModelSelect
+        step="repair"
+        {models}
+        {settings}
+        {updateSettings}
+        label="Finder"
+        tip={STEP_MODEL_TIPS.repair}
+        {disabled}
+        device={activeDevice}
+      />
+    {/if}
     <button type="button" class="button find-go" on:click={find}
       >{searched || found > 0 ? 'Find again' : 'Find marks'}</button
     >

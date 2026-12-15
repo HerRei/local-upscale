@@ -315,7 +315,8 @@ def test_spandrel_compatible_models_metadata():
     assert "NAFNet-GoPro-width64.pth" in nafnet_deblur.download_url
     assert nafnet_deblur.speed_factor == 0.65
     assert nafnet_deblur.memory_factor == 0.75
-    assert nafnet_deblur.quality_tier == QualityTier.HIGH
+    assert nafnet_deblur.quality_tier == QualityTier.MAXIMUM
+    assert nafnet_deblur.preset_eligible is True
     assert "Single-image camera motion deblurring model" in nafnet_deblur.description
 
     # 4b. NAFNet REDS Deblur: the same weights Qualcomm hosts for its AI Hub model (the file is
@@ -329,8 +330,10 @@ def test_spandrel_compatible_models_metadata():
     assert reds.size_bytes == 271_756_689
     assert reds.download_url.startswith("https://qaihub-public-assets.s3.us-west-2.amazonaws.com/")
     assert reds.source_url == "https://github.com/megvii-research/NAFNet"
-    assert reds.quality_tier > nafnet_deblur.quality_tier
-    assert reds.speed_factor >= nafnet_deblur.speed_factor
+    assert reds.quality_tier < nafnet_deblur.quality_tier
+    assert reds.preset_eligible is False
+    assert "strong defocus" in reds.description.lower()
+    assert "leave a sharp" not in reds.description.lower()
 
     # 5. LocalSR Quick and Best (PULSE)
     localsr_quick = CATALOG_BY_ID.get("localsr_quick_x4_v1")
@@ -818,6 +821,7 @@ def test_specialist_models_stay_out_of_the_presets():
         "localsr_diagnosis_v2",
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
+        "nafnet_reds_deblur",
         "rawdenoise_treenet",
         "rawdenoise_treenet_xtrans",
     }
@@ -868,9 +872,10 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
     )
 
     root = Path(__file__).resolve().parents[1]
-    edit_entries = json.loads(
+    raw_edit = json.loads(
         (root / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
     )
+    edit_entries = raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit
     desktop_manifest = json.loads(
         (root / "desktop" / "src-tauri" / "resources" / "model-catalog.json").read_text(
             encoding="utf-8"

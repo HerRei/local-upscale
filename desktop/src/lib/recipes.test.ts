@@ -6,9 +6,11 @@ import { CREATIVITY_PARAM } from './photoBundles';
 import { NO_PICKS } from './picks';
 import { choosePresetModel } from './plan';
 import {
+  buildEditRecipe,
   buildRecipe,
   isRestoreRecipe,
   picksOfRecipe,
+  qualitySlot,
   recipeFixStages,
   recipeMatches,
   recipeSettingsPatch,
@@ -89,6 +91,54 @@ describe('recipeFixStages and recipeMatches', () => {
       { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
       { fix: 'noise', model_id: 'nafnet_sidd_width64' },
     ]);
+  });
+
+  it('preserves the stored Blur -> JPEG -> Noise stage order of an old saved recipe without rewriting it', () => {
+    const snapshot = demoSnapshot();
+    const oldRecipe: Recipe = {
+      id: 'legacy-blur-jpeg-noise',
+      name: 'Old default order',
+      task: 'upscale',
+      quality: 'best',
+      model_id: 'realplksr_nomoswebphoto_x4',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp16',
+      safe_memory: true,
+      fixes: ['blur', 'jpeg', 'noise'],
+      stages: [
+        { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
+        { kind: 'deblock', model_id: 'fbcnn_color', fix: 'jpeg' },
+        { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+        { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
+      ],
+    };
+
+    const expectedFixStages = [
+      { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+      { fix: 'jpeg', model_id: 'fbcnn_color' },
+      { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+    ];
+    expect(recipeFixStages(oldRecipe, snapshot.catalog)).toEqual(expectedFixStages);
+
+    const patch = recipeSettingsPatch(oldRecipe, snapshot, snapshot.settings);
+    expect(patch.fix_stages).toEqual(expectedFixStages);
+    expect(patch.fixes).toEqual(['blur', 'jpeg', 'noise']);
+
+    const applied: UiSettings = { ...snapshot.settings, ...patch };
+    expect(recipeMatches(oldRecipe, applied, snapshot.catalog)).toBe(true);
+    // Reordered to the new default does not match the old recipe's stored order.
+    const reordered: UiSettings = {
+      ...applied,
+      fix_stages: [
+        { fix: 'jpeg', model_id: 'fbcnn_color' },
+        { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+        { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+      ],
+      fixes: ['jpeg', 'noise', 'blur'],
+    };
+    expect(recipeMatches(oldRecipe, reordered, snapshot.catalog)).toBe(false);
   });
 });
 
@@ -666,6 +716,30 @@ describe('saved recipes preserve ticked step_stages and their options', () => {
     };
     expect(recipeMatches(recipe, polluted, snapshot.catalog)).toBe(false);
   });
+
+  it('strips coming-soon step_stages model_ids in recipeSettingsPatch and refuses to match them', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.model_id === 'localsr_text_v3')!;
+    const recipe: Recipe = {
+      ...photoBase(),
+      task: 'upscale',
+      step_stages: [{ step: 'text', model_id: standIn.model_id }],
+    } as Recipe;
+
+    const patch = recipeSettingsPatch(recipe, snapshot, snapshot.settings);
+    expect(patch.step_stages).toEqual([{ step: 'text' }]);
+    expect(
+      recipeMatches(
+        recipe,
+        {
+          ...snapshot.settings,
+          task: 'upscale',
+          step_stages: [{ step: 'text', model_id: standIn.model_id }],
+        },
+        snapshot.catalog,
+      ),
+    ).toBe(false);
+  });
 });
 
 it('keeps only a strength below Full in a recipe stage', () => {
@@ -678,7 +752,7 @@ it('keeps only a strength below Full in a recipe stage', () => {
 });
 
 describe('buildRecipe', () => {
-  it('returns undefined when no task is active and delegates edit recipes', () => {
+  it('returns undefined when no task is active and builds edit recipes', () => {
     const snapshot = demoSnapshot();
     expect(
       buildRecipe({
@@ -695,24 +769,18 @@ describe('buildRecipe', () => {
       }),
     ).toBeUndefined();
 
-    const editStub = {
-      id: 'edit-1',
-      name: 'My edit',
-      task: 'edit' as const,
-      model_id: '',
-      output_scale: 4,
-      tile_size: 256,
-      halo: 32,
-      precision: 'fp32' as const,
-      safe_memory: false,
-      output_format: 'png' as const,
-      edit_prompt: 'brighten sky',
-    };
     expect(
       buildRecipe({
         id: 'edit-1',
         name: 'My edit',
-        settings: { ...snapshot.settings, task: 'edit' },
+        settings: {
+          ...snapshot.settings,
+          task: 'edit',
+          edit_model_id: 'flux2_klein_4b_q4_0',
+          edit_steps: 6,
+          edit_max_dimension: 768,
+          edit_seed: 42,
+        },
         catalog: snapshot.catalog,
         videoTask: 'upscale',
         restoring: false,
@@ -720,9 +788,27 @@ describe('buildRecipe', () => {
         imageFixes: [],
         activeQuality: 'quick',
         noRestoreModel: false,
-        buildEditRecipe: () => editStub,
+        editPrompt: '  brighten sky  ',
+        editSpeedNow: 'lightning',
       }),
-    ).toEqual(editStub);
+    ).toEqual({
+      id: 'edit-1',
+      name: 'My edit',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: 'brighten sky',
+      edit_model_id: 'flux2_klein_4b_q4_0',
+      edit_speed: 'lightning',
+      edit_steps: 6,
+      edit_max_dimension: 768,
+      edit_seed: 42,
+    });
   });
 
   it('builds a photo upscale recipe with fix prefix, cloned step stages, target size, creativity, and custom safetensors path', () => {
@@ -966,5 +1052,74 @@ describe('picksOfRecipe', () => {
     expect(picksOfRecipe({ applied: restoreDiffering, snapshot })).toEqual({
       fixes: { noise: otherNoise.model_id },
     });
+  });
+});
+
+describe('buildEditRecipe', () => {
+  it('captures the six picture-deciding edit fields, omits speed when null, and excludes expert/hardware', () => {
+    const snapshot = demoSnapshot();
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      device_id: 'cuda:0',
+      output_directory: '/tmp/out',
+      edit_model_id: 'qwen_image_edit_2511_q4_k_m',
+      edit_steps: 20,
+      edit_max_dimension: 1024,
+      edit_seed: 99,
+      edit_text_encoder: 'cpu',
+      edit_vae: 'cpu',
+      edit_vram_limit_mb: 8192,
+      edit_allow_any_size: true,
+      edit_allow_over_minimum: true,
+    };
+
+    const withSpeed = buildEditRecipe({
+      id: 'er-1',
+      name: 'Sunset grade',
+      settings,
+      editPrompt: '\n warm evening light \t',
+      editSpeedNow: 'full',
+    });
+    expect(withSpeed).toEqual({
+      id: 'er-1',
+      name: 'Sunset grade',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: 'warm evening light',
+      edit_model_id: 'qwen_image_edit_2511_q4_k_m',
+      edit_speed: 'full',
+      edit_steps: 20,
+      edit_max_dimension: 1024,
+      edit_seed: 99,
+    });
+    expect('edit_text_encoder' in withSpeed).toBe(false);
+    expect('output_directory' in withSpeed).toBe(false);
+    expect('device_id' in withSpeed).toBe(false);
+
+    const withoutSpeed = buildEditRecipe({
+      id: 'er-2',
+      name: 'No addon',
+      settings,
+      editPrompt: 'clean dust',
+      editSpeedNow: null,
+    });
+    expect('edit_speed' in withoutSpeed).toBe(false);
+  });
+});
+
+describe('qualitySlot', () => {
+  it('returns quick or best as-is and maps custom, empty, or undefined to best', () => {
+    expect(qualitySlot('quick')).toBe('quick');
+    expect(qualitySlot('best')).toBe('best');
+    expect(qualitySlot('custom')).toBe('best');
+    expect(qualitySlot('')).toBe('best');
+    expect(qualitySlot(undefined)).toBe('best');
   });
 });
