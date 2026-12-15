@@ -222,8 +222,20 @@ def resolve_edit_gpu(runtime: Path, device: str, backend: str) -> str:
     return f"{'ROCm' if torch.version.hip else 'CUDA'}{index}"
 
 
+def _catalog_document() -> dict:
+    raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        return {"models": raw, "edit_kinds": []}
+    return raw
+
+
 def _catalog_entries() -> list[dict]:
-    return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    return list(_catalog_document().get("models", ()))
+
+
+def edit_kinds() -> list[dict]:
+    """Model family hints by kind of editing instruction (`remove`, `restyle`, `light`, C9)."""
+    return list(_catalog_document().get("edit_kinds", ()))
 
 
 def edit_catalog() -> list[dict]:

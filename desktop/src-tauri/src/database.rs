@@ -22,7 +22,9 @@ const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, f
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
     COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
-    image_sequence, sequence_fps, repair_found, beside_folder, thumbnail_data_url";
+    image_sequence, sequence_fps, repair_found, beside_folder, \
+    source_format, bits, raw_cfa, fits_json, \
+    COALESCE((SELECT largest_share FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0.0), thumbnail_data_url";
 
 /// A job that is not a video section: only a section sends a frame range
 /// (`results::is_section_request`). For queries that pick a photo's newest result.
@@ -288,6 +290,11 @@ impl Database {
             ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
             // Compact <= 96 px JPEG thumbnail for media list rows (lane TH).
             ("thumbnail_data_url", "TEXT NOT NULL DEFAULT ''"),
+            // Probed photo format facts (C4).
+            ("source_format", "TEXT"),
+            ("bits", "INTEGER"),
+            ("raw_cfa", "TEXT"),
+            ("fits_json", "TEXT"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -311,10 +318,17 @@ impl Database {
                 strokes TEXT NOT NULL DEFAULT '',
                 marks INTEGER NOT NULL DEFAULT 0,
                 rev INTEGER NOT NULL DEFAULT 0,
+                largest_share REAL NOT NULL DEFAULT 0.0,
                 PRIMARY KEY (media_id, step)
             );
             ",
         )?;
+        if !has_column(&connection, "step_paint", "largest_share")? {
+            connection.execute(
+                "ALTER TABLE step_paint ADD COLUMN largest_share REAL NOT NULL DEFAULT 0.0",
+                [],
+            )?;
+        }
         // A photo's or video's own Enhance settings (`EnhanceSettings`) as JSON, one row per
         // file; the row goes with the file.
         connection.execute_batch(
@@ -899,12 +913,24 @@ impl Database {
 
     /// Stores one step's strokes on a photo, their count of marks, and a new revision of that
     /// paint. Returns the revision, or `None` for an unknown id.
+    #[cfg(test)]
     pub fn set_step_strokes(
         &self,
         id: &str,
         step: &str,
         strokes: &str,
         marks: u32,
+    ) -> AppResult<Option<u32>> {
+        self.set_step_strokes_with_share(id, step, strokes, marks, 0.0)
+    }
+
+    pub fn set_step_strokes_with_share(
+        &self,
+        id: &str,
+        step: &str,
+        strokes: &str,
+        marks: u32,
+        largest_share: f64,
     ) -> AppResult<Option<u32>> {
         self.durable(|| {
             let known: bool = self.connection.query_row(
@@ -916,12 +942,12 @@ impl Database {
                 return Ok(None);
             }
             Ok(Some(self.connection.query_row(
-            "INSERT INTO step_paint (media_id, step, strokes, marks, rev) VALUES (?1, ?2, ?3, ?4, 1)
-             ON CONFLICT(media_id, step) DO UPDATE SET strokes = ?3, marks = ?4, rev = rev + 1
-             RETURNING rev",
-            params![id, step, strokes, marks],
-            |row| row.get(0),
-        )?))
+                "INSERT INTO step_paint (media_id, step, strokes, marks, rev, largest_share) VALUES (?1, ?2, ?3, ?4, 1, ?5)
+                 ON CONFLICT(media_id, step) DO UPDATE SET strokes = ?3, marks = ?4, rev = rev + 1, largest_share = ?5
+                 RETURNING rev",
+                params![id, step, strokes, marks, largest_share],
+                |row| row.get(0),
+            )?))
         })
     }
 
@@ -1156,6 +1182,56 @@ impl Database {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    pub fn update_media_probe_details(
+        &self,
+        path: &str,
+        source_format: Option<&str>,
+        bits: Option<u8>,
+        raw_cfa: Option<&str>,
+        fits: Option<&crate::types::FitsInfo>,
+    ) -> AppResult<()> {
+        let fits_json = fits.and_then(|info| serde_json::to_string(info).ok());
+        self.connection.execute(
+            "UPDATE media SET source_format=?2, bits=?3, raw_cfa=?4, fits_json=?5 WHERE path=?1",
+            params![path, source_format, bits.map(i64::from), raw_cfa, fits_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn job_ui(&self, id: &str) -> AppResult<Option<crate::results::ResultUi>> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT COALESCE(ui_json, '') FROM jobs WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .filter(|s| !s.is_empty())
+            .and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn record_job_skipped(
+        &self,
+        id: &str,
+        skipped: &[crate::results::SkippedStep],
+    ) -> AppResult<()> {
+        if skipped.is_empty() {
+            return Ok(());
+        }
+        self.durable(|| {
+            let mut ui = self.job_ui(id)?.unwrap_or_default();
+            ui.skipped = skipped.to_vec();
+            let serialized = serde_json::to_string(&ui)?;
+            self.connection.execute(
+                "UPDATE jobs SET ui_json=?2 WHERE id=?1",
+                params![id, serialized],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn start_media_probe(&self, path: &str) -> AppResult<()> {
@@ -2818,7 +2894,7 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         fps: row.get(7)?,
         duration_seconds: row.get(8)?,
         preview_data_url: row.get(9)?,
-        thumbnail_data_url: row.get(25)?,
+        thumbnail_data_url: row.get(30)?,
         probe_status: row.get(10)?,
         error: row.get(11)?,
         selected: row.get::<_, i64>(12)? != 0,
@@ -2838,6 +2914,23 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         image_sequence: row.get(21)?,
         sequence_fps: row.get(22)?,
         beside_folder: row.get(24)?,
+        source_format: row.get(25)?,
+        bits: row
+            .get::<_, Option<i64>>(26)?
+            .and_then(|value| u8::try_from(value).ok()),
+        raw_cfa: row.get(27)?,
+        fits: row
+            .get::<_, Option<String>>(28)?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
+        remove_generative: {
+            let share: f64 = row.get(29)?;
+            (share > crate::repair_mask::REMOVE_GENERATIVE_LIMIT).then_some(
+                crate::types::RemoveGenerativeLimit {
+                    share,
+                    limit: crate::repair_mask::REMOVE_GENERATIVE_LIMIT,
+                },
+            )
+        },
         step_areas: Default::default(),
         own_settings: None,
         skip_reason: None,

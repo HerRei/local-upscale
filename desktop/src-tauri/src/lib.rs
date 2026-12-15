@@ -41,6 +41,8 @@ mod gpu_notice;
 mod grants;
 mod hand_off;
 mod headless_smoke;
+#[cfg(test)]
+mod host_contracts_a_tests;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -78,6 +80,7 @@ mod shared_files;
 mod snapshot_changes;
 mod speed_probe;
 mod speeds;
+mod stamps_find;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -551,6 +554,8 @@ fn build_application(
                 found_marks::get_found_mask,
                 text_detect::text_detect,
                 text_detect::cancel_text_detect,
+                stamps_find::find_stamps,
+                stamps_find::cancel_find_stamps,
                 commands::clear_results,
                 commands::hide_result,
                 commands::trash_result,
@@ -593,6 +598,7 @@ fn build_application(
                 patch_preview::cancel_patch_preview,
                 autopilot::request_diagnosis,
                 autopilot::use_suggestion,
+                autopilot::suggestion_cost,
                 autopilot::undo_suggestion,
                 commands::clear_preview_regions,
                 commands::note_preview_crop,

@@ -868,9 +868,10 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
     )
 
     root = Path(__file__).resolve().parents[1]
-    edit_entries = json.loads(
+    raw_edit = json.loads(
         (root / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
     )
+    edit_entries = raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit
     desktop_manifest = json.loads(
         (root / "desktop" / "src-tauri" / "resources" / "model-catalog.json").read_text(
             encoding="utf-8"

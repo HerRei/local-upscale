@@ -1517,8 +1517,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         }
         _ => vec![first.clone()],
     };
-    let (job_steps, job_step_names) = job_steps_for(&message);
-    let offered = offer_stage_pictures(state, &mut message, !job_steps.is_empty())?;
+    let skipped_before_start = lock(&state.database)?
+        .job_ui(&first)?
+        .map(|ui| ui.skipped_before_start)
+        .unwrap_or_default();
+    let (job_steps, job_step_names) = job_steps_for_with_skipped(&message, &skipped_before_start);
+    let has_active_steps = job_steps.iter().filter(|s| !s.skipped_before_start).count() >= 2;
+    let offered = offer_stage_pictures(state, &mut message, has_active_steps)?;
     let step_files_run = offer_step_files(state, &mut message, offered, &first, ids.len())?;
     let run_ids = ids.clone();
     {
@@ -3208,6 +3213,25 @@ pub(crate) fn apply_job_envelope(
                     &string(data, "field_order"),
                 )?;
                 db.set_media_thumbnail(&path, &thumbnail)?;
+                let source_format = data.get("source_format").and_then(Value::as_str);
+                let bits = data
+                    .get("bits")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u8::try_from(v).ok());
+                let raw_cfa = data.get("raw_cfa").and_then(Value::as_str);
+                let fits = data
+                    .get("fits")
+                    .and_then(|v| serde_json::from_value::<crate::types::FitsInfo>(v.clone()).ok());
+                if source_format.is_some() || bits.is_some() || raw_cfa.is_some() || fits.is_some()
+                {
+                    db.update_media_probe_details(
+                        &path,
+                        source_format,
+                        bits,
+                        raw_cfa,
+                        fits.as_ref(),
+                    )?;
+                }
             }
             let mut used_by_ref = false;
             {
@@ -3270,6 +3294,9 @@ pub(crate) fn apply_job_envelope(
         "text_detected" | "text_detect_failed" => state
             .text_detect
             .deliver(data, envelope.message_type == "text_detect_failed")?,
+        "stamps_found" | "find_stamps_failed" => state
+            .stamps_find
+            .deliver(data, envelope.message_type == "find_stamps_failed")?,
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;
@@ -3475,8 +3502,16 @@ pub(crate) fn apply_job_envelope(
                 }
             }
             let name = runtime.job_step_names[at].clone();
-            runtime.status_title =
-                format!("Step {} of {} · {name}", at + 1, runtime.job_steps.len());
+            let active_count = runtime
+                .job_steps
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            let active_pos = runtime.job_steps[..=at]
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            runtime.status_title = format!("Step {active_pos} of {active_count} · {name}");
             runtime.status_detail = if model_name.is_empty() {
                 format!("Preparing {name}.")
             } else {
@@ -4047,6 +4082,7 @@ pub(crate) fn apply_job_envelope(
                     format!("{stopped}. {notes}")
                 };
             }
+            let skipped_steps = collect_skipped_steps(state, &id, data, &notes);
             {
                 let database = lock(&state.database)?;
                 database.finish_job_with_sha256(
@@ -4056,6 +4092,9 @@ pub(crate) fn apply_job_envelope(
                     &notes,
                     &string(data, "output_sha256"),
                 )?;
+                if !skipped_steps.is_empty() {
+                    database.record_job_skipped(&id, &skipped_steps)?;
+                }
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
                 if partial {
                     database.record_partial(&id, &partial_record(data))?;
@@ -4349,12 +4388,30 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
 /// A media probe carries the user's optional FFmpeg for formats LocalSR omits, plus any verified
 /// source file identity pinned when a launch or approved unsigned request admitted `path`.
 pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::Value {
-    let external = state
+    let (external, fits_stretch) = state
         .settings
         .lock()
-        .map(|settings| settings.external_ffmpeg_path.clone())
-        .unwrap_or_default();
+        .map(|settings| {
+            (
+                settings.external_ffmpeg_path.clone(),
+                settings.fits_stretch.clone(),
+            )
+        })
+        .unwrap_or_else(|_| (String::new(), "auto".into()));
     let mut data = json!({"media_path": path, "max_dimension": 2048, "external_ffmpeg": external});
+    let supports_fits = state
+        .engine
+        .lock()
+        .ok()
+        .and_then(|engine| {
+            engine
+                .as_ref()
+                .map(|info| info.features.iter().any(|f| f == "image_fits"))
+        })
+        .unwrap_or(false);
+    if supports_fits && fits_stretch != "auto" {
+        data["fits_stretch"] = json!(fits_stretch);
+    }
     if let Some(media) = lock(&state.database)
         .ok()
         .and_then(|database| database.get_media_by_path(path).ok().flatten())
@@ -4911,6 +4968,9 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     state
         .text_detect
         .fail_all("The engine stopped before it answered.");
+    state
+        .stamps_find
+        .fail_all("The engine stopped before it answered.");
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
     crate::speed_probe::engine_exited(state);
@@ -5135,10 +5195,26 @@ fn plan_step_name(
 
 /// The steps of a photo job of two or more stages, as the engine will run them, with
 /// their plan-line names. Any other job has none.
+#[cfg_attr(not(test), allow(dead_code))]
 fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
+    job_steps_for_with_skipped(message, &[])
+}
+
+/// Like `job_steps_for`, also inserting steps known not to run before start (unpainted `repair`,
+/// C14) marked `skipped_before_start: true` so they are shown without being counted in `Step x of y`.
+pub(crate) fn job_steps_for_with_skipped(
+    message: &Value,
+    skipped_before_start: &[String],
+) -> (Vec<JobStep>, Vec<String>) {
     let data = &message["data"];
     let stages = match data["stages"].as_array() {
-        Some(stages) if message["type"] == "job_request" && stages.len() >= 2 => stages,
+        Some(stages)
+            if message["type"] == "job_request"
+                && (stages.len() >= 2
+                    || (!stages.is_empty() && !skipped_before_start.is_empty())) =>
+        {
+            stages
+        }
         _ => return (Vec::new(), Vec::new()),
     };
     let target_name =
@@ -5154,7 +5230,7 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
         target: target_name.as_deref(),
     };
     let steps = crate::steps::registry();
-    stages
+    let (mut job_steps, mut names): (Vec<JobStep>, Vec<String>) = stages
         .iter()
         .map(|stage| {
             let kind = string(stage, "kind");
@@ -5187,18 +5263,51 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
             };
             (job_step, name)
         })
-        .unzip()
+        .unzip();
+    for skipped_id in skipped_before_start {
+        if skipped_id == "repair" && !job_steps.iter().any(|s| s.kind == "repair") {
+            let label = steps
+                .step("repair")
+                .map_or("Dust & scratches", |definition| definition.label.as_str())
+                .to_owned();
+            job_steps.insert(
+                0,
+                JobStep {
+                    kind: "repair".into(),
+                    fix: String::new(),
+                    model_id: String::new(),
+                    state: "skipped".into(),
+                    note: "No marks painted on this photo.".into(),
+                    preview_url: String::new(),
+                    kept: false,
+                    skipped_before_start: true,
+                },
+            );
+            names.insert(0, label);
+        }
+    }
+    (job_steps, names)
 }
 
 /// The position in `job_steps` of the stage a message reports, when the steps describe
-/// the stages the engine runs.
+/// the stages the engine runs. Steps with `skipped_before_start` were never sent to the
+/// engine and are skipped when mapping `stage_index`.
 fn job_step_index(runtime: &RuntimeStatus, data: &Value) -> Option<usize> {
     let count = usize::try_from(integer(data, "stage_count")).ok()?;
     let index = usize::try_from(integer(data, "stage_index")).ok()?;
-    (count == runtime.job_steps.len()
-        && index < count
-        && runtime.active_job_id == string(data, "job_id"))
-    .then_some(index)
+    if runtime.active_job_id != string(data, "job_id") || index >= count {
+        return None;
+    }
+    let active_indices: Vec<usize> = runtime
+        .job_steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| (!step.skipped_before_start).then_some(i))
+        .collect();
+    if active_indices.len() != count {
+        return None;
+    }
+    active_indices.get(index).copied()
 }
 
 /// High-frequency inference messages are already delivered through the typed
@@ -5249,7 +5358,87 @@ fn with_completion_sound<R: tauri::Runtime>(
     })
 }
 
-fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
+fn parse_skipped_array(data: &Value) -> Vec<crate::results::SkippedStep> {
+    data.get("skipped")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let step = item.get("step").and_then(Value::as_str)?.trim();
+                    let reason = item
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    (!step.is_empty()).then(|| crate::results::SkippedStep {
+                        step: step.to_owned(),
+                        reason: if reason.is_empty() {
+                            "could not run".into()
+                        } else {
+                            reason.to_owned()
+                        },
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_skipped_steps(
+    state: &AppState,
+    job_id: &str,
+    data: &Value,
+    notes: &str,
+) -> Vec<crate::results::SkippedStep> {
+    let from_payload = parse_skipped_array(data);
+    if !from_payload.is_empty() {
+        return from_payload;
+    }
+    let Ok(runtime) = state.runtime.lock() else {
+        return Vec::new();
+    };
+    if runtime.active_job_id != job_id {
+        return Vec::new();
+    }
+    let steps_reg = crate::steps::registry();
+    let mut skipped = Vec::new();
+    for (idx, step) in runtime.job_steps.iter().enumerate() {
+        if step.state != "skipped" || step.skipped_before_start {
+            continue;
+        }
+        let label = runtime
+            .job_step_names
+            .get(idx)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                let id = if !step.fix.is_empty() {
+                    step.fix.as_str()
+                } else {
+                    step.kind.as_str()
+                };
+                steps_reg
+                    .step(id)
+                    .map_or_else(|| id.to_owned(), |def| def.label.clone())
+            });
+        let reason = step.note.trim();
+        let reason = if !reason.is_empty() {
+            reason.to_owned()
+        } else if !notes.trim().is_empty() {
+            notes.trim().to_owned()
+        } else {
+            "could not run".into()
+        };
+        skipped.push(crate::results::SkippedStep {
+            step: label,
+            reason,
+        });
+    }
+    skipped
+}
+
+pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     if !lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish) {
         return None;
     }
@@ -5272,15 +5461,38 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
                 .map(str::to_owned)
         })
         .filter(|name| !name.is_empty());
-    let base = match file_name {
-        Some(name) => format!("{name} is ready."),
-        None => "Your enhanced media is ready.".to_owned(),
-    };
-    // An edit's notes say where it ran; only an upscale's notes name a fix that was left out.
+    let mut skipped = parse_skipped_array(data);
+    if skipped.is_empty() && !job_id.is_empty() {
+        skipped = state
+            .database
+            .lock()
+            .ok()
+            .and_then(|database| database.job_ui(&job_id).ok().flatten())
+            .map(|ui| ui.skipped)
+            .unwrap_or_default();
+    }
     let notes_are_info = data
         .get("notes_are_info")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if !notes_are_info && !skipped.is_empty() {
+        let subject = file_name.as_deref().unwrap_or("Your enhanced media");
+        return Some(if skipped.len() == 1 {
+            format!(
+                "{subject}: done. {} was skipped: {}",
+                skipped[0].step, skipped[0].reason
+            )
+        } else {
+            format!(
+                "{subject}: done. {} fixes were skipped; the Outputs card lists them.",
+                skipped.len()
+            )
+        });
+    }
+    let base = match file_name {
+        Some(name) => format!("{name} is ready."),
+        None => "Your enhanced media is ready.".to_owned(),
+    };
     Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {

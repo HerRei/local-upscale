@@ -34,6 +34,8 @@ pub enum Scope {
     },
     Plan {
         plan_id: String,
+        #[serde(default)]
+        offers: Vec<String>,
     },
     Trials {
         media_id: String,
@@ -282,8 +284,9 @@ fn scope_work(state: &AppState, catalog: &CatalogManifest, scope: &Scope) -> App
             (**input).clone(),
             true,
         )?,
-        Scope::Plan { plan_id } => {
-            let (media_id, input) = crate::autopilot::estimate_plan_input(state, plan_id)?;
+        Scope::Plan { plan_id, offers } => {
+            let (media_id, input) =
+                crate::autopilot::estimate_plan_input_with_offers(state, plan_id, offers)?;
             crate::commands::start_estimate_items(state, vec![media_id], input, true)?
         }
         Scope::Trials {

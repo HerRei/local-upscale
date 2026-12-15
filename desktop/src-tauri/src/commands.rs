@@ -44,6 +44,8 @@ const RAW_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
     "3fr", "iiq", "erf", "rwl", "mrw", "mef", "mos", "dcr", "kdc",
 ];
+/// The FITS extensions supported when the engine advertises `image_fits` (C4/C6, W-04).
+const FITS_EXTENSIONS: &[&str] = &["fits", "fit", "fts"];
 
 /// Whether the file is a camera RAW photo, by its extension (as the engine decides it).
 pub(crate) fn is_raw_photo(path: &str) -> bool {
@@ -51,6 +53,14 @@ pub(crate) fn is_raw_photo(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| RAW_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Whether the file is a FITS photo, by its extension (as the engine decides it).
+pub(crate) fn is_fits_photo(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| FITS_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
 }
 /// HEIC/HEIF (HEVC inside) and JPEG XL are decoded by macOS, which licenses the
 /// codec; LocalSR ships no decoder of its own for them.
@@ -195,7 +205,8 @@ pub(crate) fn start_edit_checked(
     };
     let (edit_vram_limit_mb, edit_allow_any_size, edit_allow_over_minimum) =
         edit_expert_options(state, &input)?;
-    let device = lock(&state.capabilities)?
+    let capabilities = lock(&state.capabilities)?.clone();
+    let device = capabilities
         .devices
         .iter()
         .find(|device| device.id == input.device)
@@ -208,6 +219,15 @@ pub(crate) fn start_edit_checked(
         edit_allow_over_minimum,
         lock(&state.engine)?.as_ref(),
     )?;
+    crate::editing::validate_edit_memory(
+        &model,
+        &capabilities,
+        &device,
+        input.max_dimension,
+        edit_allow_any_size,
+        edit_allow_over_minimum,
+    )
+    .map_err(AppError::Validation)?;
     let runtime = if model.runtime.as_deref() == Some("kandinsky5_i2i") {
         PathBuf::from("kandinsky5_i2i")
     } else {
@@ -440,7 +460,7 @@ fn prepare_edit_upscale(
     input.target_size = None;
     // Destinations are resolved for the edit and reused by its upscale.
     input.output_directory.clear();
-    if input.output_format == "dng" {
+    if input.output_format == "dng" || input.output_format == "fits" {
         input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
         input.output_bit_depth = 16;
     }
@@ -2219,7 +2239,12 @@ pub(crate) fn set_step_strokes_checked(
     {
         marks = 0;
     }
-    database.set_step_strokes(media_id, step, &json, marks)?;
+    let largest_share = if step == REMOVE_STEP && marks > 0 && media.width > 0 && media.height > 0 {
+        crate::repair_mask::largest_component_share(strokes, media.width, media.height)
+    } else {
+        0.0
+    };
+    database.set_step_strokes_with_share(media_id, step, &json, marks, largest_share)?;
     Ok(())
 }
 
@@ -2367,10 +2392,22 @@ pub fn save_settings(
         return Ok(());
     }
     let pins_before = lock(&state.settings)?.recipe_pins.clone();
+    let stretch_before = lock(&state.settings)?.fits_stretch.clone();
     save_settings_checked(&state, settings)?;
     // The Presets menu gives its shortcuts to the pins.
     if lock(&state.settings)?.recipe_pins != pins_before {
         native_menu::reconcile(&app);
+    }
+    if lock(&state.settings)?.fits_stretch != stretch_before {
+        let linear_fits: Vec<String> = lock(&state.database)?
+            .list_media()?
+            .into_iter()
+            .filter(|item| item.fits.is_some_and(|fits| fits.linear))
+            .map(|item| item.path)
+            .collect();
+        for path in linear_fits {
+            let _ = worker::send(&state, &worker::media_probe_request(&state, &path));
+        }
     }
     Ok(())
 }
@@ -2886,6 +2923,10 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
         || recipe
             .output_bit_depth
             .is_some_and(|depth| !matches!(depth, 8 | 16))
+        || recipe
+            .photo_bit_depth
+            .as_deref()
+            .is_some_and(|depth| !matches!(depth, "auto" | "8" | "16"))
         || (!recipe.video_container.is_empty()
             && !video_container_is_valid(&recipe.video_container))
         || (!recipe.video_codec.is_empty() && !video_codec_is_valid(&recipe.video_codec))
@@ -2913,7 +2954,10 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
     if recipe.task != "video"
         && recipe.output_bit_depth == Some(16)
         && !recipe.output_format.is_empty()
-        && !matches!(recipe.output_format.as_str(), "png" | "tif" | "dng")
+        && !matches!(
+            recipe.output_format.as_str(),
+            "png" | "tif" | "dng" | "fits"
+        )
     {
         return Err(AppError::Validation(
             "16-bit output is only supported for PNG and TIFF images.".into(),
@@ -3485,8 +3529,14 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         let features = engine_features(state)?;
         let catalog = lock(&state.catalog)?;
         for (item, photo_input, own_selection) in painted_inputs {
-            let extra =
-                optional_step_models(&catalog, &state.model_root(), &features, &photo_input, None)?;
+            let extra = optional_step_models_for_media(
+                &catalog,
+                &state.model_root(),
+                &features,
+                &photo_input,
+                Some(&item),
+                None,
+            )?;
             let photo_selection =
                 selection_with_step_models(own_selection.as_ref().unwrap_or(&selection), extra);
             runnable.push((item, photo_input, photo_selection));
@@ -3524,12 +3574,6 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     }
     destinations.remember_picker_choice(state)?;
     let engine = lock(&state.engine)?.clone();
-    // A job whose result goes to a launch's folder is marked, so a retry never goes there.
-    let launch_ui_json = ui_json(Some(&ResultUi {
-        launch_folder: true,
-        ..input.ui.clone().unwrap_or_default()
-    }))?;
-    let ui_json = ui_json(input.ui.as_ref())?;
     let mut admitted = Vec::with_capacity(runnable.len());
     let database = lock(&state.database)?;
     let queued = database.admit_jobs(|reserved| {
@@ -3591,16 +3635,20 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
                     };
                     let request = serde_json::to_value(request)?;
                     space.include(&request, item, native);
+                    let job_ui = if launch_folder.is_some() {
+                        ui_json(Some(&ResultUi {
+                            launch_folder: true,
+                            ..photo_input.ui.clone().unwrap_or_default()
+                        }))?
+                    } else {
+                        ui_json(photo_input.ui.as_ref())?
+                    };
                     Ok(NewJob {
                         chained_from: None,
                         id: job_id,
                         media_id: item.id.clone(),
                         request_json: request.to_string(),
-                        ui_json: if launch_folder.is_some() {
-                            launch_ui_json.clone()
-                        } else {
-                            ui_json.clone()
-                        },
+                        ui_json: job_ui,
                     })
                 },
             )
@@ -3756,6 +3804,31 @@ fn input_for_photo(
         photo_input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
         photo_input.output_bit_depth = 16;
     }
+    let fits = is_fits_photo(&media.path);
+    if photo_input.output_format == "fits" && !fits {
+        // Only a FITS photo keeps a FITS header: any other photo is saved as 16-bit TIFF (W-04).
+        photo_input.output_format = crate::job_plan::NOT_FITS_FORMAT.into();
+        photo_input.output_bit_depth = 16;
+    }
+    let resolved_depth = crate::job_plan::resolve_photo_bit_depth(
+        &photo_input.output_format,
+        photo_input.photo_bit_depth.as_deref(),
+        photo_input.output_bit_depth,
+        media.bits,
+    );
+    let has_16bit = engine_features(state)?
+        .iter()
+        .any(|feature| feature == "image_16bit");
+    photo_input.output_bit_depth = if resolved_depth == 16
+        && photo_input.photo_bit_depth.as_deref() == Some("auto")
+        && photo_input.output_bit_depth != 16
+        && matches!(photo_input.output_format.as_str(), "png" | "tif")
+        && !has_16bit
+    {
+        8
+    } else {
+        resolved_depth
+    };
     // The area a step works on: the photo's paint for it, drawn as a soft mask. A photo without
     // paint for a step runs it on the whole photo.
     let mut painted_area = false;
@@ -3778,6 +3851,12 @@ fn input_for_photo(
         let step = steps.step(&selection.step);
         if step.is_some_and(|step| step.requires_mask) {
             let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? else {
+                if selection.step == "repair" {
+                    let ui = photo_input.ui.get_or_insert_with(Default::default);
+                    if !ui.skipped_before_start.iter().any(|s| s == "repair") {
+                        ui.skipped_before_start.push("repair".into());
+                    }
+                }
                 continue;
             };
             selection.mask_path = Some(mask.to_string_lossy().into_owned());
@@ -8161,11 +8240,18 @@ pub async fn choose_media_files(
 ) -> AppResult<Vec<String>> {
     use tauri_plugin_dialog::DialogExt;
 
+    let mut extensions = MEDIA_DIALOG_EXTENSIONS.to_vec();
+    if engine_features(&state)?
+        .iter()
+        .any(|feature| feature == "image_fits")
+    {
+        extensions.extend_from_slice(FITS_EXTENSIONS);
+    }
     let dialog = app
         .dialog()
         .file()
         .set_title("Add media")
-        .add_filter("Images and video", MEDIA_DIALOG_EXTENSIONS);
+        .add_filter("Images and video", &extensions);
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
@@ -8519,6 +8605,8 @@ pub(crate) fn preview_batch_input(
         ask_output_directory: None,
         output_format: settings.output_format.clone(),
         output_bit_depth: settings.output_bit_depth,
+        photo_bit_depth: Some(settings.photo_bit_depth.clone()),
+        fits_stretch: settings.fits_stretch.clone(),
         output_scale: settings.output_scale,
         target_size: if effective_task == "upscale" {
             settings.target_size.clone()
@@ -8557,6 +8645,9 @@ pub(crate) fn preview_batch_input(
     if let Some(item) = media {
         if item.kind != "video" && input.output_format == "dng" && !is_raw_photo(&item.path) {
             input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
+        }
+        if item.kind != "video" && input.output_format == "fits" && !is_fits_photo(&item.path) {
+            input.output_format = crate::job_plan::NOT_FITS_FORMAT.into();
         }
     }
     Ok(input)
@@ -9707,7 +9798,7 @@ fn clear_completed_result_locked(runtime: &mut crate::types::RuntimeStatus) {
 
 /// HEIC, MOV and ProRes are written by macOS's own encoders, so only macOS accepts them.
 fn output_format_is_valid(format: &str) -> bool {
-    matches!(format, "png" | "jpg" | "tif" | "webp" | "dng")
+    matches!(format, "png" | "jpg" | "tif" | "webp" | "dng" | "fits")
         || (format == "heic" && cfg!(target_os = "macos"))
 }
 
@@ -10021,7 +10112,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     if !matches!(settings.quality.as_str(), "" | "quick" | "best" | "custom")
         || !matches!(
             settings.content.as_str(),
-            "" | "photo" | "illustration" | "film" | "old_video"
+            "" | "photo" | "illustration" | "film" | "old_video" | "astro" | "scan"
         )
         || settings.fixes.len() > limits.max_fix_chips
         || !settings
@@ -10040,6 +10131,8 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     }
     if !output_format_is_valid(&settings.output_format)
         || !matches!(settings.output_bit_depth, 8 | 16)
+        || !matches!(settings.photo_bit_depth.as_str(), "auto" | "8" | "16")
+        || !matches!(settings.fits_stretch.as_str(), "auto" | "none")
         || !video_container_is_valid(&settings.video_container)
         || !video_codec_is_valid(&settings.video_codec)
         || !matches!(settings.video_bit_depth, 8 | 10)
@@ -10059,7 +10152,10 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     }
     if settings.task != "video"
         && settings.output_bit_depth == 16
-        && !matches!(settings.output_format.as_str(), "png" | "tif" | "dng")
+        && !matches!(
+            settings.output_format.as_str(),
+            "png" | "tif" | "dng" | "fits"
+        )
     {
         return Err(AppError::Validation(
             "16-bit output is only supported for PNG and TIFF images.".into(),
@@ -10175,6 +10271,11 @@ fn validate_bit_depth_engine(
     if input.task != "video" && input.output_format == "dng" && !has("image_dng") {
         return Err(AppError::Validation(
             "This engine cannot save DNG files. Update LocalSR or choose another format.".into(),
+        ));
+    }
+    if input.task != "video" && input.output_format == "fits" && !has("image_fits") {
+        return Err(AppError::Validation(
+            "This engine cannot save FITS files. Update LocalSR or choose another format.".into(),
         ));
     }
     Ok(())
@@ -10532,6 +10633,15 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         output_directory: input.output_directory.clone(),
         output_format: input.output_format.clone(),
         output_bit_depth: input.output_bit_depth,
+        photo_bit_depth: input
+            .photo_bit_depth
+            .clone()
+            .unwrap_or_else(|| "auto".into()),
+        fits_stretch: if input.fits_stretch.is_empty() {
+            "auto".into()
+        } else {
+            input.fits_stretch.clone()
+        },
         preserve_metadata: input.preserve_metadata,
         jpeg_quality: input.jpeg_quality,
         device_id: input.device.clone(),
@@ -10877,7 +10987,7 @@ pub(crate) const INPAINT_MODEL_ID: &str = "migan";
 
 /// The model a Remove objects stage carries, by its `remove_method`.
 #[derive(Debug, PartialEq, Eq)]
-enum RemovalModel {
+pub(crate) enum RemovalModel {
     /// Classic: no model.
     None,
     /// GAN: MI-GAN, as Dust & scratches takes it (`optional_step_model`).
@@ -10910,10 +11020,11 @@ fn removal_bundles(model_root: &Path) -> AppResult<Vec<crate::editing::EditModel
 /// without one it is refused, or with `missing` the catalog's first bundle is recorded there.
 /// Auto takes an installed bundle when the engine can run it (it never downloads one) and
 /// otherwise MI-GAN, as GAN does.
-fn removal_model(
+pub(crate) fn removal_model(
     model_root: &Path,
     features: &[String],
     selection: &crate::types::StepStageSelection,
+    remove_generative: Option<crate::types::RemoveGenerativeLimit>,
     missing: Option<&mut Vec<String>>,
 ) -> AppResult<RemovalModel> {
     let method = removal_method(selection);
@@ -10921,6 +11032,17 @@ fn removal_model(
         return Ok(RemovalModel::None);
     }
     if method == "gan" {
+        return Ok(RemovalModel::Gan);
+    }
+    if let Some(over) = remove_generative {
+        if method == "generative" {
+            let share = (over.share * 100.0).ceil() as u32;
+            let limit = (over.limit * 100.0).floor() as u32;
+            return Err(AppError::Validation(format!(
+                "One painted object covers {share} % of the photo. Generative fills up to {limit} %; above that it tends to invent something new. Paint less, or use MI-GAN."
+            )));
+        }
+        // Automatic never picks the generative bundle above the limit (C12 / W-15).
         return Ok(RemovalModel::Gan);
     }
     let can_run = features
@@ -10965,6 +11087,17 @@ fn optional_step_models(
     model_root: &Path,
     features: &[String],
     input: &StartBatchInput,
+    missing: Option<&mut Vec<String>>,
+) -> AppResult<Vec<ResolvedStepModel>> {
+    optional_step_models_for_media(catalog, model_root, features, input, None, missing)
+}
+
+fn optional_step_models_for_media(
+    catalog: &crate::types::CatalogManifest,
+    model_root: &Path,
+    features: &[String],
+    input: &StartBatchInput,
+    media: Option<&crate::types::MediaItem>,
     mut missing: Option<&mut Vec<String>>,
 ) -> AppResult<Vec<ResolvedStepModel>> {
     let steps = crate::steps::registry();
@@ -10978,7 +11111,13 @@ fn optional_step_models(
             continue;
         };
         if step.id == REMOVE_STEP {
-            match removal_model(model_root, features, selection, missing.as_deref_mut())? {
+            match removal_model(
+                model_root,
+                features,
+                selection,
+                media.and_then(|item| item.remove_generative),
+                missing.as_deref_mut(),
+            )? {
                 RemovalModel::Generative(model_id, path) => {
                     models.push(ResolvedStepModel {
                         step: step.id.clone(),
@@ -11559,7 +11698,7 @@ fn cleanup_uses_native_runtime(
         }
         step.id == REMOVE_STEP
             && !matches!(
-                removal_model(&state.model_root(), features, selection, None),
+                removal_model(&state.model_root(), features, selection, None, None),
                 Ok(RemovalModel::None | RemovalModel::Gan)
             )
     })
@@ -11923,6 +12062,14 @@ fn build_job_request(
             expected_source_file_identity: None,
             output_format: input.output_format.parse::<OutputFormat>()?,
             output_bit_depth: input.output_bit_depth,
+            photo_bit_depth: None,
+            fits_stretch: if engine
+                .is_some_and(|info| info.features.iter().any(|f| f == "image_fits"))
+            {
+                input.fits_stretch.clone()
+            } else {
+                "auto".into()
+            },
             device: input.device.clone(),
             tile_size: input.tile_size,
             halo: input.halo,
@@ -13405,6 +13552,7 @@ pub(crate) fn model_slug(id: &str) -> String {
 pub(crate) fn media_kind(path: &Path) -> Option<&'static str> {
     let extension = extension(path)?;
     if IMAGE_EXTENSIONS.contains(&extension.as_str())
+        || FITS_EXTENSIONS.contains(&extension.as_str())
         || SYSTEM_IMAGE_EXTENSIONS.contains(&extension.as_str())
     {
         Some("image")
@@ -13420,6 +13568,7 @@ const MACOS_SYSTEM_IMAGE_EXTENSIONS: &[&str] = &["heic", "heif", "hif", "jxl"];
 fn media_kind_for_os(path: &Path, os: &str) -> Option<&'static str> {
     let extension = extension(path)?;
     if IMAGE_EXTENSIONS.contains(&extension.as_str())
+        || FITS_EXTENSIONS.contains(&extension.as_str())
         || (os == "macos" && MACOS_SYSTEM_IMAGE_EXTENSIONS.contains(&extension.as_str()))
     {
         Some("image")

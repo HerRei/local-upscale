@@ -226,6 +226,20 @@ pub struct ComponentLicense {
     pub url: String,
 }
 
+/// FITS-specific metadata probed from the file header (C4).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FitsInfo {
+    pub linear: bool,
+    pub mono: bool,
+}
+
+/// Largest connected painted object's share of the photo when it exceeds the Generative fill limit (C12).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct RemoveGenerativeLimit {
+    pub share: f64,
+    pub limit: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MediaItem {
     pub id: String,
@@ -285,6 +299,21 @@ pub struct MediaItem {
     /// until the next Start that names the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<String>,
+    /// Probed photo format, e.g. `fits`, `raw`, `tiff`, `png` (C4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_format: Option<String>,
+    /// Bit depth per channel of the source file (`8`, `16`, `32`) when known (C4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bits: Option<u8>,
+    /// Colour filter array of a camera RAW file (`bayer`, `xtrans`, `linear`, `other`) (C4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_cfa: Option<String>,
+    /// FITS header properties when `source_format` is `fits` (C4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<FitsInfo>,
+    /// Set when Remove objects' largest painted connected object exceeds the Generative fill limit (C12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_generative: Option<RemoveGenerativeLimit>,
     pub error: String,
     pub selected: bool,
 }
@@ -451,6 +480,8 @@ pub struct Recipe {
     pub output_format: String,
     #[serde(default)]
     pub output_bit_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_bit_depth: Option<String>,
     #[serde(default)]
     pub preserve_metadata: Option<bool>,
     #[serde(default)]
@@ -674,6 +705,12 @@ pub struct UiSettings {
     pub output_format: String,
     #[serde(default = "default_output_bit_depth")]
     pub output_bit_depth: u8,
+    /// Photo bit depth setting for PNG and TIFF: `auto`, `8`, or `16` (C6).
+    #[serde(default = "default_photo_bit_depth")]
+    pub photo_bit_depth: String,
+    /// Display/export stretch for linear FITS files: `auto` or `none` (C5).
+    #[serde(default = "default_fits_stretch")]
+    pub fits_stretch: String,
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device_id: String,
@@ -921,6 +958,14 @@ fn default_output_bit_depth() -> u8 {
     8
 }
 
+fn default_photo_bit_depth() -> String {
+    "auto".into()
+}
+
+fn default_fits_stretch() -> String {
+    "auto".into()
+}
+
 fn deserialize_stopped_job_result<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -1027,6 +1072,8 @@ impl Default for UiSettings {
             output_name_pattern: String::new(),
             output_format: "png".into(),
             output_bit_depth: default_output_bit_depth(),
+            photo_bit_depth: default_photo_bit_depth(),
+            fits_stretch: default_fits_stretch(),
             preserve_metadata: true,
             jpeg_quality: 98,
             device_id: "cpu".into(),
@@ -1138,6 +1185,9 @@ pub struct JobStep {
     pub preview_url: String,
     /// A full-size file of the step's picture exists.
     pub kept: bool,
+    /// Known not to run before the job starts (unpainted Dust & scratches); left out of `Step x of y` (C14).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped_before_start: bool,
 }
 
 /// The steps of the last finished lone photo job, for the step chips after it.
@@ -1304,6 +1354,27 @@ pub struct AutopilotPlan {
     /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<AutopilotApplied>,
+    /// Optional steps the check saw that LocalSR does not switch on by itself (C8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<AutopilotOffer>,
+}
+
+/// One optional step offered alongside a suggestion (`colour`, `repair`, or `dereflect`) (C8).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotOffer {
+    pub step: String,
+    pub code: String,
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Time and download cost for a suggestion plan with optional selected offers (C8).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotPlanCost {
+    pub added_cost: f64,
+    pub download_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<crate::estimate::Estimate>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -2305,6 +2376,10 @@ pub struct StartBatchInput {
     pub output_format: String,
     #[serde(default = "default_output_bit_depth")]
     pub output_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_bit_depth: Option<String>,
+    #[serde(default = "default_fits_stretch")]
+    pub fits_stretch: String,
     pub output_scale: u32,
     /// The photo's output size (`UiSettings::target_size`); photos only, and then the engine
     /// is sent this instead of `output_scale`.

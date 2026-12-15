@@ -37,7 +37,8 @@ def _refresh():
 
 
 REFRESH = _refresh()
-RAW = json.loads(REFRESH.CATALOG_PATH.read_text(encoding="utf-8"))
+_RAW_DOC = json.loads(REFRESH.CATALOG_PATH.read_text(encoding="utf-8"))
+RAW = _RAW_DOC["models"] if isinstance(_RAW_DOC, dict) else _RAW_DOC
 
 
 def test_the_catalog_carries_the_engines_memory_numbers():
