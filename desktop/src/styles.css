@@ -2096,6 +2096,27 @@ select:focus-visible {
   stroke: var(--warning);
   stroke-width: 1.5;
 }
+.mask-paint .found-region-outline {
+  fill: transparent;
+  pointer-events: all;
+  cursor: pointer;
+}
+.mask-paint .found-region-outline.omitted {
+  opacity: 0.32;
+  stroke-dasharray: 4 3;
+}
+.mask-paint .found-region-outline:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.current-mark-ring {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  outline: 1px solid var(--found-halo-dark);
+  pointer-events: none;
+}
 /* Found marks: the warning colour at the paint's strength with a two-tone halo (paint is a flat
    fill without one), so the two layers differ by shape and not only by colour. */
 .mask-paint .found-tint {
@@ -2323,6 +2344,27 @@ select:focus-visible {
 }
 .find-count {
   font-variant-numeric: tabular-nums;
+}
+.remove-find-kinds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0;
+}
+.remove-find-kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-md);
+  color: var(--text);
+  cursor: pointer;
+}
+.remove-find-kind.disabled {
+  color: var(--secondary);
+  cursor: default;
+}
+.remove-find-kind .pill.soon {
+  margin-left: auto;
 }
 .paint-action:disabled {
   cursor: default;

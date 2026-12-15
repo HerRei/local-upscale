@@ -19508,7 +19508,7 @@ describe('Dust & scratches', () => {
     expect(document.querySelector('.patch-frame')).toBeNull();
     expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
-    expect(value()!.textContent?.trim()).toBe('Paint…');
+    expect(value()!.textContent?.trim()).toBe('Nothing to fix');
     expect(value()!.title).toBe('Paint over the marks on this photo');
   });
 
@@ -19846,7 +19846,7 @@ describe('Dust & scratches', () => {
       await waitFor(() => expect(rowTitle()).toBe(WIDE_TITLE));
       expect(within(foot()).queryByText(/to download/)).toBeNull();
       expect(startButton()).toBeNull();
-      expect(value()!.textContent?.trim()).toBe('Paint…');
+      expect(value()!.textContent?.trim()).toBe('Nothing to fix');
     });
 
     it('ticked without marks on the open photo: warns in the panel foot without blocking Start', async () => {
@@ -19868,7 +19868,7 @@ describe('Dust & scratches', () => {
       // The plan line is the open photo's: it has no marks, so the step is not on it.
       expect(green2PlanLine()).not.toContain('Dust & scratches');
       expect(rowTitle()).toBe(`${WIDE_TITLE.slice(0, -1)} · 28 MB download`);
-      expect(value()!.textContent?.trim()).toBe('Paint…');
+      expect(value()!.textContent?.trim()).toBe('Nothing to fix');
     });
 
     it('one photo at a time, only the other painted: nothing is sent, so nothing is asked', async () => {
@@ -21759,11 +21759,13 @@ describe('Find marks', () => {
     });
     return snapshot;
   }
-  const trigger = () =>
-    screen.queryByRole('button', {
-      name: /^(Find…|\d+ found|Looking…)/,
-    }) as HTMLButtonElement | null;
   const toolbar = () => screen.queryByRole('toolbar', { name: 'Dust & scratches' });
+  const trigger = () =>
+    (toolbar()
+      ? within(toolbar()!).queryByRole('button', {
+          name: /^(Find…|\d+ marks?|Looking…)/,
+        })
+      : null) as HTMLButtonElement | null;
   const popover = () => screen.getByRole('group', { name: 'Find marks' });
 
   async function painting(snapshot: AppSnapshot) {
@@ -21781,7 +21783,7 @@ describe('Find marks', () => {
     expect(within(toolbar()!).getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
-  it('Find marks calls the command with 0.35 and the trigger reads 312 found', async () => {
+  it('Find marks calls the command with 0.35 and the trigger reads 312 marks', async () => {
     const user = await painting(dustSnapshot());
     expect(trigger()!.textContent?.trim()).toBe('Find…');
     api.findMarks.mockImplementationOnce(async () => {
@@ -21791,7 +21793,7 @@ describe('Find marks', () => {
     await user.click(trigger()!);
     await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
     await waitFor(() => expect(api.findMarks).toHaveBeenLastCalledWith('photo', 0.35));
-    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('312 found'));
+    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('312 marks'));
     expect(within(popover()).getByRole('button', { name: 'Find again' })).toBeTruthy();
     expect(within(popover()).getByText('312 found')).toBeTruthy();
   });
@@ -21819,7 +21821,7 @@ describe('Find marks', () => {
     await user.click(within(popover()).getByRole('button', { name: 'Stop' }));
     expect(api.cancelFindMarks).toHaveBeenCalledTimes(1);
     fail('Stopped.');
-    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('5 found'));
+    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('5 marks'));
     expect(within(popover()).queryByRole('alert')).toBeNull();
     expect(within(popover()).getByRole('button', { name: 'Find again' })).toBeTruthy();
   });
@@ -21847,11 +21849,11 @@ describe('Find marks', () => {
     expect(trigger()!.querySelector('.visually-hidden')?.textContent).toBe(', many');
   });
 
-  it('Remove found marks calls clear and keeps the paint', async () => {
+  it('Clear found marks calls clear and keeps the paint', async () => {
     const user = await painting(dustSnapshot(312, true, 2));
     await user.click(trigger()!);
     expect(within(popover()).getByText('312 found')).toBeTruthy();
-    await user.click(within(popover()).getByRole('button', { name: 'Remove found marks' }));
+    await user.click(within(popover()).getByRole('button', { name: 'Clear found marks' }));
     await waitFor(() => expect(api.clearFoundMarks).toHaveBeenCalledWith('photo'));
     expect(api.setStepStrokes).not.toHaveBeenCalled();
     expect(within(toolbar()!).getByRole('button', { name: 'Clear' }).getAttribute('title')).toBe(

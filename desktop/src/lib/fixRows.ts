@@ -391,9 +391,9 @@ export interface MediaFacts {
   open: boolean;
 }
 
-/** The value of a ticked Dust & scratches row: `Paint…`, `1 mark`, `3 marks`. */
+/** The value of a ticked Dust & scratches row: `Nothing to fix`, `1 mark`, `3 marks`. */
 export function marksValue(marks: number): string {
-  return marks > 0 ? `${marks} ${marks === 1 ? 'mark' : 'marks'}` : 'Paint…';
+  return marks > 0 ? `${marks} ${marks === 1 ? 'mark' : 'marks'}` : 'Nothing to fix';
 }
 
 /** The value's `title`; with several photos it adds how many have marks. */

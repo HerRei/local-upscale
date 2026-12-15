@@ -162,9 +162,9 @@
     startRepairStage,
     withStepStage,
   } from './lib/stepRows';
-  import { searchOf } from './lib/foundMarks';
+  import { marksCount, searchOf } from './lib/foundMarks';
   import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
-  import { textSearchState, textSensitivityOf } from './lib/textLines';
+  import { stampSearchState, textSearchState, textSensitivityOf } from './lib/textLines';
   import {
     generativeTooLargeTitle,
     paintedSteps,
@@ -676,24 +676,25 @@
     currentSettings: StepNameSettings,
     isVideo: boolean,
   ): void {
-    if (!jobId || steps.length < 2) {
+    const active = steps.filter((step) => !step.skipped_before_start);
+    if (!jobId || active.length < 2) {
       trackedStepJobId = '';
       trackedStepStates = [];
       clearSkippedStepLabel();
       return;
     }
-    const nextStates = steps.map((step) => step.state);
-    if (trackedStepJobId !== jobId || trackedStepStates.length !== steps.length) {
+    const nextStates = active.map((step) => step.state);
+    if (trackedStepJobId !== jobId || trackedStepStates.length !== active.length) {
       trackedStepJobId = jobId;
       trackedStepStates = nextStates;
       clearSkippedStepLabel();
       return;
     }
     // Keep a newly skipped step in the viewer corner for 4 s before the next step's label.
-    for (let index = 0; index < steps.length; index += 1) {
-      if (steps[index].state === 'skipped' && trackedStepStates[index] !== 'skipped') {
-        const name = stepName(steps[index], currentSettings, isVideo);
-        skippedStepLabel = `Step ${index + 1} of ${steps.length} · ${name} skipped`;
+    for (let index = 0; index < active.length; index += 1) {
+      if (active[index].state === 'skipped' && trackedStepStates[index] !== 'skipped') {
+        const name = stepName(active[index], currentSettings, isVideo);
+        skippedStepLabel = `Step ${index + 1} of ${active.length} · ${name} skipped`;
         if (skippedStepTimer) clearTimeout(skippedStepTimer);
         skippedStepTimer = setTimeout(() => {
           skippedStepTimer = undefined;
@@ -1561,9 +1562,7 @@
   $: startRepairDownload = startRepairStage({
     model: repairModelEntry,
     ticked: repairTicked,
-    startMarked: queueSelection.some(
-      (media) => media.kind === 'image' && (media.repair_marks ?? 0) > 0,
-    ),
+    startMarked: queueSelection.some((media) => media.kind === 'image' && marksCount(media) > 0),
     plan,
   });
   $: stepsReady = stepStagesReady(plan) && !startRepairDownload;
@@ -6060,6 +6059,7 @@
     findSensitivity,
     answeredSearches,
     textLines,
+    stampSearches,
     foundMask,
     foundBoxes,
     foundMaskKey,
@@ -6085,6 +6085,11 @@
     loadFoundMask,
     stopFind,
     clearFound,
+    findStampsOpen,
+    stopFindStamps,
+    toggleStampRegion,
+    clearFoundStamps,
+    paintOverStamps,
     savePaints,
     endPainting,
     showCropGuide,
@@ -6104,6 +6109,8 @@
       removeGenerativeInstalled,
       openPaint,
       removePreviewBlocked,
+      removeFindOffered,
+      removeFindDetectorMissing,
       textEntry,
       textOffered,
       textSensitivity,
@@ -6126,8 +6133,8 @@
   $: photosInQueue = snapshot.media.filter((media) => media.kind === 'image');
   let repairFacts: MediaFacts;
   $: repairFacts = {
-    marks: selectedImage?.repair_marks ?? 0,
-    marked: photosInQueue.filter((media) => (media.repair_marks ?? 0) > 0).length,
+    marks: marksCount(selectedImage),
+    marked: photosInQueue.filter((media) => marksCount(media) > 0).length,
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
@@ -6249,6 +6256,22 @@
     ? textSearchState($textLines, selectedImage.id, textSensitivity)
     : ({ status: 'idle' } as const);
   $: openTextLines = openTextSearch.status === 'found' ? openTextSearch.result.lines : [];
+
+  $: removeFindOffered = Boolean(
+    snapshot.engine?.features.includes('remove_find') &&
+    snapshot.engine?.features.includes(TEXT_DETECT_FEATURE),
+  );
+  $: textDetectorDownload = (snapshot.catalog.step_downloads ?? []).find(
+    (model) => model.model_id === 'ppocrv4_text_detector',
+  );
+  $: removeFindDetectorMissing = Boolean(textDetectorDownload && !textDetectorDownload.installed);
+  $: removeFindDetectorSize = textDetectorDownload?.size_bytes ?? 0;
+  $: openStampSearch = selectedImage
+    ? stampSearchState($stampSearches, selectedImage.id)
+    : ({ status: 'idle' } as const);
+  $: openStampRegions = openStampSearch.status === 'found' ? openStampSearch.result.regions : [];
+  $: openStampOmitted =
+    openStampSearch.status === 'found' ? openStampSearch.omitted : new Set<number>();
 
   // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
   // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
@@ -8085,6 +8108,18 @@
             : ''}
           onRemovePreview={removePreviewOffered ? () => void previewRemoval() : undefined}
           {removePreviewBlocked}
+          {removeFindOffered}
+          removeFindStatus={openStampSearch.status}
+          removeFindRegions={openStampRegions}
+          removeFindOmitted={openStampOmitted}
+          removeFindMessage={openStampSearch.status === 'failed' ? openStampSearch.message : ''}
+          {removeFindDetectorMissing}
+          {removeFindDetectorSize}
+          onFindStamps={(kinds) => void findStampsOpen(kinds)}
+          onStopFindStamps={() => void stopFindStamps()}
+          onToggleStampRegion={toggleStampRegion}
+          onPaintOverStamps={paintOverStamps}
+          onClearFoundStamps={clearFoundStamps}
           repairModel={Boolean(repairModelEntry)}
           repairModelMissing={repairModelEntry && !repairModelEntry.installed
             ? formatBytes(repairModelEntry.size_bytes)

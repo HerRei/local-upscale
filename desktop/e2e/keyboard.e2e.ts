@@ -298,24 +298,25 @@ test.describe('Find marks: stepping with N', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await page.locator('.fix-value[data-paints="repair"]').click();
-    await page.getByRole('button', { name: /^Find…/ }).click();
+    const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+    await bar.getByRole('button', { name: /^(Find…|\d+ marks?)/ }).click();
     await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-    await expect(page.getByRole('button', { name: /^312 found/ })).toBeVisible();
+    await expect(bar.getByRole('button', { name: /^315 marks/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('.paint-bar .pop')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /^312 found/ })).toHaveAttribute(
+    await expect(bar.getByRole('button', { name: /^315 marks/ })).toHaveAttribute(
       'title',
       'Looks for dust and scratches by itself · N shows the next one',
     );
   }
 
-  test('N goes to the first mark at 1:1, then on; Shift+N goes back', async ({ page }) => {
+  test('N rings the first mark and moves to it, then on; Shift+N goes back', async ({ page }) => {
     await found(page);
     const fitted = await transform(page);
     await page.keyboard.press('n');
     const first = await transform(page);
     expect(first).not.toBe(fitted);
-    await expect(page.getByRole('button', { name: '1:1' })).toHaveClass(/active/);
+    await expect(page.locator('.current-mark-ring')).toHaveCount(1);
     await page.keyboard.press('n');
     const second = await transform(page);
     expect(second).not.toBe(first);
@@ -328,7 +329,10 @@ test.describe('Find marks: stepping with N', () => {
 
   test('N does nothing with the popover open, and does not end painting', async ({ page }) => {
     await found(page);
-    await page.getByRole('button', { name: /^312 found/ }).click();
+    await page
+      .getByRole('toolbar', { name: 'Dust & scratches' })
+      .getByRole('button', { name: /^315 marks/ })
+      .click();
     const before = await transform(page);
     await page.keyboard.press('n');
     expect(await transform(page)).toBe(before);
