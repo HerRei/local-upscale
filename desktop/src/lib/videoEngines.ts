@@ -11,7 +11,7 @@ const GIB = 1024 ** 3;
 
 type VideoModel = Pick<
   CatalogVideoModel,
-  'model_id' | 'engine_kind' | 'min_unified_memory_gb' | 'min_vram_gb'
+  'model_id' | 'engine_kind' | 'min_unified_memory_gb' | 'min_vram_gb' | 'unsupported_backends'
 >;
 type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'>;
@@ -130,6 +130,66 @@ export function videoModelsForJob(
 
 const unavailable = (reason: string, tag = 'Unavailable'): VideoUnavailable => ({ reason, tag });
 
+/** Video-model unavailability copy kept in one place for UI gates and library rows. */
+export const VIDEO_UNAVAILABLE_COPY = {
+  notStarted: (engineName: string) => `${engineName} is unavailable until the engine has started.`,
+  notListed: (engineName: string) =>
+    `This installation supports frame-by-frame models. ${engineName} requires a compatible CUDA, ROCm or Metal engine.`,
+  flashNeedsMlx: 'FlashVSR needs the MLX runtime, which this installation does not have.',
+  wrongDevice: (engineName: string) =>
+    `${engineName} cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.`,
+  notForAppleGpu:
+    'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
+  notForAppleGpuTag: 'Not on Mac',
+  needsMacMemory: (engineName: string, needed: number, installed: number) =>
+    `${engineName} needs ${needed} GB of memory. This Mac has ${installed} GB.`,
+  needsMacMemoryTag: (needed: number) => `Needs ${needed} GB memory`,
+  needsGpuMemory: (engineName: string, needed: number, installed: number) =>
+    `${engineName} needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
+  needsGpuMemoryTag: (needed: number) => `Needs ${needed} GB GPU`,
+  unknownEngine: (engineName: string) => `This installation cannot run ${engineName}.`,
+  fallbackSummary: 'Not available on this device.',
+} as const;
+
+function memoryRequirementIssue(
+  engineName: string,
+  model: VideoModel,
+  capabilities: Capabilities,
+  deviceId: string,
+): VideoUnavailable | undefined {
+  if (deviceId === 'mps') {
+    if (model.unsupported_backends?.includes('mps')) {
+      return unavailable(
+        VIDEO_UNAVAILABLE_COPY.notForAppleGpu,
+        VIDEO_UNAVAILABLE_COPY.notForAppleGpuTag,
+      );
+    }
+    const needed = model.min_unified_memory_gb;
+    const installed = Math.round(capabilities.system_ram_total / GIB);
+    if (needed > 0 && installed > 0 && installed < needed)
+      return unavailable(
+        VIDEO_UNAVAILABLE_COPY.needsMacMemory(engineName, needed, installed),
+        VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
+      );
+    return undefined;
+  }
+  if (/^cuda(?::\d+)?$/.test(deviceId)) {
+    if (model.unsupported_backends?.includes('cuda')) {
+      return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName));
+    }
+    const needed = model.min_vram_gb;
+    const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
+    const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
+    if (needed > 0 && installed > 0 && installed < needed)
+      return unavailable(
+        VIDEO_UNAVAILABLE_COPY.needsGpuMemory(engineName, needed, installed),
+        VIDEO_UNAVAILABLE_COPY.needsGpuMemoryTag(needed),
+      );
+    return undefined;
+  }
+  return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName));
+}
+
 /**
  * Why a catalog video model cannot run here, or undefined when it can. The worker has to list
  * the model's engine, and the chosen device has to suit that engine.
@@ -142,18 +202,11 @@ export function videoModelUnavailable(
 ): VideoUnavailable | undefined {
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
   if (model.engine_kind === 'seedvr2') {
-    if (!listed)
-      return unavailable(
-        'This installation supports frame-by-frame models. SeedVR2 requires a compatible CUDA, ROCm or Metal engine.',
-      );
-    return /^(directml|xpu|openvino)(:|$)/.test(deviceId)
-      ? unavailable(
-          'SeedVR2 cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
-        )
-      : undefined;
+    if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2'));
+    return memoryRequirementIssue('SeedVR2', model, capabilities, deviceId);
   }
   if (model.engine_kind === 'flashvsr') {
-    if (!engine) return unavailable('FlashVSR is unavailable until the engine has started.');
+    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR'));
     const appleGpu = capabilities.devices.some((device) => device.id === 'mps');
     const isCuda = /^cuda(?::\d+)?$/.test(deviceId);
     if (!listed) {
@@ -162,87 +215,67 @@ export function videoModelUnavailable(
         // engine's limit is the Mac's unified memory. An unknown size is left to the engine.
         const needed = model.min_unified_memory_gb;
         const installed = Math.round(capabilities.system_ram_total / GIB);
-        if (installed > 0 && installed < needed)
+        if (needed > 0 && installed > 0 && installed < needed)
           return unavailable(
-            `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-            `Needs ${needed} GB memory`,
+            VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed),
+            VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
           );
-        return unavailable(
-          'FlashVSR needs the MLX runtime, which this installation does not have.',
-        );
+        return unavailable(VIDEO_UNAVAILABLE_COPY.flashNeedsMlx);
       }
-      return unavailable(
-        'This installation supports frame-by-frame models. FlashVSR requires a compatible CUDA, ROCm or Metal engine.',
-      );
+      return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('FlashVSR'));
     }
-    if (deviceId === 'mps') {
-      const needed = model.min_unified_memory_gb;
-      const installed = Math.round(capabilities.system_ram_total / GIB);
-      if (installed > 0 && installed < needed)
-        return unavailable(
-          `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB memory`,
-        );
-      return undefined;
-    }
-    if (isCuda) {
-      const needed = model.min_vram_gb;
-      const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
-      const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
-      if (needed > 0 && installed > 0 && installed < needed)
-        return unavailable(
-          `FlashVSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB GPU`,
-        );
-      return undefined;
+    if (deviceId === 'mps' || isCuda) {
+      return memoryRequirementIssue('FlashVSR', model, capabilities, deviceId);
     }
     if (appleGpu) {
       const needed = model.min_unified_memory_gb;
       const installed = Math.round(capabilities.system_ram_total / GIB);
-      if (installed > 0 && installed < needed)
-        return unavailable(
-          `FlashVSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB memory`,
-        );
-    }
-    return unavailable(
-      'FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
-    );
-  }
-  if (model.engine_kind === 'kandinsky_vsr') {
-    if (!engine) return unavailable('Kandinsky VSR is unavailable until the engine has started.');
-    if (!listed)
-      return unavailable(
-        'This installation supports frame-by-frame models. Kandinsky VSR requires a compatible CUDA, ROCm or Metal engine.',
-      );
-    if (deviceId === 'mps') {
-      const needed = model.min_unified_memory_gb;
-      const installed = Math.round(capabilities.system_ram_total / GIB);
-      if (installed > 0 && installed < needed)
-        return unavailable(
-          `Kandinsky VSR needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-          `Needs ${needed} GB memory`,
-        );
-      return undefined;
-    }
-    if (/^cuda(?::\d+)?$/.test(deviceId)) {
-      const needed = model.min_vram_gb;
-      const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
-      const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
-          `Kandinsky VSR needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-          `Needs ${needed} GB GPU`,
+          VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed),
+          VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
         );
-      return undefined;
     }
-    return unavailable(
-      'Kandinsky VSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
-    );
+    return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('FlashVSR'));
+  }
+  if (model.engine_kind === 'kandinsky_vsr') {
+    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Kandinsky VSR'));
+    if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('Kandinsky VSR'));
+    return memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId);
   }
   return listed
     ? undefined
-    : unavailable(`This installation cannot run ${videoEngineName(model.engine_kind)}.`);
+    : unavailable(VIDEO_UNAVAILABLE_COPY.unknownEngine(videoEngineName(model.engine_kind)));
+}
+
+/**
+ * Representative explanation when no temporal video model can run on `deviceId`: prefers the
+ * lowest memory requirement among listed models so a small GPU sees "Needs 8 GB", not 16 GB.
+ */
+export function videoUnavailableSummary(
+  models: readonly VideoModel[],
+  availability: Record<string, VideoUnavailable | undefined>,
+  deviceId: string,
+): string {
+  if (models.length === 0) return '';
+  let picked: VideoModel | undefined;
+  if (/^cuda(?::\d+)?$/.test(deviceId)) {
+    picked = [...models]
+      .filter((model) => model.min_vram_gb > 0 && !model.unsupported_backends?.includes('cuda'))
+      .sort((left, right) => left.min_vram_gb - right.min_vram_gb)[0];
+  } else if (deviceId === 'mps') {
+    picked = [...models]
+      .filter(
+        (model) => model.min_unified_memory_gb > 0 && !model.unsupported_backends?.includes('mps'),
+      )
+      .sort((left, right) => left.min_unified_memory_gb - right.min_unified_memory_gb)[0];
+  }
+  const target = picked ?? models[0];
+  return (
+    availability[target.model_id]?.reason ??
+    availability[models[0].model_id]?.reason ??
+    VIDEO_UNAVAILABLE_COPY.fallbackSummary
+  );
 }
 
 export function videoAvailability(

@@ -3392,18 +3392,35 @@ class WorkerServer:
                 "Frame interpolation works with the frame-by-frame engine in this version. "
                 "Choose Frame-by-frame or turn interpolation off."
             )
-        if model_kind == "seedvr2" and str(data.get("device", "")).split(":", 1)[0] in {
-            "directml",
-            "xpu",
-            "openvino",
-            "qnn",
-        }:
-            raise ValueError(
-                "SeedVR2 does not support this GPU backend. Choose frame-by-frame video "
-                "for Intel/DirectML, or a compatible CUDA, ROCm or Metal engine for SeedVR2."
-            )
-        if model_kind == "seedvr2" and (issue := seedvr2_runtime_issue()):
-            raise ValueError(issue)
+        if model_kind == "seedvr2":
+            raw_device = str(data.get("device", ""))
+            backend = raw_device.split(":", 1)[0]
+            if backend in {"directml", "xpu", "openvino", "qnn"}:
+                raise ValueError(
+                    "SeedVR2 does not support this GPU backend. Choose frame-by-frame video "
+                    "for Intel/DirectML, or a compatible CUDA, ROCm or Metal engine for SeedVR2."
+                )
+            if issue := seedvr2_runtime_issue():
+                raise ValueError(issue)
+            if backend == "cpu":
+                raise ValueError(
+                    "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
+                    "Frame by frame works on this computer."
+                )
+            if backend not in {"mps", "cuda", "auto"}:
+                raise ValueError(
+                    "SeedVR2 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
+                    "Frame by frame works on this computer."
+                )
+            catalog_video = VIDEO_CATALOG_BY_ID.get(video_model_id)
+            if backend == "mps" and (
+                (catalog_video is not None and "mps" in catalog_video.unsupported_backends)
+                or "fp8" in video_model_id.lower()
+            ):
+                raise ValueError(
+                    "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                )
         if model_kind == "flashvsr":
             raw_device = str(data.get("device", ""))
             backend = raw_device.split(":", 1)[0]

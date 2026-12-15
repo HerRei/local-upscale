@@ -82,25 +82,28 @@ export function stepName(
   );
 }
 
-/** Viewer and status-bar label for a job of two or more steps. */
+/** Viewer and status-bar label for a job of two or more steps (excluding `skipped_before_start`). */
 export function stepLabel(
   steps: readonly JobStep[],
   settings: StepNameSettings = { output_scale: 0 },
   isVideo = settings.task === 'video',
 ): string {
-  if (steps.length < 2) return '';
-  const runningIndex = steps.findIndex((step) => step.state === 'running');
+  const active = steps.filter((step) => !step.skipped_before_start);
+  const hadSkippedBeforeStart = active.length < steps.length;
+  if (active.length === 0) return '';
+  if (active.length < 2 && !hadSkippedBeforeStart) return '';
+  const runningIndex = active.findIndex((step) => step.state === 'running');
   if (runningIndex >= 0) {
-    const name = stepName(steps[runningIndex], settings, isVideo);
-    return `Step ${runningIndex + 1} of ${steps.length} · ${name}`;
+    const name = stepName(active[runningIndex], settings, isVideo);
+    return `Step ${runningIndex + 1} of ${active.length} · ${name}`;
   }
-  for (let index = steps.length - 1; index >= 0; index -= 1) {
-    const step = steps[index];
+  for (let index = active.length - 1; index >= 0; index -= 1) {
+    const step = active[index];
     if (step.state === 'skipped' || step.state === 'done') {
       const name = stepName(step, settings, isVideo);
       return step.state === 'skipped'
-        ? `Step ${index + 1} of ${steps.length} · ${name} skipped`
-        : `Step ${index + 1} of ${steps.length} · ${name}`;
+        ? `Step ${index + 1} of ${active.length} · ${name} skipped`
+        : `Step ${index + 1} of ${active.length} · ${name}`;
     }
   }
   return '';
@@ -108,10 +111,11 @@ export function stepLabel(
 
 /** Pair plan-line names with their live step states when they match the running job. */
 export function planMarks(steps: readonly JobStep[], names: readonly string[]): PlanMark[] {
-  if (steps.length < 2 || steps.length !== names.length) return [];
+  const active = steps.filter((step) => !step.skipped_before_start);
+  if (active.length < 2 || active.length !== names.length) return [];
   return names.map((name, index) => ({
     name,
-    state: steps[index].state,
+    state: active[index].state,
   }));
 }
 
@@ -161,10 +165,13 @@ export function resultStepChips(
   jobScale?: number,
 ): StepChip[] {
   const { steps, job_id: jobId } = lastSteps;
-  if (steps.length < 2) return [];
-  if (steps.some((step) => step.kind === 'edit' || step.kind === 'video')) return [];
-  const lastIndex = steps.length - 1;
-  return steps.map((step, index) => {
+  const active = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => !step.skipped_before_start);
+  if (active.length < 2) return [];
+  if (active.some(({ step }) => step.kind === 'edit' || step.kind === 'video')) return [];
+  const lastIndex = active[active.length - 1].index;
+  return active.map(({ step, index }) => {
     const isLast = index === lastIndex;
     const id = isLast ? jobId : `${jobId}#${index}`;
     const name = stepName(step, settings, false);
