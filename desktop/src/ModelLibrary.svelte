@@ -3211,6 +3211,7 @@
             : editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
           {@const isAddon = selectedEdit.kind === 'speed_addon'}
+          {@const memory = editPreviews?.find((entry) => entry.model_id === selectedEdit.model_id)}
           {@const timed = !isCustomEdit && fit !== 'too_heavy'}
           {@const editEst = !timed
             ? undefined
@@ -3273,12 +3274,24 @@
                 </dd>
               </div>
               {#if !isReflection}<div>
-                  <dt>Largest edit here</dt>
+                  <dt>{editPreviews ? 'Edit size' : 'Largest edit here'}</dt>
                   <dd>{editLimit ? `${editLimit} px` : '—'}</dd>
                 </div>{/if}
             {/if}
           </dl>
-          {#if fit !== 'unknown' && !isAddon}
+          {#if editPreviews && !isReflection && !isAddon}
+            <div class="fit">
+              <i class:warn={!memory?.plan}></i>
+              {#if memory?.plan}
+                {EDIT_FIT_LABELS.runs} · {memory.device === 'cpu'
+                  ? 'CPU · slower'
+                  : (snapshot.capabilities.devices.find((device) => device.id === memory.device)
+                      ?.name ?? editRuntimeLabel(editGpu, selectedEdit))}
+              {:else}
+                {memory?.message || 'Can’t check memory. Use Fix.'}
+              {/if}
+            </div>
+          {:else if fit !== 'unknown' && !isAddon}
             {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
             {@const sysState = !isReflection ? editSysStateFor(selectedEdit) : undefined}
             {@const systemTooHeavy = Boolean(sysState?.minimumExceedsTotal)}
@@ -3513,6 +3526,7 @@
                     type="button"
                     disabled={busy ||
                       Boolean(dl) ||
+                      (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                       (selectedEdit.terms_acceptance_required && !termsAccepted)}
                     on:click={() => void download(selectedEdit, termsAccepted)}
                     >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button

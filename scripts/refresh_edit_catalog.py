@@ -389,7 +389,19 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
     from localsr.core.edit_memory import EditMemory, plan_edit
     from localsr.core.image_edit import preview_edits
 
-    def case(name, device, host, free, gpu=0, *, target="", size=0, quick=True, pressure="low"):
+    def case(
+        name,
+        device,
+        host,
+        free,
+        gpu=0,
+        *,
+        target="",
+        size=0,
+        quick=True,
+        pressure="low",
+        include_all=False,
+    ):
         memory = EditMemory(
             host * GIB,
             int(free * GIB),
@@ -407,16 +419,22 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
                 else "full",
             }
             for model in models
-            if not target or model["model_id"] == target
+            if include_all or not target or model["model_id"] == target
         ]
         results = preview_edits(device, candidates, sampler=lambda _: memory)
         selected = next(
-            (row for row in results if row["plan"] and (target or row["automatic"])), None
+            (
+                row
+                for row in results
+                if row["plan"] and (row["model_id"] == target if target else row["automatic"])
+            ),
+            None,
         )
         details = [
             row
             for row in results
-            if row["model_id"]
+            if include_all
+            or row["model_id"]
             in {
                 target,
                 (selected or {}).get("model_id"),
@@ -452,6 +470,16 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
             case("PC 8 at 70 percent", "cuda:0", 8, 5.6, 4),
             case("PC 8 one byte short", "cuda:0", 8, exact - 1 / GIB, 4, target=flux["model_id"]),
             case("PC 8 exact reserve", "cuda:0", 8, exact, 4, target=flux["model_id"]),
+            case("Mac 16 Qwen Quick", "mps", 16, 11.2, target="qwen_edit_2511_q2_k"),
+            case(
+                "Mac 36 Qwen Balanced busy",
+                "mps",
+                36,
+                21,
+                target="qwen_edit_2511_q4_k_m",
+                size=768,
+                include_all=True,
+            ),
             case("Mac 36 automatic", "mps", 36, 24, target="qwen_edit_2511_q6_k", quick=False),
             case(
                 "Mac 36 explicit",

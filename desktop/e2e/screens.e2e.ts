@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import type { EditMemoryPreview } from '../src/lib/editing';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
@@ -45,6 +47,9 @@ import {
 // deliberate visual change and review the images in the diff.
 
 const VIDEO_PIXELS_HIDDEN = fileURLToPath(new URL('./hide-video-pixels.css', import.meta.url));
+const editMemoryCases = JSON.parse(
+  readFileSync(new URL('../../tests/fixtures/edit_memory_cases.json', import.meta.url), 'utf8'),
+) as { live: { name: string; results: EditMemoryPreview[] }[] };
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -927,14 +932,25 @@ test.describe('screens @visual', () => {
   });
 
   test('library edit sizes: Qwen Balanced with the picture and six sizes', async ({ page }) => {
-    await openApp(page, qwenMac36);
+    const preview = editMemoryCases.live.find(
+      (entry) => entry.name === 'Mac 36 Qwen Balanced busy',
+    )!;
+    await openApp(page, {
+      ...qwenMac36,
+      features: [...(qwenMac36.features ?? []), 'edit_memory_preview'],
+      settings: { ...qwenMac36.settings, edit_max_dimension: 768 },
+      editMemoryPreviews: preview.results,
+    });
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
-    await library.getByRole('button', { name: /^Qwen Image Edit 2511/ }).click();
     const quants = library.getByRole('list', { name: 'Quantisations' });
     await quants.getByRole('button', { name: /^Balanced, Q4_K_M/ }).click();
-    await quants.evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    const blocked = preview.results.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
+    const memoryNote = library.getByText(blocked.message, { exact: true });
+    await expect(memoryNote).toBeVisible();
+    await expect(library.getByRole('button', { name: /^Download 19/ })).toBeDisabled();
+    await memoryNote.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-edit-sizes');
   });
@@ -1001,6 +1017,10 @@ test.describe('screens @visual', () => {
     await openApp(page, {
       ...qwenMac16,
       installed: ['qwen_edit_2511_q2_k', 'qwen_edit_2511_lightning_4step'],
+      features: [...(qwenMac16.features ?? []), 'edit_memory_preview'],
+      settings: { ...qwenMac16.settings, edit_max_dimension: 0 },
+      editMemoryPreviews: editMemoryCases.live.find((entry) => entry.name === 'Mac 16 Qwen Quick')!
+        .results,
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -1009,6 +1029,7 @@ test.describe('screens @visual', () => {
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: /^Advanced/ }).click();
     await expect(page.locator('#edit-steps')).toBeDisabled();
+    await expect(page.locator('#edit-size option:checked')).toHaveText('Automatic · 512 px');
     await page.locator('#edit-steps').scrollIntoViewIfNeeded();
     await shoot(page, 'edit-quality-advanced');
   });

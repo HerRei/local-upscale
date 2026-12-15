@@ -2,6 +2,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import type { EditMemoryPreview } from '../src/lib/editing';
 import type {
   AppSnapshot,
   AutopilotAlternative,
@@ -96,6 +97,7 @@ export interface Scenario {
   editKinds?: EditKindRule[];
   platform?: string;
   editRuntime?: string;
+  editMemoryPreviews?: EditMemoryPreview[];
   /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
   memoryGb?: number;
   /**
@@ -2897,6 +2899,8 @@ function hostScript(scenario: Scenario): void {
           seconds: null,
           estimate: scenario.trialEstimate ?? null,
         }));
+      case 'preview_edit_memory':
+        return { device: args.device, busy: false, results: scenario.editMemoryPreviews ?? [] };
       case 'estimate_edit': {
         if (args.estimateV1 && scenario.editEstimate !== undefined) return scenario.editEstimate;
         const same = (call: HostCall) => {
