@@ -11,8 +11,9 @@ const BACKEND_RANK: Record<string, number> = {
   cuda: 0,
   rocm: 1,
   directml: 2,
-  mps: 3,
-  cpu: 4,
+  qnn: 3,
+  mps: 4,
+  cpu: 5,
 };
 
 export interface EngineOffer {
@@ -54,6 +55,8 @@ export function engineDisplayName(backend: string): string {
       return 'NVIDIA CUDA';
     case 'rocm':
       return 'AMD ROCm';
+    case 'qnn':
+      return 'Snapdragon (QNN)';
     case 'mps':
       return 'Apple Silicon (MPS)';
     default:
@@ -69,6 +72,8 @@ export function engineShortName(backend: string): string {
       return 'AMD';
     case 'directml':
       return 'DirectML';
+    case 'qnn':
+      return 'Snapdragon';
     default:
       return engineDisplayName(backend);
   }
@@ -91,6 +96,14 @@ export function recommendedEngineOffer(
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
   if (settings.privacy_choice_made === false) return null;
+  // Windows on ARM ships a single Snapdragon (QNN) engine holding CPU, Adreno GPU and NPU.
+  if (
+    engines.bundled_backend === 'qnn' ||
+    engines.active_backend === 'qnn' ||
+    engines.installed.some((item) => item.backend === 'qnn')
+  ) {
+    return null;
+  }
   const unavailableReason = engines.recommendation.cuda_unavailable_reason;
   const moved = engines.offer_after_move ?? '';
   if (

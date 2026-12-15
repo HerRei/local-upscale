@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import EmptyState from './EmptyState.svelte';
   import FileName from './FileName.svelte';
   import Icon from './Icon.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
+  import { OPENER_FEEDBACK_MS } from './lib/openers';
   import { imageFormatLabel, isSequenceName } from './lib/outputFormats';
   import { unfinishedLabel } from './lib/unfinished';
   import { editDimensions } from './lib/editing';
@@ -25,8 +27,59 @@
   export let openCompare: () => void;
   export let compareActive: boolean;
   export let error = '';
+  export let revealResult: ((path: string) => Promise<void>) | undefined = undefined;
+  export let openResult: ((path: string) => Promise<void>) | undefined = undefined;
+  /** External opener failure (e.g. from the status bar's Reveal/Open) shown on the matching card. */
+  export let openerError: { jobId?: string; path?: string; error: unknown } | null = null;
   /** Inputs the user closed; kept by the parent so the choice outlives a visit to the Inputs tab. */
   export let folded = new Set<string>();
+
+  let rowOpenerFeedback: { jobId: string; error: unknown } | null = null;
+  let rowOpenerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearRowOpenerFeedback(): void {
+    if (rowOpenerTimer) clearTimeout(rowOpenerTimer);
+    rowOpenerTimer = undefined;
+    rowOpenerFeedback = null;
+  }
+
+  function scheduleRowOpenerClear(): void {
+    if (rowOpenerTimer) clearTimeout(rowOpenerTimer);
+    rowOpenerTimer = setTimeout(clearRowOpenerFeedback, OPENER_FEEDBACK_MS);
+  }
+
+  async function runRowOpener(
+    jobId: string,
+    path: string,
+    action: (target: string) => Promise<void>,
+  ): Promise<void> {
+    try {
+      await action(path);
+      if (rowOpenerFeedback?.jobId === jobId) clearRowOpenerFeedback();
+    } catch (caught) {
+      rowOpenerFeedback = { jobId, error: caught };
+      scheduleRowOpenerClear();
+    }
+  }
+
+  function cardOpenerError(
+    result: ResultSummary | null,
+    local: { jobId: string; error: unknown } | null,
+    external: { jobId?: string; path?: string; error: unknown } | null,
+  ): unknown {
+    if (!result) return null;
+    if (local?.jobId === result.job_id) return local.error;
+    if (
+      external &&
+      ((external.jobId && external.jobId === result.job_id) ||
+        (external.path && external.path === result.output_path))
+    ) {
+      return external.error;
+    }
+    return null;
+  }
+
+  onDestroy(clearRowOpenerFeedback);
   function fold(id: string): void {
     folded = new Set(folded);
     if (folded.has(id)) folded.delete(id);
@@ -293,6 +346,49 @@
               </div>
               <span class="visually-hidden">, {group.media.name}</span>
             </button>
+            {#if entry.result && (revealResult || openResult || cardOpenerError(entry.result, rowOpenerFeedback, openerError))}
+              {@const cardErr = cardOpenerError(entry.result, rowOpenerFeedback, openerError)}
+              {#if cardErr}
+                <div class="row-opener-status">
+                  <OpenerFeedback
+                    error={cardErr}
+                    kind="file"
+                    onCopied={() => {
+                      if (rowOpenerFeedback?.jobId === entry.result?.job_id) {
+                        scheduleRowOpenerClear();
+                      }
+                    }}
+                  />
+                </div>
+              {:else if entry.result.available !== false}
+                <div class="row-opener-actions">
+                  {#if revealResult}
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() =>
+                        void runRowOpener(
+                          entry.result.job_id,
+                          entry.result.output_path,
+                          revealResult,
+                        )}>Reveal</button
+                    >
+                  {/if}
+                  {#if openResult}
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() =>
+                        void runRowOpener(
+                          entry.result.job_id,
+                          entry.result.output_path,
+                          openResult,
+                        )}>Open</button
+                    >
+                  {/if}
+                </div>
+              {/if}
+            {/if}
             <button
               class="pick-box"
               class:on={n > 0}
@@ -391,6 +487,13 @@
     font-size: var(--text-sm);
     white-space: normal;
     line-height: 1.35;
+  }
+  .row-opener-actions,
+  .row-opener-status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex: none;
   }
   /* The box at the row's end: empty until picked, then the slot number, like a checkbox. */
   .pick-box {

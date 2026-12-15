@@ -1,11 +1,14 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import { openUserGuide } from './lib/api';
   import { updateState } from './lib/updates';
 
   /** Whether the anonymous update-check count is on, so the notice describes it truthfully. */
   export let anonymousUpdateCount = true;
   export let checkAtLaunch = true;
+  export let setupPending = false;
+  export let setupFinishedInSession = false;
 
   const SEEN_KEY = 'localsr.welcome.seen';
   // Check for Updates lives in the app menu on macOS and under Help elsewhere.
@@ -20,13 +23,30 @@
     }
   }
 
-  let visible = !seen();
+  let dismissed = seen();
+  let suppressedBySetup = setupPending || setupFinishedInSession;
+  let guideError: unknown = null;
+
+  $: if (setupPending || setupFinishedInSession) {
+    suppressedBySetup = true;
+  }
+  export let visible = false;
+  $: visible = !dismissed && !suppressedBySetup && !setupPending && !setupFinishedInSession;
 
   // Store editions update through the Store and never send the count.
   $: counts = $updateState.configured && !$updateState.managed_by_store;
 
+  async function openGuide(): Promise<void> {
+    guideError = null;
+    try {
+      await openUserGuide();
+    } catch (caught) {
+      guideError = caught;
+    }
+  }
+
   function close(): void {
-    visible = false;
+    dismissed = true;
     try {
       window.localStorage.setItem(SEEN_KEY, '1');
     } catch {
@@ -52,9 +72,12 @@
               : 'At launch LocalSR checks for updates; the anonymous update-check count is off.'}</span
         >
       {/if}
+      {#if guideError}
+        <OpenerFeedback error={guideError} kind="link" />
+      {/if}
     </div>
     <div class="buttons">
-      <button class="button compact" type="button" on:click={() => void openUserGuide()}
+      <button class="button compact" type="button" on:click={() => void openGuide()}
         >User guide</button
       >
       <button class="button compact" type="button" on:click={close}>Got it</button>

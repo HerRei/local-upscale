@@ -23,4 +23,24 @@ describe('captureFrontendErrors', () => {
       dispose();
     }
   });
+
+  it('an opener failure is not kept as a crash report', async () => {
+    const { recordFrontendError } = await import('./api');
+    vi.mocked(recordFrontendError).mockClear();
+    const dispose = captureFrontendErrors(window);
+    try {
+      const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;
+      Object.defineProperty(rejection, 'reason', {
+        value: { code: 'no_handler', path_or_url: '/tmp/out.png' },
+      });
+      window.dispatchEvent(rejection);
+      expect(recordFrontendError).not.toHaveBeenCalled();
+
+      // A genuine unhandled error afterwards is still captured.
+      window.dispatchEvent(new ErrorEvent('error', { error: new Error('real crash') }));
+      expect(recordFrontendError).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
 });

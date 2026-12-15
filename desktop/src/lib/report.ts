@@ -1,4 +1,15 @@
 import type { StoredCrashReport } from './api';
+import type { AppSnapshot } from './types';
+
+export function reportBuildLine(platform: string, build?: AppSnapshot['build'] | null): string {
+  if (!build) return '';
+  const os = platform.trim().toLowerCase();
+  const osName =
+    os === 'windows' ? 'windows' : os === 'macos' ? 'macos' : os === 'linux' ? 'linux' : os;
+  const arch = build.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  const base = osName ? `${osName}-${arch}` : arch;
+  return build.labs ? `${base} (Labs)` : base;
+}
 
 const MEDIA_EXT_RE =
   /\.(?:jpe?g|png|webp|tiff?|dng|heic|raw|mp4|mov|mkv|avi|webm|gif|bmp|arw|nef|cr2|cr3|gguf|safetensors|pth|pt|ckpt)$/i;
@@ -178,6 +189,7 @@ export function reportUrl(
   platform: string,
   diagnostics: string,
   title = '',
+  build?: AppSnapshot['build'],
 ): string {
   const url = new URL('https://github.com/HerRei/local-upscale/issues/new');
   url.searchParams.set('template', 'bug_report.yml');
@@ -185,6 +197,14 @@ export function reportUrl(
   url.searchParams.set('what-happened', happened);
   url.searchParams.set('version', version);
   url.searchParams.set('operating-system', platform);
-  if (diagnostics) url.searchParams.set('hardware', diagnostics);
+  const buildLine = build?.labs ? reportBuildLine(platform, build) : '';
+  const hardware = buildLine
+    ? diagnostics
+      ? diagnostics.includes(buildLine)
+        ? diagnostics
+        : `Build: ${buildLine}\n${diagnostics}`
+      : `Build: ${buildLine}`
+    : diagnostics;
+  if (hardware) url.searchParams.set('hardware', hardware);
   return url.toString();
 }

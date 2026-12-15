@@ -38,6 +38,7 @@
     openCompare: () => void;
     compareActive: boolean;
     historyError?: string;
+    openerError?: { jobId?: string; path?: string; error: unknown } | null;
     items: MediaItem[];
     jobs: JobRecord[];
     activeJobId: string;
@@ -76,6 +77,7 @@
     openCompare,
     compareActive,
     historyError = '',
+    openerError = null,
     items,
     jobs,
     activeJobId,
@@ -508,6 +510,7 @@
       {openCompare}
       {compareActive}
       error={historyError}
+      {openerError}
       bind:folded={foldedOutputs}
     />
   {:else if list.length === 0}

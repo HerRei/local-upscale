@@ -9933,6 +9933,29 @@ pub fn open_privacy_page() -> AppResult<()> {
     )
 }
 
+pub(crate) const LICENCES_PAGE_URL: &str =
+    "https://github.com/HerRei/local-upscale/blob/main/THIRD_PARTY_NOTICES.md";
+
+#[tauri::command]
+pub fn open_licences_page() -> AppResult<()> {
+    open_detached_coded(
+        LICENCES_PAGE_URL,
+        LICENCES_PAGE_URL,
+        "could not open the licences page",
+    )
+}
+
+pub(crate) const SOURCE_CODE_URL: &str = "https://github.com/HerRei/local-upscale";
+
+#[tauri::command]
+pub fn open_source_page() -> AppResult<()> {
+    open_detached_coded(
+        SOURCE_CODE_URL,
+        SOURCE_CODE_URL,
+        "could not open the source code page",
+    )
+}
+
 /// FFmpeg stays the user's own action: LocalSR never downloads or bundles it.
 #[tauri::command]
 pub fn open_ffmpeg_download_page() -> AppResult<()> {

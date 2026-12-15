@@ -137,4 +137,17 @@ test.describe('dialog keyboard behaviour', () => {
     });
     expect(outline).toMatch(/^none /);
   });
+
+  test('About: open from the menu event, close with Esc', async ({ page }) => {
+    await openApp(page, { ...withOutputs, worker: 'ready' });
+    const start = page.getByRole('button', { name: 'Upscale all 2' });
+    await start.focus();
+    await emit(page, 'native-menu-action', 'open_about');
+    const about = page.getByRole('dialog', { name: 'About LocalSR' });
+    await expect(about).toBeVisible();
+    await expect(about.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(about).toHaveCount(0);
+    await expect(start).toBeFocused();
+  });
 });

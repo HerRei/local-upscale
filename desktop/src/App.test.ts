@@ -350,6 +350,8 @@ const api = vi.hoisted(() => ({
   cancelTextDetect: vi.fn(async () => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
+  openLicencesPage: vi.fn(async () => undefined),
+  openSourcePage: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
   revealResult: vi.fn(async () => undefined),
   saveResultAs: vi.fn(async (_path: string): Promise<{ name: string } | null> => ({
@@ -9891,6 +9893,11 @@ describe('first-launch setup screen', () => {
   it('shows defaults, previews live, saves everything on Done', async () => {
     const snapshot = readySnapshot();
     snapshot.settings.privacy_choice_made = false;
+    const original = api.updateStatus.getMockImplementation();
+    onTestFinished(() => {
+      if (original) api.updateStatus.mockImplementation(original);
+    });
+    api.updateStatus.mockResolvedValue({ ...(await api.updateStatus()), configured: true });
     const user = await mountWith(snapshot);
     const dialog = await screen.findByRole('dialog', { name: 'Welcome to LocalSR' });
     expect(

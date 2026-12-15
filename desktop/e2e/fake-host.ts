@@ -79,8 +79,10 @@ export interface Scenario {
   };
   /** C23: Make update/engine catalog fetches reject with coded `{ code: 'unreachable', hosts, portable_url }`. */
   unreachableHosts?: string[] | { hosts: string[]; portableUrl?: string };
-  /** C21: Make `open_result`, `reveal_result`, and `open_privacy_page` reject with `{ code: 'no_handler', path_or_url }`. */
+  /** C21: Make `open_result`, `reveal_result`, and link openers reject with `{ code: 'no_handler', path_or_url }`. */
   openNoHandler?: boolean;
+  /** Override whether the build has a configured update feed (defaults to true for `update` or `privacyPending`). */
+  updateConfigured?: boolean;
   /** C18: Per-photo `own_settings` overrides (1-based photo index). */
   mediaOwnSettings?: Record<number, EnhanceSettings | null>;
   /** C19: Per-photo `skip_reason` overrides (1-based photo index) and finished queue summary. */
@@ -2233,7 +2235,7 @@ function hostScript(scenario: Scenario): void {
   let crashReports = structuredClone(scenario.crashReports ?? []);
   // A portable copy only reports a new version, as the .deb does: nothing to download.
   const updateStatus = (): Json => ({
-    configured: Boolean(scenario.update),
+    configured: scenario.updateConfigured ?? Boolean(scenario.update || scenario.privacyPending),
     managed_by_store: false,
     managed_by_package_manager: false,
     portable: Boolean(scenario.portable),
@@ -4109,11 +4111,25 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'open_result':
       case 'reveal_result':
-      case 'open_privacy_page': {
+      case 'open_privacy_page':
+      case 'open_user_guide':
+      case 'open_download_page':
+      case 'open_licences_page':
+      case 'open_source_page': {
         if (scenario.openNoHandler) {
+          const fallbackUrl: Record<string, string> = {
+            open_privacy_page: 'https://localsr.com/privacy/',
+            open_user_guide: 'https://localsr.com/guide/',
+            open_download_page: 'https://localsr.com/download/',
+            open_licences_page:
+              'https://github.com/HerRei/local-upscale/blob/main/THIRD_PARTY_NOTICES.md',
+            open_source_page: 'https://github.com/HerRei/local-upscale',
+          };
           throw {
             code: 'no_handler',
-            path_or_url: String(args.path ?? 'https://localsr.com/privacy'),
+            path_or_url: String(
+              args.path ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
+            ),
           };
         }
         return null;

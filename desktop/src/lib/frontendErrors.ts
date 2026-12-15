@@ -1,4 +1,5 @@
 import { recordFrontendError } from './api';
+import { isNoHandlerError } from './openers';
 
 /** Capture only the first unhandled frontend error in this launch. */
 export function captureFrontendErrors(target: Window = window): () => void {
@@ -8,6 +9,8 @@ export function captureFrontendErrors(target: Window = window): () => void {
     if (typeof document !== 'undefined') {
       document.documentElement?.classList.remove('theme-loading');
     }
+    // Missing desktop opener handlers are shown in place and never kept as crash text (W-27).
+    if (isNoHandlerError(reason)) return;
     if (captured) return;
     captured = true;
     const message = reason instanceof Error ? reason.message : String(reason ?? fallback);

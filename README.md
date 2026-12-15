@@ -150,8 +150,9 @@ There is no account, and your images and videos are never uploaded.
 
 A fresh install starts with a short setup, and nothing goes over the network before
 you finish it. Its first page has three switches: automatic update checks, an
-anonymous update count and crash reports. All three are on by default, and you can
-switch each one off there or later in Settings.
+anonymous update count and crash reports. Automatic update checks and crash reports
+start on, while the anonymous update count starts off unless you switch it on; you can
+change each one there or later in Settings.
 
 - **Update check:** at launch, LocalSR reads its update feed (for the beta,
   `localsr.com/updates/beta.json`). Updates come from GitHub Releases, and the app

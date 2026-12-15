@@ -291,4 +291,35 @@ describe('engine helpers', () => {
       'new',
     );
   });
+
+  it('qnn reads Snapdragon (QNN)', () => {
+    expect(engineDisplayName('qnn')).toBe('Snapdragon (QNN)');
+    expect(engineShortName('qnn')).toBe('Snapdragon');
+  });
+
+  it('no engine offer on a one-engine build', () => {
+    const snapshot = demoSnapshot({ armQnn: true });
+    const qnnEngines = {
+      supported: true,
+      managed_by_store: false,
+      configured: true,
+      active_backend: 'qnn',
+      active_engine_id: 'windows-arm64-qnn-080',
+      bundled_backend: 'qnn',
+      installed: [
+        {
+          id: 'windows-arm64-qnn-080',
+          backend: 'qnn',
+          bundled: true,
+          active: true,
+          path: '/engines/qnn',
+        },
+      ],
+      recommendation: { backend: 'qnn', adapter_name: 'Snapdragon X Elite NPU' },
+      catalog: [],
+      download: { stage: 'idle', backend: '', engine_id: '', downloaded: 0, total: 0 },
+    };
+    expect(recommendedEngineOffer(qnnEngines, snapshot.settings)).toBeNull();
+    expect(engineListRows(qnnEngines).map((row) => row.label)).toEqual(['Snapdragon (QNN)']);
+  });
 });

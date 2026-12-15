@@ -138,6 +138,25 @@ describe('DownloadDetail', () => {
     expect(line.update(true, 'rocm', 50_000_000, 1_000_000_000, 21)).toBe('50 MB of 1.0 GB');
     expect(line.update(false, '', 0, 0, 22)).toBe('');
   });
+
+  it('a resumed download reads Resuming… until bytes arrive', () => {
+    const detail = new DownloadDetail();
+    const total = 4_900_000_000;
+    detail.observe({ done: 1_200_000_000, total, received: 0, phase: 'downloading' }, 0);
+    expect(detail.text(0)).toBe('Resuming…');
+    detail.observe({ done: 1_212_000_000, total, received: 12_000_000, phase: 'downloading' }, 1);
+    expect(detail.text(1)).toBe('1.2 of 4.9 GB');
+
+    const line = new SingleDownloadLine();
+    expect(line.update(true, 'cuda', 0, total, 0, { resumed: true, received: 0 })).toBe(
+      'Resuming…',
+    );
+    expect(line.resuming).toBe(true);
+    expect(
+      line.update(true, 'cuda', 50_000_000, total, 1, { resumed: true, received: 50_000_000 }),
+    ).toBe('50 MB of 4.9 GB');
+    expect(line.resuming).toBe(false);
+  });
 });
 
 describe('downloadFailureText', () => {
