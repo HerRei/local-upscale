@@ -6717,7 +6717,7 @@ describe('LocalSR desktop interface', () => {
           fixes: ['jpeg', 'blur'],
           fix_stages: [
             { fix: 'jpeg', model_id: 'fbcnn_color' },
-            { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' },
+            { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' },
           ],
         }),
       ),
@@ -6966,10 +6966,10 @@ describe('LocalSR desktop interface', () => {
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
           fixes: ['noise', 'blur'],
-          selected_model_id: 'nafnet_reds_deblur',
+          selected_model_id: 'nafnet_gopro_deblur',
           fix_stages: [
             { fix: 'noise', model_id: 'scunet_color_real_psnr' },
-            { fix: 'blur', model_id: 'nafnet_reds_deblur' },
+            { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
           ],
         }),
       ),
@@ -7382,7 +7382,7 @@ it('asks for FFmpeg before starting an H.264 export instead of failing later', a
 });
 
 describe('Several fixes in one pass', () => {
-  const blur = { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' };
+  const blur = { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' };
   const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
   const rows = () => within(screen.getByRole('list', { name: 'Stages' })).getAllByRole('listitem');
   const labels = () => rows().map((row) => row.querySelector('.stage')?.textContent);
@@ -7535,7 +7535,7 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         quality: 'best',
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
         halo: 32,
         fixes: ['jpeg', 'noise', 'blur'],
         fix_stages: [jpeg, noise, blur],
@@ -7650,7 +7650,7 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
         fix_stages: [blur],
       }),
     );
@@ -7700,7 +7700,7 @@ describe('Several fixes in one pass', () => {
     const recipe = api.saveRecipe.mock.calls[0][0];
     expect(recipe.fixes).toEqual(['blur', 'noise']);
     expect(recipe.stages).toEqual([
-      { kind: 'restore', model_id: 'nafnet_reds_deblur', fix: 'blur' },
+      { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
       { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
       { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
@@ -7919,7 +7919,7 @@ describe('Several fixes in one pass', () => {
       fixes: ['blur', 'jpeg'],
       fix_stages: [blur, jpeg],
     });
-    for (const id of ['nafnet_reds_deblur', 'fbcnn_color']) {
+    for (const id of ['nafnet_gopro_deblur', 'fbcnn_color']) {
       const model = snapshot.catalog.models.find((entry) => entry.model_id === id)!;
       model.installed = false;
       model.terms_acceptance_required = true;
@@ -7927,7 +7927,7 @@ describe('Several fixes in one pass', () => {
     const user = await mountWith(snapshot);
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     const blurNeeds = within(foot)
-      .getByText('Blur · NAFNet REDS Deblur')
+      .getByText('Blur · NAFNet GoPro Deblur')
       .closest('.needs-you') as HTMLElement;
     const jpegNeeds = within(foot)
       .getByText('JPEG · FBCNN Color')
@@ -11213,7 +11213,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     const colourTip = within(sheet).getByRole('button', { name: 'About Colour' });
     await user.click(colourTip);
     expect(screen.getByRole('tooltip').textContent).toBe(
-      "Adds colour to black-and-white photos, where colours are the model's guess. Colour photos get recoloured too.",
+      'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.',
     );
 
     expect(screen.queryByRole('button', { name: 'Change the colour fix model' })).toBeNull();
@@ -12964,11 +12964,11 @@ describe('Size decides', () => {
     expect(document.querySelectorAll('.recipe-grid small')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Change…' })).toBeNull();
 
-    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_reds_deblur.
+    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_gopro_deblur.
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_reds_deblur',
+        selected_model_id: 'nafnet_gopro_deblur',
       }),
     );
     expect(startBtn.disabled).toBe(false);
@@ -18293,7 +18293,14 @@ describe('Stabilise', () => {
   it('draws no band over a finished comparison', async () => {
     const snapshot = shakySnapshot();
     snapshot.settings.step_stages = [stage('medium')];
+    const done = historyOf('clip', [
+      row('done-clip', { kind: 'video', output_path: '/out/done-clip.mp4' }),
+    ]);
+    api.listAllMediaResults.mockResolvedValue([done]);
     const user = await mountWith(snapshot);
+    await waitFor(() =>
+      expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy(),
+    );
     await user.click(
       await within(screen.getByRole('group', { name: 'Motion & timing' })).findByRole('button', {
         name: /^Medium/,
@@ -18377,7 +18384,7 @@ describe('Low light', () => {
     expect(rowOf().getAttribute('title')).toBe(TITLE);
     await user.click(screen.getByRole('button', { name: 'About Low light' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Lifts dark shadows in photos taken in too little light before other fixes run, where 50% keeps a night photo looking like night. Bright photos barely change.',
+      'Lifts dark shadows before other fixes run. Keep 50% for night scenes, or raise toward 100% for underexposed daylight photos, and follow with Noise if brightening brings out grain.',
     );
     await user.click(screen.getByRole('button', { name: 'About Dust & scratches' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
@@ -25334,5 +25341,320 @@ describe('DOM fingerprint', () => {
       expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull(),
     );
     await expectFingerprint('section-preview');
+  });
+});
+
+describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
+  it('toggles focus-the-photo mode with F, restores with F or the restore trigger, and ignores inputs', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    const workspace = document.querySelector('.workspace') as HTMLElement;
+    expect(workspace.classList.contains('photo-focus')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Show panels' })).toBeNull();
+
+    // Pressing F inside a text field does not hide the columns.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    await fireEvent.keyDown(input, { key: 'f' });
+    expect(workspace.classList.contains('photo-focus')).toBe(false);
+    input.remove();
+
+    // Pressing F outside inputs hides both side columns and exposes a clear restore trigger.
+    await fireEvent.keyDown(document.body, { key: 'f' });
+    await waitFor(() => expect(workspace.classList.contains('photo-focus')).toBe(true));
+    const restoreBtn = screen.getByRole('button', { name: 'Show panels' });
+    expect(restoreBtn.getAttribute('title')).toBe('Show media list and Enhance panel (F)');
+
+    // Clicking the restore button brings the columns back.
+    await user.click(restoreBtn);
+    await waitFor(() => expect(workspace.classList.contains('photo-focus')).toBe(false));
+    expect(screen.queryByRole('button', { name: 'Show panels' })).toBeNull();
+
+    // Pressing F toggles on and off cleanly.
+    await fireEvent.keyDown(document.body, { key: 'f' });
+    await waitFor(() => expect(workspace.classList.contains('photo-focus')).toBe(true));
+    await fireEvent.keyDown(document.body, { key: 'f' });
+    await waitFor(() => expect(workspace.classList.contains('photo-focus')).toBe(false));
+  });
+
+  it('keeps Compare tab visible, disables at 0/1 picks without losing focus, and preserves picks across Preview tab', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.jobs = [
+      {
+        id: 'a1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/a1.png',
+        error: '',
+        created_at: 1,
+      },
+      {
+        id: 'a2',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/a2.png',
+        error: '',
+        created_at: 2,
+      },
+    ];
+    const history = historyOf('photo', [row('a2'), row('a1')]);
+    api.listMediaResults.mockResolvedValue(history);
+    api.listAllMediaResults.mockResolvedValue([history]);
+    const user = await mountWith(snapshot);
+
+    const tabs = () => screen.getByRole('tablist', { name: 'Main pane' });
+    const compareTab = () =>
+      within(tabs()).getByRole<HTMLButtonElement>('tab', { name: 'Compare' });
+    const previewTab = () =>
+      within(tabs()).getByRole<HTMLButtonElement>('tab', { name: 'Preview' });
+
+    // 0 picks: tabs visible, Compare disabled with title.
+    expect(compareTab().disabled).toBe(true);
+    expect(compareTab().getAttribute('title')).toBe('Tick two outputs to compare');
+
+    // Ticking 1 output keeps Compare disabled and does not switch tabs.
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    expect(compareTab().disabled).toBe(true);
+    expect(previewTab().getAttribute('aria-selected')).toBe('true');
+
+    // Ticking 2nd output enables Compare without switching by itself.
+    await user.click(await screen.findByRole('checkbox', { name: 'a2, photo.png' }));
+    expect(compareTab().disabled).toBe(false);
+    expect(previewTab().getAttribute('aria-selected')).toBe('true');
+
+    // Open Compare, switch back to Preview tab: picks stay ticked.
+    await user.click(compareTab());
+    await waitFor(() => expect(compareTab().getAttribute('aria-selected')).toBe('true'));
+    await user.click(previewTab());
+    await waitFor(() => expect(previewTab().getAttribute('aria-selected')).toBe('true'));
+    expect(compareTab().disabled).toBe(false);
+    expect(
+      screen.getByRole('checkbox', { name: 'Original, photo.png' }).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      screen.getByRole('checkbox', { name: 'a2, photo.png' }).getAttribute('aria-checked'),
+    ).toBe('true');
+
+    // Reopen Compare, focus the Compare tab, and remove a slot (via Compare chip ×) when Inputs tab is open:
+    // Compare drops back to Preview and focus lands on Preview tab instead of document.body.
+    await user.click(compareTab());
+    await waitFor(() => expect(compareTab().getAttribute('aria-selected')).toBe('true'));
+    await user.click(screen.getByRole('tab', { name: /Inputs/ }));
+    compareTab().focus();
+    expect(document.activeElement).toBe(compareTab());
+    // Untick / remove slot 1 directly from Compare pane chip: Compare unmounts, focus must not drop to body.
+    const removeBtn = screen.getByRole('button', { name: 'Remove Original from the compare' });
+    removeBtn.focus();
+    await user.click(removeBtn);
+    await waitFor(() => expect(previewTab().getAttribute('aria-selected')).toBe('true'));
+    expect(compareTab().disabled).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(previewTab());
+  });
+
+  const previewReturnCases: Array<{
+    name: string;
+    trigger: (user: Awaited<ReturnType<typeof mountWith>>, snapshot: AppSnapshot) => Promise<void>;
+  }> = [
+    {
+      name: 'Preview tab click',
+      trigger: async (user) => {
+        await user.click(
+          within(screen.getByRole('tablist', { name: 'Main pane' })).getByRole('tab', {
+            name: 'Preview',
+          }),
+        );
+      },
+    },
+    {
+      name: 'ArrowLeft on Main pane tablist',
+      trigger: async () => {
+        const compareTab = within(screen.getByRole('tablist', { name: 'Main pane' })).getByRole(
+          'tab',
+          { name: 'Compare' },
+        );
+        compareTab.focus();
+        await fireEvent.keyDown(compareTab, { key: 'ArrowLeft' });
+      },
+    },
+    {
+      name: 'Escape inside ComparePane',
+      trigger: async () => {
+        await fireEvent.keyDown(document.body, { key: 'Escape' });
+      },
+    },
+    {
+      name: 'Removing a pick below 2',
+      trigger: async (user) => {
+        await user.click(screen.getByRole('button', { name: 'Remove Original from the compare' }));
+      },
+    },
+    {
+      name: 'Selecting a photo from Inputs',
+      trigger: async (user) => {
+        await user.click(screen.getByRole('tab', { name: /Inputs/ }));
+        await user.click(document.querySelector<HTMLButtonElement>('.media-list .media-select')!);
+      },
+    },
+    {
+      name: 'Clicking a result row in Outputs (showResult)',
+      trigger: async (user) => {
+        await user.click(screen.getByRole('button', { name: /^Show a2\b.*photo\.png$/ }));
+      },
+    },
+    {
+      name: 'Add Media… (addFiles)',
+      trigger: async (user) => {
+        api.chooseMediaFiles.mockResolvedValueOnce(['/tmp/added.png']);
+        await user.click(screen.getByRole('tab', { name: /Inputs/ }));
+        await user.click(screen.getByRole('button', { name: 'Add Media…' }));
+      },
+    },
+    {
+      name: 'Add folder… (addFolder)',
+      trigger: async (user) => {
+        api.chooseMediaFolder.mockResolvedValueOnce({
+          paths: ['/tmp/dir/a.png'],
+          outputDirectory: '/tmp/dir/out',
+          resultsLeftOut: 0,
+        });
+        await user.click(screen.getByRole('tab', { name: /Inputs/ }));
+        await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+      },
+    },
+    {
+      name: 'Starting an upscale job (startJobs)',
+      trigger: async (user) => {
+        const startBtn = document.querySelector<HTMLButtonElement>('.status-actions .primary')!;
+        expect(startBtn).toBeTruthy();
+        await user.click(startBtn);
+      },
+    },
+    {
+      name: 'Opening Preview on photo (ensurePreviewVisible)',
+      trigger: async (user) => {
+        const previewBtn = document.querySelector<HTMLButtonElement>('.foot-preview-btn')!;
+        expect(previewBtn).toBeTruthy();
+        await user.click(previewBtn);
+      },
+    },
+    {
+      name: 'Use as input (useResultAsInput)',
+      trigger: async (user) => {
+        await user.click(screen.getByRole('button', { name: 'Use as input' }));
+      },
+    },
+    {
+      name: 'Dropping files onto the window (addDroppedMedia)',
+      trigger: async () => {
+        const dropHandlers = api.listenForFileDrops.mock.calls.at(-1)?.[0];
+        expect(dropHandlers).toBeTruthy();
+        await dropHandlers!.drop(['/tmp/dropped.png'], { x: 100, y: 100 });
+      },
+    },
+    {
+      name: 'Native menu Open Image Sequence Folder (openImageSequence)',
+      trigger: async () => {
+        const menuHandler = api.listenForNativeMenu.mock.calls.at(-1)?.[0];
+        expect(menuHandler).toBeTruthy();
+        menuHandler!('file.open-sequence-folder');
+      },
+    },
+    {
+      name: 'Launch intent adding files (launchIntents setMainTab)',
+      trigger: async () => {
+        api.takeLaunchIntents.mockResolvedValueOnce([
+          {
+            files: ['/tmp/launched.png'],
+            preset: null,
+            recipe: null,
+            auto_start: false,
+            launch_id: null,
+            from_request_file: false,
+          },
+        ]);
+        const onIntent = api.listenForLaunchIntent.mock.calls.at(-1)?.[0];
+        expect(onIntent).toBeTruthy();
+        onIntent!();
+      },
+    },
+    {
+      name: 'See fix on photo from popover (paintSession onMainTab)',
+      trigger: async (user) => {
+        await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+        const popover = await openGreen2FixTray(user, 'Noise');
+        await user.click(within(popover).getByRole('button', { name: 'See on photo' }));
+      },
+    },
+  ];
+
+  it.each(previewReturnCases)('returns mainTab to preview on: $name', async ({ trigger }) => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.catalog.models = snapshot.catalog.models.map((m) => ({ ...m, installed: true }));
+    snapshot.engine!.features = [
+      ...new Set([
+        ...snapshot.engine!.features,
+        'patch_preview',
+        'video_sequence_input',
+        'image_repair',
+        'stage_params_and_masks',
+        'image_multi_fix',
+      ]),
+    ];
+    snapshot.jobs = [
+      {
+        id: 'a1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/a1.png',
+        error: '',
+        created_at: 1,
+      },
+      {
+        id: 'a2',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/a2.png',
+        error: '',
+        created_at: 2,
+      },
+    ];
+    const history = historyOf('photo', [row('a2'), row('a1')]);
+    api.listMediaResults.mockResolvedValue(history);
+    api.listAllMediaResults.mockResolvedValue([history]);
+    api.selectMedia.mockImplementation(async () => undefined);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Original, photo.png' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'a2, photo.png' }));
+    const mainTabsEl = () => screen.getByRole('tablist', { name: 'Main pane' });
+    await user.click(within(mainTabsEl()).getByRole('tab', { name: 'Compare' }));
+    await waitFor(() =>
+      expect(
+        within(mainTabsEl()).getByRole('tab', { name: 'Compare' }).getAttribute('aria-selected'),
+      ).toBe('true'),
+    );
+
+    await trigger(user, snapshot);
+
+    await waitFor(() =>
+      expect(
+        within(mainTabsEl()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected'),
+      ).toBe('true'),
+    );
   });
 });

@@ -1594,6 +1594,7 @@ fn decide_full_recipe(
     let mut target_content = cur_content.to_owned();
     let mut film_grain = false;
     let mut monochrome = false;
+    let mut tone = "";
     let mut old_scan = false;
     let mut seen_content = "";
     let mut subkind = "";
@@ -1608,6 +1609,11 @@ fn decide_full_recipe(
             .get("monochrome")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        tone = cf
+            .evidence
+            .get("tone")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         subkind = cf
             .evidence
             .get("subkind")
@@ -1722,10 +1728,25 @@ fn decide_full_recipe(
     let mut skipped_for_time: Option<String> = None;
     let multi_fix = has_feature(inputs.features, "image_multi_fix");
 
+    let blur_decision =
+        find("blur")
+            .filter(|_| sure_active("blur"))
+            .map_or(rules::BlurDecision::None, |found| {
+                let kind = found
+                    .evidence
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                rules.blur_decision(&found.level, kind, level_of("noise"))
+            });
+
     for name in ["jpeg", "noise", "blur"] {
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };
+        if name == "blur" && matches!(blur_decision, rules::BlurDecision::Sharpen(_)) {
+            continue;
+        }
         if !multi_fix && !fixes.is_empty() {
             explanations.push(explain::fix_item(
                 settings,
@@ -1735,7 +1756,10 @@ fn decide_full_recipe(
             ));
             continue;
         }
-        let blur_strength = rules.blur_strength(&found.level, level_of("noise"));
+        let blur_strength = match blur_decision {
+            rules::BlurDecision::Deblur(strength) => Some(strength),
+            rules::BlurDecision::None | rules::BlurDecision::Sharpen(_) => None,
+        };
         if (name == "blur" && (blur_strength.is_none() || !strength_runs))
             || (strict && !strength_runs)
         {
@@ -1844,11 +1868,18 @@ fn decide_full_recipe(
                     because.push(why);
                     return None;
                 }
-                let preserve_grain = name == "noise" && film_grain;
-                let strength = if preserve_grain && strength_runs {
-                    candidate.plan.strength.min(0.4)
+                let base_strength = if name == "noise" && strength_runs {
+                    rules.noise_strength().unwrap_or(candidate.plan.strength)
+                } else if name == "jpeg" && strength_runs {
+                    rules.jpeg_strength().unwrap_or(candidate.plan.strength)
                 } else {
                     candidate.plan.strength
+                };
+                let preserve_grain = name == "noise" && film_grain;
+                let strength = if preserve_grain && strength_runs {
+                    base_strength.min(0.4)
+                } else {
+                    base_strength
                 };
                 if preserve_grain {
                     notes.push(reason("film_grain_kept", &[]));
@@ -1943,11 +1974,7 @@ fn decide_full_recipe(
                 && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
         }) {
-            let strength = if level_of("lowlight") == "strong" {
-                0.7
-            } else {
-                0.5
-            };
+            let strength = rules.lowlight_strength(level_of("lowlight"));
             let mut params = serde_json::Map::new();
             params.insert("lowlight_strength".into(), json!(strength));
             if !settings.step_stages.iter().any(|s| s.step == "lowlight") {
@@ -1987,22 +2014,60 @@ fn decide_full_recipe(
         });
     }
 
+    if let rules::BlurDecision::Sharpen(strength) = blur_decision {
+        if has_feature(inputs.features, "image_sharpen") {
+            let mut params = serde_json::Map::new();
+            params.insert("strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "sharpen".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
+        }
+    }
+
+    let active_upscaler_id = chosen_upscaler
+        .map(|model| model.model_id.as_str())
+        .unwrap_or(settings.selected_model_id.as_str());
+    let upscaler_detail = inputs
+        .catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == active_upscaler_id)
+        .map(|model| model.detail)
+        .or_else(|| {
+            crate::catalog::bundles(inputs.catalog)
+                .find(|model| model.model_id == active_upscaler_id)
+                .map(|model| model.detail)
+        })
+        .map_or("texture", |detail| match detail {
+            crate::types::ModelDetail::Faithful => "faithful",
+            crate::types::ModelDetail::Texture => "texture",
+            crate::types::ModelDetail::Generative => "generative",
+        });
+    let text_strength = rules.text_strength(upscaler_detail);
+
     if !strict
         && !is_video
         && target_scale > 1
         && sure_active("text")
         && has_feature(inputs.features, "image_text")
     {
-        if !settings.step_stages.iter().any(|s| s.step == "text") {
-            download_bytes =
-                download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+        if let Some(strength) = text_strength {
+            if !settings.step_stages.iter().any(|s| s.step == "text") {
+                download_bytes =
+                    download_bytes.saturating_add(step_detector_download(inputs.catalog, "text"));
+            }
+            let mut params = serde_json::Map::new();
+            params.insert("text_strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "text".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
         }
-        steps.push(StepStageSelection {
-            step: "text".into(),
-            model_id: None,
-            params: None,
-            mask_path: None,
-        });
     }
 
     if is_video && sure_active("scan") && has_feature(inputs.features, "video_deinterlace") {
@@ -2084,15 +2149,20 @@ fn decide_full_recipe(
         video_deflicker = Some(true);
     }
 
+    let sharpen_from_blur = matches!(blur_decision, rules::BlurDecision::Sharpen(_));
     let registered_steps = [
         ("faces", "faces", "image_faces", true),
         ("lowlight", "lowlight", "image_lowlight", !is_video),
         ("dehalo", "halos", "image_dehalo", true),
+        ("sharpen", "blur", "image_sharpen", sharpen_from_blur),
         ("text", "text", "image_text", !is_video && target_scale > 1),
         ("deinterlace", "scan", "video_deinterlace", is_video),
         ("stabilise", "shake", "video_stabilise", is_video),
     ];
     for (step, defect, feature, in_scope) in registered_steps {
+        if step == "sharpen" && !sharpen_from_blur {
+            continue;
+        }
         let Some(found) = find(defect) else { continue };
         let selected = steps.iter().find(|stage| stage.step == step);
         let sharp_faces = step == "faces"
@@ -2142,6 +2212,8 @@ fn decide_full_recipe(
                 )
             } else if !has_feature(inputs.features, feature) {
                 reason("engine_lacks", &[("feature", json!(feature))])
+            } else if step == "text" && text_strength.is_none() {
+                reason("faithful_upscaler", &[])
             } else {
                 reason("no_model", &[])
             };
@@ -2210,7 +2282,8 @@ fn decide_full_recipe(
         ));
     }
 
-    if monochrome && !strict {
+    let colour_offer = !strict && rules.offers_colour(monochrome, tone);
+    if colour_offer {
         notes.push(reason("colour_offer", &[]));
     }
     if old_scan {
@@ -2355,7 +2428,7 @@ fn decide_full_recipe(
         && steps.is_empty()
         && video_deflicker.is_none()
         && !old_scan
-        && !monochrome
+        && !colour_offer
         && remove_fixes.is_empty()
         && remove_steps.is_empty()
         && target_content == "photo";

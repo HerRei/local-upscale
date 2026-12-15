@@ -30,8 +30,15 @@
   import HelpTip from './HelpTip.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
-  import { radioGroupKeydown } from './lib/keyboard';
-  import { boxColumns, detailLines, sliderBlock, type CompareItem } from './lib/compareOutputs';
+  import { isShortcutBlockedTarget, radioGroupKeydown } from './lib/keyboard';
+  import {
+    boxColumns,
+    detailLines,
+    sliderBlock,
+    slotElapsedTime,
+    visibleSlots,
+    type CompareItem,
+  } from './lib/compareOutputs';
   import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
   import {
@@ -66,6 +73,13 @@
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let useWebgl = true;
+  export let detailsFolded: boolean | undefined = undefined;
+  export let setDetailsFolded: ((folded: boolean) => void) | undefined = undefined;
+  export let showMediaToggle = false;
+  export let mediaHidden = false;
+  export let toggleMedia: (() => void) | undefined = undefined;
+  export let photoFocus = false;
+  export let onExitPhotoFocus: (() => void) | undefined = undefined;
 
   const BAR = 26;
   let well: HTMLDivElement | undefined;
@@ -889,9 +903,16 @@
       .catch(() => {});
   });
 
-  let originalHidden = false;
+  let hiddenKeys = new Set<string>();
   let holdingOriginal = false;
-  let lastOriginalKey = '';
+  let localDetailsFolded =
+    typeof window !== 'undefined' && window.innerHeight > 0 && window.innerHeight < 720;
+  $: isDetailsFolded = detailsFolded ?? localDetailsFolded;
+  function toggleDetails(): void {
+    const next = !isDetailsFolded;
+    if (setDetailsFolded) setDetailsFolded(next);
+    else localDetailsFolded = next;
+  }
   $: block = sliderBlock(
     items.map((item) => item.pick),
     videos ? 'video' : 'image',
@@ -901,13 +922,21 @@
   $: originalItems = items.filter((item) => item.pick.kind === 'original');
   $: originalItem = originalItems.length === 1 ? originalItems[0] : undefined;
   $: originalSlotIndex = originalItem ? items.indexOf(originalItem) : -1;
-  $: canHideOriginal = Boolean(originalItem) && items.length >= 2;
-  $: if (shownLayout !== 'boxes' || !canHideOriginal || originalItem?.key !== lastOriginalKey) {
-    lastOriginalKey = originalItem?.key ?? '';
-    originalHidden = false;
-    holdingOriginal = false;
+  $: canHideSlots = shownLayout === 'boxes' && items.length >= 2;
+  $: {
+    if (shownLayout !== 'boxes' || items.length < 2) {
+      if (hiddenKeys.size > 0) hiddenKeys = new Set();
+      holdingOriginal = false;
+    } else if (hiddenKeys.size > 0) {
+      const validKeys = new Set(items.map((item) => item.key));
+      const pruned = new Set([...hiddenKeys].filter((key) => validKeys.has(key)));
+      if (pruned.size >= items.length) {
+        hiddenKeys = new Set();
+      } else if (pruned.size !== hiddenKeys.size) {
+        hiddenKeys = pruned;
+      }
+    }
   }
-  $: if (!originalHidden || videos || compactHidden) holdingOriginal = false;
   $: canPeekBox = (item: CompareItem) =>
     Boolean(
       originalItem &&
@@ -916,29 +945,48 @@
       alignedFraming(item, originalItem, item.framing_rounding ?? 1),
     );
   $: inputs = [...new Set(items.map((item) => item.media_name))];
-  $: boxes =
-    shownLayout === 'boxes'
-      ? originalHidden && originalItem
-        ? items.filter((item) => item.key !== originalItem.key)
-        : items
-      : items.slice(0, 2);
+  $: boxes = shownLayout === 'boxes' ? visibleSlots(items, hiddenKeys) : items.slice(0, 2);
+  $: isSlotHidden = (key: string) => shownLayout === 'boxes' && hiddenKeys.has(key);
+  $: isLastVisibleSlot = (key: string) =>
+    shownLayout === 'boxes' && !hiddenKeys.has(key) && boxes.length <= 1;
+  function toggleSlotVisibility(key: string): void {
+    if (!canHideSlots) return;
+    const next = new Set(hiddenKeys);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      if (boxes.length <= 1) return;
+      next.add(key);
+    }
+    hiddenKeys = next;
+  }
+  function slotEyeLabel(item: CompareItem, hidden: boolean): string {
+    if (item.pick.kind === 'original') {
+      return hidden ? 'Show the original in the boxes' : 'Hide the original from the boxes';
+    }
+    return hidden ? `Show ${item.label} in the boxes` : `Hide ${item.label} from the boxes`;
+  }
+  function slotEyeTitle(item: CompareItem, hidden: boolean, lastVisible: boolean): string {
+    if (lastVisible) return 'One picture stays.';
+    if (item.pick.kind === 'original') {
+      return hidden
+        ? 'Show the original · hold M to look at it'
+        : 'Hide the original, so the results get its room';
+    }
+    return hidden ? 'Show this result' : 'Hide this result, so the others get its room';
+  }
   $: canPeekAny =
     shownLayout === 'boxes' &&
-    originalHidden &&
     !videos &&
     Boolean(originalItem) &&
     boxes.some((item) => canPeekBox(item));
+  $: if (!canPeekAny || videos || compactHidden) holdingOriginal = false;
   $: main = boxes[0] ?? items[0];
   $: mainIndex = main ? Math.max(0, items.indexOf(main)) : 0;
   $: mainSize = slotSize(main, mainIndex, videoState.slots, videos);
   $: cols =
     shownLayout === 'boxes'
-      ? boxColumns(
-          boxes.length,
-          canvasWidth,
-          canvasHeight,
-          mainSize.width / Math.max(1, mainSize.height),
-        )
+      ? boxColumns(boxes, canvasWidth, canvasHeight, mainSize.width / Math.max(1, mainSize.height))
       : 1;
   $: rows = Math.max(1, Math.ceil(boxes.length / cols));
   $: cell =
@@ -993,7 +1041,7 @@
   $: desiredRegions = regionsFor(items, shownLayout, cell, fitted, zoom, panX, panY);
   $: desiredKey = JSON.stringify([generation, desiredRegions]);
   $: if (!videos) scheduleRegions(desiredKey, generation, desiredRegions);
-  $: (shownLayout, items.length, originalHidden, tick().then(measure));
+  $: (shownLayout, items.length, hiddenKeys, isDetailsFolded, mediaHidden, tick().then(measure));
 
   onMount(() => {
     const observer =
@@ -1097,8 +1145,9 @@
     const nextBounds =
       shownLayout === 'boxes'
         ? boxes.reduce(
-            (acc, entry, entryIndex) => {
-              const f = fitSize(cell, slotSize(entry, entryIndex, videoState.slots, videos), 12);
+            (acc, entry) => {
+              const slotIndex = items.indexOf(entry);
+              const f = fitSize(cell, slotSize(entry, slotIndex, videoState.slots, videos), 12);
               const b = panBounds(cell, f, bounded);
               return {
                 x: Math.max(acc.x, (b.x * fitted.width) / f.width),
@@ -1196,6 +1245,26 @@
   function windowKey(event: KeyboardEvent): void {
     if (compactHidden) return;
     if (
+      !event.defaultPrevented &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.repeat &&
+      !isShortcutBlockedTarget(event.target)
+    ) {
+      const lower = event.key.toLowerCase();
+      if (lower === 'd' && items.length >= 2) {
+        toggleDetails();
+        event.preventDefault();
+        return;
+      }
+      if (lower === 'l' && showMediaToggle && toggleMedia) {
+        toggleMedia();
+        event.preventDefault();
+        return;
+      }
+    }
+    if (
       canPeekAny &&
       !event.defaultPrevented &&
       !event.metaKey &&
@@ -1278,7 +1347,7 @@
               >{/if}<FileName {name} />{/each}{/if}</span
       ><HelpTip
         label="Compare"
-        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it."
+        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it. D folds the details, and the eye on a slot hides it."
       /></span
     >
     <div class="compare-tools">
@@ -1305,6 +1374,68 @@
           on:click={() => setLayout('boxes')}>Boxes</button
         >
       </div>
+      {#if items.length >= 2}
+        <button
+          type="button"
+          class="compare-toggle"
+          aria-pressed={!isDetailsFolded}
+          aria-keyshortcuts="D"
+          title="Show or hide the details under the pictures (D)"
+          on:click={toggleDetails}
+        >
+          <svg
+            class="compare-toggle-chevron"
+            class:folded={isDetailsFolded}
+            viewBox="0 0 16 16"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 10l4-4 4 4" />
+          </svg>
+          Details
+        </button>
+      {/if}
+      {#if showMediaToggle && toggleMedia}
+        <button
+          type="button"
+          class="compare-toggle"
+          aria-pressed={!mediaHidden}
+          aria-keyshortcuts="L"
+          title="Show or hide the media list while comparing (L)"
+          on:click={toggleMedia}
+        >
+          <svg
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="2" y="3" width="12" height="10" rx="1.5" />
+            <path d="M6 3v10" />
+          </svg>
+          Media
+        </button>
+      {/if}
+      {#if photoFocus && onExitPhotoFocus}
+        <button
+          type="button"
+          class="compare-toggle photo-focus-restore"
+          aria-keyshortcuts="F"
+          title="Show media list and Enhance panel (F)"
+          on:click={onExitPhotoFocus}>Show panels</button
+        >
+      {/if}
       {#if headerZoom}
         <ViewerHud
           placement="header"
@@ -1335,11 +1466,12 @@
       aria-label="Compared items"
     >
       {#each items as item, index (item.key)}
+        {@const hidden = isSlotHidden(item.key)}
+        {@const lastVisible = isLastVisibleSlot(item.key)}
         <span class="compare-slot-item" role="listitem">
           <span
             class="compare-slot"
-            class:resting={(shownLayout === 'slider' && index > 1) ||
-              (originalHidden && item.key === originalItem?.key)}
+            class:resting={(shownLayout === 'slider' && index > 1) || hidden}
           >
             <b class="slot-number">{index + 1}</b>
             <span class="slot-label">{item.label}</span>
@@ -1365,19 +1497,16 @@
                 title="Move to slider slot 2"
                 on:click={() => swapItems(1, index)}>↥</button
               >{/if}
-            {#if canHideOriginal && shownLayout === 'boxes' && item.key === originalItem?.key}<button
+            {#if canHideSlots}<button
                 type="button"
                 class="slot-remove slot-rest"
-                aria-pressed={originalHidden}
-                aria-label={originalHidden
-                  ? 'Show the original in the boxes'
-                  : 'Hide the original from the boxes'}
-                title={originalHidden
-                  ? 'Show the original · hold M to look at it'
-                  : 'Hide the original, so the results get its room'}
-                on:click={() => (originalHidden = !originalHidden)}
+                disabled={lastVisible}
+                aria-pressed={hidden}
+                aria-label={slotEyeLabel(item, hidden)}
+                title={slotEyeTitle(item, hidden, lastVisible)}
+                on:click={() => toggleSlotVisibility(item.key)}
               >
-                {#if originalHidden}
+                {#if hidden}
                   <svg
                     viewBox="0 0 24 24"
                     width="13"
@@ -1423,9 +1552,11 @@
                 removeItem(item.key);
                 await tick();
                 (
-                  document.querySelector<HTMLButtonElement>('.compare-slot .slot-remove') ||
+                  document.querySelector<HTMLButtonElement>(
+                    '.compare-slot .slot-remove:not(:disabled)',
+                  ) ||
                   document.querySelector<HTMLElement>(
-                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled)',
+                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
                   )
                 )?.focus();
               }}>×</button
@@ -1790,80 +1921,95 @@
   {#if items.length >= 2}
     <div
       class="compare-details"
-      style={`grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
+      class:folded={isDetailsFolded}
+      aria-label={isDetailsFolded ? 'Compared slot summary' : undefined}
+      style={isDetailsFolded
+        ? undefined
+        : `grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
     >
-      {#each boxes as item, boxIndex (item.key)}
-        {@const slotIndex = items.indexOf(item)}
-        {@const facts = item.details ?? []}
-        {@const mark = item.unfinished}
-        {@const open = clipped[item.key] && [detailsHovered, detailsPinned].includes(item.key)}
-        <!-- Hovering only opens what the More button opens too. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="details-column"
-          class:end={boxIndex > 0 && boxIndex >= boxes.length / 2}
-          use:clipWatch={{ key: item.key, facts, mark, label: item.label }}
-          on:pointerenter={() => hoverDetails(item.key)}
-          on:pointerleave={() => hoverDetails('')}
-        >
-          <div role="group" aria-label={`Slot ${slotIndex + 1} details`}>
-            <div class="details-title">
-              <b class="slot-number">{slotIndex + 1}</b>
-              <strong data-clip>{item.label}</strong>
-              {#if clipped[item.key]}<button
-                  type="button"
-                  class="link-button details-more"
-                  aria-expanded={open}
-                  aria-label={`More details of slot ${slotIndex + 1}`}
-                  on:focus={(event) => {
-                    if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
-                  }}
-                  on:blur={() => {
-                    detailsHovered = '';
-                    detailsPinned = '';
-                  }}
-                  on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
-                  >More</button
-                >{/if}
+      {#if isDetailsFolded}
+        {#each boxes as item (item.key)}
+          {@const slotIndex = items.indexOf(item)}
+          {@const elapsed = slotElapsedTime(item)}
+          <span class="details-folded-item"
+            ><b class="slot-number">{slotIndex + 1}</b>
+            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}</span
+          >
+        {/each}
+      {:else}
+        {#each boxes as item, boxIndex (item.key)}
+          {@const slotIndex = items.indexOf(item)}
+          {@const facts = item.details ?? []}
+          {@const mark = item.unfinished}
+          {@const open = clipped[item.key] && [detailsHovered, detailsPinned].includes(item.key)}
+          <!-- Hovering only opens what the More button opens too. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="details-column"
+            class:end={boxIndex > 0 && boxIndex >= boxes.length / 2}
+            use:clipWatch={{ key: item.key, facts, mark, label: item.label }}
+            on:pointerenter={() => hoverDetails(item.key)}
+            on:pointerleave={() => hoverDetails('')}
+          >
+            <div role="group" aria-label={`Slot ${slotIndex + 1} details`}>
+              <div class="details-title">
+                <b class="slot-number">{slotIndex + 1}</b>
+                <strong data-clip>{item.label}</strong>
+                {#if clipped[item.key]}<button
+                    type="button"
+                    class="link-button details-more"
+                    aria-expanded={open}
+                    aria-label={`More details of slot ${slotIndex + 1}`}
+                    on:focus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
+                    }}
+                    on:blur={() => {
+                      detailsHovered = '';
+                      detailsPinned = '';
+                    }}
+                    on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
+                    >More</button
+                  >{/if}
+              </div>
+              {#if mark}
+                {#if mark.tiles && !videos}<button
+                    type="button"
+                    class="unfinished-mark"
+                    data-clip
+                    aria-pressed={tilesPinned === item.key}
+                    aria-label={`${mark.label}. Show the finished tiles`}
+                    title="Show the finished tiles · click to keep them shown"
+                    on:pointerenter={() => {
+                      // The tiles show on the canvas, where the list of details would open.
+                      hoverDetails('');
+                      tilesHovered = item.key;
+                    }}
+                    on:pointerleave={() => {
+                      tilesHovered = '';
+                      hoverDetails(item.key);
+                    }}
+                    on:focus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) tilesHovered = item.key;
+                    }}
+                    on:blur={() => (tilesHovered = '')}
+                    on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
+                    >{mark.label}</button
+                  >{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+              {/if}
+              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip
+                  >{#each line as fact}<span>{fact}</span>{/each}</span
+                >{/each}
             </div>
-            {#if mark}
-              {#if mark.tiles && !videos}<button
-                  type="button"
-                  class="unfinished-mark"
-                  data-clip
-                  aria-pressed={tilesPinned === item.key}
-                  aria-label={`${mark.label}. Show the finished tiles`}
-                  title="Show the finished tiles · click to keep them shown"
-                  on:pointerenter={() => {
-                    // The tiles show on the canvas, where the list of details would open.
-                    hoverDetails('');
-                    tilesHovered = item.key;
-                  }}
-                  on:pointerleave={() => {
-                    tilesHovered = '';
-                    hoverDetails(item.key);
-                  }}
-                  on:focus={(event) => {
-                    if (event.currentTarget.matches(':focus-visible')) tilesHovered = item.key;
-                  }}
-                  on:blur={() => (tilesHovered = '')}
-                  on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
-                  >{mark.label}</button
-                >{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+            {#if open}
+              <div class="details-full">
+                <strong>{item.label}</strong>
+                {#if mark}<span>{mark.label}</span>{/if}
+                {#each facts as fact}<span>{fact}</span>{/each}
+              </div>
             {/if}
-            {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip
-                >{#each line as fact}<span>{fact}</span>{/each}</span
-              >{/each}
           </div>
-          {#if open}
-            <div class="details-full">
-              <strong>{item.label}</strong>
-              {#if mark}<span>{mark.label}</span>{/if}
-              {#each facts as fact}<span>{fact}</span>{/each}
-            </div>
-          {/if}
-        </div>
-      {/each}
+        {/each}
+      {/if}
     </div>
   {/if}
 </section>
@@ -1910,6 +2056,67 @@
     background: var(--header-bg);
     font-size: var(--text-sm);
     line-height: 1.3;
+  }
+  .compare-details.folded {
+    display: flex;
+    align-items: center;
+    gap: var(--space-7);
+    min-height: 22px;
+    padding: var(--space-1) var(--space-6);
+    overflow: hidden;
+  }
+  .details-folded-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--secondary);
+  }
+  .details-folded-item .slot-number {
+    flex: none;
+  }
+  .details-folded-item strong {
+    color: var(--text);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .compare-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+    min-height: var(--control-h-compact);
+    padding: 0 var(--space-4);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--recess);
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-none);
+    white-space: nowrap;
+  }
+  .compare-toggle:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .compare-toggle[aria-pressed='true'] {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .compare-toggle-chevron {
+    transition: transform var(--dur-1) var(--ease);
+  }
+  .compare-toggle-chevron.folded {
+    transform: rotate(180deg);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .compare-toggle-chevron {
+      transition: none;
+    }
   }
   .details-column {
     position: relative;
@@ -2130,9 +2337,13 @@
     font-size: calc(14px * var(--ui-scale));
     line-height: 1;
   }
-  .slot-remove:hover {
+  .slot-remove:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
+  }
+  .slot-remove:disabled {
+    cursor: default;
+    color: var(--tertiary);
   }
   .compare-slots-note {
     color: var(--tertiary);

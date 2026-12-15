@@ -84,7 +84,7 @@
   <div class="fix-pop-head find-head">
     <span>Find marks</span><HelpTip
       label="Find marks"
-      text="Nothing is filled until you start. Careful marks clear dust specks, hairs, and scratches in their own colour, and Thorough catches fainter marks where stars, eyelashes, or small glints can get flagged too."
+      text="Nothing is filled until you start. Careful marks clear dust specks and short hairs in their own colour, and Thorough catches fainter marks where foliage, stars, eyelashes, or small glints can get flagged too. Find marks misses long thin scratches, so paint those by hand."
     />
   </div>
   {#if searching}

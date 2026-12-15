@@ -55,6 +55,14 @@ const outputsTab = (page: Page) => page.getByRole('tab', { name: /^Outputs/ });
 const pick = (page: Page, label: string, input = 'Alpine lake 1.jpg') =>
   page.getByRole('checkbox', { name: `${label}, ${input}` }).check();
 
+/** W-19 starts with Compare details folded below 720 px height; unfold when testing expanded details. */
+async function ensureCompareDetailsOpen(page: Page): Promise<void> {
+  const detailsBtn = page
+    .locator('.compare-pane')
+    .getByRole('button', { name: 'Details', exact: true });
+  if ((await detailsBtn.getAttribute('aria-pressed')) === 'false') await detailsBtn.click();
+}
+
 test('stopping a photo with finished tiles asks whether to keep them', async ({ page }) => {
   await openApp(page, {
     ...ready,
@@ -157,6 +165,7 @@ test.describe('an unfinished photo', () => {
     await pick(page, 'HAT-S ×4');
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const compare = page.locator('.compare-pane');
     const marks = compare.locator('.unfinished-tiles');
     await expect(marks).toHaveCount(1);
@@ -192,6 +201,7 @@ test.describe('the details under Compare', () => {
         await pick(page, label);
       await page.getByRole('button', { name: 'Compare these 2' }).click();
       await showPane(page, 'preview');
+      await ensureCompareDetailsOpen(page);
       const strip = page.locator('.compare-details');
       await expect(strip).toBeVisible();
       const two = (await box(strip)).height;
@@ -269,6 +279,7 @@ test.describe('the details under Compare', () => {
       await pick(page, label);
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const strip = page.locator('.compare-details');
     await expect(strip).toBeVisible();
     expect((await box(strip)).height).toBeLessThanOrEqual(TALLEST * 1.3);
@@ -285,6 +296,7 @@ test.describe('an unfinished video', () => {
     await pick(page, 'Stopped result', 'Alpine lake.mp4');
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const compare = page.locator('.compare-pane');
     const videos = compare.locator('video');
     await expect
@@ -490,6 +502,7 @@ test.describe('unfinished results @visual', () => {
       await pick(page, label);
     await page.getByRole('button', { name: 'Compare these 4' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const strip = page.locator('.compare-details');
     await strip.getByRole('button', { name: 'More details of slot 2' }).click();
     await expect(strip.locator('.details-full')).toBeVisible();

@@ -75,13 +75,19 @@ Details: [Video support](docs/video-support.md).
 
 - Dust & scratches and Remove objects work on photos, where you paint. A mark across a face or
   lettering can come out wrong, and a large object can be filled with a copy of something else.
+  Find marks finds dust specks well but misses long thin scratches, so paint those by hand.
 - Remove background finds one main subject and does not follow single hairs exactly. A JPEG or
   HEIC choice is saved as PNG, to keep the transparency.
-- Colour guesses the colours; skies can come out pink.
-- Text keeps lettering that an upscaler would redraw, but lettering under about 10 pixels high
+- Colour guesses plausible colours for black-and-white photos rather than restoring original
+  colours; skies can come out pink. Do not use it on faded colour photos, where it replaces any
+  remaining colour.
+- Text keeps GAN and generative upscalers from inventing letter shapes, at the cost of softer
+  letters; leave it off with faithful upscalers like HAT. Lettering under about 10 pixels high
   stays hard to read.
-- NAFNet on some scans and SPAN on some repeating patterns can give an unstable result. LocalSR
-  retries that part and refuses to save rather than write a broken file.
+- Blur (NAFNet GoPro and REDS) is for blurred photos only: on sharp photos it can soften detail,
+  leave a tile seam, or refuse the image. NAFNet on some scans and noisy photos, and SPAN on some
+  repeating patterns, can give an unstable result. LocalSR retries that part and refuses to save
+  rather than write a broken file.
 
 Details: [Models](docs/models/README.md), [Dust and scratches](docs/dust-detection.md).
 
