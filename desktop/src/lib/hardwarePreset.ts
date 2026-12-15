@@ -335,7 +335,10 @@ export function chooseVideoBundleForPreset(
   quality: 'quick' | 'best',
   device?: DeviceInfo,
 ): CatalogVideoModel | undefined {
-  const bundles = available(availableBundles);
+  const backend = device?.type.toLowerCase();
+  const bundles = available(availableBundles).filter(
+    (bundle) => !(backend && bundle.unsupported_backends?.includes(backend)),
+  );
   if (!bundles.length) return undefined;
   const flash = bundles.find((bundle) => bundle.engine_kind === 'flashvsr');
   if (quality === 'quick') {
@@ -349,8 +352,14 @@ export function chooseVideoBundleForPreset(
 
   const tier = classifyHardware(device);
   const memGb = deviceMemoryGb(device);
-  const seedOrder =
-    (tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 30)
+  const isAppleGpu = backend === 'mps';
+  const seedOrder = isAppleGpu
+    ? tier === 'igpu_large' && memGb >= 30
+      ? ['seedvr2_3b', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_q4']
+      : tier === 'igpu_large' && memGb >= 16
+        ? ['seedvr2_7b_sharp_q4', 'seedvr2_3b_q4', 'seedvr2_3b']
+        : ['seedvr2_3b_q4', 'seedvr2_7b_sharp_q4', 'seedvr2_3b']
+    : (tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 30)
       ? ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_q4']
       : (tier === 'dgpu' && memGb >= 14) || (tier === 'igpu_large' && memGb >= 16)
         ? ['seedvr2_3b_fp8', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_q4', 'seedvr2_3b']

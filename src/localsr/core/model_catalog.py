@@ -1849,6 +1849,8 @@ class CatalogVideoModel:
     availability: ModelAvailability = ModelAvailability.AVAILABLE
     # Unpublished training losses default to texture.
     detail: ModelDetail = ModelDetail.TEXTURE
+    # Backends this checkpoint cannot run on (e.g. ("mps",) for FP8 weights on Apple GPUs).
+    unsupported_backends: tuple[str, ...] = ()
 
     @property
     def total_size_bytes(self) -> int:
@@ -1973,12 +1975,13 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="ByteDance Seed · numz",
         source_url="https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
-        min_unified_memory_gb=24,
+        min_unified_memory_gb=0,
         min_vram_gb=12,
         temporal_window=9,
         temporal_overlap=2,
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
+        unsupported_backends=("mps",),
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_q4",

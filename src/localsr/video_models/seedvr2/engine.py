@@ -130,11 +130,21 @@ class SeedVR2Engine:
         del precision  # The checkpoint's own dtype governs; MPS converts in-place.
         self.bundle_dir = Path(bundle_dir)
         self.device = "mps" if device.startswith("mps") else device
+        if self.device == "cpu":
+            raise ValueError(
+                "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
+                "Frame by frame works on this computer."
+            )
         plan = seed_memory_plan(self.device, low_memory)
         self.max_temporal_window = plan.clip_frames
         self.debug = Debug(enabled=debug)
         if model_id:
             model = VIDEO_CATALOG_BY_ID[model_id]
+            if self.device in model.unsupported_backends:
+                raise ValueError(
+                    "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                )
             self.dit_model = next(file.filename for file in model.files if file.role == "dit")
             if not (self.bundle_dir / self.dit_model).is_file():
                 raise FileNotFoundError(
@@ -142,6 +152,11 @@ class SeedVR2Engine:
                 )
         else:
             self.dit_model = _select_dit(self.bundle_dir)
+        if self.device == "mps" and "fp8" in self.dit_model.lower():
+            raise ValueError(
+                "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
+                "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+            )
         vae_tile = plan.vae_tile_size
 
         self.ctx = setup_generation_context(

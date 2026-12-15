@@ -107,6 +107,7 @@ def build_manifest() -> dict:
         entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
         entry["scales"] = list(model.scales)
+        entry["unsupported_backends"] = list(model.unsupported_backends)
         entry["quality_tier"] = int(model.quality_tier)
         entry["speed_tier"] = int(model.speed_tier)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
@@ -123,6 +124,7 @@ def build_manifest() -> dict:
         entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
         entry["scales"] = list(model.scales)
+        entry["unsupported_backends"] = list(model.unsupported_backends)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
         entry["engine_id"] = "localsr.video.rife"
         entry["support_tier"] = "labs"
@@ -134,6 +136,7 @@ def build_manifest() -> dict:
         entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
         entry["scales"] = list(model.scales)
+        entry["unsupported_backends"] = list(model.unsupported_backends)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
         entry["engine_id"] = f"localsr.audio.{model.engine_kind}"
         entry["support_tier"] = "supported"
@@ -147,6 +150,7 @@ def build_manifest() -> dict:
         entry["licenses"] = [asdict(part) for part in model.licenses]
         entry["scales"] = list(model.scales)
         entry["parameters"] = list(model.parameters)
+        entry["unsupported_backends"] = list(model.unsupported_backends)
         entry["quality_tier"] = int(model.quality_tier)
         entry["speed_tier"] = int(model.speed_tier)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))

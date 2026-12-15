@@ -3608,7 +3608,7 @@ describe('LocalSR desktop interface', () => {
   });
 
   it.each([
-    ['the CPU', 'cpu', 16, true, 'Unavailable', /^FlashVSR cannot run on this device\./],
+    ['the CPU', 'cpu', 16, true, 'Unavailable', /^FlashVSR cannot run on this device\./, false],
     [
       'an 8 GB CUDA GPU',
       'cuda:0',
@@ -3616,6 +3616,7 @@ describe('LocalSR desktop interface', () => {
       true,
       'Needs 12 GB GPU',
       /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
+      true,
     ],
     [
       'a Mac with 8 GB',
@@ -3624,6 +3625,7 @@ describe('LocalSR desktop interface', () => {
       true,
       'Needs 16 GB memory',
       /^FlashVSR needs 16 GB of memory\. This Mac has 8 GB\.$/,
+      false,
     ],
     [
       'an engine that does not list it',
@@ -3632,10 +3634,11 @@ describe('LocalSR desktop interface', () => {
       false,
       'Unavailable',
       /^FlashVSR needs the MLX runtime/,
+      true,
     ],
   ] as const)(
-    'keeps FlashVSR unavailable on %s without taking SeedVR2 with it',
-    async (_name, deviceId, unifiedGb, listed, tag, reason) => {
+    'gates FlashVSR and SeedVR2 by each model requirement on %s',
+    async (_name, deviceId, unifiedGb, listed, tag, reason, seedRuns) => {
       const snapshot = flashSnapshot(unifiedGb);
       if (!listed) snapshot.engine!.video_engines = ['spandrel_image', 'seedvr2'];
       if (deviceId === 'cuda:0') {
@@ -3669,13 +3672,23 @@ describe('LocalSR desktop interface', () => {
       const useButton = within(library).getByRole('button', {
         name: 'Use for this job',
       }) as HTMLButtonElement;
-      expect(useButton.disabled).toBe(false);
-      await user.click(useButton);
-      await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull(),
-      );
-      expect(screen.getByRole('button', { name: 'Upscale' }).matches(':disabled')).toBe(false);
-      expect(document.querySelector('.inline-warning')).toBeNull();
+      if (seedRuns) {
+        expect(useButton.disabled).toBe(false);
+        await user.click(useButton);
+        await waitFor(() =>
+          expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull(),
+        );
+        expect(screen.getByRole('button', { name: 'Upscale' }).matches(':disabled')).toBe(false);
+        expect(document.querySelector('.inline-warning')).toBeNull();
+      } else {
+        expect(useButton.disabled).toBe(true);
+        await user.click(within(library).getByRole('button', { name: 'Close model library' }));
+        // When no temporal video model fits, Quick falls back to frame-by-frame.
+        await user.click(screen.getByRole('radio', { name: /^Quick/ }));
+        expect(api.saveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ selected_video_model_id: 'frame_by_frame' }),
+        );
+      }
     },
   );
 
@@ -3779,17 +3792,55 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).getByText('2 models · multi-frame detail')).toBeTruthy();
     expect(within(library).queryByText('SeedVR2 engines')).toBeNull();
     const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B/ });
+    const seed7bRow = within(library).getByRole('button', { name: /^SeedVR2-7B/ });
     const kandinskyRow = within(library).getByRole('button', {
       name: /^Kandinsky VSR 2\.0 — Labs/,
     });
     expect(within(row).getByText('Needs 16 GB memory')).toBeTruthy();
+    expect(within(seed3bRow).getByText('Needs 16 GB memory')).toBeTruthy();
+    expect(within(seed7bRow).getByText('Needs 24 GB memory')).toBeTruthy();
     expect(within(kandinskyRow).getByText('Unavailable')).toBeTruthy();
-    expect(within(library).getAllByText(/^Needs 16 GB memory$|^Unavailable$/)).toHaveLength(2);
     await user.click(row);
     expect(
       within(library).getByText('FlashVSR needs 16 GB of memory. This Mac has 8 GB.'),
     ).toBeTruthy();
     expect(within(library).getByText('FlashVSR')).toBeTruthy();
+  });
+
+  it('keeps Quick and Best frame by frame on a 4 GB CUDA GPU and lists Video AI models as unavailable', async () => {
+    const snapshot = flashSnapshot(16);
+    snapshot.capabilities.devices = [
+      { ...gpu('cuda:0', 'cuda', 'RTX 3050 4 GB'), total_memory: 4 * 1024 ** 3 },
+      gpu('cpu', 'cpu', 'CPU'),
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.settings.selected_video_model_id = 'frame_by_frame';
+    const user = await mountWith(snapshot);
+
+    // Redraw (Video AI) is disabled with SeedVR2's lowest GPU requirement (8 GB), not hidden.
+    const redraw = screen.getByRole('radio', { name: 'Redraw' }) as HTMLButtonElement;
+    expect(redraw.disabled).toBe(true);
+    expect(redraw.getAttribute('title')).toBe(
+      'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
+    );
+
+    // Quick and Best stay frame by frame.
+    await user.click(screen.getByRole('radio', { name: /^Best/ }));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ selected_video_model_id: 'frame_by_frame' }),
+    );
+    await user.click(screen.getByRole('radio', { name: /^Quick/ }));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ selected_video_model_id: 'frame_by_frame' }),
+    );
+
+    // The library still shows every Video AI model with its requirement.
+    const library = await openGreen2UpscalerLibrary(user);
+    const seed3bRow = within(library).getByRole('button', { name: /^SeedVR2-3B\d quantisations/ });
+    expect(within(seed3bRow).getByText('Needs 8 GB GPU')).toBeTruthy();
+    const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+    expect(within(flashRow).getByText('Needs 12 GB GPU')).toBeTruthy();
   });
 
   it('shows the precision of the CPU for a model the selected NPU does not run', async () => {
