@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
-    "svelte": "5.60.0"
+    "svelte": "5.60.2"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
