@@ -1708,10 +1708,25 @@ fn decide_full_recipe(
     let mut skipped_for_time: Option<String> = None;
     let multi_fix = has_feature(inputs.features, "image_multi_fix");
 
+    let blur_decision =
+        find("blur")
+            .filter(|_| sure_active("blur"))
+            .map_or(rules::BlurDecision::None, |found| {
+                let kind = found
+                    .evidence
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                rules.blur_decision(&found.level, kind, level_of("noise"))
+            });
+
     for name in ["jpeg", "noise", "blur"] {
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };
+        if name == "blur" && matches!(blur_decision, rules::BlurDecision::Sharpen(_)) {
+            continue;
+        }
         if !multi_fix && !fixes.is_empty() {
             explanations.push(explain::fix_item(
                 settings,
@@ -1721,7 +1736,10 @@ fn decide_full_recipe(
             ));
             continue;
         }
-        let blur_strength = rules.blur_strength(&found.level, level_of("noise"));
+        let blur_strength = match blur_decision {
+            rules::BlurDecision::Deblur(strength) => Some(strength),
+            rules::BlurDecision::None | rules::BlurDecision::Sharpen(_) => None,
+        };
         if (name == "blur" && (blur_strength.is_none() || !strength_runs))
             || (strict && !strength_runs)
         {
@@ -1973,6 +1991,19 @@ fn decide_full_recipe(
         });
     }
 
+    if let rules::BlurDecision::Sharpen(strength) = blur_decision {
+        if has_feature(inputs.features, "image_sharpen") {
+            let mut params = serde_json::Map::new();
+            params.insert("strength".into(), json!(strength));
+            steps.push(StepStageSelection {
+                step: "sharpen".into(),
+                model_id: None,
+                params: Some(params),
+                mask_path: None,
+            });
+        }
+    }
+
     if !strict
         && !is_video
         && target_scale > 1
@@ -2070,15 +2101,20 @@ fn decide_full_recipe(
         video_deflicker = Some(true);
     }
 
+    let sharpen_from_blur = matches!(blur_decision, rules::BlurDecision::Sharpen(_));
     let registered_steps = [
         ("faces", "faces", "image_faces", true),
         ("lowlight", "lowlight", "image_lowlight", !is_video),
         ("dehalo", "halos", "image_dehalo", true),
+        ("sharpen", "blur", "image_sharpen", sharpen_from_blur),
         ("text", "text", "image_text", !is_video && target_scale > 1),
         ("deinterlace", "scan", "video_deinterlace", is_video),
         ("stabilise", "shake", "video_stabilise", is_video),
     ];
     for (step, defect, feature, in_scope) in registered_steps {
+        if step == "sharpen" && !sharpen_from_blur {
+            continue;
+        }
         let Some(found) = find(defect) else { continue };
         let selected = steps.iter().find(|stage| stage.step == step);
         let sharp_faces = step == "faces"

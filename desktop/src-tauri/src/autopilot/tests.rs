@@ -2212,6 +2212,7 @@ fn applying_suggestion_preserves_custom_step_parameters_and_undoes_cleanly() {
         "stage_params_and_masks",
         "image_multi_fix",
         "image_lowlight",
+        "image_sharpen",
         "image_text",
     ]);
     let mut ll_params = serde_json::Map::new();

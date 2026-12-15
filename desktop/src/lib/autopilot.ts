@@ -3,6 +3,7 @@
  * strings of docs/design/autopilot-window-copy.md): the host sends a state, reason codes and
  * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
+import { sharpenLabel } from './finishRows';
 import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
@@ -361,6 +362,10 @@ export function describeChange(
       parts.push(hasStep ? 'Change Low light' : 'Tick Low light');
     } else if (st.step === 'dehalo') {
       parts.push(hasStep ? 'Change Dehalo' : 'Tick Dehalo');
+    } else if (st.step === 'sharpen') {
+      const s =
+        typeof st.params?.strength === 'number' ? ` · ${sharpenLabel(st.params.strength)}` : '';
+      parts.push(hasStep ? `Change Natural sharpen${s}` : `Tick Natural sharpen${s}`);
     } else if (st.step === 'text') {
       parts.push(hasStep ? 'Keep Text' : 'Tick Text');
     } else if (st.step === 'deinterlace') {

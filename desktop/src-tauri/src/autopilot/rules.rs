@@ -78,10 +78,21 @@ struct ScaleAction {
 struct BlurTrigger {
     blur_levels: Vec<String>,
     noise_level: String,
+    deblur_kind: String,
+    deblur_levels: Vec<String>,
 }
 #[derive(Deserialize)]
 struct BlurAction {
     strength: f64,
+    soft_step: String,
+    soft_strength: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BlurDecision {
+    None,
+    Deblur(f64),
+    Sharpen(f64),
 }
 #[derive(Deserialize)]
 struct FindingTrigger {
@@ -161,15 +172,26 @@ impl Rules {
             .unwrap_or(scale)
     }
 
-    pub(super) fn blur_strength(&self, blur: &str, noise: &str) -> Option<f64> {
+    pub(super) fn blur_decision(&self, blur: &str, kind: &str, noise: &str) -> BlurDecision {
         for rule in self.live() {
             if let RuleKind::BlurNeedsNoNoise { trigger, action } = rule {
-                return (trigger.blur_levels.iter().any(|level| level == blur)
-                    && trigger.noise_level == noise)
-                    .then_some(action.strength);
+                if !trigger.blur_levels.iter().any(|level| level == blur)
+                    || trigger.noise_level != noise
+                {
+                    return BlurDecision::None;
+                }
+                if kind == trigger.deblur_kind
+                    && trigger.deblur_levels.iter().any(|level| level == blur)
+                {
+                    return BlurDecision::Deblur(action.strength);
+                }
+                if action.soft_step == "sharpen" {
+                    return BlurDecision::Sharpen(action.soft_strength);
+                }
+                return BlurDecision::None;
             }
         }
-        Some(if blur == "strong" { 1.0 } else { 0.7 })
+        BlurDecision::Deblur(if blur == "strong" { 1.0 } else { 0.7 })
     }
 
     pub(super) fn suggests_dehalo(&self, finding: &str) -> bool {

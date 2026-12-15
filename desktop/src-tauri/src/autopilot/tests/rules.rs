@@ -9,6 +9,7 @@ fn photo() -> Harness {
         "image_faces",
         "image_lowlight",
         "image_dehalo",
+        "image_sharpen",
         "image_text",
     ])
 }
@@ -73,7 +74,10 @@ fn blur_with_noise_does_not_suggest_deblur() {
 #[test]
 fn blur_without_noise_never_uses_full_strength() {
     let harness = photo();
-    harness.checked(json!({"blur":found("strong", true), "noise":found("none", true)}));
+    harness.checked(json!({
+        "blur": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"kind": "motion"}},
+        "noise": found("none", true),
+    }));
     let plan = harness.plan();
     let fix = plan
         .change
@@ -82,7 +86,79 @@ fn blur_without_noise_never_uses_full_strength() {
         .into_iter()
         .find(|fix| fix.fix == "blur")
         .unwrap();
+    assert_eq!(fix.model_id, "nafnet_gopro_deblur");
     assert_eq!(fix.strength, 0.7);
+}
+
+#[test]
+fn soft_and_defocus_blur_suggests_natural_sharpen_full_not_nafnet() {
+    for (level, kind) in [
+        ("clear", "defocus"),
+        ("strong", "defocus"),
+        ("clear", "motion"),
+    ] {
+        let harness = photo();
+        harness.checked(json!({
+            "blur": {"severity": if level == "strong" { 0.8 } else { 0.55 }, "level": level, "sure": true, "evidence": {"kind": kind}},
+            "noise": found("none", true),
+        }));
+        let plan = harness.plan();
+        let change = plan.change.expect("expected sharpen plan");
+        assert!(
+            change.fixes.iter().all(|fix| fix.fix != "blur"),
+            "{level}/{kind}: should not suggest NAFNet blur fix"
+        );
+        let sharpen = change
+            .steps
+            .iter()
+            .find(|step| step.step == "sharpen")
+            .unwrap_or_else(|| panic!("{level}/{kind}: expected Natural sharpen step"));
+        assert_eq!(sharpen.model_id, None);
+        assert_eq!(
+            sharpen
+                .params
+                .as_ref()
+                .and_then(|p| p.get("strength"))
+                .and_then(Value::as_f64),
+            Some(1.0),
+            "{level}/{kind}"
+        );
+    }
+}
+
+#[test]
+fn strong_directional_motion_blur_suggests_gopro_not_sharpen() {
+    let harness = photo();
+    harness.checked(json!({
+        "blur": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"kind": "motion"}},
+        "noise": found("none", true),
+    }));
+    let plan = harness.plan();
+    let change = plan.change.expect("expected blur plan");
+    let fix = change
+        .fixes
+        .iter()
+        .find(|fix| fix.fix == "blur")
+        .expect("expected blur fix");
+    assert_eq!(fix.model_id, "nafnet_gopro_deblur");
+    assert_eq!(fix.strength, 0.7);
+    assert!(change.steps.iter().all(|step| step.step != "sharpen"));
+}
+
+#[test]
+fn unflagged_blur_never_suggests_blur_or_sharpen() {
+    for (level, sure) in [("none", true), ("slight", true), ("clear", false)] {
+        let harness = photo();
+        harness.checked(json!({
+            "blur": {"severity": 0.3, "level": level, "sure": sure, "evidence": {"kind": "defocus"}},
+            "noise": found("none", true),
+        }));
+        let plan = harness.plan();
+        assert!(plan.change.as_ref().is_none_or(|change| {
+            change.fixes.iter().all(|fix| fix.fix != "blur")
+                && change.steps.iter().all(|step| step.step != "sharpen")
+        }));
+    }
 }
 
 #[test]

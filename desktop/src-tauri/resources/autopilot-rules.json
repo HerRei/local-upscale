@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-13.1",
+  "version": "2026-12-15.1",
   "rules": [
     {
       "id": "scale_guard",
@@ -13,12 +13,29 @@
     },
     {
       "id": "blur_needs_no_noise",
-      "trigger": { "blur_levels": ["clear", "strong"], "noise_level": "none" },
-      "action": { "strength": 0.7 },
+      "trigger": {
+        "blur_levels": ["clear", "strong"],
+        "noise_level": "none",
+        "deblur_kind": "motion",
+        "deblur_levels": ["strong"]
+      },
+      "action": {
+        "strength": 0.7,
+        "soft_step": "sharpen",
+        "soft_strength": 1.0
+      },
       "live": true,
       "evidence": {
-        "n": 46, "kinds": null, "medians": {}, "precision": 0.74,
-        "source": "ap/results/check_fire_precision.md"
+        "n": 244, "kinds": 7,
+        "medians": {
+          "soft_sharpen_1_0_delta_lpips": -0.066,
+          "defocus_r3_sharpen_1_0_delta_lpips": -0.060,
+          "shake_9_sharpen_1_0_lpips": 0.227,
+          "motion_9_gopro_lpips": 0.221,
+          "motion_9_reds_lpips": 0.320
+        },
+        "precision": 0.74,
+        "source": "guide/restore/FINDINGS.md (Blur); ap/results/check_fire_precision.md"
       }
     },
     {
