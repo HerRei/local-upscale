@@ -75,8 +75,8 @@ def onnx(case, options, bundle, device, image, temp, cache):
     except AttributeError as error:
         if "float4_e2m1fn" in str(error) or "ml_dtypes" in str(error):
             raise Unavailable(
-                f"onnx 1.19+ requires ml-dtypes>=0.5 ({error}), which conflicts with "
-                "numpy<2 on Python 3.13; pin 'onnx==1.18.0'"
+                f"ONNX could not import the required ml-dtypes types ({error}); "
+                "use scripts/cuda_kit/requirements-ort.txt for the pinned notebook stack."
             ) from error
         raise
 

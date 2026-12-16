@@ -548,17 +548,31 @@ def test_kandinsky_imagesr_compile_switch_stays_eager_on_cpu_and_validates_env()
 
 
 def test_requirements_ort_resolves_against_lock_for_py311_and_py313():
-    """requirements-ort.txt must be compatible with uv.lock's numpy 1.26.4 on py3.11 and py3.13."""
+    """Check the notebook requirements against both Python environments in uv.lock."""
     import tomllib
 
+    from packaging.markers import Marker
     from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    locked = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
-    locked_numpy = Version(locked["numpy"])
-    locked_ort = Version(locked["onnxruntime"])
-    assert locked_numpy < Version("2.0")
+    numpy_pins = [pkg for pkg in lock["package"] if pkg["name"] == "numpy"]
+    locked_ort = Version(
+        next(pkg["version"] for pkg in lock["package"] if pkg["name"] == "onnxruntime")
+    )
+    for python_version, numpy_range in (("3.11.0", ">=1.24,<2"), ("3.13.0", ">=2.1,<3")):
+        env = {
+            "python_full_version": python_version,
+            "sys_platform": "linux",
+            "platform_machine": "x86_64",
+        }
+        (locked_numpy,) = [
+            Version(pkg["version"])
+            for pkg in numpy_pins
+            if any(Marker(marker).evaluate(env) for marker in pkg["resolution-markers"])
+        ]
+        assert locked_numpy in SpecifierSet(numpy_range)
 
     lines = [
         line.strip()
@@ -574,7 +588,7 @@ def test_requirements_ort_resolves_against_lock_for_py311_and_py313():
         if not line.startswith("--")
     }
 
-    # ml-dtypes>=0.5 requires numpy>=2.1 on Python 3.13, conflicting with uv.lock's numpy 1.26.4.
+    # Keep the pinned export stack on the ONNX 1.18 dependency path.
     if "ml-dtypes" in reqs:
         assert Version("0.4.1") in reqs["ml-dtypes"].specifier
         assert Version("0.5.0") not in reqs["ml-dtypes"].specifier

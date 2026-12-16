@@ -3,9 +3,8 @@
 #
 # - --extra-index-url https://pypi.nvidia.com provides real tensorrt-cu13-libs wheels
 #   so PyPI's wheel_stub placeholder does not fail resolution or build.
-# - onnx==1.18.0 avoids onnx 1.19+'s ml-dtypes>=0.5 (float4_e2m1fn) requirement, which
-#   needs numpy>=2.1 on Python 3.13 and conflicts with LocalSR's locked numpy==1.26.4.
-#   onnx==1.18.0 works cleanly with numpy==1.26.4 (and ml-dtypes 0.4.1 if present).
+# - Use the ONNX 1.18 export stack for the optional pass. LocalSR locks NumPy 1.x
+#   on Python 3.11 and NumPy 2.x on Python 3.13.
 # - tensorrt-cu13==10.16.1.11 pins TensorRT 10.x (libnvinfer.so.10) required by
 #   onnxruntime-gpu 1.32; tensorrt-cu13==11.x ships libnvinfer.so.11 and breaks TRT EP.
 --extra-index-url https://pypi.nvidia.com
