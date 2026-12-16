@@ -29,14 +29,15 @@ describe('mediaFacts', () => {
     expect(mediaFacts(makeMedia({ probe_status: 'failed' }))).toBe('');
   });
 
-  it('formats photo dimensions and mapped extensions', () => {
-    expect(mediaFacts(makeMedia({ name: 'lake.jpg' }))).toBe('1600 × 1067 · JPEG');
-    expect(mediaFacts(makeMedia({ name: 'lake.jpeg' }))).toBe('1600 × 1067 · JPEG');
-    expect(mediaFacts(makeMedia({ name: 'lake.png' }))).toBe('1600 × 1067 · PNG');
-    expect(mediaFacts(makeMedia({ name: 'lake.tiff' }))).toBe('1600 × 1067 · TIFF');
-    expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('1600 × 1067 · WebP');
-    expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('1600 × 1067 · HEIC');
-    expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('1600 × 1067 · BMP');
+  it('formats photo format and bit depth without duplicating viewer dimensions', () => {
+    expect(mediaFacts(makeMedia({ name: 'lake.jpg' }))).toBe('JPEG');
+    expect(mediaFacts(makeMedia({ name: 'lake.jpeg' }))).toBe('JPEG');
+    expect(mediaFacts(makeMedia({ name: 'lake.png' }))).toBe('PNG');
+    expect(mediaFacts(makeMedia({ name: 'lake.tiff', bits: 16 }))).toBe('TIFF · 16-bit');
+    expect(mediaFacts(makeMedia({ name: 'DSC0001.ARW', bits: 16 }))).toBe('ARW · 16-bit');
+    expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('WebP');
+    expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('HEIC');
+    expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('BMP');
     expect(
       mediaFacts(
         makeMedia({
@@ -48,7 +49,7 @@ describe('mediaFacts', () => {
           fits: { linear: true, mono: false },
         }),
       ),
-    ).toBe('4144 × 2822 · FITS · 32-bit');
+    ).toBe('FITS · 32-bit');
     expect(
       mediaFacts(
         makeMedia({
@@ -60,10 +61,10 @@ describe('mediaFacts', () => {
           fits: { linear: true, mono: true },
         }),
       ),
-    ).toBe('4144 × 2822 · FITS · 16-bit · mono');
+    ).toBe('FITS · 16-bit · mono');
   });
 
-  it('formats video dimensions, rate, duration and optional HDR format', () => {
+  it('formats video rate, duration and optional HDR format without duplicating viewer dimensions', () => {
     expect(
       mediaFacts(
         makeMedia({
@@ -75,7 +76,7 @@ describe('mediaFacts', () => {
           duration_seconds: 12,
         }),
       ),
-    ).toBe('1920 × 1080 · 24 fps · 12 s');
+    ).toBe('24 fps · 12 s');
 
     expect(
       mediaFacts(
@@ -89,7 +90,7 @@ describe('mediaFacts', () => {
           hdr_format: 'HLG',
         }),
       ),
-    ).toBe('3840 × 2160 · 23.976 fps · 1:15 · HLG');
+    ).toBe('23.976 fps · 1:15 · HLG');
   });
 });
 

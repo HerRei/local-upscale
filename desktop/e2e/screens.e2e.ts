@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import type { EditMemoryPreview } from '../src/lib/editing';
+import { layoutFor } from '../src/lib/layoutMode';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
@@ -358,6 +359,7 @@ test.describe('screens @visual', () => {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
     await page.mouse.up();
+    await expect(value.locator('.area-mark')).toHaveCount(1);
     await page.mouse.move(0, 0);
     await shoot(page, 'paint-area');
     await bar.getByRole('button', { name: 'Done' }).click();
@@ -1300,7 +1302,7 @@ test.describe('screens @visual', () => {
     },
   };
   const openPatchButton = (page: Page) =>
-    (page.viewportSize()?.width ?? 1024) < 1280
+    layoutFor(page.viewportSize()?.width ?? 1024, 100).compact
       ? page.getByRole('button', { name: 'Preview on photo', exact: true })
       : page.locator('.foot-preview-btn');
   const finishedPatch = async (page: Page) => {
@@ -1339,7 +1341,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
-    if ((page.viewportSize()?.width ?? 1024) < 1280) {
+    if (layoutFor(page.viewportSize()?.width ?? 1024, 100).compact) {
       await openPatchButton(page).click();
     } else {
       // Wide layout moves Preview into More while a finished result is shown (B-6).

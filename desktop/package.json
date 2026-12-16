@@ -22,7 +22,8 @@
     "u1:audit": "playwright test --config perf/u1/u1.config.ts audit.u1.ts",
     "u1:contrast": "playwright test --config perf/u1/u1.config.ts contrast.u1.ts",
     "u1:keyboard": "playwright test --config perf/u1/u1.config.ts keyboard.u1.ts",
-    "u1:minwin": "playwright test --config perf/u1/u1.config.ts minwin.u1.ts"
+    "u1:minwin": "playwright test --config perf/u1/u1.config.ts minwin.u1.ts",
+    "u1:widths": "playwright test --config perf/u1/u1.config.ts widths.u1.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

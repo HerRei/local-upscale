@@ -1887,10 +1887,8 @@ test('astro: content, stretch and the blur amount', async ({ page }) => {
   const notNow = page.getByRole('button', { name: 'Not now' });
   if (await notNow.isVisible()) await notNow.click();
 
-  // Photo facts line shows dimensions, FITS, bit depth, and mono.
-  await expect(page.locator('.pane-heading-facts')).toHaveText(
-    '4144 × 2822 · FITS · 32-bit · mono',
-  );
+  // Photo facts line shows FITS, bit depth, and mono (dimensions live in the viewer header).
+  await expect(page.locator('.pane-heading-facts')).toHaveText('FITS · 32-bit · mono');
 
   // Content auto-detects Astro (Auto) and Size starts at Same.
   const content = page.locator('#upscale-content');

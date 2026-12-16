@@ -120,10 +120,8 @@
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  @media (min-width: 1280px) {
-    :global(.app-shell.mac) .arm-notice {
-      padding-left: calc(var(--space-7) + var(--space-7) + var(--space-7) + var(--space-5));
-    }
+  :global([data-layout='wide'] .app-shell.mac) .arm-notice {
+    padding-left: calc(var(--space-7) + var(--space-7) + var(--space-7) + var(--space-5));
   }
   .glyph {
     display: grid;

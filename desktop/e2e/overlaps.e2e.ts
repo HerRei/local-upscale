@@ -251,3 +251,77 @@ test('no overlaps at 1024 × 700 and 1280 × 800 at 150% interface text scale', 
     expect(names).toContain('result label');
   }
 });
+
+test.describe('H-3b width x scale matrix (1000/1024/1100 x 100/110/125)', () => {
+  const cells = [
+    { width: 1000, height: 700, scale: 100 as const, expectedLayout: 'wide' },
+    { width: 1000, height: 700, scale: 110 as const, expectedLayout: 'drawer' },
+    { width: 1000, height: 700, scale: 125 as const, expectedLayout: 'drawer' },
+    { width: 1024, height: 700, scale: 100 as const, expectedLayout: 'wide' },
+    { width: 1024, height: 700, scale: 110 as const, expectedLayout: 'wide' },
+    { width: 1024, height: 700, scale: 125 as const, expectedLayout: 'drawer' },
+    { width: 1100, height: 700, scale: 100 as const, expectedLayout: 'wide' },
+    { width: 1100, height: 700, scale: 110 as const, expectedLayout: 'wide' },
+    { width: 1100, height: 700, scale: 125 as const, expectedLayout: 'drawer' },
+  ];
+
+  for (const cell of cells) {
+    test(`${cell.width}x${cell.height} @ ${cell.scale}%: ${cell.expectedLayout} with zero overlaps or clipped controls`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: cell.width, height: cell.height });
+      await openApp(page, {
+        ...withEdit,
+        settings: { ...withEdit.settings, interface_scale: cell.scale },
+      });
+      await expect(page.locator('html')).toHaveAttribute('data-layout', cell.expectedLayout);
+
+      // Viewer stage overlays and header never overlap or overflow.
+      await showPane(page, 'preview');
+      await expect(page.locator('.divider-labels')).toBeVisible();
+      await page.getByRole('application', { name: 'Media comparison canvas' }).hover();
+      await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');
+      const names = await expectNoOverlap(page);
+      expect(names).toContain('zoom HUD');
+      expect(names).toContain('result label');
+
+      const headerOverflow = await page.locator('.preview-header').evaluate((el) => {
+        const hr = el.getBoundingClientRect();
+        const kids = [...el.children]
+          .filter((child) => {
+            const cs = getComputedStyle(child);
+            const r = child.getBoundingClientRect();
+            return cs.display !== 'none' && r.width > 0.5 && r.height > 0.5;
+          })
+          .map((child) => child.getBoundingClientRect());
+        const rightOverflow = kids.some((r) => r.right > hr.right + 1);
+        let overlaps = false;
+        for (let i = 0; i < kids.length; i++) {
+          for (let j = i + 1; j < kids.length; j++) {
+            const ix = Math.min(kids[i].right, kids[j].right) - Math.max(kids[i].left, kids[j].left);
+            const iy = Math.min(kids[i].bottom, kids[j].bottom) - Math.max(kids[i].top, kids[j].top);
+            if (ix > 1 && iy > 1) overlaps = true;
+          }
+        }
+        return el.scrollWidth > el.clientWidth + 1 || rightOverflow || overlaps;
+      });
+      expect(headerOverflow, 'preview header overflow or item overlap').toBe(false);
+
+      // Enhance panel controls (including Size segment Custom button) never clip.
+      await showPane(page, 'enhance');
+      const clippedControls = await page
+        .locator('.enhance-pane')
+        .locator('.upscale-model-name-text, .panel-label, .seg-inline button, .fix-name')
+        .evaluateAll((els) =>
+          els
+            .filter((el) => (el as HTMLElement).offsetParent && el.scrollWidth > el.clientWidth + 1)
+            .map((el) => ({
+              text: el.textContent?.trim(),
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+            })),
+        );
+      expect(clippedControls).toEqual([]);
+    });
+  }
+});

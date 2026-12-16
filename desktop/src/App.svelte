@@ -15,6 +15,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
+  import { layoutFor } from './lib/layoutMode';
   import { formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
   import { createThemeController } from './lib/theme';
 
@@ -4274,21 +4275,18 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
-    const compactQuery =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
-    const syncCompact = (): void => {
-      compactLayout = Boolean(compactQuery?.matches);
-      windowWidth = window.innerWidth;
-      windowHeight = window.innerHeight;
-    };
     const syncWindowSize = (): void => {
       windowWidth = window.innerWidth;
       windowHeight = window.innerHeight;
-      compactLayout = compactQuery ? Boolean(compactQuery.matches) : windowWidth < 1280;
+      const next = layoutFor(windowWidth, settings.interface_scale);
+      document.documentElement.dataset.layout = next.mode;
+      document.documentElement.dataset.mediaTabs = next.mediaTabs;
     };
-    syncCompact();
-    compactQuery?.addEventListener?.('change', syncCompact);
+    syncWindowSize();
     window.addEventListener('resize', syncWindowSize);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWindowSize) : null;
+    resizeObserver?.observe(document.documentElement);
     window.addEventListener('keydown', appShortcutKeyDown);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
@@ -4438,8 +4436,8 @@
       // A pending run-time request must not reach the host once the window is gone.
       startEstimate.dispose();
       editEstimate.dispose();
-      compactQuery?.removeEventListener?.('change', syncCompact);
       window.removeEventListener('resize', syncWindowSize);
+      resizeObserver?.disconnect();
       window.removeEventListener('keydown', appShortcutKeyDown);
       for (const unlisten of unlisteners) unlisten();
     };
@@ -7385,9 +7383,13 @@
     snapshot,
   });
 
-  // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
-  // row that opened it, and to the panel for a step that needs a file.
-  let compactLayout = false;
+  // Shared shell-layout decision for Svelte and CSS (exported via root data attributes).
+  $: layout = layoutFor(windowWidth, settings.interface_scale);
+  $: compactLayout = layout.compact;
+  $: if (typeof document !== 'undefined') {
+    document.documentElement.dataset.layout = layout.mode;
+    document.documentElement.dataset.mediaTabs = layout.mediaTabs;
+  }
   // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
   let patchOpener = '';
   $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
@@ -10265,9 +10267,9 @@
   <main
     class="workspace"
     class:compare-media-hidden={mainTab === 'compare' &&
-      compactLayout &&
+      layout.compareMediaToggle &&
       compareMediaHidden &&
-      page !== 'media'}
+      (!compactLayout || page !== 'media')}
     class:photo-focus={photoFocus}
   >
     <MediaQueue
@@ -10381,7 +10383,7 @@
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
           detailsFolded={effectiveCompareDetailsFolded}
           setDetailsFolded={(folded) => (compareDetailsFolded = folded)}
-          showMediaToggle={compactLayout}
+          showMediaToggle={layout.compareMediaToggle}
           mediaHidden={compareMediaHidden}
           toggleMedia={() => {
             if (photoFocus) {

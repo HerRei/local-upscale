@@ -121,8 +121,8 @@
   /* Width factor stays 1 up to 125% (zero diff) and widens text-holding columns/popovers at 150%. */
   --col-scale: max(1, calc(var(--ui-scale) / 1.25));
   --panel-key-extra: calc(max(0, var(--ui-scale) - 1.25) * 100px);
-  --col-media: calc(276px * var(--col-scale));
-  --col-enhance: calc(340px * var(--col-scale));
+  --col-media: calc(clamp(232px, 21.6vw, 276px) * var(--col-scale));
+  --col-enhance: calc(clamp(312px, 26.6vw, 340px) * var(--col-scale));
   --col-drawer: calc(360px * var(--col-scale));
 }
 
@@ -1139,42 +1139,56 @@ select:focus-visible {
   padding-left: 84px;
 }
 /* Wide windows have no bar and the window buttons sit over the Media pane's top-left.
-   The first row is a clear strip with only the add button (and a line like the centre
-   header's); the tabs follow in a row of their own, level with the list content. */
-@media (min-width: 1280px) {
-  .mac .media-pane .pane-heading {
-    flex: none;
-    display: grid;
-    grid-template-rows: 52px minmax(37px, auto);
-    justify-content: stretch;
-    align-items: center;
-    padding-block: 0;
-  }
-  .mac .media-pane .pane-heading::before {
-    content: '';
-    grid-area: 1 / 1;
-    align-self: stretch;
-    margin-inline: -8px -16px;
-    border-bottom: 1px solid var(--hairline-faint);
-    pointer-events: none;
-  }
-  .mac .media-pane .pane-heading::after {
-    content: '';
-    grid-area: 2 / 1;
-    align-self: end;
-    margin-inline: -8px -16px;
-    border-bottom: 1px solid var(--hairline-faint);
-    pointer-events: none;
-  }
-  .mac .media-pane .pane-heading .add-media {
-    grid-area: 1 / 1;
-    justify-self: end;
-  }
-  .mac .media-pane .pane-heading .pane-tabs {
-    grid-area: 2 / 1;
-    justify-self: start;
-    margin: 0 0 1px;
-  }
+   Where space allows (data-media-tabs="inline"), tabs align inside the 52 px header strip
+   clear of the macOS traffic lights (x 18-70). Otherwise the first row stays a clear strip
+   and the tabs follow on a second row, level with the list content. */
+[data-layout='wide'] .mac .media-pane .pane-heading {
+  flex: none;
+  display: grid;
+  grid-template-rows: 52px minmax(37px, auto);
+  justify-content: stretch;
+  align-items: center;
+  padding-block: 0;
+}
+[data-layout='wide'] .mac .media-pane .pane-heading::before {
+  content: '';
+  grid-area: 1 / 1;
+  align-self: stretch;
+  margin-inline: -8px -16px;
+  border-bottom: 1px solid var(--hairline-faint);
+  pointer-events: none;
+}
+[data-layout='wide'] .mac .media-pane .pane-heading::after {
+  content: '';
+  grid-area: 2 / 1;
+  align-self: end;
+  margin-inline: -8px -16px;
+  border-bottom: 1px solid var(--hairline-faint);
+  pointer-events: none;
+}
+[data-layout='wide'] .mac .media-pane .pane-heading .add-media {
+  grid-area: 1 / 1;
+  justify-self: end;
+}
+[data-layout='wide'] .mac .media-pane .pane-heading .pane-tabs {
+  grid-area: 2 / 1;
+  justify-self: start;
+  margin: 0 0 1px;
+}
+[data-layout='wide'][data-media-tabs='inline'] .mac .media-pane .pane-heading {
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-4) 0 84px;
+  border-bottom: 1px solid var(--hairline-faint);
+}
+[data-layout='wide'][data-media-tabs='inline'] .mac .media-pane .pane-heading::before,
+[data-layout='wide'][data-media-tabs='inline'] .mac .media-pane .pane-heading::after {
+  display: none;
+}
+[data-layout='wide'][data-media-tabs='inline'] .mac .media-pane .pane-heading .pane-tabs {
+  margin: 0;
 }
 .media-pane .pane-heading .add-media {
   margin-right: -9px;
@@ -1269,6 +1283,12 @@ select:focus-visible {
   display: grid;
   grid-template-columns: var(--col-media) minmax(380px, 1fr) var(--inspector-width);
 }
+.workspace.compare-media-hidden {
+  grid-template-columns: minmax(380px, 1fr) var(--inspector-width);
+}
+.workspace.compare-media-hidden .media-pane {
+  display: none;
+}
 .workspace.photo-focus {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -1284,6 +1304,8 @@ select:focus-visible {
 .media-pane {
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  container-name: media;
   border-right: 1px solid var(--pane-seam);
 }
 .processing-settings {
@@ -1353,7 +1375,22 @@ select:focus-visible {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  container-name: enhance;
   border-left: 1px solid var(--pane-seam);
+}
+/* In narrow clamped Enhance columns (312 px at 1000-1100 px), trim side padding so long row values and notes keep one line. */
+@container enhance (max-width: 330px) {
+  .enhance-pane .inspector-scroll {
+    padding: 0 var(--space-4);
+  }
+  .enhance-pane .inspector-scroll::before,
+  .enhance-pane .inspector-scroll::after {
+    margin-inline: -8px;
+  }
+  .enhance-pane .fix-row {
+    gap: var(--space-3);
+  }
 }
 /* Chrome text in the panel stays unselectable so clicks/drags never highlight labels or foot rows;
    inputs, text fields, paths, and copyable messages/tooltips keep normal text selection. */
@@ -1861,6 +1898,18 @@ select:focus-visible {
 .media-actions .more-trigger {
   width: 28px;
   min-width: 28px;
+}
+/* In narrow clamped Media columns (< 264 px), tighten foot button padding so labels stay on one line. */
+@container media (max-width: 263px) {
+  .media-actions {
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+    padding-inline: var(--space-4);
+    gap: var(--space-2);
+  }
+  .media-actions .button:not(.more-trigger) {
+    padding-inline: var(--space-3);
+    white-space: nowrap;
+  }
 }
 
 .preview-pane {
@@ -2407,6 +2456,41 @@ select:focus-visible {
 }
 .paint-action:hover:not(:disabled) {
   background: var(--control-active);
+}
+@container viewer (max-width: 559px) {
+  .paint-bar {
+    max-width: calc(100% - 12px);
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+  .paint-bar .paint-mode {
+    min-width: 0;
+  }
+  .paint-bar .paint-mode button,
+  .paint-bar .paint-mode:has(button:nth-child(3)) button {
+    padding: 0 var(--space-2);
+  }
+  .paint-size {
+    gap: var(--space-2);
+  }
+  .paint-size input[type='range'] {
+    width: 38px;
+  }
+  .paint-size-text {
+    min-width: 28px;
+  }
+  .paint-action {
+    padding: 0 var(--space-2);
+  }
+  .paint-bar .paint-tail {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: nowrap;
+  }
+  .paint-bar .paint-done {
+    padding: 0 var(--space-3);
+  }
 }
 @media (max-width: 1180px) {
   .paint-bar {
@@ -5535,88 +5619,94 @@ select {
   }
 }
 
-@media (max-width: 1279px) {
-  .app-shell {
-    grid-template-rows: 52px auto 1fr 54px;
-  }
-  .toolbar {
-    display: flex;
-  }
-  .workspace {
-    grid-template-columns: var(--col-media) minmax(380px, 1fr);
-  }
-  .workspace.compare-media-hidden {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .workspace.compare-media-hidden .media-pane {
-    display: none;
-  }
-  .enhance-pane {
-    position: absolute;
-    z-index: 20;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: calc(var(--col-drawer) + var(--scrollbar-width, 0px));
-    box-shadow: -22px 0 50px var(--shadow-pane);
-  }
-  .view-switch.compact-nav {
-    display: flex;
-  }
-  .compact-nav button:first-child {
-    display: none;
-  }
-  .enhance-pane.compact-hidden {
-    display: none;
-  }
+:root[data-layout='drawer'] .app-shell,
+:root[data-layout='single'] .app-shell {
+  grid-template-rows: 52px auto 1fr 54px;
 }
-@media (max-width: 919px) {
-  .app-shell {
-    min-width: 620px;
-  }
-  .workspace {
-    display: block;
-  }
-  .workspace > * {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-  }
-  .media-pane,
-  .enhance-pane {
-    max-width: none;
-    border: 0;
-    box-shadow: none;
-  }
-  /* Enhance reads as a column as wide as Media's, centred the same way. */
-  .enhance-pane .pane-heading {
-    width: min(440px, calc(100% - 24px));
-    margin-inline: auto;
-  }
-  .enhance-pane .inspector-scroll,
-  .enhance-pane .panel-foot,
-  .enhance-pane .sheet {
-    padding-inline: max(var(--space-6), calc(50% - 204px));
-  }
-  .media-pane .pane-heading,
-  .media-pane .mode-scope,
-  .media-pane .empty-card,
-  .media-pane .media-list,
-  .media-pane .media-actions {
-    width: min(440px, calc(100% - 24px));
-    margin-left: auto;
-    margin-right: auto;
-  }
-  .compact-nav button:first-child {
-    display: block;
-  }
-  .compact-hidden {
-    display: none !important;
-  }
-  .preview-pane {
-    display: grid;
-  }
+:root[data-layout='drawer'] .toolbar,
+:root[data-layout='single'] .toolbar {
+  display: flex;
+}
+:root[data-layout='drawer'] .workspace,
+:root[data-layout='single'] .workspace {
+  grid-template-columns: var(--col-media) minmax(380px, 1fr);
+}
+:root[data-layout='drawer'] .workspace.compare-media-hidden,
+:root[data-layout='single'] .workspace.compare-media-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root[data-layout='drawer'] .workspace.compare-media-hidden .media-pane,
+:root[data-layout='single'] .workspace.compare-media-hidden .media-pane {
+  display: none;
+}
+:root[data-layout='drawer'] .enhance-pane,
+:root[data-layout='single'] .enhance-pane {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: calc(var(--col-drawer) + var(--scrollbar-width, 0px));
+  box-shadow: -22px 0 50px var(--shadow-pane);
+}
+:root[data-layout='drawer'] .view-switch.compact-nav,
+:root[data-layout='single'] .view-switch.compact-nav {
+  display: flex;
+}
+:root[data-layout='drawer'] .compact-nav button:first-child,
+:root[data-layout='single'] .compact-nav button:first-child {
+  display: none;
+}
+:root[data-layout='drawer'] .enhance-pane.compact-hidden,
+:root[data-layout='single'] .enhance-pane.compact-hidden {
+  display: none;
+}
+
+:root[data-layout='single'] .app-shell {
+  min-width: 620px;
+}
+:root[data-layout='single'] .workspace {
+  display: block;
+}
+:root[data-layout='single'] .workspace > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+:root[data-layout='single'] .media-pane,
+:root[data-layout='single'] .enhance-pane {
+  max-width: none;
+  border: 0;
+  box-shadow: none;
+}
+/* Enhance reads as a column as wide as Media's, centred the same way. */
+:root[data-layout='single'] .enhance-pane .pane-heading {
+  width: min(440px, calc(100% - 24px));
+  margin-inline: auto;
+}
+:root[data-layout='single'] .enhance-pane .inspector-scroll,
+:root[data-layout='single'] .enhance-pane .panel-foot,
+:root[data-layout='single'] .enhance-pane .sheet {
+  padding-inline: max(var(--space-6), calc(50% - 204px));
+}
+:root[data-layout='single'] .media-pane .pane-heading,
+:root[data-layout='single'] .media-pane .mode-scope,
+:root[data-layout='single'] .media-pane .empty-card,
+:root[data-layout='single'] .media-pane .media-list,
+:root[data-layout='single'] .media-pane .media-actions {
+  width: min(440px, calc(100% - 24px));
+  margin-left: auto;
+  margin-right: auto;
+}
+:root[data-layout='single'] .compact-nav button:first-child {
+  display: block;
+}
+:root[data-layout='single'] .compact-hidden {
+  display: none !important;
+}
+:root[data-layout='single'] .preview-pane {
+  display: grid;
 }
 
 /* Model library example picture: one file pixel per device pixel, never scaled */
@@ -7324,10 +7414,8 @@ select {
   background: var(--panel);
   padding: var(--space-3) var(--space-6);
 }
-@media (max-width: 919px) {
-  .main-area.compact-hidden {
-    display: none;
-  }
+:root[data-layout='single'] .main-area.compact-hidden {
+  display: none;
 }
 
 .field-row .field-label {
