@@ -801,7 +801,8 @@ def test_cuda_sdpa_attention_context_and_engine_wire_math_and_flash(monkeypatch,
         def decode(self, z):
             observed["vae"].append(list(_cur_sdpa_kernel_backends()))
             h, w = z.shape[-2] * 8, z.shape[-1] * 8
-            return SimpleNamespace(sample=torch.zeros(1, 3, h, w))
+            gradient = torch.linspace(-0.5, 0.5, w).view(1, 1, 1, w)
+            return SimpleNamespace(sample=gradient.expand(1, 3, h, w))
 
     class _SpyDiT(torch.nn.Module):
         def __init__(self):
@@ -958,7 +959,8 @@ def test_allocator_budget_bytes_reaches_engine_without_explicit_memory_plan(monk
 
         def decode(self, z):
             h, w = z.shape[-2] * 8, z.shape[-1] * 8
-            return SimpleNamespace(sample=torch.zeros(1, 3, h, w))
+            gradient = torch.linspace(-0.5, 0.5, w).view(1, 1, 1, w)
+            return SimpleNamespace(sample=gradient.expand(1, 3, h, w))
 
     class _FakeDiT(torch.nn.Module):
         def __init__(self):
