@@ -129,8 +129,11 @@ class _GGUFQuantizedBase(nn.Module):
         device = input.device
         compute_dtype = input.dtype
         
-        # Dequantize directly into compute_dtype when enabled, or via FP16 first.
-        if FAST_GGUF_DIRECT_DTYPE and compute_dtype in (torch.float16, torch.bfloat16, torch.float32):
+        # The FP32 fallback also needs FP32 dequantization. A packed block
+        # can have finite scales yet reconstruct values beyond FP16's range.
+        if compute_dtype == torch.float32 or (
+            FAST_GGUF_DIRECT_DTYPE and compute_dtype in (torch.float16, torch.bfloat16)
+        ):
             return self.dequantize_weight(device, compute_dtype)
 
         dequant_dtype = torch.float16

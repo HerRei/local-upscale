@@ -1,7 +1,8 @@
-"""Measured memory for a temporal job; never an estimated model fit guarantee."""
+"""SeedVR2 memory planning and measured temporal-job memory telemetry."""
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Iterable, Sequence
@@ -26,6 +27,7 @@ class SeedMemoryPlan:
     vae_tile_size: int
     blocks_to_swap: int
     offload_tensors: bool
+    keep_dit_resident: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,17 +261,59 @@ def choose_video_bundle_from_preview(
     return next((p for p in eligible if p.engine_kind == "seedvr2"), eligible[0])
 
 
-def seed_memory_plan(device: str, low_memory: bool) -> SeedMemoryPlan:
-    separate_gpu = device.startswith("cuda")  # Also PyTorch's ROCm device API.
-    shared_gpu = device.startswith("mps") or device == "cpu"
-    low_memory = low_memory and separate_gpu
-    return SeedMemoryPlan(
-        low_memory=low_memory,
-        clip_frames=5 if low_memory or shared_gpu else 9,
-        vae_tile_size=128 if low_memory or shared_gpu else 512,
-        blocks_to_swap=32 if low_memory and separate_gpu else 0,
-        offload_tensors=low_memory and separate_gpu,
-    )
+def seed_memory_plan(
+    device: str,
+    low_memory: bool,
+    *,
+    free_bytes: int = 0,
+    dit_bytes: int = 0,
+    output_size: tuple[int, int] | None = None,
+    total_frames: int = 0,
+    vae_fp16: bool = False,
+) -> SeedMemoryPlan:
+    if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
+        return SeedMemoryPlan(False, 5, 128, 0, False)
+
+    if os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") == "0":
+        return SeedMemoryPlan(
+            low_memory,
+            5 if low_memory else 9,
+            128 if low_memory else 512,
+            32 if low_memory else 0,
+            low_memory,
+        )
+
+    width, height = output_size or (1280, 720)
+    # Pad like the VAE. L4 residency added 3.2 GiB. T4 round 5 used 5.50 GiB
+    # reserved at 704x576 and 33 frames with phase offload. Include resident
+    # weights separately and leave space for an FP32 VAE retry and allocator slack.
+    pixels = ((width + 15) // 16 * 16) * ((height + 15) // 16 * 16)
+    area = pixels / (1280 * 720)
+    activation_bytes = int((3.5 + 2 * area) * GIB)
+    # At the T4 test size, the allocator reserve grew by 0.118 GiB per
+    # added frame. Round the allowance up to 0.132 GiB at that size.
+    per_frame_bytes = max(1, int(0.30 * area * GIB))
+    keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
+    spare = free_bytes - (dit_bytes if keep_resident else GIB)
+    clip_frames = 5
+    if total_frames > 0:
+        if keep_resident:
+            clip_frames += max(0, spare - activation_bytes) // per_frame_bytes
+        clip_frames = 1 + 4 * ((min(clip_frames, total_frames) - 1) // 4)
+
+    # T4 round 5 validated 128 px tiles. Larger tiles need spare workspace
+    # after selecting the temporal window, and must leave room for a retry.
+    batch_workspace = activation_bytes + max(0, clip_frames - 5) * per_frame_bytes
+    tile = 256 if not vae_fp16 and spare >= batch_workspace + 3 * GIB else 128
+    swap = not keep_resident and (low_memory or bool(free_bytes))
+    return SeedMemoryPlan(swap, clip_frames, tile, 32 if swap else 0, swap, keep_resident)
+
+
+def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:
+    # Round above the measured 3B Q4 PyTorch 540p and 720p peaks. The MLX
+    # model remains allocated during VAE decode, with +1.86 GIB seen at 540p.
+    pixels = output_size[0] * output_size[1]
+    return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GIB)
 
 
 def read_memory(device: str) -> dict:
@@ -355,6 +399,14 @@ class VideoMemoryMonitor:
         with self.lock:
             self.latest.output_width, self.latest.output_height = width, height
             self.latest.clip_frames = clip_frames
+
+    def use_seed_plan(self, plan: SeedMemoryPlan):
+        with self.lock:
+            self.latest.low_memory = plan.low_memory
+            self.latest.clip_frames = plan.clip_frames
+            self.latest.vae_tile_size = plan.vae_tile_size
+            self.latest.blocks_to_swap = plan.blocks_to_swap
+            self.latest.offload_tensors = plan.offload_tensors
 
     def phase(self, stage):
         with self.lock:

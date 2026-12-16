@@ -501,6 +501,12 @@ def _converts_to_hdr(raw_stages) -> bool:
     return False
 
 
+def _is_temporal_video_oom(error: BaseException) -> bool:
+    from localsr.core.memory_errors import is_device_out_of_memory
+
+    return "out of memory" in str(error).lower() or is_device_out_of_memory(error)
+
+
 DEVICE_LOST_EXIT_CODE = 75
 
 
@@ -3125,7 +3131,7 @@ class WorkerServer:
                         memory,
                     )
             except RuntimeError as error:
-                if "out of memory" in str(error).lower():
+                if _is_temporal_video_oom(error):
                     raise RuntimeError(memory.oom_message()) from error
                 raise
 
@@ -3320,11 +3326,17 @@ class WorkerServer:
             engine_options["model_scale"] = resolution_scale_for(
                 probe.width, probe.height, target_width, target_height
             )
-        memory.configure(
-            max(2, int(probe.width * resolution / min(probe.width, probe.height)) // 2 * 2),
-            max(2, int(probe.height * resolution / min(probe.width, probe.height)) // 2 * 2),
-            min(window, memory.latest.clip_frames),
+        target_width = max(
+            2, int(probe.width * resolution / min(probe.width, probe.height)) // 2 * 2
         )
+        target_height = max(
+            2, int(probe.height * resolution / min(probe.width, probe.height)) // 2 * 2
+        )
+        memory.configure(target_width, target_height, min(window, memory.latest.clip_frames))
+        if model_kind == "seedvr2":
+            engine_options["output_size"] = (target_width, target_height)
+            if device_str.startswith("cuda"):
+                engine_options["total_frames"] = total_frames
         scratch_dir = _video_scratch_directory(data)
 
         def build_engine():
@@ -3341,6 +3353,8 @@ class WorkerServer:
                     **engine_options,
                 ),
             )
+            if model_kind == "seedvr2" and hasattr(built, "memory_plan"):
+                memory.use_seed_plan(built.memory_plan)
             if scratch_dir is not None and hasattr(built, "temporary_directory"):
                 built.temporary_directory = scratch_dir
             if hasattr(built, "log_callback") and built.log_callback is None:
@@ -3350,7 +3364,11 @@ class WorkerServer:
             return built
 
         engine = build_engine()
-        window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
+        engine_window = max(1, int(getattr(engine, "max_temporal_window", window)))
+        if bool(getattr(engine, "adaptive_temporal_window", False)):
+            window = engine_window
+        else:
+            window = min(window, engine_window)
         overlap = min(overlap, window - 1)
         overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
         # An engine that blends the frames a chunk shares with the previous one (Kandinsky
@@ -3365,6 +3383,9 @@ class WorkerServer:
         def rebuild_engine() -> None:
             nonlocal engine
             saved_tail = list(getattr(engine, "_tail", ())) if engine is not None else []
+            vae_retries = 0
+            if model_kind == "seedvr2" and device_str.startswith("cuda"):
+                vae_retries = getattr(getattr(engine, "runner", None), "vae_fp32_retries", 0)
             backend_kind = getattr(engine, "_backend", None)
             if engine is not None:
                 for method_name in ("close", "release"):
@@ -3378,6 +3399,8 @@ class WorkerServer:
             engine = None
             reset_gpu_after_sleep(device_str, backend=backend_kind, model_kind=model_kind)
             engine = build_engine()
+            if vae_retries:
+                engine.runner.vae_fp32_retries = vae_retries
             if saved_tail and hasattr(engine, "_tail"):
                 engine._tail = saved_tail
 
@@ -3642,7 +3665,7 @@ class WorkerServer:
                 # cleanup below. The host must not start the next job too early.
                 self.cancel_event.set()
         except RuntimeError as error:
-            if "out of memory" in str(error).lower():
+            if _is_temporal_video_oom(error):
                 memory.capture_oom()
             raise
         finally:
@@ -4508,6 +4531,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
     "localsr.core.media_features",
+    "localsr.core.memory_errors",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
     "localsr.core.remove_generative",

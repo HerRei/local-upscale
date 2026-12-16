@@ -12,6 +12,7 @@
 # // See the License for the specific language governing permissions and
 # // limitations under the License.
 
+from functools import wraps
 from typing import List, Optional, Tuple, Union
 import torch
 from einops import rearrange
@@ -33,6 +34,41 @@ from ..optimization.performance import (
 from ..models.dit_3b import na
 
 
+def _with_vae_precision(stage):
+    @wraps(stage)
+    def run(self, items):
+        if not getattr(self, "_vae_fp16_autocast", False) or not items:
+            return stage(self, items)
+
+        # Weights and inputs stay FP32. CUDA autocast selects FP16 kernels,
+        # and the same inputs can be retried without losing their precision.
+        inputs = [item.float() for item in items]
+        rng_state = (
+            torch.cuda.get_rng_state(self._vae_device) if stage.__name__ == "vae_encode" else None
+        )
+        with torch.autocast("cuda", dtype=torch.float16):
+            output = stage(self, inputs)
+        if all(torch.isfinite(item).all().item() for item in output):
+            return output
+
+        del output
+        if rng_state is not None:
+            torch.cuda.set_rng_state(rng_state, self._vae_device)
+        self.vae_fp32_retries += 1
+        if self.vae_fp32_retries == 1:
+            self.debug.log(
+                "Retrying SeedVR2 VAE in FP32 after a non-finite FP16 result.",
+                level="WARNING", category="vae", force=True,
+            )
+        with torch.autocast("cuda", enabled=False):
+            output = stage(self, inputs)
+        if not all(torch.isfinite(item).all().item() for item in output):
+            raise RuntimeError(f"SeedVR2 {stage.__name__} produced non-finite output in FP32.")
+        return output
+
+    return run
+
+
 class VideoDiffusionInfer():
     def __init__(self, config: DictConfig, debug: 'Debug',
                  encode_tiled: bool = False, encode_tile_size: Tuple[int, int] = (512, 512), 
@@ -50,6 +86,7 @@ class VideoDiffusionInfer():
         self.decode_tile_size = decode_tile_size
         self.decode_tile_overlap = decode_tile_overlap
         self.tile_debug = tile_debug
+        self.vae_fp32_retries = 0
         
     def get_condition(self, latent: Tensor, latent_blur: Tensor, task: str) -> Tensor:
         t, h, w, c = latent.shape
@@ -114,6 +151,7 @@ class VideoDiffusionInfer():
     # -------------------------------- Helper ------------------------------- #
 
     @torch.no_grad()
+    @_with_vae_precision
     def vae_encode(self, samples: List[Tensor]) -> List[Tensor]:
         """VAE encode with configured dtype - converts samples to latents with optional tiling"""
         use_sample = self.config.vae.get("use_sample", True)
@@ -200,6 +238,7 @@ class VideoDiffusionInfer():
     
 
     @torch.no_grad()
+    @_with_vae_precision
     def vae_decode(self, latents: List[Tensor]) -> List[Tensor]:
         """VAE decode with configured dtype - converts latents to samples with optional tiling"""
         samples = []

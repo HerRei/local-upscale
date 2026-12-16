@@ -459,13 +459,14 @@ def test_seedvr2_engine_uses_resident_fp8_on_sm89_and_respects_switch(monkeypatc
     from localsr.video_models.seedvr2 import engine as seed_engine
 
     dit_file = tmp_path / "seedvr2_ema_3b_fp8_e4m3fn.safetensors"
-    dit_file.write_bytes(b"")
+    dit_file.write_bytes(b"fixture")
     ctx_calls: list[dict] = []
     prep_calls: list[dict] = []
 
     def fake_setup(**kwargs):
-        ctx_calls.append(kwargs)
-        return {"dit_device": "cuda:0", "compute_dtype": torch.bfloat16}
+        ctx = {**kwargs, "compute_dtype": torch.bfloat16}
+        ctx_calls.append(ctx)
+        return ctx
 
     def fake_prepare(**kwargs):
         prep_calls.append(kwargs)
@@ -473,6 +474,11 @@ def test_seedvr2_engine_uses_resident_fp8_on_sm89_and_respects_switch(monkeypatc
 
     monkeypatch.setattr(seed_engine, "setup_generation_context", fake_setup)
     monkeypatch.setattr(seed_engine, "prepare_runner", fake_prepare)
+    monkeypatch.setattr(
+        seed_engine,
+        "read_memory",
+        lambda device: {"device_free_memory": torch.cuda.mem_get_info(device)[0]},
+    )
     monkeypatch.setattr(seed_engine, "load_text_embeddings", lambda *a, **kw: {})
 
     _mock_nvidia_cuda(monkeypatch, (8, 9), free_gib=20.0)

@@ -1061,11 +1061,10 @@ def cleanup_dit(runner: Any, debug: Optional['Debug'] = None, cache_model: bool 
                     debug.log("DiT on MPS - skipping CPU movement before deletion", category="cleanup")
             else:
                 offload_target = getattr(runner, '_dit_offload_device', None)
-                if offload_target is None or offload_target == 'none':
-                    offload_target = torch.device('cpu')
-                reason = "model caching" if cache_model else "releasing GPU memory"
-                manage_model_device(model=runner.dit, target_device=offload_target, model_name="DiT", 
-                                   debug=debug, reason=reason, runner=runner)
+                if offload_target is not None and offload_target != 'none':
+                    reason = "model caching" if cache_model else "releasing GPU memory"
+                    manage_model_device(model=runner.dit, target_device=offload_target, model_name="DiT",
+                                        debug=debug, reason=reason, runner=runner)
         elif param_device.type == 'meta' and debug:
             debug.log("DiT on meta device - keeping structure for cache", category="cleanup")
     except StopIteration:
@@ -1139,11 +1138,10 @@ def cleanup_vae(runner: Any, debug: Optional['Debug'] = None, cache_model: bool 
                     debug.log("VAE on MPS - skipping CPU movement before deletion", category="cleanup")
             else:
                 offload_target = getattr(runner, '_vae_offload_device', None)
-                if offload_target is None or offload_target == 'none':
-                    offload_target = torch.device('cpu')
-                reason = "model caching" if cache_model else "releasing GPU memory"
-                manage_model_device(model=runner.vae, target_device=offload_target, model_name="VAE", 
-                                   debug=debug, reason=reason, runner=runner)
+                if offload_target is not None and offload_target != 'none':
+                    reason = "model caching" if cache_model else "releasing GPU memory"
+                    manage_model_device(model=runner.vae, target_device=offload_target, model_name="VAE",
+                                        debug=debug, reason=reason, runner=runner)
         elif param_device.type == 'meta' and debug:
             debug.log("VAE on meta device - keeping structure for cache", category="cleanup")
     except StopIteration:
