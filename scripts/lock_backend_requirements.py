@@ -4,14 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 
-from release_targets import ROOT, targets
+from release_targets import REGISTRY, ROOT, targets
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=[target["id"] for target in targets()])
+    release_targets = targets()
+    # Keep the source-only XPU lock current without adding it to the release matrix.
+    withheld = json.loads(REGISTRY.read_text())["withheld_targets"]
+    source_targets = [
+        dict(entry, platform="linux", architecture="x86_64", index="xpu")
+        for entry in withheld
+        if entry["backend"] == "Intel-XPU"
+    ]
+    all_targets = [*release_targets, *source_targets]
+    parser.add_argument("--target", choices=[target["id"] for target in all_targets])
     parser.add_argument(
         "--upgrade-package",
         action="append",
@@ -23,7 +33,7 @@ def main() -> None:
     args = parser.parse_args()
     upgrades = [flag for name in args.upgrade_package for flag in ("--upgrade-package", name)]
     resolver = subprocess.check_output(["uv", "--version"], text=True).strip()
-    for target in targets():
+    for target in all_targets:
         if args.target and target["id"] != args.target:
             continue
         if target.get("engine_target"):
@@ -31,24 +41,25 @@ def main() -> None:
         if target["platform"] == "macos":
             continue  # macOS builds natively and has no cross-resolved lock.
         lock = ROOT / "requirements/locks" / f"{target['id']}.txt"
-        sources = [
-            "backend-directml.in" if target["backend"] == "DirectML" else "backend-modern.in"
-        ]
         extra_flags: list[str] = []
         if target["backend"] == "DirectML":
+            sources = ["backend-directml.in"]
             # Both wheels install the `onnxruntime` module; plain onnxruntime would replace
             # DirectML's build (see tests/test_backend_packaging.py).
             extra_flags.extend(["--no-emit-package", "onnxruntime"])
         elif target["backend"] == "QNN":
+            sources = ["backend-qnn.in"]
             # Snapdragon NPU standalone plugin requires standard onnxruntime and cannot coexist
             # with onnxruntime-directml (no win_arm64 wheel, collides on top-level onnxruntime).
-            sources.append("backend-qnn.in")
             extra_flags.extend(["--no-emit-package", "onnxruntime-directml"])
         else:
-            # Intel GPUs and NPUs through OpenVINO. The GPU editions carry it too: a computer
-            # with an NVIDIA or AMD card can still have a Core Ultra NPU. DirectML pins it in
-            # its own input file.
-            sources.append("backend-openvino.in")
+            torch_pins = (
+                "backend-rocm.in" if target["backend"] == "AMD-ROCm" else "backend-modern.in"
+            )
+            sources = [torch_pins]
+            # Distributed x86 engines also support Intel GPUs and NPUs through OpenVINO.
+            if target["backend"] != "Intel-XPU":
+                sources.append("backend-openvino.in")
         backend = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
         if target["platform"] == "windows":
             platform = (

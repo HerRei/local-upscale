@@ -18,14 +18,17 @@ notice, not a replacement for their license texts.
   SIL Open Font License 1.1. The interface bundles the unmodified variable font from IBM's
   `@ibm/plex-sans-variable` 0.2.0 package; the license text is in
   `desktop/src/assets/fonts/OFL.txt`.
-- **PyTorch / TorchVision** — BSD-style licenses from the PyTorch project.
+- **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
+  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala). Their wheels also carry file-level
+  third-party notices. [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
+  [TorchVision 0.29.2](https://github.com/pytorch/vision/blob/v0.29.2/LICENSE)
 - **Core ML conversion (macOS)** — coremltools is BSD-3-Clause (Apple Inc.). The macOS worker
   uses it to convert supported checkpoints into Core ML programs on the user's Mac; Core ML
   itself is part of macOS and not distributed by LocalSR. Its Python dependencies in the
   worker are protobuf (BSD-3-Clause), attrs and cattrs (MIT) and pyaml (WTFPL), and their
   license files are included in the frozen worker. The converted programs run through
   PyObjC (pyobjc-core, pyobjc-framework-Cocoa and pyobjc-framework-CoreML, MIT).
-- **NVIDIA CUDA packages** — contain the NVIDIA libraries PyTorch's CUDA 13.0 build uses (CUDA
+- **NVIDIA CUDA packages** — contain the NVIDIA libraries PyTorch's CUDA 13.2 build uses (CUDA
   Runtime, cuBLAS, cuFFT, cuRAND, cuSOLVER, cuSPARSE, cuSPARSELt, NVRTC, nvJitLink, CUPTI, NVTX,
   cuFile, nvJPEG and cuDNN). They are NVIDIA's software, included as the portions its
   [CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) and
@@ -35,6 +38,10 @@ notice, not a replacement for their license texts.
   BSD-3-Clause and NVSHMEM is Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem));
   their license texts are in the source bundle. No NVIDIA driver is included.
   `packaging/nvidia/redistributables.json` records the basis for each library.
+  The Linux CUDA dependency resolver also installs NVIDIA CUDA CCCL 13.3.5.0.6
+  (NVIDIA Corporation, CUDA Toolkit EULA, Linux x86-64 wheel, 4,113,651 bytes,
+  SHA-256 `d5230098fa2df5021e1a00c0c4eee41797671a91119d31e892463e5ccf3ee326`).
+  The wheel supplies build headers. [PyPI wheel and license metadata](https://pypi.org/project/nvidia-cuda-cccl/13.3.5.0.6/#files)
 - **AMD ROCm package** — contains the ROCm runtime and math libraries PyTorch's ROCm 7.2 build
   uses (HIP, the HSA runtime, rocBLAS, hipBLAS/hipBLASLt, MIOpen, rocFFT, rocRAND, rocSOLVER,
   rocSPARSE, RCCL, AOTriton, aqlprofile and the ROCm profiling and SMI libraries), published by
@@ -43,9 +50,9 @@ notice, not a replacement for their license texts.
   reproduced below. Its libnuma (LGPL-2.1) and libelf (elfutils, LGPL-3.0-or-later or
   GPL-2.0-or-later) are Ubuntu 22.04's own builds, and the ROCm source bundle carries their
   Ubuntu source packages. libdrm is MIT.
-- **Windows DirectML engine** — ONNX is Apache-2.0; ONNX Runtime is MIT and ships its own
-  third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML 1.24.4 and
-  Torch 2.13.0 CPU for loading and conversion; `ml_dtypes` is Apache-2.0. The provider DLLs
+- **Windows DirectML engine** — ONNX and `ml_dtypes` are Apache-2.0. ONNX Runtime is MIT and
+  ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
+  1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
 - **Windows ARM64 Snapdragon (QNN) Labs engine** — ONNX 1.23.2 (Apache-2.0), ONNX Runtime
   1.31.1 (MIT), Torch 2.13.0 CPU, and `onnxruntime-qnn` 2.9.0 (Qualcomm Technologies, Inc., MIT

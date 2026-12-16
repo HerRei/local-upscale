@@ -2,16 +2,14 @@
 
 use crate::types::{CapabilityInfo, EngineRecommendation};
 
-// The Windows and Linux x86-64 locks pin PyTorch 2.13 +cu130, whose release
-// support matrix and our packaged worker smoke checks both start at Turing (sm_75).
-// https://github.com/pytorch/pytorch/blob/v2.13.0/RELEASE.md#pytorch-cuda-support-matrix
+// The Windows and Linux x86-64 locks pin PyTorch 2.15 +cu132. Turing (sm_75)
+// is the oldest architecture in that CUDA build.
+// https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md#pytorch-cuda-support-matrix
 #[cfg(any(windows, target_os = "linux", test))]
 const MIN_CUDA_COMPUTE_CAPABILITY: (u32, u32) = (7, 5);
 
-/// CUDA 13 needs NVIDIA driver 580 or newer (580.65.06 on Linux; the same 580 branch on
-/// Windows): the "Minimum required driver version" row of the CUDA 13.0 release notes,
-/// https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/ , also stated in
-/// KNOWN_LIMITATIONS.md.
+/// CUDA 13.x minor version compatibility starts at driver branch 580.
+/// https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html
 #[cfg(any(windows, target_os = "linux", test))]
 const MIN_CUDA_DRIVER_MAJOR: u32 = 580;
 
@@ -1475,6 +1473,28 @@ mod tests {
 
     const GTX_1070: &str = "NVIDIA GeForce GTX 1070";
     const RTX_2080: &str = "NVIDIA GeForce RTX 2080";
+
+    #[test]
+    fn pascal_and_volta_use_the_fallback_engine_even_with_a_new_driver() {
+        for (name, capability) in [
+            ("NVIDIA GeForce GTX 1080 Ti", "6.1"),
+            ("NVIDIA Tesla V100", "7.0"),
+        ] {
+            let output = format!("{name}, {capability}, 580.178.04");
+            let (windows, _) = windows(&[nvidia_adapter(name)], Some(&output), None);
+            let linux = linux(None, Some(&output));
+
+            for (recommendation, backend, label) in
+                [(windows, "directml", "DirectML"), (linux, "cpu", "CPU")]
+            {
+                assert_eq!(recommendation.backend, backend);
+                assert_eq!(recommendation.adapter_name.as_deref(), Some(name));
+                let reason = recommendation.cuda_unavailable_reason.unwrap();
+                assert!(reason.contains(name) && reason.contains("below compute capability 7.5"));
+                assert!(reason.contains(label), "{reason}");
+            }
+        }
+    }
 
     #[test]
     fn older_nvidia_windows_recommends_directml_with_a_reason() {

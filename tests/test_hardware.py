@@ -862,7 +862,7 @@ def _fake_cuda_cards(monkeypatch, cards, architectures):
     )
 
 
-CUDA13_ARCHITECTURES = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120", "compute_120"]
+CUDA13_ARCHITECTURES = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
 
 
 def test_a_card_the_cuda_build_has_no_code_for_is_not_offered_beside_a_newer_one(monkeypatch):
@@ -882,10 +882,14 @@ def test_a_card_the_cuda_build_has_no_code_for_is_not_offered_beside_a_newer_one
     assert select_device("auto") == "cuda:1"
 
 
-def test_a_host_with_only_unsupported_cuda_cards_offers_none_of_them(monkeypatch):
-    _fake_cuda_cards(monkeypatch, [("GeForce GTX 1070", 6, 1)], CUDA13_ARCHITECTURES)
+@pytest.mark.parametrize("card", [("GeForce GTX 1080 Ti", 6, 1), ("Tesla V100", 7, 0)])
+def test_a_host_with_only_unsupported_cuda_cards_offers_none_of_them(monkeypatch, card):
+    _fake_cuda_cards(monkeypatch, [card], CUDA13_ARCHITECTURES)
     report = hardware.get_capability_report()
     assert [device["id"] for device in report["devices"]] == ["cpu"]
+    from localsr.automation import select_device
+
+    assert select_device("auto") == "cpu"
 
 
 @pytest.mark.parametrize(

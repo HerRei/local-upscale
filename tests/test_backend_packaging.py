@@ -104,17 +104,30 @@ def test_installed_cpu_probe_rejects_gpu_runtime_identity(flavor: str, monkeypat
 
 
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
-    for target in targets():
+    release_targets = targets()
+    release_targets.append(
+        {"id": "linux-x86_64-xpu", "platform": "linux", "backend": "Intel-XPU", "index": "xpu"}
+    )
+    for target in release_targets:
         if target["platform"] == "macos" or target.get("engine_target"):
             continue  # The .deb ships its engine target's worker, checked under that id.
         lock = (ROOT / "requirements/locks" / f"{target['id']}.txt").read_text()
         flavor = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
-        version = "2.13.0"
-        assert f"torch=={version}+{flavor}" in lock
+        if target["backend"] == "AMD-ROCm":
+            assert f"\ntorch==2.13.0+{flavor} " in lock
+            assert f"\ntorchvision==0.28.0+{flavor} " in lock
+        elif target["backend"] == "QNN":
+            assert "\ntorch==2.13.0+cpu " in lock
+            assert "\ntorchvision==0.28.0+8fb8771 " in lock
+        else:
+            assert f"\ntorch==2.15.0+{flavor} " in lock
+            assert f"\ntorchvision==0.29.2+{flavor} " in lock
         assert "--hash=sha256:" in lock
         if target["backend"] == "DirectML":
             assert "onnxruntime-directml==1.24.4" in lock
             assert "onnx==1.22.0" in lock
+            assert "ml-dtypes==0.5.4" in lock
+            assert "numpy==1.26.4" in lock
             assert "torch-directml==" not in lock
             # Both ONNX Runtime wheels install the same package; plain ORT would replace
             # DirectML's. The OpenVINO plugin registers into the DirectML build.
@@ -128,15 +141,16 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
             assert "onnx==1.23.2" in lock
             assert "onnxruntime-directml" not in lock
             assert "onnxruntime-ep-openvino" not in lock
-        else:
-            # Every other edition, the GPU ones included, reaches Intel NPUs. ONNX Runtime
+        elif target["backend"] != "Intel-XPU":
+            # The other distributed editions also support Intel NPUs. ONNX Runtime
             # lists them on Linux only from 1.28 on (/sys/class/accel).
             assert "onnxruntime==1.31.1" in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
             assert "onnxruntime-directml" not in lock
         if target["id"] == "linux-x86_64-cuda":
             assert "nvidia-cublas==" in lock
-            assert "nvidia-cuda-runtime==13." in lock
+            assert "nvidia-cuda-runtime==13.2." in lock
+            assert "nvidia-cudnn-cu13==9.26.0.51" in lock
         if target["id"] == "linux-x86_64-xpu":
             assert "intel-sycl-rt==" in lock
 
