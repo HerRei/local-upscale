@@ -1699,6 +1699,9 @@ select:focus-visible {
   background: var(--danger-hover-bg);
   color: var(--text);
 }
+.remove.queued-remove {
+  opacity: var(--disabled-opacity);
+}
 .media-row:hover .remove,
 .media-row:focus-within .remove,
 .remove:focus-visible {

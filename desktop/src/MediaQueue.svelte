@@ -831,6 +831,7 @@
           <button
             type="button"
             class="remove"
+            class:queued-remove={Boolean(waitingJobId)}
             tabindex="-1"
             aria-disabled={removeBlocked ? 'true' : undefined}
             title={removeBlocked
