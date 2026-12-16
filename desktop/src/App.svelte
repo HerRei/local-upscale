@@ -2799,10 +2799,6 @@
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
   const editAnswer = editEstimate.estimate;
-  $: effectiveEditAnswer = settings.then_upscale
-    ? combineEstimates($editAnswer, $startAnswer)
-    : $editAnswer;
-  $: effectiveEditSeconds = effectiveEditAnswer?.seconds ?? null;
   $: editWanted =
     (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
     !booting) &&
@@ -2828,6 +2824,12 @@
         }
       : null;
   $: editEstimate.want(editWanted);
+  // Keep after both `.want(...)` statements: `.want(null)` clears the estimate store synchronously
+  // during the same reactive flush, so reading `$editAnswer` / `$startAnswer` earlier would miss it.
+  $: effectiveEditAnswer = settings.then_upscale
+    ? combineEstimates($editAnswer, $startAnswer)
+    : $editAnswer;
+  $: effectiveEditSeconds = effectiveEditAnswer?.seconds ?? null;
   $: if ($planState.status === 'error' && !planErrorRecorded) {
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
