@@ -15,6 +15,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
+  import { formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
   import { createThemeController } from './lib/theme';
 
   import {
@@ -1014,11 +1015,12 @@
       ? snapshot.media.find((item) => item.id === activeJob.media_id)
       : undefined;
     if (activeJob?.media_kind === 'image') {
-      if (snapshot.runtime.main_model === 'done')
-        return 'The main model is done. If you keep it, the photo is saved without the steps still to run.';
+      if (snapshot.runtime.main_model === 'done') return $t('stopPrompt.photoMainModelDone');
       const finished = snapshot.runtime.tiles_completed ?? 0;
-      const tiles = keptTilesText(finished, snapshot.runtime.tiles_total ?? 0);
-      return `${tiles ? `${tiles} ${finished === 1 ? 'is' : 'are'} finished.` : 'Part of the photo is finished.'} If you keep it, the photo is saved at full size with the rest left as in the original.`;
+      const tiles = keptTilesText(finished, snapshot.runtime.tiles_total ?? 0, $t);
+      return tiles
+        ? $t('stopPrompt.photoTilesFinished', { count: finished, tiles })
+        : $t('stopPrompt.photoPartFinished');
     }
     const done = snapshot.runtime.frames_processed ?? 0;
     const totalFrames = snapshot.runtime.total_frames || media?.frame_count || 0;
@@ -1027,10 +1029,17 @@
       const finished = Math.min(totalDuration, Math.max(0, (done / totalFrames) * totalDuration));
       // Under a second a clock would read 0:00, so the frames are counted.
       return finished < 1
-        ? `${done} of ${totalFrames} frames ${done === 1 ? 'is' : 'are'} finished.`
-        : `${formatVideoClock(finished)} of ${formatVideoClock(totalDuration)} is finished.`;
+        ? $t('stopPrompt.videoFramesFinished', {
+            count: done,
+            done: formatNumber(done, { useGrouping: false }),
+            total: formatNumber(totalFrames, { useGrouping: false }),
+          })
+        : $t('stopPrompt.videoClockFinished', {
+            done: formatVideoClock(finished),
+            total: formatVideoClock(totalDuration),
+          });
     }
-    return 'Part of the video is finished.';
+    return $t('stopPrompt.videoPartFinished');
   })();
   // The Clear question counts the list as it is when answered, not as it was when asked.
   $: if (modalConfirm?.titleFor) {
@@ -4239,7 +4248,13 @@
   let themeForRefresh: (
     settings: Pick<
       UiSettings,
-      'appearance' | 'colour_blind_palette' | 'contrast' | 'viewer_background' | 'accent'
+      | 'appearance'
+      | 'colour_blind_palette'
+      | 'contrast'
+      | 'viewer_background'
+      | 'accent'
+      | 'interface_font'
+      | 'interface_scale'
     >,
   ) => void = () => {};
 
@@ -4312,6 +4327,9 @@
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
+        if (getLocale() !== 'pseudo') {
+          setLocalePreference(snapshot.settings.language ?? 'system');
+        }
         document.documentElement.classList.remove('theme-loading');
         await tick();
         if (disposed) return;
@@ -4535,6 +4553,9 @@
             }
           : latest.settings,
       );
+      if (getLocale() !== 'pseudo') {
+        setLocalePreference(latest.settings.language ?? 'system');
+      }
       chooseInitialModel();
       await maybeAutoStart();
     } catch (error) {
@@ -5914,17 +5935,23 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>
-      | NonNullable<UiSettings['folder_frames']>,
+      | NonNullable<UiSettings['folder_frames']>
+      | NonNullable<UiSettings['language']>,
   ): Promise<void> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
-      if (
+      if (name === 'language') {
+        setLocalePreference(value as NonNullable<UiSettings['language']>);
+      } else if (
         name === 'appearance' ||
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
         name === 'viewer_background' ||
-        name === 'accent'
+        name === 'accent' ||
+        name === 'interface_font' ||
+        name === 'interface_scale'
       ) {
         themeForRefresh(snapshot.settings);
       }
@@ -5938,12 +5965,16 @@
       }
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
       settingsWrites += 1;
-      if (
+      if (name === 'language') {
+        setLocalePreference(value as NonNullable<UiSettings['language']>);
+      } else if (
         name === 'appearance' ||
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
         name === 'viewer_background' ||
-        name === 'accent'
+        name === 'accent' ||
+        name === 'interface_font' ||
+        name === 'interface_scale'
       ) {
         themeForRefresh(snapshot.settings);
       }
@@ -6614,7 +6645,7 @@
       snapshot = next;
     },
   });
-  $: engineOffer = recommendedEngineOffer(snapshot.engines, settings);
+  $: engineOffer = recommendedEngineOffer(snapshot.engines, settings, $t);
 
   const {
     linuxMenuBusy,
@@ -8958,9 +8989,9 @@
   async function showIntegrations(): Promise<void> {
     try {
       integration = await api.integrationStatus();
-      showModal('System Integrations', integration.summary, 'integrations');
+      showModal($t('integrations.title'), integration.summary, 'integrations');
     } catch (error) {
-      showModal('System Integrations', String(error));
+      showModal($t('integrations.title'), String(error));
     }
   }
 
@@ -10187,7 +10218,11 @@
 {/snippet}
 
 <svelte:head
-  ><title>{selectedMedia ? `${selectedMedia.name} — LocalSR` : 'LocalSR'}</title></svelte:head
+  ><title
+    >{selectedMedia
+      ? $t('shell.windowTitleWithFile', { name: selectedMedia.name })
+      : 'LocalSR'}</title
+  ></svelte:head
 >
 
 <div
@@ -10196,8 +10231,11 @@
   class:mac={isMac}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
-  <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
-    >{$measurementAnnouncement}</span
+  <span
+    class="visually-hidden"
+    role="status"
+    aria-label={$t('shell.estimateMeasurementAria')}
+    aria-live="polite">{$measurementAnnouncement}</span
   >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
@@ -10300,7 +10338,7 @@
           class="view-switch pane-tabs"
           role="tablist"
           tabindex="-1"
-          aria-label="Main pane"
+          aria-label={$t('shell.mainTabs.aria')}
           on:keydown={mainTabKey}
         >
           <button
@@ -10308,7 +10346,7 @@
             aria-selected={mainTab === 'preview'}
             tabindex={mainTab === 'preview' ? 0 : -1}
             class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}>Preview</button
+            on:click={() => void switchMainTab('preview')}>{$t('shell.mainTabs.preview')}</button
           >
           <button
             role="tab"
@@ -10316,8 +10354,8 @@
             tabindex={mainTab === 'compare' ? 0 : -1}
             class:active={mainTab === 'compare'}
             disabled={comparePicks.length < 2}
-            title={comparePicks.length < 2 ? 'Tick two outputs to compare' : undefined}
-            on:click={() => void switchMainTab('compare')}>Compare</button
+            title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
+            on:click={() => void switchMainTab('compare')}>{$t('shell.mainTabs.compare')}</button
           >
         </div>
       {/snippet}
@@ -10930,13 +10968,16 @@
       />
     {:else if modalKind === 'integrations' && integration}
       <p class="integration-detail">
-        Command: <code>{integration.command_name}</code><br />Platform: {integration.platform}
+        {$t('integrations.commandLabel')} <code>{integration.command_name}</code><br />{$t(
+          'integrations.platformLabel',
+          { platform: integration.platform },
+        )}
       </p>
     {:else if diagnostics}
       <textarea readonly>{diagnostics}</textarea>
     {:else if modalRawDetails}
       <details class="modal-raw-details">
-        <summary>Details</summary>
+        <summary>{$t('common.details')}</summary>
         <pre>{modalRawDetails}</pre>
       </details>
     {/if}
@@ -10945,7 +10986,7 @@
           type="button"
           class="link-button modal-copy-details"
           on:click={() => void copyModalRawDetails()}
-          >{modalDetailsCopied ? 'Copied' : 'Copy details'}</button
+          >{modalDetailsCopied ? $t('common.copied') : $t('common.copyDetails')}</button
         >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
           >Report a problem…</button
         ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
@@ -10953,7 +10994,7 @@
           class="button"
           class:danger={integration.installed}
           on:click={() => changeIntegrations(!integration?.installed)}
-          >{integration.installed ? 'Remove integrations' : 'Install integrations'}</button
+          >{integration.installed ? $t('integrations.remove') : $t('integrations.install')}</button
         >{/if}
       {#if modalConfirm}
         {#if modalConfirm.cancelLast}
@@ -10961,9 +11002,13 @@
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
           >
-          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          <button class="button" data-autofocus on:click={() => closeModal()}
+            >{$t('statusBar.action.cancel')}</button
+          >
         {:else}
-          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          <button class="button" data-autofocus on:click={() => closeModal()}
+            >{$t('statusBar.action.cancel')}</button
+          >
           <button
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
             on:click={confirmModal}>{modalConfirm.label}</button
@@ -10973,7 +11018,7 @@
         <button
           class="button primary"
           data-autofocus={modalKind === 'message' ? '' : undefined}
-          on:click={closeModal}>OK</button
+          on:click={closeModal}>{$t('common.ok')}</button
         >
       {/if}
     </div>

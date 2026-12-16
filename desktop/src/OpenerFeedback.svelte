@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { t } from './lib/i18n';
   import { COPIED_FEEDBACK_MS, parseOpenerError, type OpenerKind } from './lib/openers';
 
   export let error: unknown;
@@ -11,7 +12,7 @@
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let lastError: unknown = error;
 
-  $: parsed = parseOpenerError(error, kind);
+  $: parsed = parseOpenerError(error, kind, $t);
   $: if (error !== lastError) {
     lastError = error;
     copied = false;
@@ -44,7 +45,7 @@
   <span>{parsed.message}</span>
   {#if parsed.copyTarget && parsed.copyLabel}
     <button type="button" class="link-button" on:click={() => void copyTarget()}
-      >{copied ? 'Copied' : parsed.copyLabel}</button
+      >{copied ? $t('common.copied') : parsed.copyLabel}</button
     >
   {/if}
 </span>

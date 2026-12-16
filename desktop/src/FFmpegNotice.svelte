@@ -11,8 +11,9 @@
     openFfmpegDownloadPage,
     openTerminalWithInstallCommand,
   } from './lib/api';
-  import Dialog from './Dialog.svelte';
   import { INSTALL_COMMANDS } from './lib/ffmpeg';
+  import { t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
 
   /** Why the notice opened: a video LocalSR cannot decode, or an H.264/HEVC export. */
   export let context: 'open' | 'export' = 'open';
@@ -44,14 +45,24 @@
     }
   });
 
+  const CMD_TOKEN = '\u0000CMD\u0000';
+
   $: title =
     context === 'export'
       ? systemCodecs && container !== 'mp4'
-        ? 'H.264 and HEVC in MKV need FFmpeg'
-        : 'H.264 and HEVC export needs FFmpeg'
-      : mediaNames.length > 1
-        ? 'These videos need FFmpeg'
-        : 'This video needs FFmpeg';
+        ? $t('ffmpeg.title.exportMkv')
+        : $t('ffmpeg.title.export')
+      : $t('ffmpeg.title.open', { count: Math.max(1, mediaNames.length) });
+
+  $: bodyText =
+    context === 'export' && systemCodecs
+      ? $t('ffmpeg.body.exportSystem', { system: systemCodecs, command: CMD_TOKEN })
+      : systemCodecs
+        ? $t('ffmpeg.body.openSystem', { system: systemCodecs, command: CMD_TOKEN })
+        : context === 'export'
+          ? $t('ffmpeg.body.exportOther', { command: CMD_TOKEN })
+          : $t('ffmpeg.body.openOther', { command: CMD_TOKEN });
+  $: bodyParts = bodyText.split(CMD_TOKEN);
 
   async function find(): Promise<void> {
     busy = true;
@@ -61,8 +72,7 @@
         note = '';
         await onSelected(found[0]);
       } else {
-        note =
-          'No FFmpeg was found yet. Install it, then try again, or choose the program yourself.';
+        note = $t('ffmpeg.note.noneFound');
       }
     } catch (error) {
       note = String(error);
@@ -89,17 +99,16 @@
       copied = true;
       setTimeout(() => (copied = false), 1600);
     } catch {
-      note = `Copy is unavailable here. The command is: ${command}`;
+      note = $t('ffmpeg.note.copyUnavailable', { command });
     }
   }
 
   async function runInTerminal(): Promise<void> {
     try {
       await openTerminalWithInstallCommand(command);
-      note =
-        'A terminal window is running the install command. When it finishes, click “I installed it”.';
+      note = $t('ffmpeg.note.terminalRunning');
     } catch (error) {
-      note = `Could not open a terminal: ${String(error)}. Run the command yourself.`;
+      note = $t('ffmpeg.note.terminalFailed', { error: String(error) });
     }
   }
 </script>
@@ -107,55 +116,32 @@
 <Dialog dialogClass="ffmpeg-notice" titleId="ffmpeg-notice-title" closeOnScrim {onClose}>
   <h2 id="ffmpeg-notice-title">{title}</h2>
   {#if mediaNames.length}<p class="ffmpeg-files">{mediaNames.join(', ')}</p>{/if}
-  {#if context === 'export' && systemCodecs}
-    <p>
-      {systemCodecs} writes H.264 and HEVC into MP4 without any extra software. Choose MP4 as the container,
-      or install FFmpeg (for example <code>{command}</code>) for MKV and select it under Settings →
-      Storage.
-    </p>
-  {:else if systemCodecs}
-    <p>
-      Neither LocalSR nor {systemCodecs} can decode this format (for example WMV, DivX or FLV). Photos,
-      and H.264 or HEVC videos from phones and cameras, open without extra software. To open this file,
-      install FFmpeg (for example <code>{command}</code>) and select it under Settings → Storage.
-    </p>
-  {:else if context === 'export'}
-    <p>
-      LocalSR only includes royalty-free video encoders (AV1, VP9 and FFV1). To export H.264 or
-      HEVC, install FFmpeg (for example <code>{command}</code>); LocalSR uses it as soon as it is
-      installed. Or choose AV1, VP9 or FFV1 under Output.
-    </p>
-  {:else}
-    <p>
-      Phone and camera videos need FFmpeg. LocalSR only includes royalty-free video formats (AV1,
-      VP9, FFV1 and more). To open H.264 or HEVC videos, or to export them, install FFmpeg (for
-      example <code>{command}</code>); LocalSR uses it as soon as it is installed. Photos work
-      without it.
-    </p>
-  {/if}
+  <p>
+    {#each bodyParts as part, index}{part}{#if index < bodyParts.length - 1}<code>{command}</code
+        >{/if}{/each}
+  </p>
   <div class="ffmpeg-command">
     <code>{command}</code>
     <button class="button compact" on:click={copyCommand}
-      >{copied ? 'Copied' : 'Copy command'}</button
+      >{copied ? $t('common.copied') : $t('ffmpeg.copyCommand')}</button
     >
   </div>
   {#if hintNote}<p class="ffmpeg-fineprint">{hintNote}</p>{/if}
-  <p class="ffmpeg-fineprint">
-    LocalSR never downloads or bundles FFmpeg; it runs the program installed on this computer as a
-    separate process.
-  </p>
+  <p class="ffmpeg-fineprint">{$t('ffmpeg.fineprint')}</p>
   {#if note}<p class="ffmpeg-note" role="status">{note}</p>{/if}
   <div class="modal-actions">
-    <button class="button" on:click={onClose}>Not now</button>
-    <button class="button" on:click={choose}>Choose FFmpeg…</button>
-    <button class="button" disabled={busy} on:click={find}>I installed it, find FFmpeg</button>
+    <button class="button" on:click={onClose}>{$t('common.notNow')}</button>
+    <button class="button" on:click={choose}>{$t('ffmpeg.action.choose')}</button>
+    <button class="button" disabled={busy} on:click={find}>{$t('ffmpeg.action.find')}</button>
     {#if isTauri()}
-      <button class="button primary" on:click={runInTerminal}>Install in Terminal…</button>
+      <button class="button primary" on:click={runInTerminal}
+        >{$t('ffmpeg.action.installInTerminal')}</button
+      >
     {:else}
       <button
         class="button primary"
         on:click={() => openFfmpegDownloadPage().catch((error) => (note = String(error)))}
-        >Install FFmpeg…</button
+        >{$t('ffmpeg.action.install')}</button
       >
     {/if}
   </div>

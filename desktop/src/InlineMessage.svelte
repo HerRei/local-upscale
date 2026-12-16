@@ -9,6 +9,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { errorContext, errorContextLines } from './lib/errorContext';
+  import { t } from './lib/i18n';
   import { plainError } from './lib/plainError';
 
   let extraClass = '';
@@ -145,7 +146,7 @@
       {/if}
       {#if onTryAgain}
         <button class="button compact" type="button" disabled={busy} on:click={() => onTryAgain?.()}
-          >Try again</button
+          >{$t('common.tryAgain')}</button
         >
       {/if}
       {#if onTryAgainOnCpu}
@@ -153,14 +154,16 @@
           class="button compact"
           type="button"
           disabled={busy}
-          on:click={() => onTryAgainOnCpu?.()}>Try again on CPU</button
+          on:click={() => onTryAgainOnCpu?.()}>{$t('inlineMessage.tryAgainOnCpu')}</button
         >
       {/if}
       {#if onDetails}
-        <button class="link-button" type="button" on:click={() => onDetails?.()}>Details</button>
+        <button class="link-button" type="button" on:click={() => onDetails?.()}
+          >{$t('common.details')}</button
+        >
       {:else if canCopy}
         <button class="link-button" type="button" on:click={() => void copyDetails()}
-          >{copied ? 'Copied' : 'Copy details'}</button
+          >{copied ? $t('common.copied') : $t('common.copyDetails')}</button
         >
       {/if}
     </span>

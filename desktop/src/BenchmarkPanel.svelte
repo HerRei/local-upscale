@@ -3,6 +3,7 @@
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
   import { formatBytes, formatRoughDuration } from './lib/format';
+  import { activeLocale, formatDate, formatDayMonth, formatNumber, formatTime } from './lib/i18n';
   import { timeText } from './lib/timeText';
   import { choosePresetModel, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
@@ -158,11 +159,9 @@
     const day =
       date.toDateString() === new Date().toDateString()
         ? 'today'
-        : new Intl.DateTimeFormat('en-GB', {
-            day: 'numeric',
-            month: 'short',
-            ...(date.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
-          }).format(date);
+        : formatDayMonth(date, {
+            includeYear: date.getFullYear() !== new Date().getFullYear(),
+          });
     return `in your jobs, ${day}`;
   }
   function speedRole(current: AppSnapshot, row: BenchmarkSpeedRow): string {
@@ -238,7 +237,7 @@
       const countText = `${count} ${count === 1 ? 'model was' : 'models were'} timed.`;
       if ((result?.completed_at_unix ?? 0) !== runStartCompletedAt && result) {
         const score = summarizeBenchmark(result, snapshot.capabilities)?.overallScore;
-        liveAnnouncement = `Benchmark finished.${score ? ` Score ${score.toLocaleString()}.` : ''} ${countText}`;
+        liveAnnouncement = `Benchmark finished.${score ? ` Score ${formatNumber(score)}.` : ''} ${countText}`;
       } else liveAnnouncement = `Benchmark cancelled. ${countText}`;
     }
     lastRunning = running;
@@ -739,16 +738,21 @@
     return `${sign}${deltaPercent}% against ${runs} ${noun} for this hardware`;
   }
 
-  function when(date: Date): string {
-    const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  function when(date: Date, loc?: string): string {
+    const time = formatTime(date, { hour: 'numeric', minute: '2-digit' }, loc);
     return date.toDateString() === new Date().toDateString()
       ? `today ${time}`
-      : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+      : `${formatDate(date, { day: 'numeric', month: 'short' }, loc)} ${time}`;
   }
+
+  $: fmtNumber = (value: number) => {
+    void $activeLocale;
+    return formatNumber(value);
+  };
 
   $: boardStats =
     comparableEntries.length > 0
-      ? `${totalCommunityRuns.toLocaleString()} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${comparableEntries.length.toLocaleString()} ${comparableEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
+      ? `${fmtNumber(totalCommunityRuns)} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${fmtNumber(comparableEntries.length)} ${comparableEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
       : '';
   $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code) : '';
   $: noLeaderboard = boardFailure?.code === 'not_configured';
@@ -913,7 +917,11 @@
     <div class="setting-block benchmark-hero-card">
       <div class="benchmark-hero-top">
         <div class="benchmark-hero-score-wrap">
-          <div class="benchmark-hero-score">{summary.overallScore?.toLocaleString() ?? '—'}</div>
+          <div class="benchmark-hero-score">
+            {summary.overallScore !== null && summary.overallScore !== undefined
+              ? fmtNumber(summary.overallScore)
+              : '—'}
+          </div>
           <div class="benchmark-hero-meta">
             <span class="benchmark-hero-caption"
               >Overall score<HelpTip label="Overall score" text={SCORE_HELP} /></span
@@ -955,7 +963,7 @@
               {/if}
             </div>
             <div class="benchmark-accel-score">
-              {accel.score !== null ? accel.score.toLocaleString() : '—'}
+              {accel.score !== null ? fmtNumber(accel.score) : '—'}
             </div>
             <div class="benchmark-accel-name" title={accel.deviceName || accel.statusNote}>
               {accel.deviceName || accel.statusNote || 'Not present'}
@@ -1164,7 +1172,7 @@
                   {task.secondsPerInputMp ? `${task.secondsPerInputMp.toFixed(2)} s` : '—'}
                 </td>
                 <td class="num strong">
-                  {task.score !== null ? task.score.toLocaleString() : '—'}
+                  {task.score !== null ? fmtNumber(task.score) : '—'}
                 </td>
                 <td class="num">
                   {#if !task.verified}
@@ -1336,7 +1344,7 @@
                   class="benchmark-board-gap"
                   on:click={() => (visibleLimit = item.revealLimit)}
                 >
-                  Show {item.hiddenCount.toLocaleString()} more between {item.fromRank} and {item.toRank}
+                  Show {fmtNumber(item.hiddenCount)} more between {item.fromRank} and {item.toRank}
                 </button>
               {:else}
                 {@const entry = item.entry}
@@ -1361,7 +1369,9 @@
                     </div>
                     {#if entry.isCurrent && !entry.isShared}
                       <div class="benchmark-board-details">
-                        would be {placement.wouldBe?.rank.toLocaleString()} of {placement.wouldBe?.total.toLocaleString()}
+                        would be {placement.wouldBe ? fmtNumber(placement.wouldBe.rank) : ''} of {placement.wouldBe
+                          ? fmtNumber(placement.wouldBe.total)
+                          : ''}
                       </div>
                     {:else if hw.details}
                       <div class="benchmark-board-details" title={hw.details}>{hw.details}</div>
@@ -1373,7 +1383,7 @@
                       ></div>
                     </div>
                   </div>
-                  <span class="benchmark-board-score">{val.toLocaleString()}</span>
+                  <span class="benchmark-board-score">{fmtNumber(val)}</span>
                 </div>
               {/if}
             {/each}
@@ -1381,7 +1391,7 @@
 
           <div class="benchmark-board-more">
             <span class="setting-desc">
-              Showing {windowed.shown.toLocaleString()} of {windowed.totalMatched.toLocaleString()} computers
+              Showing {fmtNumber(windowed.shown)} of {fmtNumber(windowed.totalMatched)} computers
             </span>
             <span class="benchmark-board-foot-actions">
               {#if windowed.hasMore}

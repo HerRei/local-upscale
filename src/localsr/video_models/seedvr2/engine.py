@@ -21,7 +21,7 @@ import torch
 from PIL import Image
 
 from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
-from localsr.core.video_memory import seed_memory_plan
+from localsr.core.video_memory import GIB, read_memory, seed_memory_plan, seed_mps_peak_estimate
 
 # The vendored optimisation module prints a status report to stdout when it is
 # first imported, unless this flag is set. The worker's stdout carries protocol
@@ -114,14 +114,36 @@ def _select_dit(bundle_dir: Path) -> str:
     )
 
 
-def _should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
+def _should_use_mlx_dit(
+    device: str, checkpoint_path: Path | None, output_size: tuple[int, int] = (1280, 720)
+) -> bool:
     if device != "mps":
         return False
     try:
         from .mlx_dit import should_use_mlx_dit
     except ImportError:
         return False
-    return should_use_mlx_dit(device, checkpoint_path)
+    return should_use_mlx_dit(device, checkpoint_path, output_size)
+
+
+def _mlx_vae_hardware_supported() -> bool:
+    try:
+        import mlx.core as mx
+        import psutil
+    except ImportError:
+        return False
+    return mx.metal.is_available() and psutil.virtual_memory().total >= 16 * 2**30
+
+
+def _should_use_mlx_vae(device: str, model_id: str) -> bool:
+    if (
+        os.getenv("LOCALSR_DISABLE_SEEDVR2_MLX_VAE") == "1"
+        or os.getenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE") == "0"
+    ):
+        return False
+    if device != "mps" or model_id != "seedvr2_3b_q4":
+        return False
+    return _mlx_vae_hardware_supported()
 
 
 class SeedVR2Engine:
@@ -136,8 +158,10 @@ class SeedVR2Engine:
         debug: bool = False,
         low_memory: bool = True,
         model_id: str = "",
+        output_size: tuple[int, int] | None = None,
+        total_frames: int = 0,
     ) -> None:
-        del precision  # The checkpoint's own dtype governs; MPS converts in-place.
+        del precision  # SeedVR2 selects a safe compute dtype for its device.
         self.bundle_dir = Path(bundle_dir)
         self.device = "mps" if device.startswith("mps") else device
         if self.device == "cpu":
@@ -145,8 +169,6 @@ class SeedVR2Engine:
                 "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
                 "Frame by frame works on this computer."
             )
-        plan = seed_memory_plan(self.device, low_memory)
-        self.max_temporal_window = plan.clip_frames
         self.debug = Debug(enabled=debug)
         if model_id:
             model = VIDEO_CATALOG_BY_ID[model_id]
@@ -167,26 +189,72 @@ class SeedVR2Engine:
                 "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
                 "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
             )
-        vae_tile = plan.vae_tile_size
-        from localsr.core.cuda_tuning import select_cuda_seedvr2_resident
-
-        fp8_resident = select_cuda_seedvr2_resident(model_id or self.dit_model, self.device)
-        offload_device = None if (self.device == "cpu" or fp8_resident) else "cpu"
-        blocks_to_swap = 0 if fp8_resident else plan.blocks_to_swap
-        offload_tensors = False if fp8_resident else plan.offload_tensors
+        checkpoint = self.bundle_dir / self.dit_model
+        frame_size = output_size or (1280, 720)
+        memory = read_memory(self.device) if self.device != "cpu" else {}
+        if self.device == "mps" and output_size is not None:
+            # Leave unified memory for the OS and account for the checkpoint
+            # chosen by the job, including dense expansion of fp8 weights.
+            checkpoint_bytes = checkpoint.stat().st_size
+            expansion = 2 if "fp8" in checkpoint.name else 1
+            extra_weights = max(0, expansion * checkpoint_bytes - 2 * GIB)
+            required = seed_mps_peak_estimate(frame_size, mlx=False) + extra_weights + GIB
+            available_ram = memory.get("system_ram_available")
+            if available_ram is not None and available_ram < required:
+                raise RuntimeError(
+                    f"SeedVR2 needs about {required / GIB:.1f} GiB of available unified memory "
+                    "for this checkpoint and output size. Choose a smaller output or model."
+                )
 
         self.ctx = setup_generation_context(
             dit_device=self.device,
             vae_device=self.device,
             # Loading via CPU also avoids registering the entire SafeTensors
             # file as one large MPS allocation before the model can run.
-            dit_offload_device=offload_device,
-            # Do not keep the VAE resident alongside the 3B diffusion model unless
-            # CUDA FP8 resident tuning verified headroom.
-            vae_offload_device=offload_device,
-            tensor_offload_device="cpu" if offload_tensors else None,
+            dit_offload_device="cpu" if self.device != "cpu" else None,
+            # Do not keep the VAE resident alongside the 3B diffusion model.
+            vae_offload_device="cpu" if self.device != "cpu" else None,
+            tensor_offload_device=None,
             debug=self.debug,
         )
+        # The real-weight FP16 GEMM quality run used the 3B Q4 checkpoint.
+        if self.ctx.get("dit_fp16_gemm"):
+            self.ctx["dit_fp16_gemm"] = "3b-q4" in self.dit_model.lower()
+        dit_bytes = checkpoint.stat().st_size
+        if self.ctx["compute_dtype"] == torch.float32 and checkpoint.suffix != ".gguf":
+            dit_bytes *= 4 if "fp8" in checkpoint.name else 2
+
+        from localsr.core.cuda_tuning import SEEDVR2_FP8_RESIDENT_SWITCH
+
+        if "fp8" in self.dit_model and os.getenv(SEEDVR2_FP8_RESIDENT_SWITCH) == "0":
+            dit_bytes = 0
+        self.adaptive_temporal_window = (
+            self.device.startswith("cuda")
+            and total_frames > 0
+            and os.getenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") != "0"
+        )
+        plan = seed_memory_plan(
+            self.device,
+            low_memory,
+            free_bytes=memory.get("device_free_memory", 0),
+            dit_bytes=dit_bytes,
+            output_size=frame_size,
+            total_frames=total_frames,
+        )
+        self.memory_plan = plan
+        self.max_temporal_window = plan.clip_frames
+        if plan.keep_dit_resident:
+            from localsr.core.cuda_tuning import select_cuda_seedvr2_resident
+
+            self.ctx["dit_offload_device"] = None
+            if select_cuda_seedvr2_resident(model_id or self.dit_model, self.device):
+                self.ctx["vae_offload_device"] = None
+        if plan.offload_tensors:
+            self.ctx["tensor_offload_device"] = torch.device("cpu")
+        vae_tile = plan.vae_tile_size
+        overlap_divisor = 4 if os.getenv("LSR_SEEDVR2_VAE_OVERLAP") == "quarter" else 8
+        vae_overlap = vae_tile // overlap_divisor
+
         runner, cache_context = prepare_runner(
             dit_model=self.dit_model,
             vae_model=VAE_FILENAME,
@@ -197,23 +265,25 @@ class SeedVR2Engine:
             vae_cache=False,
             dit_id=None,
             vae_id=None,
-            block_swap_config={"blocks_to_swap": blocks_to_swap, "swap_io_components": True}
-            if blocks_to_swap
+            block_swap_config={"blocks_to_swap": plan.blocks_to_swap, "swap_io_components": True}
+            if plan.blocks_to_swap
             else None,
             encode_tiled=True,
             encode_tile_size=(vae_tile, vae_tile),
-            encode_tile_overlap=(vae_tile // 8, vae_tile // 8),
+            encode_tile_overlap=(vae_overlap, vae_overlap),
             decode_tiled=True,
             decode_tile_size=(vae_tile, vae_tile),
-            decode_tile_overlap=(vae_tile // 8, vae_tile // 8),
+            decode_tile_overlap=(vae_overlap, vae_overlap),
             tile_debug="false",
             attention_mode="sdpa",
             torch_compile_args_dit=None,
             torch_compile_args_vae=None,
         )
         self.runner = runner
-        self._mlx_dit_enabled = _should_use_mlx_dit(self.device, self.bundle_dir / self.dit_model)
-        self.ctx["use_mlx_dit"] = self._mlx_dit_enabled
+        self._mlx_dit_enabled = _should_use_mlx_dit(self.device, checkpoint, frame_size)
+        self._mlx_vae_enabled = _should_use_mlx_vae(self.device, model_id)
+        self.ctx["use_mlx_vae"] = self._mlx_vae_enabled
+        self.ctx["use_mlx_dit"] = self._mlx_dit_enabled and not self._mlx_vae_enabled
         self.ctx["cache_context"] = cache_context
         self.ctx["text_embeds"] = load_text_embeddings(
             PACKAGE_DIR, self.ctx["dit_device"], self.ctx["compute_dtype"], self.debug
@@ -233,6 +303,26 @@ class SeedVR2Engine:
         size = (max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2))
         return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
 
+    @contextmanager
+    def _mlx_vae_phase(self, ctx, *, encode):
+        if not ctx.get("use_mlx_vae"):
+            yield
+            return
+        from .mlx_vae import MLXVAEPhase
+
+        phase = MLXVAEPhase(
+            encode=encode,
+            device=ctx["vae_device"],
+            debug=self.debug,
+            interrupt=ctx.get("interrupt_fn"),
+        )
+        ctx["prepare_mlx_vae_tiles"] = phase.bind
+        try:
+            yield
+        finally:
+            ctx.pop("prepare_mlx_vae_tiles", None)
+            phase.close()
+
     def _release_phase_cache(self) -> None:
         if self.device == "mps":
             # Offloaded weights and the preceding phase's kernels must finish
@@ -247,7 +337,7 @@ class SeedVR2Engine:
             self.ctx.clear()
         self.runner = None
         gc.collect()
-        if getattr(self, "_mlx_dit_enabled", False):
+        if getattr(self, "_mlx_dit_enabled", False) or getattr(self, "_mlx_vae_enabled", False):
             try:
                 from .mlx_dit import clear_mlx_cache
 
@@ -260,15 +350,17 @@ class SeedVR2Engine:
             torch.cuda.empty_cache()
 
     @contextmanager
-    def _observe_tiles(self, callback, report):
+    def _observe_tiles(self, callback, report, *, report_progress=False):
         """Report actual VAE work, clipped to the unpadded exported frame."""
         previous = getattr(self.debug, "tile_callback", None)
 
         def observe(stage, phase, done, total, x, y, width, height, image_w, image_h):
-            if callback is not None and phase == "completed":
+            if phase == "completed":
                 if self.device == "mps":
+                    # Finish queued tile work before starting the next tile's
+                    # Metal allocations, including in jobs without previews.
                     torch.mps.synchronize()
-                elif self.device.startswith("cuda"):
+                elif self.device.startswith("cuda") and (callback is not None or report_progress):
                     torch.cuda.synchronize(self.device)
             report(stage, done, total)
             true_h, true_w = self.ctx.get("true_target_dims", (image_h, image_w))
@@ -337,8 +429,6 @@ class SeedVR2Engine:
             self.ctx["interrupt_fn"] = interrupt
         else:
             self.ctx["interrupt_fn"] = None
-        if getattr(self, "_mlx_dit_enabled", False):
-            self.ctx["use_mlx_dit"] = True
 
         def report(stage: str, completed: int = 0, total: int = 0) -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -374,8 +464,23 @@ class SeedVR2Engine:
             temporal_overlap=temporal_overlap,
             debug=self.debug,
         )
+        height, width = self.ctx.get("true_target_dims", (0, 0))
+        use_mlx_vae = (
+            getattr(self, "_mlx_vae_enabled", False)
+            and 0 < height * width <= 1280 * 720
+            and 0 < len(frames) <= 5
+            and 0 < batch_size <= 5
+        )
+        self.ctx["use_mlx_vae"] = use_mlx_vae
+        if getattr(self, "_mlx_dit_enabled", False):
+            self.ctx["use_mlx_dit"] = not use_mlx_vae
         report("encoding")
-        with self._observe_tiles(tile_callback, report):
+        with (
+            self._observe_tiles(
+                tile_callback, report, report_progress=progress_callback is not None
+            ),
+            self._mlx_vae_phase(self.ctx, encode=True),
+        ):
             ctx = encode_all_batches(
                 self.runner,
                 ctx=self.ctx,
@@ -412,7 +517,12 @@ class SeedVR2Engine:
         if tile_callback is not None:
             tile_callback("enhancing", "completed", 1, 1, 0, 0, width, height, width, height)
         report("decoding")
-        with self._observe_tiles(tile_callback, report):
+        with (
+            self._observe_tiles(
+                tile_callback, report, report_progress=progress_callback is not None
+            ),
+            self._mlx_vae_phase(ctx, encode=False),
+        ):
             ctx = decode_all_batches(
                 self.runner,
                 ctx=ctx,

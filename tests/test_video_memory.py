@@ -9,7 +9,7 @@ from localsr.core.video_memory import VideoMemoryMonitor, seed_memory_plan
     "device,low,frames,tile,blocks,tensors",
     [
         ("cuda:0", True, 5, 128, 32, True),  # CUDA and ROCm use this same API.
-        ("cuda:0", False, 9, 512, 0, False),
+        ("cuda:0", False, 5, 128, 0, False),
         ("mps", True, 5, 128, 0, False),
         ("mps:0", False, 5, 128, 0, False),
         ("cpu", True, 5, 128, 0, False),

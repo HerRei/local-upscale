@@ -27,9 +27,14 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
+import { resetLocaleForTests } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('localsr.i18n.pseudo');
+  resetLocaleForTests();
+});
 
 function withPlatform(platform: string, userAgent?: string): () => void {
   const platformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform');
@@ -1130,5 +1135,86 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'sequence');
     await user.selectOptions(select, 'photos');
     expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
+  });
+
+  it('Language choice lists only System default and English while other catalogs are below 80%', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual(['system', 'en']);
+    expect(select.value).toBe('system');
+    await user.selectOptions(select, 'en');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+    await user.selectOptions(select, 'system');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
+  });
+
+  it('hides the pseudo-locale and incomplete catalogs by default, and shows all languages when the dev flag is enabled', async () => {
+    const user = userEvent.setup();
+    const first = renderSheet({ section: 'general' });
+    const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(false);
+    first.unmount();
+
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      '简体中文',
+      'Deutsch',
+      'Pseudo [Þšëüðö]',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'zh-CN',
+      'de',
+      'pseudo',
+    ]);
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'pseudo');
+    expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
+    expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
+  });
+
+  it('Font has two choices and writes interface_font', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up.',
+    );
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+    ]);
+    expect(select.value).toBe('plex');
+    await user.selectOptions(select, 'legible');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'plex');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
+  });
+
+  it('offers Black appearance and 150% interface text scale', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    await user.click(screen.getByRole('radio', { name: 'Black' }));
+    expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
+
+    const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
+    expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
+    await user.selectOptions(scale, '150');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
   });
 });

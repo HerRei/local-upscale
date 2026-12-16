@@ -1,6 +1,7 @@
 import { get, writable, type Readable } from 'svelte/store';
 import * as defaultApi from './api';
 import { extractFeedUnreachableError, plainEngineError } from './engines';
+import { translate } from './i18n';
 import type {
   AppSnapshot,
   EngineCatalogEntry,
@@ -30,7 +31,9 @@ function makeEngineError(
   fallbackMessage?: string,
 ): EngineErrorState {
   const unreachable = raw ? extractFeedUnreachableError(raw) : null;
-  const message = raw ? plainEngineError(raw) : (fallbackMessage ?? 'Engine installation failed.');
+  const message = raw
+    ? plainEngineError(raw)
+    : (fallbackMessage ?? translate('engine.error.installFailed'));
   return unreachable ? { message, backend, action, unreachable } : { message, backend, action };
 }
 
@@ -93,7 +96,12 @@ export function createEngineManager({
     });
     if (status.stage === 'error') {
       errorStore.set(
-        makeEngineError(status.error, status.backend, 'download', 'Engine installation failed.'),
+        makeEngineError(
+          status.error,
+          status.backend,
+          'download',
+          translate('engine.error.installFailed'),
+        ),
       );
     } else if (status.stage === 'cancelled' || status.stage === 'downloading') {
       errorStore.set(EMPTY_ENGINE_ERROR);

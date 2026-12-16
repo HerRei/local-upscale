@@ -133,13 +133,13 @@ class NaSwinAttention(MMWindowAttention):
             k=concat_win(vid_k, txt_k),
             v=concat_win(vid_v, txt_v),
             cu_seqlens_q=cache_win(
-                "vid_seqlens_q", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
+                "vid_seqlens", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
             ),
             cu_seqlens_k=cache_win(
-                "vid_seqlens_k", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
+                "vid_seqlens", lambda: safe_pad_operation(all_len_win.cumsum(0), (1, 0)).int()
             ),
-            max_seqlen_q=cache_win("vid_max_seqlen_q", lambda: all_len_win.max()),
-            max_seqlen_k=cache_win("vid_max_seqlen_k", lambda: all_len_win.max()),
+            max_seqlen_q=cache_win("vid_max_seqlen", lambda: all_len_win.max()),
+            max_seqlen_k=cache_win("vid_max_seqlen", lambda: all_len_win.max()),
         ).type_as(vid_q)
 
         # text pooling

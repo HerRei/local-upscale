@@ -1078,6 +1078,109 @@ class AutoencoderKL(diffusers.AutoencoderKL):
         return super().load_state_dict(state_dict, strict, assign)
 
 
+def _vae_tile_spans(length: int, size: int, overlap: int):
+    """Yield full-size tiles and their actual overlaps with their neighbors."""
+    size = min(size, length)
+    stride = max(1, size - overlap)
+    distance = length - size
+    if distance == 0:
+        return [(0, length, 0, 0)]
+    steps = (distance + stride - 1) // stride
+    # Place full tiles between the two edges. A thin final tile has very
+    # different spatial normalization statistics from all the other tiles.
+    starts = [index * distance // steps for index in range(steps + 1)]
+    return [
+        (
+            start,
+            start + size,
+            starts[index - 1] + size - start if index > 0 else 0,
+            start + size - starts[index + 1] if index < steps else 0,
+        )
+        for index, start in enumerate(starts)
+    ]
+
+
+def _vae_tile_weight(size: int, leading: int, trailing: int, like: torch.Tensor):
+    weight = torch.ones(size, dtype=like.dtype, device=like.device)
+    for overlap, reverse in ((leading, False), (trailing, True)):
+        if overlap:
+            # Sample between pixels. Even a one-cell overlap has two
+            # nonzero contributors and their weights sum to one.
+            t = (torch.arange(overlap, device=like.device, dtype=torch.float32) + 0.5) / overlap
+            ramp = (0.5 - 0.5 * torch.cos(torch.pi * t)).to(like.dtype)
+            if reverse:
+                weight[-overlap:].mul_(ramp.flip(0))
+            else:
+                weight[:overlap].mul_(ramp)
+    return weight
+
+
+def _tiled_vae_forward(vae, tensor, tile_size, tile_overlap, *, encode):
+    if tensor.ndim == 4:
+        tensor = tensor.unsqueeze(2)
+    stage = "encoding" if encode else "decoding"
+    transform = vae.slicing_encode if encode else vae.slicing_decode
+    factor = vae.spatial_downsample_factor
+    input_scale, output_scale = (factor, 1) if encode else (1, factor)
+    input_h, input_w = tensor.shape[-2:]
+    lat_h = (input_h + input_scale - 1) // input_scale
+    lat_w = (input_w + input_scale - 1) // input_scale
+    ys, xs = (
+        _vae_tile_spans(length, max(1, size // factor), max(0, overlap // factor))
+        for length, size, overlap in zip((lat_h, lat_w), tile_size, tile_overlap)
+    )
+    image_h, image_w = (input_h, input_w) if encode else (lat_h * factor, lat_w * factor)
+    total = len(ys) * len(xs)
+    debug = vae.debug
+    observer = getattr(debug, "tile_callback", None)
+    boundaries = getattr(debug, "encode_tile_boundaries" if encode else "decode_tile_boundaries", None)
+    if total > 1 and debug:
+        debug.log(f"VAE {stage} {total} tiles (Tile: {tile_size}, Overlap: {tile_overlap})",
+                  category="vae", force=True, indent_level=1)
+
+    result = count = None
+    tile_id = 0
+    for y, bottom, top_overlap, bottom_overlap in ys:
+        for x, right, left_overlap, right_overlap in xs:
+            tile_id += 1
+            display_scale = factor
+            dy, dx = y * display_scale, x * display_scale
+            dh = min(bottom * display_scale, image_h) - dy
+            dw = min(right * display_scale, image_w) - dx
+            if boundaries is not None and total > 1:
+                boundaries.append({"id": tile_id, "y": dy, "x": dx, "h": dh, "w": dw})
+            if observer:
+                observer(stage, "started", tile_id - 1, total, dx, dy, dw, dh, image_w, image_h)
+            tile = transform(tensor[..., y * input_scale:bottom * input_scale,
+                                    x * input_scale:right * input_scale])
+            if total == 1:
+                if observer:
+                    observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
+                return tile
+
+            y_out, x_out = y * output_scale, x * output_scale
+            h = min((bottom - y) * output_scale, tile.shape[-2])
+            w = min((right - x) * output_scale, tile.shape[-1])
+            if result is None:
+                device = getattr(vae, "tensor_offload_device", None) or tile.device
+                shape = (lat_h * output_scale, lat_w * output_scale)
+                result = torch.zeros((*tile.shape[:-2], *shape), dtype=tile.dtype, device=device)
+                count = torch.zeros(shape, dtype=tile.dtype, device=device)
+            weight_h = _vae_tile_weight(h, top_overlap * output_scale, bottom_overlap * output_scale, tile)
+            weight_w = _vae_tile_weight(w, left_overlap * output_scale, right_overlap * output_scale, tile)
+            tile = tile[..., :h, :w]
+            tile.mul_(weight_h[:, None]).mul_(weight_w)
+            y_range = slice(y_out, y_out + h)
+            x_range = slice(x_out, x_out + w)
+            result[..., y_range, x_range].add_(tile.to(result.device))
+            count[y_range, x_range].addcmul_(weight_h.to(count.device)[:, None], weight_w.to(count.device))
+            if observer:
+                observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
+
+    result.div_(count.clamp_min_(1e-6))
+    return result.to(tensor.device)
+
+
 class VideoAutoencoderKL(diffusers.AutoencoderKL):
     """
     We simply inherit the model code from diffusers
@@ -1229,6 +1332,13 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
 
     def _encode(
         self, x: torch.Tensor, memory_state: MemoryState = MemoryState.DISABLED) -> torch.Tensor:
+        # Modified for LocalSR: the optional phase can evaluate supported tiles in MLX.
+        mlx_tile = getattr(self, "_localsr_mlx_vae_tile", None)
+        if mlx_tile is not None:
+            output = mlx_tile(x, memory_state)
+            if output is not None:
+                return output
+
         # Only transfer if not already on correct device
         _x = x if x.device == self.device else x.to(self.device)
         
@@ -1251,6 +1361,13 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
 
     def _decode(
         self, z: torch.Tensor, memory_state: MemoryState = MemoryState.DISABLED) -> torch.Tensor:
+        # Modified for LocalSR: the optional phase can evaluate supported tiles in MLX.
+        mlx_tile = getattr(self, "_localsr_mlx_vae_tile", None)
+        if mlx_tile is not None:
+            output = mlx_tile(z, memory_state)
+            if output is not None:
+                return output
+
         # Only transfer if not already on correct device
         _z = z if z.device == self.device else z.to(self.device)
         
@@ -1317,367 +1434,15 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
         else:
             return self._decode(z)
 
-    def tiled_encode(self, x: torch.Tensor, tile_size: Tuple[int, int] = (512, 512), 
+    def tiled_encode(self, x: torch.Tensor, tile_size: Tuple[int, int] = (512, 512),
                      tile_overlap: Tuple[int, int] = (64, 64)) -> torch.Tensor:
-        r"""
-        Encodes an input tensor `x` by splitting it into spatial tiles in latent space. Temporal is handled by `slicing_encode`.
-        `tile_size` and `tile_overlap` are interpreted in output-space pixels and converted to latent-space.
-        """
-        # Ensure 5D [B, C, F, H, W]
-        if x.ndim != 5:
-            x = x.unsqueeze(2)
+        """Encode spatial tiles. Both tiling parameters are in pixel units."""
+        return _tiled_vae_forward(self, x, tile_size, tile_overlap, encode=True)
 
-        b, c, f, H, W = x.shape
-        tile_h, tile_w = tile_size
-        # Modified for LocalSR: observe real tile work without changing model tensors.
-        observer = getattr(self.debug, 'tile_callback', None)
-        
-        # Only tile if input resolution requires multiple tiles
-        if H <= tile_h and W <= tile_w:
-            if observer:
-                observer('encoding', 'started', 0, 1, 0, 0, W, H, W, H)
-            encoded = self.slicing_encode(x)
-            if observer:
-                observer('encoding', 'completed', 1, 1, 0, 0, W, H, W, H)
-            return encoded
-        else:
-            if self.debug:
-                self.debug.log(f"Using VAE tiled encoding (Tile: {tile_size}, Overlap: {tile_overlap})", category="vae", force=True, indent_level=1)
-
-        # Spatial scale factor (output/latent)
-        scale_factor = self.spatial_downsample_factor
-
-        # Convert output-space tiling params to latent-space
-        tile_h, tile_w = tile_size
-        overlap_h, overlap_w = tile_overlap
-        
-        latent_tile_h = max(1, tile_h // scale_factor)
-        latent_tile_w = max(1, tile_w // scale_factor)
-        latent_overlap_h = max(0, min((overlap_h // scale_factor), latent_tile_h - 1))
-        latent_overlap_w = max(0, min((overlap_w // scale_factor), latent_tile_w - 1))
-
-        stride_h = max(1, latent_tile_h - latent_overlap_h)
-        stride_w = max(1, latent_tile_w - latent_overlap_w)
-
-        H_lat_total = (H + scale_factor - 1) // scale_factor
-        W_lat_total = (W + scale_factor - 1) // scale_factor
-
-        result = None
-        count = None
-
-        num_tiles = ((max(H_lat_total - latent_overlap_h, 1) + stride_h - 1) // stride_h) \
-                  * ((max(W_lat_total - latent_overlap_w, 1) + stride_w - 1) // stride_w)
-
-        # Log once at start instead of per-tile
-        if self.debug:
-            self.debug.log(
-                f"Encoding {num_tiles} tiles (Tile: {tile_size}, Overlap: {tile_overlap})",
-                category="vae",
-            )
-
-        # Pre-compute common ramp values
-        ramp_cache = {}
-        if latent_overlap_h > 0:
-            t_h = torch.linspace(0, 1, steps=latent_overlap_h, device=x.device, dtype=x.dtype)
-            ramp_cache['h'] = 0.5 - 0.5 * torch.cos(t_h * torch.pi)
-        if latent_overlap_w > 0:
-            t_w = torch.linspace(0, 1, steps=latent_overlap_w, device=x.device, dtype=x.dtype)
-            ramp_cache['w'] = 0.5 - 0.5 * torch.cos(t_w * torch.pi)
-
-        tile_id = 0
-        for y_lat in range(0, H_lat_total, stride_h):
-            y_lat_end = min(y_lat + latent_tile_h, H_lat_total)
-            for x_lat in range(0, W_lat_total, stride_w):
-                x_lat_end = min(x_lat + latent_tile_w, W_lat_total)
-
-                # Skip if fully within overlap of previous tiles
-                if (y_lat > 0 and (y_lat_end - y_lat) <= latent_overlap_h) or \
-                   (x_lat > 0 and (x_lat_end - x_lat) <= latent_overlap_w):
-                    continue
-
-                # Map latent tile to output-space crop
-                y_out = y_lat * scale_factor
-                x_out = x_lat * scale_factor
-                y_out_end = min(y_lat_end * scale_factor, H)
-                x_out_end = min(x_lat_end * scale_factor, W)
-
-                tile_id += 1
-
-                # Store tile boundary info for debug visualization
-                if self.debug and hasattr(self.debug, 'encode_tile_boundaries'):
-                    self.debug.encode_tile_boundaries.append({
-                        'id': tile_id,
-                        'y': y_out,
-                        'x': x_out,
-                        'h': y_out_end - y_out,
-                        'w': x_out_end - x_out
-                    })
-
-                tile_sample = x[:, :, :, y_out:y_out_end, x_out:x_out_end]
-
-                # Log progress periodically instead of every tile (at 1, 6, 11, 16, ...)
-                if self.debug and (tile_id % 5 == 1 or tile_id == num_tiles):
-                    if tile_id == num_tiles:
-                        # Only log final tile if not covered by previous range
-                        if (tile_id - 1) % 5 == 0:
-                            self.debug.log(f"Encoding tile {tile_id} / {num_tiles}", category="vae", indent_level=1)
-                    else:
-                        end_tile = min(tile_id + 4, num_tiles)
-                        self.debug.log(f"Encoding tiles {tile_id}-{end_tile} / {num_tiles}", category="vae", indent_level=1)
-
-                if observer:
-                    observer('encoding', 'started', tile_id - 1, num_tiles,
-                             x_out, y_out, x_out_end - x_out, y_out_end - y_out, W, H)
-                encoded_tile = self.slicing_encode(tile_sample)
-                if observer:
-                    observer('encoding', 'completed', tile_id, num_tiles,
-                             x_out, y_out, x_out_end - x_out, y_out_end - y_out, W, H)
-
-                # Initialize output size using first encoded tile
-                if result is None:
-                    b_out, c_out, f_lat, _, _ = encoded_tile.shape
-                    
-                    # Accumulate on offload device if specified and different, else on inference device
-                    device = getattr(self, 'tensor_offload_device', None)
-                    if device is None or device == encoded_tile.device:
-                        device = encoded_tile.device
-                    
-                    result = torch.zeros(
-                        (b_out, c_out, f_lat, H_lat_total, W_lat_total),
-                        device=device,
-                        dtype=encoded_tile.dtype,
-                    )
-                    count = torch.zeros((1, 1, 1, H_lat_total, W_lat_total), device=device, dtype=encoded_tile.dtype)
-
-                eff_h_lat = min(y_lat_end - y_lat, encoded_tile.shape[3], result.shape[3] - y_lat)
-                eff_w_lat = min(x_lat_end - x_lat, encoded_tile.shape[4], result.shape[4] - x_lat)
-
-                encoded_tile = encoded_tile[:, :, : result.shape[2], :eff_h_lat, :eff_w_lat]
-
-                # Build faded masks
-                ov_h = max(0, min(latent_overlap_h, eff_h_lat - 1))
-                ov_w = max(0, min(latent_overlap_w, eff_w_lat - 1))
-                
-                weight_h = torch.ones((eff_h_lat,), device=encoded_tile.device, dtype=encoded_tile.dtype)
-                weight_w = torch.ones((eff_w_lat,), device=encoded_tile.device, dtype=encoded_tile.dtype)
-
-                # Apply fades only on interior edges using cached ramps (avoid fading on outer image borders)
-                if ov_h > 0:
-                    if y_lat > 0:  # Not top edge
-                        weight_h[:ov_h] = ramp_cache['h'][:ov_h]
-                    if y_lat_end < H_lat_total:  # Not bottom edge
-                        weight_h[-ov_h:] = 1 - ramp_cache['h'][:ov_h]
-                if ov_w > 0:
-                    if x_lat > 0:  # Not left edge
-                        weight_w[:ov_w] = ramp_cache['w'][:ov_w]
-                    if x_lat_end < W_lat_total:  # Not right edge
-                        weight_w[-ov_w:] = 1 - ramp_cache['w'][:ov_w]
-
-                # Separable application (no 2D mask to save memory)
-                weight_h_5d = weight_h.view(1, 1, 1, eff_h_lat, 1)
-                weight_w_5d = weight_w.view(1, 1, 1, 1, eff_w_lat)
-                encoded_tile.mul_(weight_h_5d).mul_(weight_w_5d)
-
-                # Accumulate (move to result device if different)
-                if result.device != encoded_tile.device:
-                    encoded_tile = encoded_tile.to(result.device)
-                    weight_h_5d = weight_h_5d.to(result.device)
-                    weight_w_5d = weight_w_5d.to(result.device)
-                
-                result[:, :, : encoded_tile.shape[2], y_lat : y_lat + eff_h_lat, x_lat : x_lat + eff_w_lat] += encoded_tile
-                count[:, :, :, y_lat : y_lat + eff_h_lat, x_lat : x_lat + eff_w_lat].addcmul_(weight_h_5d, weight_w_5d)
-
-        # Move result back to inference device if needed and normalize
-        if result.device != x.device:
-            result = result.to(x.device)
-            count = count.to(x.device)
-        result.div_(count.clamp(min=1e-6))
-
-        if x.shape[2] == 1:  # single frame
-            result = result.squeeze(2)
-
-        return result
-
-    def tiled_decode(self, z: torch.Tensor, tile_size: Tuple[int, int] = (512, 512), tile_overlap: Tuple[int, int] = (64, 64)) -> torch.Tensor:
-        r"""
-        Decodes a latent tensor `z` by splitting it into spatial tiles only. Temporal is handled by `slicing_decode`.
-        """
-        if z.ndim != 5:
-            z = z.unsqueeze(2)
-
-        b, c, f, H, W = z.shape
-        # Modified for LocalSR: the overlay follows these overlapping VAE regions.
-        observer = getattr(self.debug, 'tile_callback', None)
-
-        # Spatial scale factor (output/latent)
-        scale_factor = self.spatial_downsample_factor
-
-        # Convert output-space tiling params to latent-space for spatial tiling
-        tile_h, tile_w = tile_size
-        overlap_h, overlap_w = tile_overlap
-        
-        latent_tile_h = max(1, tile_h // scale_factor)
-        latent_tile_w = max(1, tile_w // scale_factor)
-        
-        # Only tile if latent resolution requires multiple tiles
-        if H <= latent_tile_h and W <= latent_tile_w:
-            if observer:
-                observer('decoding', 'started', 0, 1, 0, 0,
-                         W * scale_factor, H * scale_factor, W * scale_factor, H * scale_factor)
-            decoded = self.slicing_decode(z)
-            if observer:
-                observer('decoding', 'completed', 1, 1, 0, 0,
-                         W * scale_factor, H * scale_factor, W * scale_factor, H * scale_factor)
-            return decoded
-        else:
-            if self.debug:
-                self.debug.log(f"Using VAE tiled decoding (Tile: {tile_size}, Overlap: {tile_overlap})", category="vae", force=True, indent_level=1)
-        
-        latent_overlap_h = max(0, min((overlap_h // scale_factor), latent_tile_h - 1))
-        latent_overlap_w = max(0, min((overlap_w // scale_factor), latent_tile_w - 1))
-
-        stride_h = max(1, latent_tile_h - latent_overlap_h)
-        stride_w = max(1, latent_tile_w - latent_overlap_w)
-
-        # Allocate later using first decoded results
-        result = None
-        count = None
-
-        num_tiles = ((max(H - latent_overlap_h, 1) + stride_h - 1) // stride_h) \
-                  * ((max(W - latent_overlap_w, 1) + stride_w - 1) // stride_w)
-
-        # Log once at start instead of per-tile
-        if self.debug:
-            self.debug.log(
-                f"Decoding {num_tiles} tiles (Tile: {tile_size}, Overlap: {tile_overlap})",
-                category="vae",
-            )
-
-        # Pre-compute common ramp values (small memory, big time save)
-        ramp_cache = {}
-        if overlap_h > 0:
-            t_h = torch.linspace(0, 1, steps=overlap_h, device=z.device, dtype=z.dtype)
-            ramp_cache['h'] = 0.5 - 0.5 * torch.cos(t_h * torch.pi)
-        if overlap_w > 0:
-            t_w = torch.linspace(0, 1, steps=overlap_w, device=z.device, dtype=z.dtype)
-            ramp_cache['w'] = 0.5 - 0.5 * torch.cos(t_w * torch.pi)
-
-        tile_id = 0
-        for y_lat in range(0, H, stride_h):
-            y_lat_end = min(y_lat + latent_tile_h, H)
-            for x_lat in range(0, W, stride_w):
-                x_lat_end = min(x_lat + latent_tile_w, W)
-
-                # Skip if fully within overlap of previous tiles
-                if (y_lat > 0 and (y_lat_end - y_lat) <= latent_overlap_h) or \
-                   (x_lat > 0 and (x_lat_end - x_lat) <= latent_overlap_w):
-                    continue
-
-                tile_id += 1
-                
-                # Store tile boundary info for debug visualization
-                if self.debug and hasattr(self.debug, 'decode_tile_boundaries'):
-                    # Map to output space
-                    y_out = y_lat * scale_factor
-                    x_out = x_lat * scale_factor
-                    y_out_end = y_lat_end * scale_factor
-                    x_out_end = x_lat_end * scale_factor
-                    self.debug.decode_tile_boundaries.append({
-                        'id': tile_id,
-                        'y': y_out,
-                        'x': x_out,
-                        'h': y_out_end - y_out,
-                        'w': x_out_end - x_out
-                    })
-                
-                tile_latent = z[:, :, :, y_lat:y_lat_end, x_lat:x_lat_end]
-
-                # Log progress periodically instead of every tile (at 1, 6, 11, 16, ...)
-                if self.debug and (tile_id % 5 == 1 or tile_id == num_tiles):
-                    if tile_id == num_tiles:
-                        # Only log final tile if not covered by previous range
-                        if (tile_id - 1) % 5 == 0:
-                            self.debug.log(f"Decoding tile {tile_id} / {num_tiles}", category="vae", indent_level=1)
-                    else:
-                        end_tile = min(tile_id + 4, num_tiles)
-                        self.debug.log(f"Decoding tiles {tile_id}-{end_tile} / {num_tiles}", category="vae", indent_level=1)
-
-                if observer:
-                    observer('decoding', 'started', tile_id - 1, num_tiles,
-                             x_lat * scale_factor, y_lat * scale_factor,
-                             (x_lat_end - x_lat) * scale_factor, (y_lat_end - y_lat) * scale_factor,
-                             W * scale_factor, H * scale_factor)
-                decoded_tile = self.slicing_decode(tile_latent)
-                if observer:
-                    observer('decoding', 'completed', tile_id, num_tiles,
-                             x_lat * scale_factor, y_lat * scale_factor,
-                             (x_lat_end - x_lat) * scale_factor, (y_lat_end - y_lat) * scale_factor,
-                             W * scale_factor, H * scale_factor)
-
-                # Initialize result tensors using actual decoded shapes on first tile
-                if result is None:
-                    b_out, c_out, out_f_tile, _, _ = decoded_tile.shape
-                    output_h = H * scale_factor
-                    output_w = W * scale_factor
-                    
-                    # Accumulate on offload device if specified and different, else on inference device
-                    device = getattr(self, 'tensor_offload_device', None)
-                    if device is None or device == decoded_tile.device:
-                        device = decoded_tile.device
-                    
-                    result = torch.zeros((b_out, c_out, out_f_tile, output_h, output_w), device=device, dtype=decoded_tile.dtype)
-                    count = torch.zeros((1, 1, 1, output_h, output_w), device=device, dtype=decoded_tile.dtype)
-
-                # Corresponding output-space placement
-                y_out, y_out_end = y_lat * scale_factor, y_lat_end * scale_factor
-                x_out, x_out_end = x_lat * scale_factor, x_lat_end * scale_factor
-
-                h_out = y_out_end - y_out
-                w_out = x_out_end - x_out
-
-                # Build faded masks
-                ov_h_out = max(0, min(overlap_h, h_out - 1))
-                ov_w_out = max(0, min(overlap_w, w_out - 1))
-                
-                weight_h = torch.ones((h_out,), device=decoded_tile.device, dtype=decoded_tile.dtype)
-                weight_w = torch.ones((w_out,), device=decoded_tile.device, dtype=decoded_tile.dtype)
-
-                # Apply fades only on interior edges using cached ramps (avoid fading on outer image borders)
-                if ov_h_out > 0:
-                    if y_lat > 0:  # Not top edge
-                        weight_h[:ov_h_out] = ramp_cache['h'][:ov_h_out]
-                    if y_lat_end < H:  # Not bottom edge
-                        weight_h[-ov_h_out:] = 1 - ramp_cache['h'][:ov_h_out]
-                if ov_w_out > 0:
-                    if x_lat > 0:  # Not left edge
-                        weight_w[:ov_w_out] = ramp_cache['w'][:ov_w_out]
-                    if x_lat_end < W:  # Not right edge
-                        weight_w[-ov_w_out:] = 1 - ramp_cache['w'][:ov_w_out]
-
-                # Separable application (no 2D mask to save memory)
-                weight_h_5d = weight_h.view(1, 1, 1, h_out, 1)
-                weight_w_5d = weight_w.view(1, 1, 1, 1, w_out)
-                decoded_tile.mul_(weight_h_5d).mul_(weight_w_5d)
-
-                # Accumulate (move to result device if different)
-                if result.device != decoded_tile.device:
-                    decoded_tile = decoded_tile.to(result.device)
-                    weight_h_5d = weight_h_5d.to(result.device)
-                    weight_w_5d = weight_w_5d.to(result.device)
-                
-                result[:, :, : decoded_tile.shape[2], y_out:y_out_end, x_out:x_out_end] += decoded_tile
-                count[:, :, :, y_out:y_out_end, x_out:x_out_end].addcmul_(weight_h_5d, weight_w_5d)
-
-        # Move result back to inference device if needed and normalize
-        if result.device != z.device:
-            result = result.to(z.device)
-            count = count.to(z.device)
-        result.div_(count.clamp(min=1e-6)) # In-place normalize
-
-        if z.shape[2] == 1:  # single frame
-            result = result.squeeze(2)
-
-        return result
+    def tiled_decode(self, z: torch.Tensor, tile_size: Tuple[int, int] = (512, 512),
+                     tile_overlap: Tuple[int, int] = (64, 64)) -> torch.Tensor:
+        """Decode spatial tiles. Both tiling parameters are in pixel units."""
+        return _tiled_vae_forward(self, z, tile_size, tile_overlap, encode=False)
 
     def forward(
         self, x: torch.FloatTensor, mode: Literal["encode", "decode", "all"] = "all", **kwargs

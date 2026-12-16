@@ -44,7 +44,7 @@ it('shows privacy defaults without descriptions, then navigates and retains choi
   await next(user);
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Look and feel' }));
   expect(screen.getByLabelText('Step 2 of 2')).toBeTruthy();
-  expect(screen.getAllByRole('radio')).toHaveLength(4);
+  expect(screen.getAllByRole('radio')).toHaveLength(5);
   expect(screen.getAllByRole('switch')).toHaveLength(4);
   expect(document.querySelector('.setting-desc')).toBeNull();
   await user.click(screen.getByRole('radio', { name: 'Light' }));

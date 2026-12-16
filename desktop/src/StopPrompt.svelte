@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
 
   export let stopPrompt: {
@@ -14,19 +15,21 @@
 </script>
 
 <Dialog dialogClass="stop-modal" titleId="stop-modal-title" {onClose}>
-  <h2 id="stop-modal-title">Stop {stopPrompt.fileName}?</h2>
+  <h2 id="stop-modal-title">{$t('stopPrompt.title', { name: stopPrompt.fileName })}</h2>
   <p class="modal-message">{stopPromptBody}</p>
   <label class="stop-dont-ask">
     <input type="checkbox" bind:checked={stopDontAskAgain} />
-    <span>Don't ask again</span>
+    <span>{$t('stopPrompt.dontAskAgain')}</span>
   </label>
   <div class="modal-actions">
-    <button type="button" class="button" on:click={() => void onConfirm(false)}>Discard</button>
+    <button type="button" class="button" on:click={() => void onConfirm(false)}
+      >{$t('settings.general.stoppedJob.discard')}</button
+    >
     <button
       type="button"
       class="button primary"
       data-autofocus
-      on:click={() => void onConfirm(true)}>Keep finished part</button
+      on:click={() => void onConfirm(true)}>{$t('stopPrompt.keepFinishedPart')}</button
     >
   </div>
 </Dialog>

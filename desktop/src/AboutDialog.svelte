@@ -1,12 +1,9 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
-  import Dialog from './Dialog.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
+  import { t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
   import type { AppSnapshot, PortableInfo } from './lib/types';
-
-  const DEFAULT_LICENCE_LINE =
-    'This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source and third-party notices are published with each download.';
-  const LABS_BUILD_TITLE = 'A trial build. Tested on few devices so far.';
 
   export let about: AppSnapshot['about'] = undefined;
   export let version = '';
@@ -19,10 +16,12 @@
   let linkError: unknown = null;
 
   $: displayVersion = about?.version || version;
-  $: licenceLine = about?.licence_line || DEFAULT_LICENCE_LINE;
+  $: licenceLine = about?.licence_line || $t('about.defaultLicenceLine');
   $: portableLine =
     about?.portable_line ||
-    (portable?.data_directory ? `This copy keeps its data in ${portable.data_directory}.` : '');
+    (portable?.data_directory
+      ? $t('about.portableDataDir', { path: portable.data_directory })
+      : '');
   $: armLabs = Boolean(build?.labs && build?.arch === 'arm64');
 
   async function openLink(run: () => Promise<void> | void): Promise<void> {
@@ -36,7 +35,7 @@
 </script>
 
 <Dialog dialogClass="about-modal" titleId="about-title" closeOnScrim {onClose}>
-  <h2 id="about-title">About LocalSR</h2>
+  <h2 id="about-title">{$t('about.title')}</h2>
 
   <div class="about-identity">
     <div class="about-mark" aria-hidden="true">
@@ -45,13 +44,15 @@
     <div class="about-copy">
       <div class="about-version-line">
         <strong
-          >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· Windows on ARM{/if}</strong
+          >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· {$t(
+              'settings.privacy.version.windowsArm',
+            )}{/if}</strong
         >
         {#if armLabs}
-          <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+          <span class="pill labs" title={$t('common.labsBuildTitle')}>{$t('common.labs')}</span>
         {/if}
       </div>
-      <p class="about-tagline">Free, offline upscaling and restoring.</p>
+      <p class="about-tagline">{$t('about.tagline')}</p>
     </div>
   </div>
 
@@ -64,10 +65,10 @@
 
   <div class="about-links">
     <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}
-      >Licences of models and libraries</button
+      >{$t('about.licencesLink')}</button
     >
     <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}
-      >Source code</button
+      >{$t('about.sourceCodeLink')}</button
     >
   </div>
 
@@ -78,7 +79,9 @@
   {/if}
 
   <div class="modal-actions">
-    <button type="button" class="button" data-autofocus on:click={onClose}>Close</button>
+    <button type="button" class="button" data-autofocus on:click={onClose}
+      >{$t('common.close')}</button
+    >
   </div>
 </Dialog>
 

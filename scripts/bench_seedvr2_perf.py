@@ -23,11 +23,13 @@ from typing import Any
 
 import numpy as np
 import torch
+from PIL import Image, ImageOps
 
 os.environ.setdefault("SEEDVR2_OPTIMIZATIONS_LOGGED", "1")
 
 import localsr  # noqa: E402
 from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID  # noqa: E402
+from localsr.core.video_memory import SeedMemoryPlan  # noqa: E402
 from localsr.video_models.seedvr2 import engine as seedvr2_engine  # noqa: E402
 
 MODEL_FILENAMES = {
@@ -50,7 +52,6 @@ ALL_VARIANTS = [
     "color_fix_scatter",
     "vae_mps_conv2d",
     "mlx_dit_bf16",
-    "mlx_dit_fp16",
     "keep_resident",
     "no_blockswap",
     "vae_tile_256",
@@ -62,12 +63,14 @@ ALL_VARIANTS = [
     "compile_dit",
     "compile_vae",
     "compile_gguf_dequant",
-    "fp16_compute",
+    "fp32_compute",
+    "fp16_gemm_fp32",
     "fp16_vae_only",
+    "fp16_gemm_fp16_vae",
     "rocm_all_safe",
 ]
 
-MPS_ONLY_VARIANTS = {"vae_mps_conv2d", "mlx_dit_bf16", "mlx_dit_fp16"}
+MPS_ONLY_VARIANTS = {"vae_mps_conv2d", "mlx_dit_bf16"}
 CUDA_ONLY_VARIANTS = {
     "keep_resident",
     "no_blockswap",
@@ -80,8 +83,10 @@ CUDA_ONLY_VARIANTS = {
     "compile_dit",
     "compile_vae",
     "compile_gguf_dequant",
-    "fp16_compute",
+    "fp32_compute",
+    "fp16_gemm_fp32",
     "fp16_vae_only",
+    "fp16_gemm_fp16_vae",
     "rocm_all_safe",
 }
 
@@ -288,6 +293,25 @@ def _output_sha256(frames: list[np.ndarray]) -> str:
     return h.hexdigest()
 
 
+def _mean_ssim(reference: list[np.ndarray], actual: list[np.ndarray]) -> float:
+    import cv2
+
+    def blur(image):
+        return cv2.GaussianBlur(image, (11, 11), 1.5)
+
+    scores = []
+    for ref, out in zip(reference, actual, strict=True):
+        x, y = ref.astype(np.float32) / 255, out.astype(np.float32) / 255
+        mx, my = blur(x), blur(y)
+        vx, vy = blur(x * x) - mx * mx, blur(y * y) - my * my
+        covariance = blur(x * y) - mx * my
+        ssim = ((2 * mx * my + 0.0001) * (2 * covariance + 0.0009)) / (
+            (mx * mx + my * my + 0.0001) * (vx + vy + 0.0009)
+        )
+        scores.append(float(ssim.mean()))
+    return float(np.mean(scores))
+
+
 def _compute_psnr(frames_a: list[np.ndarray], frames_b: list[np.ndarray]) -> tuple[float, float]:
     mse_sum = 0.0
     count = 0
@@ -318,6 +342,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         "text_embed_load_s": 0.0,
     }
     dit_breakdown: dict[str, float] = {}
+    vae_probe: dict[str, Any] = {}
     cleanups: list[Any] = []
 
     def _wrap_attr(obj: Any, attr: str, key: str):
@@ -347,6 +372,64 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
     _wrap_attr(generation_phases, "manage_model_device", "model_move_s")
     _wrap_attr(memory_manager, "manage_model_device", "model_move_s")
     _wrap_attr(generation_phases, "lab_color_transfer", "color_fix_s")
+
+    def _watch_vae(stage: str, part: str):
+        runner = engine_obj.runner
+        attr = f"vae_{stage}"
+        run_stage = getattr(runner, attr)
+        vae_probe[f"{stage}_calls"] = 0
+        vae_probe[f"{stage}_nonfinite"] = 0
+        vae_probe[f"{stage}_fp32_retries"] = 0
+
+        def wrapped(items):
+            first_call = stage not in vae_probe
+            first_conv = []
+            hook = None
+            if first_call:
+                root = getattr(runner.vae, part, runner.vae)
+                conv = next(
+                    (
+                        m
+                        for m in root.modules()
+                        if isinstance(m, (torch.nn.Conv3d, torch.nn.Conv2d))
+                    ),
+                    None,
+                )
+                if conv is not None:
+
+                    def record_conv(layer, inputs, output):
+                        if not first_conv:
+                            first_conv.extend(
+                                (type(layer).__name__, str(inputs[0].dtype), str(output.dtype))
+                            )
+
+                    hook = conv.register_forward_hook(record_conv)
+            before = runner.vae_fp32_retries
+            try:
+                output = run_stage(items)
+            finally:
+                if hook is not None:
+                    hook.remove()
+            vae_probe[f"{stage}_calls"] += 1
+            vae_probe[f"{stage}_fp32_retries"] += runner.vae_fp32_retries - before
+            if not all(torch.isfinite(item).all().item() for item in output):
+                vae_probe[f"{stage}_nonfinite"] += 1
+            if first_call:
+                vae_probe[stage] = {
+                    "param_dtype": str(next(runner.vae.parameters()).dtype),
+                    "input_dtype": str(items[0].dtype),
+                    "first_conv_type_in_out": first_conv,
+                    "output_dtype": str(output[0].dtype),
+                }
+            return output
+
+        setattr(runner, attr, wrapped)
+        cleanups.append((runner, attr, run_stage))
+
+    # The round-five CUDA traces capture VAE runtime dtypes and non-finite clips.
+    if device.startswith("cuda"):
+        _watch_vae("encode", "encoder")
+        _watch_vae("decode", "decoder")
 
     if profile_dit:
         from localsr.video_models.seedvr2.vendor.models.dit_3b import (
@@ -388,7 +471,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         _wrap_dit_fn(gguf_ops.GGUFQuantizedLinear, "forward", "dit_gguf_linear_total_s")
 
     try:
-        yield timings, dit_breakdown
+        yield timings, dit_breakdown, vae_probe
     finally:
         for obj, attr, orig in reversed(cleanups):
             setattr(obj, attr, orig)
@@ -445,7 +528,6 @@ def _run_video_io_timing(
 @contextlib.contextmanager
 def _variant_context(variant: str, device: str):
     """Apply exactly one optimization candidate (or baseline/combined) and restore on exit."""
-    from localsr.video_models.seedvr2.vendor.core import generation_phases
     from localsr.video_models.seedvr2.vendor.models.dit_3b import (
         attention as dit3_attn,
     )
@@ -493,14 +575,15 @@ def _variant_context(variant: str, device: str):
 
     overrides: dict[str, Any] = {
         "use_mlx_dit": None,
-        "mlx_fp16": False,
+        "use_mlx_vae": None,
         "keep_resident": False,
         "no_blockswap": False,
         "vae_tile": None,
         "compile_dit": False,
         "compile_vae": False,
-        "fp16_compute": False,
-        "fp16_vae_only": False,
+        "fp32_compute": False,
+        "fp16_vae_autocast": False,
+        "fp16_gemm": False,
     }
 
     try:
@@ -518,6 +601,7 @@ def _variant_context(variant: str, device: str):
             _set(gguf_dequant, "FAST_GGUF_DEQUANT", False)
             _set(gguf_ops, "FAST_GGUF_DIRECT_DTYPE", False)
             overrides["use_mlx_dit"] = False
+            overrides["use_mlx_vae"] = False
 
             # Simulate upstream dit_7b disable_cache=True bug unless testing the fix.
             if variant not in ("dit_7b_cache_fix", "rocm_all_safe"):
@@ -549,9 +633,6 @@ def _variant_context(variant: str, device: str):
             _set(vae_conv_lib, "MPS_CONV3D_AS_CONV2D", True)
         if variant == "mlx_dit_bf16":
             overrides["use_mlx_dit"] = True
-        if variant == "mlx_dit_fp16":
-            overrides["use_mlx_dit"] = True
-            overrides["mlx_fp16"] = True
         if variant in ("keep_resident", "rocm_all_safe"):
             overrides["keep_resident"] = True
         if variant in ("no_blockswap", "rocm_all_safe"):
@@ -562,17 +643,19 @@ def _variant_context(variant: str, device: str):
             overrides["vae_tile"] = 512
         if variant in ("miopen_fast", "rocm_all_safe"):
             torch.backends.cudnn.benchmark = True
-        if variant == "sdpa_flash" and device.startswith("cuda"):
-            torch.backends.cuda.enable_flash_sdp(True)
-            torch.backends.cuda.enable_mem_efficient_sdp(False)
-            torch.backends.cuda.enable_math_sdp(False)
-        if variant == "sdpa_efficient" and device.startswith("cuda"):
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.backends.cuda.enable_mem_efficient_sdp(True)
-            torch.backends.cuda.enable_math_sdp(False)
-        if variant == "sdpa_math" and device.startswith("cuda"):
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.backends.cuda.enable_mem_efficient_sdp(False)
+        if variant in {"sdpa_flash", "sdpa_efficient", "sdpa_math"} and device.startswith("cuda"):
+            # Some shapes and dtypes (including T4's fp32 fallback) lack a
+            # fused kernel. Keep math available for those calls.
+            nvidia = torch.version.hip is None
+            capability = torch.cuda.get_device_capability(device) if nvidia else (0, 0)
+            torch.backends.cuda.enable_flash_sdp(
+                variant == "sdpa_flash"
+                and capability >= (8, 0)
+                and torch.backends.cuda.is_flash_attention_available()
+            )
+            torch.backends.cuda.enable_mem_efficient_sdp(
+                variant == "sdpa_efficient" and capability >= (7, 0)
+            )
             torch.backends.cuda.enable_math_sdp(True)
         if variant == "compile_dit":
             overrides["compile_dit"] = True
@@ -581,36 +664,57 @@ def _variant_context(variant: str, device: str):
         if variant == "compile_gguf_dequant":
             _set(gguf_dequant, "FAST_GGUF_DEQUANT", True)
             compiled_q4 = torch.compile(gguf_dequant.dequantize_blocks_Q4_K, mode="default")
-            orig_map = dict(gguf_dequant.DEQUANT_FUNCTIONS)
+            new_map = gguf_dequant.dequantize_functions.copy()
             import gguf as _gguf
 
-            new_map = dict(orig_map)
             new_map[_gguf.GGMLQuantizationType.Q4_K] = compiled_q4
-            _set(gguf_dequant, "DEQUANT_FUNCTIONS", new_map)
-        if variant == "fp16_compute":
-            overrides["fp16_compute"] = True
-        if variant == "fp16_vae_only":
-            overrides["fp16_vae_only"] = True
+            _set(gguf_dequant, "dequantize_functions", new_map)
+        if variant in {"fp32_compute", "fp16_gemm_fp32", "fp16_gemm_fp16_vae"}:
+            overrides["fp32_compute"] = True
+        if variant in {"fp16_gemm_fp32", "fp16_gemm_fp16_vae"}:
+            if (
+                not device.startswith("cuda")
+                or torch.version.hip is not None
+                or torch.cuda.get_device_capability(device) < (7, 0)
+            ):
+                raise ValueError("FP16 GEMM with FP32 output needs NVIDIA Tensor Cores.")
+            overrides["fp16_gemm"] = True
+        if variant in {"fp16_vae_only", "fp16_gemm_fp16_vae"}:
+            if not device.startswith("cuda"):
+                raise ValueError("FP16 VAE autocast requires a CUDA or ROCm device.")
+            overrides["fp16_vae_autocast"] = True
 
         # Intercept setup_generation_context / prepare_runner for engine-level knobs.
         orig_setup = seedvr2_engine.setup_generation_context
         orig_prepare = seedvr2_engine.prepare_runner
 
         def wrapped_setup(*a, **kw):
-            if overrides["keep_resident"]:
-                kw["dit_offload_device"] = None
-                kw["vae_offload_device"] = None
-                kw["tensor_offload_device"] = None
             ctx = orig_setup(*a, **kw)
-            if overrides["fp16_compute"]:
-                ctx["compute_dtype"] = torch.float16
+            if overrides["fp32_compute"]:
+                ctx["compute_dtype"] = torch.float32
             return ctx
 
+        def wrapped_plan(device, low_memory, **_kwargs):
+            if not device.startswith("cuda"):
+                return SeedMemoryPlan(False, 5, 128, 0, False)
+            swap = low_memory and not (overrides["no_blockswap"] or overrides["keep_resident"])
+            return SeedMemoryPlan(
+                low_memory,
+                5 if low_memory else 9,
+                128 if low_memory else 512,
+                32 if swap else 0,
+                low_memory and not overrides["keep_resident"],
+                overrides["keep_resident"],
+            )
+
         def wrapped_prepare(*a, **kw):
-            if overrides["no_blockswap"]:
-                kw["block_swap_config"] = None
-            if overrides["vae_tile"] is not None:
-                ts = int(overrides["vae_tile"])
+            if variant != "default_opt":
+                kw["ctx"]["dit_fp16_gemm"] = overrides["fp16_gemm"]
+                kw["ctx"]["vae_fp16_autocast"] = overrides["fp16_vae_autocast"]
+            if overrides["keep_resident"]:
+                kw["ctx"]["vae_offload_device"] = None
+            if variant != "default_opt":
+                ts = int(overrides["vae_tile"] or kw["encode_tile_size"][0])
                 ov = ts // 8
                 kw["encode_tile_size"] = (ts, ts)
                 kw["encode_tile_overlap"] = (ov, ov)
@@ -636,33 +740,10 @@ def _variant_context(variant: str, device: str):
                 }
             return orig_prepare(*a, **kw)
 
+        if variant != "default_opt":
+            _set(seedvr2_engine, "seed_memory_plan", wrapped_plan)
         _set(seedvr2_engine, "setup_generation_context", wrapped_setup)
         _set(seedvr2_engine, "prepare_runner", wrapped_prepare)
-
-        if overrides["fp16_vae_only"]:
-            orig_enc = generation_phases.encode_all_batches
-            orig_dec = generation_phases.decode_all_batches
-
-            def _fp16_enc(runner, *a, **kw):
-                ctx = kw["ctx"]
-                prev_dt = ctx["compute_dtype"]
-                ctx["compute_dtype"] = torch.float16
-                try:
-                    return orig_enc(runner, *a, **kw)
-                finally:
-                    ctx["compute_dtype"] = prev_dt
-
-            def _fp16_dec(runner, *a, **kw):
-                ctx = kw["ctx"]
-                prev_dt = ctx["compute_dtype"]
-                ctx["compute_dtype"] = torch.float16
-                try:
-                    return orig_dec(runner, *a, **kw)
-                finally:
-                    ctx["compute_dtype"] = prev_dt
-
-            _set(generation_phases, "encode_all_batches", _fp16_enc)
-            _set(generation_phases, "decode_all_batches", _fp16_dec)
 
         yield overrides
     finally:
@@ -695,7 +776,14 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
     if device.startswith("cuda") and torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats(device)
 
-    frames = _make_synthetic_frames(args.frames, width, height, seed=7)
+    references = getattr(args, "reference_images", None)
+    if references is None:
+        frames = _make_synthetic_frames(args.frames, width, height, seed=7)
+    else:
+        frames = [
+            np.asarray(image.resize((width, height), Image.Resampling.LANCZOS)).copy()
+            for image in references
+        ]
 
     model_id = args.model if args.model in VIDEO_CATALOG_BY_ID else ""
     use_random = args.weights == "random"
@@ -705,7 +793,11 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         else contextlib.nullcontext((Path(args.weights), MODEL_FILENAMES[args.model]))
     )
 
-    with _variant_context(variant, device) as overrides, bundle_ctx as (bundle_dir, _dit_filename):
+    with (
+        _variant_context(variant, device) as overrides,
+        bundle_ctx as (bundle_dir, _dit_filename),
+        contextlib.ExitStack() as cleanup,
+    ):
         t_init0 = time.perf_counter()
         eng = seedvr2_engine.SeedVR2Engine(
             str(bundle_dir),
@@ -714,12 +806,19 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
             debug=args.debug,
             low_memory=args.low_memory,
             model_id=model_id,
+            total_frames=args.frames,
+            output_size=(
+                round(width * resolution / min(width, height)),
+                round(height * resolution / min(width, height)),
+            ),
         )
+        cleanup.callback(eng.close)
+        if overrides["use_mlx_vae"] is not None:
+            eng._mlx_vae_enabled = bool(overrides["use_mlx_vae"])
+            eng.ctx["use_mlx_vae"] = bool(overrides["use_mlx_vae"])
         if overrides["use_mlx_dit"] is not None:
             eng._mlx_dit_enabled = bool(overrides["use_mlx_dit"])
             eng.ctx["use_mlx_dit"] = bool(overrides["use_mlx_dit"])
-        if overrides["mlx_fp16"]:
-            eng.ctx["compute_dtype"] = torch.float16
         _sync_device(device)
         init_s = time.perf_counter() - t_init0
 
@@ -732,7 +831,11 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         peak_alloc = 0.0
         peak_resv = 0.0
 
-        with _instrument_pipeline(eng, device, args.profile_dit) as (timings, dit_breakdown):
+        with _instrument_pipeline(eng, device, args.profile_dit) as (
+            timings,
+            dit_breakdown,
+            vae_probe,
+        ):
             t_run0 = time.perf_counter()
             if args.stream_chunks:
                 # Mirror WorkerServer._run_temporal_video_job_frames streaming chunks.
@@ -784,7 +887,6 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         if args.with_video_io:
             video_decode_s, video_encode_s = _run_video_io_timing(frames, out_frames, width, height)
 
-        eng.close()
         del eng
         gc.collect()
         if device == "mps" and torch.backends.mps.is_available():
@@ -838,6 +940,8 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         "localsr_file": localsr.__file__,
         "torch_version": torch.__version__,
     }
+    if vae_probe:
+        record["vae_probe"] = vae_probe
     if dit_breakdown:
         record["dit_breakdown_s"] = {k: round(v, 4) for k, v in dit_breakdown.items()}
     return record, out_frames
@@ -869,12 +973,34 @@ def main() -> int:
         help="Optional .npz file to save baseline output frames or compare another variant against",
     )
     parser.add_argument("--out", default="", help="Optional JSONL output file")
+    parser.add_argument(
+        "--reference-frames",
+        type=Path,
+        help="Directory of f*.png high-resolution frames to downsample for ground-truth evaluation",
+    )
+    parser.add_argument("--crop-dir", type=Path, help="Save center crops of reference and output")
     args = parser.parse_args()
 
     worktree_src = str(Path(__file__).resolve().parents[1] / "src")
     assert Path(localsr.__file__).resolve().is_relative_to(Path(worktree_src).resolve()), (
         f"localsr imported from {localsr.__file__}, expected under {worktree_src}"
     )
+
+    args.reference_images = None
+    if args.reference_frames is not None:
+        width, height = (int(v) for v in args.size.lower().split("x"))
+        w_out, h_out = [
+            max(2, int(v * args.resolution / min(width, height)) // 2 * 2) for v in (width, height)
+        ]
+        files = sorted(args.reference_frames.glob("f*.png"))[: args.frames]
+        if len(files) != args.frames:
+            parser.error(f"Expected {args.frames} f*.png frames in {args.reference_frames}")
+        args.reference_images = []
+        for path in files:
+            with Image.open(path) as frame:
+                args.reference_images.append(
+                    ImageOps.fit(frame.convert("RGB"), (w_out, h_out), Image.Resampling.LANCZOS)
+                )
 
     resolved_device = args.device
     if resolved_device == "auto":
@@ -898,6 +1024,10 @@ def main() -> int:
     else:
         variants = [v.strip() for v in args.variant.split(",") if v.strip()]
 
+    unknown = set(variants).difference(ALL_VARIANTS)
+    if unknown or not variants:
+        parser.error(f"Unknown benchmark variants: {', '.join(sorted(unknown))}")
+
     baseline_frames: list[np.ndarray] | None = None
     if args.baseline_npz and Path(args.baseline_npz).is_file() and "baseline" not in variants:
         loaded = np.load(args.baseline_npz)
@@ -905,6 +1035,7 @@ def main() -> int:
 
     import statistics
 
+    failed = False
     for variant in variants:
         try:
             run_recs: list[dict[str, Any]] = []
@@ -913,9 +1044,16 @@ def main() -> int:
                 rec_i, out_frames = run_once(args, variant)
                 run_recs.append(rec_i)
             rec = dict(run_recs[0])
+            if "vae_probe" in rec:
+                for suffix in ("nonfinite", "fp32_retries"):
+                    rec[f"vae_{suffix}_total"] = sum(
+                        r["vae_probe"][f"{stage}_{suffix}"]
+                        for r in run_recs
+                        for stage in ("encode", "decode")
+                    )
+            rec["repeats"] = len(run_recs)
+            rec["runs_total_s"] = [r["seconds_total"] for r in run_recs]
             if len(run_recs) > 1:
-                rec["repeats"] = len(run_recs)
-                rec["runs_total_s"] = [r["seconds_total"] for r in run_recs]
                 rec["seconds_total"] = round(
                     statistics.median(r["seconds_total"] for r in run_recs), 4
                 )
@@ -931,7 +1069,7 @@ def main() -> int:
                 rec["peak_allocated_gib"] = max(r["peak_allocated_gib"] for r in run_recs)
                 rec["peak_reserved_gib"] = max(r["peak_reserved_gib"] for r in run_recs)
 
-            if variant == "baseline":
+            if variant == "baseline" or variant == os.environ.get("BENCH_REF_VARIANT"):
                 baseline_frames = out_frames
                 if args.baseline_npz:
                     np.savez(args.baseline_npz, **{f"f{i}": f for i, f in enumerate(out_frames)})
@@ -939,7 +1077,31 @@ def main() -> int:
                 psnr, max_diff = _compute_psnr(baseline_frames, out_frames)
                 rec["psnr_vs_baseline"] = None if math.isinf(psnr) else round(psnr, 3)
                 rec["max_abs_diff_vs_baseline"] = round(max_diff, 4)
+            if args.reference_images is not None:
+                reference = [
+                    np.asarray(
+                        image.resize((output.shape[1], output.shape[0]), Image.Resampling.LANCZOS)
+                    )
+                    for image, output in zip(args.reference_images, out_frames, strict=True)
+                ]
+                psnr, max_diff = _compute_psnr(reference, out_frames)
+                rec["psnr_vs_ground_truth"] = None if math.isinf(psnr) else round(psnr, 3)
+                rec["ssim_vs_ground_truth"] = round(_mean_ssim(reference, out_frames), 5)
+                rec["max_abs_diff_vs_ground_truth"] = round(max_diff, 4)
+                if args.crop_dir is not None:
+                    args.crop_dir.mkdir(parents=True, exist_ok=True)
+                    middle = len(out_frames) // 2
+                    h, w = reference[middle].shape[:2]
+                    dx, dy = min(128, w // 2), min(96, h // 2)
+                    box = (w // 2 - dx, h // 2 - dy, w // 2 + dx, h // 2 + dy)
+                    Image.fromarray(reference[middle]).crop(box).save(
+                        args.crop_dir / "reference.png"
+                    )
+                    Image.fromarray(out_frames[middle]).crop(box).save(
+                        args.crop_dir / f"{variant}.png"
+                    )
         except Exception as exc:
+            failed = True
             rec = {
                 "variant": variant,
                 "model": args.model,
@@ -955,7 +1117,7 @@ def main() -> int:
             with out_path.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
 
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

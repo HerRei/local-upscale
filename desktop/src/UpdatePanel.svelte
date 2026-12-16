@@ -6,6 +6,7 @@
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { engineErrorActions } from './lib/engines';
+  import { formatNumber, t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
   import { normalizeUpdateError, updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
@@ -23,25 +24,32 @@
   $: status = $updateState;
   $: error = $updateError;
   $: unreachable =
-    engineErrorActions(error) ??
-    (status.stage === 'error' ? engineErrorActions(status.message) : null);
+    engineErrorActions(error, $t) ??
+    (status.stage === 'error' ? engineErrorActions(status.message, $t) : null);
   $: unreachableKey = unreachable
     ? `${unreachable.hosts.join('|')}|${unreachable.portableUrl}`
     : '';
   $: showUnreachable = Boolean(unreachable && unreachableKey !== dismissedUnreachableKey);
   $: statusMessage =
-    status.stage === 'error' && engineErrorActions(status.message) ? '' : status.message;
+    status.stage === 'error' && engineErrorActions(status.message, $t) ? '' : status.message;
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
   $: recoveryPending =
     Boolean(status.recovery_restart_required) ||
     (status.stage === 'error' && status.message.includes('restart LocalSR'));
-  $: sizeText = status.size ? `${(status.size / 1024 ** 2).toFixed(1)} MB` : '';
+  $: sizeText = status.size
+    ? `${formatNumber(Number((status.size / 1024 ** 2).toFixed(1)), {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+        useGrouping: false,
+      })} MB`
+    : '';
   $: downloadDetailText = downloadLine.update(
     status.stage === 'downloading',
     status.version,
     status.downloaded,
     status.size,
     performance.now() / 1000,
+    { tr: $t },
   );
   onMount(() => {
     let unsubscribe: (() => void) | undefined;
@@ -128,71 +136,57 @@
     titleId="update-title"
     onClose={closePanel}
   >
-    <h2 id="update-title">Software update</h2>
+    <h2 id="update-title">{$t('settings.privacy.softwareUpdate.label')}</h2>
     {#if status.managed_by_store}
-      <p>
-        Settings, recipes and downloaded models are kept. LocalSR backs up your profile on the first
-        launch of a new version.
-      </p>
+      <p>{$t('update.panel.storeIntro')}</p>
     {:else}
       {#if status.portable}
-        <p>
-          This is a portable copy, so LocalSR does not replace it by itself. To update: download the
-          new zip, unpack it, quit LocalSR, and move the folder {portableFolder} from this folder into
-          the new one. Your settings, recipes, queue, models and engines are in {portableFolder}.
-          LocalSR backs up your profile on the first launch of the new version.
-        </p>
+        <p>{$t('update.panel.portableIntro', { folder: portableFolder })}</p>
       {:else}
-        <p>
-          Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
-          installation.
-        </p>
+        <p>{$t('update.panel.installedIntro')}</p>
       {/if}
-      <label for="update-channel">Release channel</label>
+      <label for="update-channel">{$t('update.panel.releaseChannel')}</label>
       <select
         id="update-channel"
         bind:value={channel}
         on:change={() => run(api.discardUpdate)}
         disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
-        ><option value="stable">Stable</option><option value="beta">Beta</option></select
+        ><option value="stable">{$t('update.channel.stable')}</option><option value="beta"
+          >{$t('update.channel.beta')}</option
+        ></select
       >
     {/if}
     {#if status.target}<p class="detail">
-        Installed build: {status.target}{status.portable ? ' · portable copy' : ''}
+        {status.portable
+          ? $t('update.panel.installedBuildPortable', { target: status.target })
+          : $t('update.panel.installedBuild', { target: status.target })}
       </p>{/if}
-    <p class="detail">
-      This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not own
-      FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in
-      LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
-      third-party notices are published with each download.
-    </p>
+    <p class="detail">{$t('update.panel.licenceLine')}</p>
     <p role="status">{statusMessage}</p>
     {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
       <p class="notes">{status.notes}</p>{/if}
     {#if status.stage === 'downloading'}<Progress
         value={status.downloaded / (status.size || 1)}
-        label="Update download"
+        label={$t('update.downloadProgressAria')}
       />
-      <p>{downloadDetailText || 'Downloading…'}</p>{/if}
+      <p>{downloadDetailText || $t('common.downloadingEllipsis')}</p>{/if}
     {#if processing}<p class="notice">
         {status.managed_by_store
-          ? 'Finish or cancel your queue before opening Microsoft Store updates.'
-          : 'Finish or cancel your queue before installation. You can check for and download an update meanwhile.'}
+          ? $t('update.panel.processingStoreNotice')
+          : $t('update.panel.processingNotice')}
       </p>{/if}
     {#if status.settings_recovery}
       <div class="notice">
-        <strong>Recover unreadable settings</strong>
-        <p>
-          Keep the original file as a recovery copy and start with defaults. Existing model files
-          and media are kept. Your original recipes remain in the recovery file for manual recovery.
-        </p>
+        <strong>{$t('update.panel.recoveryHeading')}</strong>
+        <p>{$t('update.panel.recoveryBody')}</p>
         <label
-          ><input type="checkbox" bind:checked={recoveryConfirmed} /> Preserve the original and use default
-          settings</label
+          ><input type="checkbox" bind:checked={recoveryConfirmed} />
+          {$t('update.panel.recoveryConfirm')}</label
         ><button
           class="button"
           disabled={processing || working || !recoveryConfirmed}
-          on:click={() => run(api.recoverUpdateSettings)}>Recover settings</button
+          on:click={() => run(api.recoverUpdateSettings)}
+          >{$t('update.panel.recoveryButton')}</button
         >
       </div>
     {/if}
@@ -210,15 +204,17 @@
             type="button"
             class="button primary compact"
             disabled={inProgress || recoveryPending}
-            on:click={retryUnreachable}>Try again</button
+            on:click={retryUnreachable}>{$t('common.tryAgain')}</button
           >
           <button
             type="button"
             class="button compact"
             title={unreachable.portableTitle}
-            on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
+            on:click={() => void openPortable(unreachable.portableUrl)}
+            >{$t('common.portableDownload')}</button
           >
-          <button type="button" class="button compact" on:click={dismissUnreachable}>Not now</button
+          <button type="button" class="button compact" on:click={dismissUnreachable}
+            >{$t('common.notNow')}</button
           >
         </div>
       </div>
@@ -227,43 +223,44 @@
       {#if status.managed_by_store}<button
           class="button primary"
           disabled={processing || working}
-          on:click={() => run(api.openStoreUpdates)}>Open Microsoft Store updates</button
+          on:click={() => run(api.openStoreUpdates)}>{$t('update.panel.openStoreUpdates')}</button
         >
       {:else if showUnreachable}
         <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
       {:else if status.stage === 'downloading'}<button
           class="button"
           on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
-          >Cancel download</button
+          >{$t('statusBar.action.cancelDownload', { count: 1 })}</button
         >
       {:else if status.stage === 'downloaded'}<button
           class="button"
           disabled={inProgress}
-          on:click={() => run(api.discardUpdate)}>Discard download</button
+          on:click={() => run(api.discardUpdate)}>{$t('update.panel.discardDownload')}</button
         ><button
           class="button primary"
           disabled={processing || inProgress || status.settings_recovery}
-          on:click={() => run(api.installUpdate)}>Install and restart</button
+          on:click={() => run(api.installUpdate)}>{$t('update.panel.installAndRestart')}</button
         >
       {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
           class="button primary"
-          on:click={() => run(api.openDownloadPage)}>Open download page</button
+          on:click={() => run(api.openDownloadPage)}>{$t('common.openDownloadPage')}</button
         >
       {:else if status.stage === 'available'}<button
           class="button primary"
           disabled={inProgress}
-          on:click={() => run(api.downloadUpdate, 'download')}>Download update · {sizeText}</button
+          on:click={() => run(api.downloadUpdate, 'download')}
+          >{$t('update.panel.downloadUpdateWithSize', { size: sizeText })}</button
         >
       {:else}<button
           class="button primary"
           disabled={!status.configured || inProgress || recoveryPending}
           on:click={() => run(() => api.checkUpdate(channel), 'check')}
-          >{working ? 'Checking…' : 'Check for updates'}</button
+          >{working ? $t('update.panel.checking') : $t('update.panel.checkForUpdates')}</button
         >{/if}
       <button
         class="button"
         disabled={status.stage === 'installing'}
-        on:click={() => updateDialogOpen.set(false)}>Close</button
+        on:click={() => updateDialogOpen.set(false)}>{$t('common.close')}</button
       >
     </div>
   </Dialog>

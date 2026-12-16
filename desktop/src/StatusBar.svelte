@@ -4,6 +4,7 @@
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import { formatBytes } from './lib/format';
+  import { t } from './lib/i18n';
   import { resultActionLabels, trashName } from './lib/outputFormats';
   import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
@@ -23,7 +24,24 @@
       : view.settings.task === 'edit'
         ? 'edit'
         : 'upscale';
-  $: actionVerbTitle = actionVerb.charAt(0).toUpperCase() + actionVerb.slice(1);
+  $: actionVerbTitle =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.restore')
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.edit')
+        : $t('statusBar.action.upscale');
+  $: actionThisOne =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.restoreThisOne')
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.editThisOne')
+        : $t('statusBar.action.upscaleThisOne');
+  $: downloadThenAction =
+    actionVerb === 'restore'
+      ? $t('statusBar.action.downloadThenRestore', { size: formatBytes(view.downloads.bytes) })
+      : actionVerb === 'edit'
+        ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
+        : $t('statusBar.action.downloadThenUpscale', { size: formatBytes(view.downloads.bytes) });
   $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
   $: isRunning = Boolean(
@@ -58,15 +76,17 @@
   $: line1Text = view.booting
     ? ''
     : view.startingEngine
-      ? 'Starting engine…'
+      ? $t('statusBar.startingEngine')
       : view.savingShown
-        ? 'Saving…'
+        ? $t('common.savingEllipsis')
         : view.cancelling && view.runtime.active_job_id
-          ? 'Stopping…'
+          ? $t('statusBar.stopping')
           : view.runtime.active_job_id || view.optimisticRun
             ? [
                 view.activeStepTitle ||
-                  (view.runtime.active_job_id ? view.runtime.status_title : 'Processing'),
+                  (view.runtime.active_job_id
+                    ? view.runtime.status_title
+                    : $t('statusBar.processing')),
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
                   ? `${Math.round(view.runtime.progress)}%`
                   : '',
@@ -201,7 +221,7 @@
       const titleParts = [
         base,
         view.showProgressNumbers && view.queueEta && !view.saving && !view.cancelling
-          ? `Current item: ${view.shownEta.current === null ? 'measuring…' : `≈ ${view.shownEta.current}`} · Whole queue: ${view.shownEta.queue === null ? `measuring ${view.queueEta.unknownItems} item${view.queueEta.unknownItems === 1 ? '' : 's'}…` : `≈ ${view.shownEta.queue}`}`
+          ? `Current item: ${view.shownEta.current === null ? 'measuring…' : `≈ ${view.shownEta.current}`} · Whole queue: ${view.shownEta.queue === null ? $t('statusBar.measuringUnknown', { count: view.queueEta.unknownItems }) : `≈ ${view.shownEta.queue}`}`
           : '',
         alsoDl,
         view.downloadStatus?.detail ?? '',
@@ -354,9 +374,9 @@
     if (view.runtime.engine_retry && !showEngineRetryDirect) {
       items.push({
         id: 'retry-engine',
-        label: 'Try again',
+        label: $t('common.tryAgain'),
         disabled: view.retryingEngine,
-        title: 'Start the inference engine again',
+        title: $t('statusBar.retryEngineTitle'),
         onSelect: () => void actions.retryEngine(),
       });
     }
@@ -380,7 +400,7 @@
       if (view.canSaveResultAs) {
         items.push({
           id: 'save-as',
-          label: view.savingResultCopy ? 'Saving…' : 'Save as…',
+          label: view.savingResultCopy ? $t('common.savingEllipsis') : $t('statusBar.saveAs'),
           disabled: view.savingResultCopy,
           busy: view.savingResultCopy,
           title: `Save a copy of ${view.selectedOutputName} under another name or in another folder`,
@@ -389,15 +409,15 @@
       }
       items.push({
         id: 'use-as-input',
-        label: 'Use as input',
-        title: 'Add this result to Inputs so it can be processed again',
+        label: $t('statusBar.useAsInput'),
+        title: $t('statusBar.useAsInputTitle'),
         onSelect: () => void actions.useResultAsInput(),
       });
       if (!isRunning && !view.preparing && hasPreview) {
         if (view.bothPreviewsOffered && !view.anyPreviewOn) {
           items.push({
             id: 'preview-square',
-            label: 'Square on this frame',
+            label: $t('statusBar.previewSquare'),
             shortcut: 'P',
             disabled: view.squareDisabled,
             title: view.squareDisabledReason || undefined,
@@ -405,7 +425,7 @@
           });
           items.push({
             id: 'preview-section',
-            label: 'Preview section',
+            label: $t('statusBar.previewSection'),
             shortcut: '⇧P',
             disabled: view.sectionDisabled,
             title: view.sectionDisabledReason || undefined,
@@ -414,7 +434,7 @@
         } else {
           items.push({
             id: 'preview-toggle',
-            label: view.anyPreviewOn ? 'Preview on' : 'Preview',
+            label: view.anyPreviewOn ? $t('statusBar.previewOn') : $t('statusBar.preview'),
             shortcut: 'P',
             disabled: view.footPreviewDisabled,
             title: view.footPreviewTitle || undefined,
@@ -427,12 +447,9 @@
       items.push({
         id: 'cancel-download',
         label: view.cancellingDownloads
-          ? 'Cancelling…'
-          : view.activeDownloads.length > 1
-            ? 'Cancel downloads'
-            : 'Cancel download',
-        title:
-          'Stops the download. What is already downloaded is kept, and the next download continues from there.',
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length }),
+        title: $t('statusBar.action.cancelDownloadTitle'),
         onSelect: () => void actions.cancelAllDownloads(),
       });
     }
@@ -480,12 +497,12 @@
       class="progress"
       edge="top"
       sheen
-      label="Job progress"
+      label={$t('statusBar.jobProgressAria')}
       value={view.runtime.progress / 100}
     />{:else if view.downloadStatus}<Progress
       class="progress"
       edge="top"
-      label="Download progress"
+      label={$t('statusBar.downloadProgressAria')}
       value={view.downloadStatus.percent / 100}
       valueText={[
         view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`,
@@ -499,8 +516,8 @@
         type="button"
         class="button"
         disabled={view.retryingEngine}
-        title="Start the inference engine again"
-        on:click={() => void actions.retryEngine()}>Try again</button
+        title={$t('statusBar.retryEngineTitle')}
+        on:click={() => void actions.retryEngine()}>{$t('common.tryAgain')}</button
       >{/if}
     {#if view.resultOpenerError}
       <OpenerFeedback error={view.resultOpenerError} kind="file" />
@@ -520,7 +537,7 @@
     {/if}
     {#if moreItems.length > 0}
       <MoreMenu
-        label="More actions"
+        label={$t('statusBar.moreActionsAria')}
         items={moreItems}
         triggerClass={view.resultActionsVisible ? 'result-last' : ''}
       />
@@ -532,7 +549,8 @@
           class="button queue-more"
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}>Add this one</button
+          on:click={() => void actions.addToQueue(false)}
+          >{$t('statusBar.action.addThisOne')}</button
         ><button
           type="button"
           class="button primary queue-more"
@@ -544,7 +562,8 @@
           class="button primary queue-more"
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}>Add to queue</button
+          on:click={() => void actions.addToQueue(false)}
+          >{$t('statusBar.action.addToQueue')}</button
         >{/if}
       {#if view.canCancelSelectedImage}
         <button
@@ -556,7 +575,8 @@
             : view.selectedIsRunning
               ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
               : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
-          on:click={() => void actions.cancelSelectedImage()}>Remove from queue</button
+          on:click={() => void actions.cancelSelectedImage()}
+          >{$t('statusBar.action.removeFromQueue')}</button
         >
       {/if}
       {#key 'cancel-action'}
@@ -571,35 +591,33 @@
             : undefined}
           on:click={actions.cancelWork}
           >{view.cancelling && !view.savingShown
-            ? 'Stopping…'
+            ? $t('statusBar.stopping')
             : effectiveInflightCount > 1
-              ? 'Cancel all'
-              : 'Cancel'}</button
+              ? $t('statusBar.action.cancelAll')
+              : $t('statusBar.action.cancel')}</button
         >
       {/key}
     {:else if view.preparing}
       <button
         type="button"
         class="button danger start"
-        title="Stops the download. What is already downloaded is kept, and the next download continues from there."
+        title={$t('statusBar.action.cancelDownloadTitle')}
         on:click={() => void actions.cancelPreparation()}
         >{view.preparingCancelled
-          ? 'Cancelling…'
-          : Math.max(view.activeDownloads.length, view.preparingPendingIds.length) > 1
-            ? 'Cancel downloads'
-            : 'Cancel download'}</button
+          ? $t('statusBar.action.cancelling')
+          : $t('statusBar.action.cancelDownload', {
+              count: Math.max(view.activeDownloads.length, view.preparingPendingIds.length),
+            })}</button
       >
     {:else}
       {#if showDownloadCancelDirect}<button
           type="button"
           class="button"
-          title="Stops the download. What is already downloaded is kept, and the next download continues from there."
+          title={$t('statusBar.action.cancelDownloadTitle')}
           on:click={() => void actions.cancelAllDownloads()}
           >{view.cancellingDownloads
-            ? 'Cancelling…'
-            : view.activeDownloads.length > 1
-              ? 'Cancel downloads'
-              : 'Cancel download'}</button
+            ? $t('statusBar.action.cancelling')
+            : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length })}</button
         >{/if}
       {#if hasPreview && !view.resultActionsVisible}
         <span class="pop-anchor" bind:this={anchor}>
@@ -619,13 +637,17 @@
             title={view.footPreviewTitle}
             on:click={() => void actions.clickFootPreview()}
           >
-            <span>{view.anyPreviewOn ? 'Preview on' : 'Preview'}</span>
+            <span>{view.anyPreviewOn ? $t('statusBar.previewOn') : $t('statusBar.preview')}</span>
             {#if view.bothPreviewsOffered && !view.anyPreviewOn}
               <Icon name="chevron-up" size={12} class="pop-chevron" />
             {/if}
           </button>
           {#if previewMenuOpen && view.bothPreviewsOffered && !view.anyPreviewOn}
-            <div class="pop above preview-menu" role="menu" aria-label="Preview options">
+            <div
+              class="pop above preview-menu"
+              role="menu"
+              aria-label={$t('statusBar.previewOptionsAria')}
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -636,7 +658,7 @@
                   void actions.openSquarePreview();
                 }}
               >
-                <span>Square on this frame</span>
+                <span>{$t('statusBar.previewSquare')}</span>
                 <kbd>P</kbd>
               </button>
               <button
@@ -649,7 +671,7 @@
                   void actions.openSectionPreview();
                 }}
               >
-                <span>Preview section</span>
+                <span>{$t('statusBar.previewSection')}</span>
                 <kbd>⇧P</kbd>
               </button>
             </div>
@@ -673,7 +695,7 @@
           on:click={() => {
             clearPress();
             void actions.startScope(false);
-          }}>{actionVerbTitle} this one{askEllipsis}</button
+          }}>{actionThisOne}{askEllipsis}</button
         >
         <button
           type="button"
@@ -694,7 +716,10 @@
             void actions.startScope(true);
           }}
           >{view.canPrepareAll
-            ? `Download ${formatBytes((view.allDownloads ?? view.downloads).bytes)}, then ${view.allPhrase}`
+            ? $t('statusBar.action.downloadThenAll', {
+                size: formatBytes((view.allDownloads ?? view.downloads).bytes),
+                phrase: view.allPhrase,
+              })
             : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}</button
         >
         {#if view.offerEditRest}
@@ -704,7 +729,10 @@
             class:pressed={pressedButton === 'edit-rest'}
             disabled={!view.canStartRest}
             title={view.canStartRest
-              ? `Edits the ${view.editBatchLeft.length === 1 ? 'photo' : `${view.editBatchLeft.length} photos`} of the last batch that ${view.editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${view.settings.edit_seed}.`
+              ? $t('statusBar.action.editOtherTitle', {
+                  count: view.editBatchLeft.length,
+                  seed: view.settings.edit_seed,
+                })
               : view.startBlockReason}
             on:pointerdown={() => pressStart('edit-rest')}
             on:pointerup={clearPress}
@@ -714,7 +742,10 @@
             on:click={() => {
               clearPress();
               void actions.startEditRest();
-            }}>Edit the other {view.editBatchLeft.length}{askEllipsis}</button
+            }}
+            >{$t('statusBar.action.editOther', {
+              count: view.editBatchLeft.length,
+            })}{askEllipsis}</button
           >
         {/if}
       {:else if view.canPrepare}
@@ -731,8 +762,7 @@
           on:click={() => {
             clearPress();
             void actions.prepareAndStart();
-          }}
-          >{`Download ${formatBytes(view.downloads.bytes)}, then ${actionVerb}`}{askEllipsis}</button
+          }}>{downloadThenAction}{askEllipsis}</button
         >
       {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
         <button
@@ -744,8 +774,8 @@
             : 'The model is downloading. Press to start by itself when it is done.'}
           on:click={actions.armStartAfterDownload}
           >{view.startAfterDownload
-            ? 'Starts when downloaded'
-            : `${actionVerbTitle} when downloaded${askEllipsis}`}</button
+            ? $t('statusBar.action.startsWhenDownloaded')
+            : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}</button
         >
       {:else if !view.batchLabel || view.queueSelection.length}
         <button

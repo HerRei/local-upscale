@@ -1,20 +1,14 @@
-export function formatBytes(bytes: number, decimals?: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const index = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes) / 3)));
-  const places = decimals ?? (index >= 3 ? 1 : 0);
-  return `${(bytes / 1000 ** index).toFixed(places)} ${units[index]}`;
+import {
+  formatBytes as formatBytesIntl,
+  formatDuration as formatDurationIntl,
+} from './i18n/format';
+
+export function formatBytes(bytes: number, decimals?: number, locale?: string): string {
+  return formatBytesIntl(bytes, decimals, locale);
 }
 
-export function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
-  const total = Math.round(seconds);
-  if (total >= 86400)
-    return `${Math.floor(total / 86400)} d ${Math.floor((total % 86400) / 3600)} h`;
-  if (total >= 3600) return `${Math.floor(total / 3600)} h ${Math.floor((total % 3600) / 60)} min`;
-  return total >= 60
-    ? `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`
-    : `${total} s`;
+export function formatDuration(seconds: number, locale?: string): string {
+  return formatDurationIntl(seconds, locale);
 }
 
 export function formatVideoClock(seconds: number): string {

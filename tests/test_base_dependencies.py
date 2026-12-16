@@ -51,6 +51,7 @@ OPTIONAL_MLX_MODULES = (
     "localsr.video_models.kandinsky_vsr.mlx_nabla_attn",
     "localsr.video_models.rife.mlx_rife",
     "localsr.video_models.seedvr2.mlx_dit",
+    "localsr.video_models.seedvr2.mlx_vae",
 )
 
 

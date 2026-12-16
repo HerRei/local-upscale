@@ -195,7 +195,9 @@ const api = vi.hoisted(() => ({
         | NonNullable<UiSettings['viewer_background']>
         | NonNullable<UiSettings['preview_patch']>
         | NonNullable<UiSettings['accent']>
-        | UiSettings['stopped_job_result'],
+        | UiSettings['stopped_job_result']
+        | NonNullable<UiSettings['folder_frames']>
+        | NonNullable<UiSettings['language']>,
     ): Promise<void> => undefined,
   ),
   listCrashReports: vi.fn(

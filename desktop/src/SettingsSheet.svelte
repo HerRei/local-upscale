@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Dialog from './Dialog.svelte';
   import Progress from './Progress.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import BenchmarkPanel from './BenchmarkPanel.svelte';
@@ -7,7 +6,19 @@
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import ThemePicker from './ThemePicker.svelte';
-  import { VIEWER_BACKGROUNDS, type ViewerBackground } from './lib/viewerBackground';
+  import {
+    activeLocale,
+    isPseudoLocaleEnabled,
+    selectableLocales,
+    setLocalePreference,
+    t,
+    type LocalePreference,
+  } from './lib/i18n';
+  import {
+    VIEWER_BACKGROUNDS,
+    backgroundLabel,
+    type ViewerBackground,
+  } from './lib/viewerBackground';
   import * as api from './lib/api';
   import { engineDisplayName } from './lib/engines';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
@@ -20,6 +31,7 @@
     optionLabel,
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
+  import Dialog from './Dialog.svelte';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { privacyCopy } from './lib/privacyCopy';
@@ -83,8 +95,10 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
+      | NonNullable<UiSettings['interface_font']>
       | NonNullable<UiSettings['stopped_job_result']>
-      | NonNullable<UiSettings['folder_frames']>,
+      | NonNullable<UiSettings['folder_frames']>
+      | NonNullable<UiSettings['language']>,
   ) => void;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
@@ -104,9 +118,30 @@
 
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const platform = detectPlatform();
-  const revealLabel = `Show the data folder in ${fileManagerName(systemPlatform())}`;
-  const privacy = privacyCopy(isMac ? 'LocalSR' : 'Help');
-  const LABS_BUILD_TITLE = 'A trial build. Tested on few devices so far.';
+  $: fileManager = fileManagerName(systemPlatform(), $t);
+  $: revealLabel = $t('settings.storage.dataFolder.revealAria', { fileManager });
+  $: privacy = privacyCopy(isMac ? 'LocalSR' : 'Help', $t);
+  $: labsBuildTitle = $t('common.labsBuildTitle');
+  const pseudoAvailable = isPseudoLocaleEnabled();
+  const languageOptions = selectableLocales({ includeIncomplete: pseudoAvailable });
+  $: languageValue =
+    $activeLocale === 'pseudo' && pseudoAvailable
+      ? 'pseudo'
+      : settings.language &&
+          (settings.language === 'system' ||
+            languageOptions.some((option) => option.id === settings.language))
+        ? settings.language
+        : 'system';
+
+  function onLanguageChange(event: Event): void {
+    const value = (event.currentTarget as HTMLSelectElement).value as LocalePreference;
+    if (value === 'pseudo') {
+      setLocalePreference('pseudo');
+      return;
+    }
+    setLocalePreference(value);
+    setPreference('language', value);
+  }
 
   $: armLabsBuild = Boolean(snapshot?.build?.labs && snapshot?.build?.arch === 'arm64');
   $: appVersion = snapshot?.about?.version || snapshot?.app_version || '';
@@ -129,13 +164,16 @@
   $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions)) labsKept = true;
   $: labsShown = suggestionsAvailable || Boolean(settings.suggestions) || labsKept;
   $: sections = [
-    { id: 'general' as const, label: 'General' },
-    { id: 'appearance' as const, label: 'Appearance' },
-    { id: 'performance' as const, label: 'Performance' },
-    { id: 'benchmark' as const, label: 'Benchmark' },
-    { id: 'storage' as const, label: 'Storage' },
-    { id: 'privacy' as const, label: storeBuild ? 'Privacy' : 'Privacy & updates' },
-    ...(labsShown ? [{ id: 'labs' as const, label: 'Labs' }] : []),
+    { id: 'general' as const, label: $t('settings.section.general') },
+    { id: 'appearance' as const, label: $t('settings.section.appearance') },
+    { id: 'performance' as const, label: $t('settings.section.performance') },
+    { id: 'benchmark' as const, label: $t('settings.section.benchmark') },
+    { id: 'storage' as const, label: $t('settings.section.storage') },
+    {
+      id: 'privacy' as const,
+      label: storeBuild ? $t('settings.section.privacy') : $t('settings.section.privacyAndUpdates'),
+    },
+    ...(labsShown ? [{ id: 'labs' as const, label: $t('settings.section.labs') }] : []),
   ];
 
   $: hardwareGroups = groupedHardware(hardwareChoices(capabilities));
@@ -145,9 +183,9 @@
   $: npuSelected = capabilities.devices.some(
     (device) => device.id === settings.device_id && device.type === 'npu',
   );
-  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build);
-  $: npuNoteText = npuNote(capabilities);
-  $: cpuFaster = devicePickedManually ? '' : cpuFasterNote(capabilities, hardwareValue);
+  $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build, $t);
+  $: npuNoteText = npuNote(capabilities, $t);
+  $: cpuFaster = devicePickedManually ? '' : cpuFasterNote(capabilities, hardwareValue, $t);
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
   $: notifyOn = settings.notify_on_finish ?? true;
@@ -218,10 +256,12 @@
       const found = await api.detectExternalFFmpeg();
       if (found.length) {
         updateSettings({ external_ffmpeg_path: found[0] });
-        ffmpegNote = found.length > 1 ? `Also found: ${found.slice(1).join(', ')}` : '';
-      } else {
         ffmpegNote =
-          'No FFmpeg was found. Install it (for example with Homebrew, winget or your package manager), then choose it here.';
+          found.length > 1
+            ? $t('settings.storage.ffmpeg.alsoFound', { paths: found.slice(1).join(', ') })
+            : '';
+      } else {
+        ffmpegNote = $t('settings.storage.ffmpeg.noneFound');
       }
     } catch (error) {
       ffmpegNote = String(error);
@@ -245,10 +285,10 @@
   variant="sheet"
   backdropClass="settings-backdrop"
   dialogClass="settings-sheet"
-  title="Settings"
+  title={$t('settings.title')}
   titleId="settings-title"
   showCloseButton
-  closeLabel="Close settings"
+  closeLabel={$t('settings.close')}
   closeOnScrim
   canClose={!movingModels}
   onClose={requestClose}
@@ -258,7 +298,7 @@
       class="rail settings-rail"
       role="tablist"
       aria-orientation="vertical"
-      aria-label="Settings sections"
+      aria-label={$t('settings.sectionsAria')}
     >
       {#each sections as item, index}
         <button
@@ -287,19 +327,48 @@
     >
       {#if settingsLocked}
         <p class="settings-lock-note" id="settings-lock-note" role="status">
-          Some settings are locked while the queue runs.
+          {$t('settings.lockNote')}
         </p>
       {/if}
 
       {#if section === 'general'}
-        <h3 class="settings-section-heading">General</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.general')}</h3>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-language"
+              >{$t('settings.general.language.label')}</label
+            >
+            <p class="setting-desc" id="settings-language-desc">
+              {$t('settings.general.language.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-language"
+              aria-describedby="settings-language-desc"
+              value={languageValue}
+              on:change={onLanguageChange}
+            >
+              <option value="system">{$t('settings.general.language.system')}</option>
+              {#each languageOptions as option (option.id)}
+                <option value={option.id}>{option.nativeName}</option>
+              {/each}
+              {#if pseudoAvailable}
+                <option value="pseudo">Pseudo [Þšëüðö]</option>
+              {/if}
+            </select>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-menu-bar"
-              >Show LocalSR in the {isMac ? 'menu bar' : 'system tray'}</label
+              >{isMac
+                ? $t('settings.general.menuBar.labelMac')
+                : $t('settings.general.menuBar.labelTray')}</label
             >
             <p class="setting-desc" id="settings-menu-bar-desc">
-              Shows queue progress and pause or resume controls.
+              {$t('settings.general.menuBar.desc')}
             </p>
           </div>
           <input
@@ -317,10 +386,10 @@
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-label" for="settings-menu-bar-mono"
-                >Monochrome menu bar icon</label
+                >{$t('settings.general.menuBarMono.label')}</label
               >
               <p class="setting-desc" id="settings-menu-bar-mono-desc">
-                Black or white like the system's own icons. Off shows the coloured app icon.
+                {$t('settings.general.menuBarMono.desc')}
               </p>
             </div>
             <input
@@ -340,10 +409,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-notify-finish"
-              >Notify when a file finishes</label
+              >{$t('settings.general.notifyFinish.label')}</label
             >
             <p class="setting-desc" id="settings-notify-finish-desc">
-              Shows a desktop notification with the file name.
+              {$t('settings.general.notifyFinish.desc')}
             </p>
           </div>
           <input
@@ -360,12 +429,12 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-completion-sound"
-              >Play a sound with the notification</label
+              >{$t('settings.general.completionSound.label')}</label
             >
             <p class="setting-desc" id="settings-completion-sound-desc">
               {notifyOn
-                ? 'Adds the system notification sound to finish and failure notices.'
-                : 'Turn on "Notify when a file finishes" to play a sound with finish notifications.'}
+                ? $t('settings.general.completionSound.descOn')
+                : $t('settings.general.completionSound.descOff')}
             </p>
           </div>
           <input
@@ -382,11 +451,11 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-auto-content">Auto-detect content type</label
+            <label class="setting-label" for="settings-auto-content"
+              >{$t('settings.general.autoDetectContent.label')}</label
             >
             <p class="setting-desc" id="settings-auto-content-desc">
-              Automatically guesses Photo, Illustration, Film, or Old video from metadata, filename,
-              and a quick thumbnail scan when you open a file. Manual choices always win.
+              {$t('settings.general.autoDetectContent.desc')}
             </p>
           </div>
           <input
@@ -403,11 +472,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-preserve-metadata"
-              >Preserve photo metadata by default</label
+              >{$t('settings.general.preserveMetadata.label')}</label
             >
             <p class="setting-desc" id="settings-preserve-metadata-desc">
-              Keeps date, artist and copyright tags plus the colour profile when saving enhanced
-              photos. GPS coordinates and camera serial numbers are never copied.
+              {$t('settings.general.preserveMetadata.desc')}
             </p>
           </div>
           <input
@@ -426,10 +494,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-open-output-finish"
-              >Reveal finished files in {fileManagerName(systemPlatform())}</label
+              >{$t('settings.general.openOutputOnFinish.label', { fileManager })}</label
             >
             <p class="setting-desc" id="settings-open-output-finish-desc">
-              Opens the output folder automatically when a file finishes processing.
+              {$t('settings.general.openOutputOnFinish.desc')}
             </p>
           </div>
           <input
@@ -447,11 +515,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-live-preview"
-              >Show previews while a job runs</label
+              >{$t('settings.general.livePreview.label')}</label
             >
             <p class="setting-desc" id="settings-live-preview-desc">
-              Shows reduced pictures of the result, at most two a second. The job does not wait for
-              them.
+              {$t('settings.general.livePreview.desc')}
             </p>
           </div>
           <input
@@ -469,17 +536,16 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-preview-patch">Preview on photo</label>
+            <label class="setting-label" for="settings-preview-patch"
+              >{$t('settings.general.previewPatch.label')}</label
+            >
             <p class="setting-desc" id="settings-preview-patch-desc">
-              Shows what the ticked fixes and the size do on a part of the open photo before you
-              start. Automatic updates the square by itself when that takes about 5 seconds or less
-              on this computer. It waits for a click when it takes longer, and for Reflections and
-              Kandinsky ImageSR until they have been timed here.
+              {$t('settings.general.previewPatch.desc')}
             </p>
           </div>
           <div class="setting-control">
             <!-- A stored `off` reads as When I click and `live` as Automatic: the window
-                   writes them once at start, and until then it shows what they now mean. -->
+                 writes them once at start, and until then it shows what they now mean. -->
             <select
               id="settings-preview-patch"
               aria-describedby="settings-preview-patch-desc"
@@ -492,8 +558,8 @@
                   event.currentTarget.value as NonNullable<UiSettings['preview_patch']>,
                 )}
             >
-              <option value="auto">Automatic</option>
-              <option value="manual">When I click</option>
+              <option value="auto">{$t('settings.general.previewPatch.auto')}</option>
+              <option value="manual">{$t('settings.general.previewPatch.manual')}</option>
             </select>
           </div>
         </div>
@@ -501,12 +567,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-stopped-job-result"
-              >When you stop a job</label
+              >{$t('settings.general.stoppedJob.label')}</label
             >
             <p class="setting-desc" id="settings-stopped-job-result-desc">
-              A video keeps its finished frames as a playable video; a photo keeps its finished
-              tiles, with the rest left as in the original. Both are marked Unfinished. A stopped
-              edit is always discarded; finished files in a queue always stay.
+              {$t('settings.general.stoppedJob.desc')}
             </p>
           </div>
           <div class="setting-control">
@@ -520,9 +584,9 @@
                   event.currentTarget.value as NonNullable<UiSettings['stopped_job_result']>,
                 )}
             >
-              <option value="ask">Ask</option>
-              <option value="keep">Keep the finished part</option>
-              <option value="discard">Discard</option>
+              <option value="ask">{$t('settings.general.stoppedJob.ask')}</option>
+              <option value="keep">{$t('settings.general.stoppedJob.keep')}</option>
+              <option value="discard">{$t('settings.general.stoppedJob.discard')}</option>
             </select>
           </div>
         </div>
@@ -530,11 +594,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-folder-frames"
-              >Folders of numbered pictures</label
+              >{$t('settings.general.folderFrames.label')}</label
             >
             <p class="setting-desc" id="settings-folder-frames-desc">
-              Choose whether a folder of numbered frames is added as one image sequence or as
-              individual photos.
+              {$t('settings.general.folderFrames.desc')}
             </p>
           </div>
           <div class="setting-control">
@@ -548,34 +611,38 @@
                   event.currentTarget.value as NonNullable<UiSettings['folder_frames']>,
                 )}
             >
-              <option value="ask">Ask</option>
-              <option value="sequence">Add as one sequence</option>
-              <option value="photos">Add as photos</option>
+              <option value="ask">{$t('settings.general.folderFrames.ask')}</option>
+              <option value="sequence">{$t('settings.general.folderFrames.sequence')}</option>
+              <option value="photos">{$t('settings.general.folderFrames.photos')}</option>
             </select>
           </div>
         </div>
 
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="setting-label" id="settings-integrations-label">File manager actions</span>
+            <span class="setting-label" id="settings-integrations-label"
+              >{$t('settings.general.integrations.label')}</span
+            >
             <p class="setting-desc" id="settings-integrations-desc">
-              Optional right-click actions for your file manager.
+              {$t('settings.general.integrations.desc')}
             </p>
           </div>
           <button
             type="button"
             class="button"
             aria-describedby="settings-integrations-desc"
-            on:click={onOpenIntegrations}>Manage…</button
+            on:click={onOpenIntegrations}>{$t('settings.general.integrations.manage')}</button
           >
         </div>
 
         {#if showLinuxMenuRow}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label" id="settings-linux-menu-label">Applications menu</span>
+              <span class="setting-label" id="settings-linux-menu-label"
+                >{$t('settings.general.linuxMenu.label')}</span
+              >
               <p class="setting-desc" id="settings-linux-menu-desc">
-                Lists LocalSR in your desktop's applications menu.
+                {$t('settings.general.linuxMenu.desc')}
               </p>
             </div>
             <button
@@ -585,16 +652,20 @@
               disabled={linuxMenuBusy}
               on:click={() =>
                 void (linuxMenuInstalled ? onUninstallLinuxMenu() : onInstallLinuxMenu())}
-              >{linuxMenuInstalled ? 'Remove' : 'Add'}</button
+              >{linuxMenuInstalled
+                ? $t('settings.general.linuxMenu.remove')
+                : $t('settings.general.linuxMenu.add')}</button
             >
           </div>
         {/if}
       {:else if section === 'appearance'}
-        <h3 class="settings-section-heading">Appearance</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.appearance')}</h3>
         <div class="setting-block settings-block">
-          <span class="setting-label" id="settings-theme-heading">Theme</span>
+          <span class="setting-label" id="settings-theme-heading"
+            >{$t('settings.appearance.theme.label')}</span
+          >
           <p class="setting-desc" id="settings-theme-desc">
-            Match system follows your computer's light or dark mode.
+            {$t('settings.appearance.theme.desc')}
           </p>
           <ThemePicker
             appearance={settings.appearance}
@@ -607,10 +678,11 @@
         {#if settings.appearance === 'christmas'}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-festive-snow">Gentle snowfall</label>
+              <label class="setting-label" for="settings-festive-snow"
+                >{$t('settings.appearance.festiveSnow.label')}</label
+              >
               <p class="setting-desc" id="settings-festive-snow-desc">
-                Soft drifting snow over the window while the Christmas theme is active. Pauses
-                automatically when Reduce Motion is enabled.
+                {$t('settings.appearance.festiveSnow.desc')}
               </p>
             </div>
             <input
@@ -628,10 +700,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-colour-blind"
-              >Colour-blind friendly colours</label
+              >{$t('settings.appearance.colourBlind.label')}</label
             >
             <p class="setting-desc" id="settings-colour-blind-desc">
-              Uses colours that stay distinct with colour vision deficiencies.
+              {$t('settings.appearance.colourBlind.desc')}
             </p>
           </div>
           <input
@@ -648,10 +720,11 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-contrast">High contrast</label>
+            <label class="setting-label" for="settings-contrast"
+              >{$t('settings.appearance.contrast.label')}</label
+            >
             <p class="setting-desc" id="settings-contrast-desc">
-              Stronger text, borders and focus outlines. Also turns on when your computer asks for
-              more contrast.
+              {$t('settings.appearance.contrast.desc')}
             </p>
           </div>
           <input
@@ -668,10 +741,11 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-accent">Use the system accent colour</label>
+            <label class="setting-label" for="settings-accent"
+              >{$t('settings.appearance.accent.label')}</label
+            >
             <p class="setting-desc" id="settings-accent-desc">
-              Buttons and ticks follow your operating system's accent colour when available. Off
-              uses blue.
+              {$t('settings.appearance.accent.desc')}
             </p>
           </div>
           <input
@@ -688,9 +762,11 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-interface-scale">Interface text</label>
+            <label class="setting-label" for="settings-interface-scale"
+              >{$t('settings.appearance.scale.label')}</label
+            >
             <p class="setting-desc" id="settings-interface-scale-desc">
-              Enlarges the app's text and controls. Your pictures are not affected.
+              {$t('settings.appearance.scale.desc')}
             </p>
           </div>
           <div class="setting-control">
@@ -707,6 +783,33 @@
               <option value="100">100%</option>
               <option value="110">110%</option>
               <option value="125">125%</option>
+              <option value="150">150%</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-interface-font"
+              >{$t('settings.appearance.font.label')}</label
+            >
+            <p class="setting-desc" id="settings-interface-font-desc">
+              {$t('settings.appearance.font.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-interface-font"
+              aria-describedby="settings-interface-font-desc"
+              value={settings.interface_font ?? 'plex'}
+              on:change={(event) =>
+                setPreference(
+                  'interface_font',
+                  event.currentTarget.value as NonNullable<UiSettings['interface_font']>,
+                )}
+            >
+              <option value="plex">{$t('settings.appearance.font.plex')}</option>
+              <option value="legible">{$t('settings.appearance.font.legible')}</option>
             </select>
           </div>
         </div>
@@ -714,11 +817,12 @@
         <div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip">
-              <label class="setting-label" for="settings-viewer-background">Viewer background</label
+              <label class="setting-label" for="settings-viewer-background"
+                >{$t('settings.appearance.viewerBackground.label')}</label
               >
               <HelpTip
-                label="Viewer background"
-                text="Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged."
+                label={$t('settings.appearance.viewerBackground.label')}
+                text={$t('settings.appearance.viewerBackground.tip')}
               />
             </span>
           </div>
@@ -730,23 +834,24 @@
                 setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
             >
               {#each VIEWER_BACKGROUNDS as option}
-                <option value={option.id}>{option.label}</option>
+                <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
               {/each}
             </select>
           </div>
         </div>
       {:else if section === 'performance'}
-        <h3 class="settings-section-heading">Performance</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.performance')}</h3>
         <div class="setting-block settings-block">
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
-                <label class="setting-label" for="settings-device">Hardware</label>
-                <HelpTip label="Hardware" text={hardwareHelpTip} />
+                <label class="setting-label" for="settings-device"
+                  >{$t('settings.performance.hardware.label')}</label
+                >
+                <HelpTip label={$t('settings.performance.hardware.label')} text={hardwareHelpTip} />
               </span>
               <p class="setting-desc" id="settings-hardware-desc">
-                Which processor runs the models. A model that cannot use your choice runs on the
-                next best one.
+                {$t('settings.performance.hardware.desc')}
               </p>
             </div>
             <div class="setting-control">
@@ -779,18 +884,19 @@
                 class="button"
                 disabled={refreshing}
                 on:click={() => void refresh()}
-                >{refreshing ? 'Refreshing…' : refreshed ? 'Refreshed' : 'Refresh'}</button
+                >{refreshing
+                  ? $t('settings.performance.hardware.refreshing')
+                  : refreshed
+                    ? $t('settings.performance.hardware.refreshed')
+                    : $t('settings.performance.hardware.refresh')}</button
               >
             </div>
           </div>
           {#if onnxGpu && !npuSelected}
             <p class="settings-note">
-              {#if settings.device_id.startsWith('directml:')}DirectML has not been tested on real
-                hardware yet.{/if}
-              The first time a model runs on this GPU, LocalSR checks once that it gives the same result
-              as the CPU.
-              {#if settings.device_id.startsWith('directml:')}Choose a smaller tile if shared memory
-                is tight.{/if}
+              {settings.device_id.startsWith('directml:')
+                ? $t('settings.performance.hardware.directmlNote')
+                : $t('settings.performance.hardware.openvinoNote')}
             </p>
           {:else if npuSelected}
             <p class="settings-note">{npuNoteText}</p>
@@ -802,18 +908,18 @@
         {#if engines?.supported && !engines.managed_by_store}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label">Engine</span>
+              <span class="setting-label">{$t('settings.performance.engine.label')}</span>
               <p class="setting-desc" id="settings-engine-desc">
-                The inference runtime LocalSR uses on this computer.
+                {$t('settings.performance.engine.desc')}
               </p>
             </div>
             <div class="engine-value">
               <span class="engine-active-label">{engineDisplayName(engines.active_backend)}</span>
               {#if armLabsBuild}
-                <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+                <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
               {/if}
               <button type="button" class="link-button" on:click={onOpenEngineManager}
-                >Change…</button
+                >{$t('settings.performance.engine.change')}</button
               >
             </div>
           </div>
@@ -822,11 +928,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-hardware-presets"
-              >Tune Quick &amp; Best presets for your hardware</label
+              >{$t('settings.performance.hardwarePresets.label')}</label
             >
             <p class="setting-desc" id="settings-hardware-presets-desc">
-              Scales Quick and Best model picks for CPU, NPU, integrated GPU, or discrete GPU so
-              presets stay responsive. Turn off to always pick the catalog's default models.
+              {$t('settings.performance.hardwarePresets.desc')}
             </p>
           </div>
           <input
@@ -844,11 +949,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-video-webgl"
-              >GPU-accelerated video split comparison</label
+              >{$t('settings.performance.videoWebgl.label')}</label
             >
             <p class="setting-desc" id="settings-video-webgl-desc">
-              Uses WebGL shaders for smooth Before/After video playback. Turn off to force 2D canvas
-              rendering if a GPU driver flickers.
+              {$t('settings.performance.videoWebgl.desc')}
             </p>
           </div>
           <input
@@ -865,10 +969,10 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-safe-memory"
-              >Safe-memory tiling by default</label
+              >{$t('settings.performance.safeMemory.label')}</label
             >
             <p class="setting-desc" id="settings-safe-memory-desc">
-              Uses smaller tiles to keep peak GPU and RAM usage low on large photos and videos.
+              {$t('settings.performance.safeMemory.desc')}
             </p>
           </div>
           <input
@@ -885,15 +989,16 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-low-priority">Run at low priority</label>
+            <label class="setting-label" for="settings-low-priority"
+              >{$t('settings.performance.lowPriority.label')}</label
+            >
             <p class="setting-desc" id="settings-low-priority-desc">
               {#if isMac}
-                Keeps other apps responsive. Jobs take about twice as long.
+                {$t('settings.performance.lowPriority.descMac')}
               {:else if platform === 'linux'}
-                Keeps other apps responsive. Jobs take longer. Switching it off takes full effect
-                the next time the engine starts.
+                {$t('settings.performance.lowPriority.descLinux')}
               {:else}
-                Keeps other apps responsive. Jobs take longer.
+                {$t('settings.performance.lowPriority.descOther')}
               {/if}
             </p>
           </div>
@@ -911,11 +1016,11 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-keep-awake"
-              >Keep the computer awake while working</label
+              >{$t('settings.performance.keepAwake.label')}</label
             >
             <p class="setting-desc" id="settings-keep-awake-desc">
-              Prevents idle sleep until the queue finishes. The display can still sleep.
-              <br />Closing the lid still puts the computer to sleep.
+              {$t('settings.performance.keepAwake.descLine1')}
+              <br />{$t('settings.performance.keepAwake.descLine2')}
             </p>
           </div>
           <input
@@ -929,7 +1034,7 @@
           />
         </div>
       {:else if section === 'benchmark'}
-        <h3 class="settings-section-heading">Benchmark</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.benchmark')}</h3>
         {#if snapshot}
           <BenchmarkPanel
             {snapshot}
@@ -948,22 +1053,20 @@
           />
         {:else}
           <div class="setting-block">
-            <div class="setting-label">Hardware benchmark</div>
+            <div class="setting-label">{$t('settings.benchmark.fallbackLabel')}</div>
             <p class="setting-desc">
-              Measures CPU, GPU, and Neural Engine throughput across LocalSR's upscaling and cleanup
-              tasks.
+              {$t('settings.benchmark.fallbackDesc')}
             </p>
           </div>
         {/if}
       {:else if section === 'storage'}
-        <h3 class="settings-section-heading">Storage</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.storage')}</h3>
         {#if portable}
           <!-- Showing the folder changes nothing, so it is not locked while a job runs. -->
           <div class="setting-block settings-block">
-            <span class="setting-label">Data folder</span>
+            <span class="setting-label">{$t('settings.storage.dataFolder.label')}</span>
             <p class="setting-desc" id="settings-data-folder-desc">
-              This is a portable copy. LocalSR keeps its settings, recipes, queue, models, engines,
-              logs and caches in this folder beside the app. Results are saved where you choose.
+              {$t('settings.storage.dataFolder.desc')}
             </p>
             <div class="directory-field">
               <button
@@ -977,26 +1080,35 @@
               <div class="directory-text">
                 <span class="directory-path"><FileName name={portable.data_directory} /></span>
               </div>
-              <b>Reveal</b>
+              <b>{$t('settings.storage.dataFolder.reveal')}</b>
             </div>
             {#if portable.free_bytes !== null}
-              <p class="settings-note">{formatBytes(portable.free_bytes)} free on this drive</p>
+              <p class="settings-note">
+                {$t('settings.storage.dataFolder.freeSpace', {
+                  size: formatBytes(portable.free_bytes),
+                })}
+              </p>
             {/if}
           </div>
         {/if}
         <div class="setting-block settings-block">
-          <span class="setting-label">Model folder</span>
+          <span class="setting-label">{$t('settings.storage.modelFolder.label')}</span>
           <p class="setting-desc" id="settings-model-folder-desc">
-            Where downloaded models are stored. Changing it moves installed models there.{portable
-              ? ' A folder outside the data folder does not travel with this copy.'
-              : ''}
+            {portable
+              ? $t('settings.storage.modelFolder.descPortable')
+              : $t('settings.storage.modelFolder.desc')}
           </p>
           <div class="directory-field">
             <button
               type="button"
               class="directory-hit"
               disabled={settingsLocked || movingModels}
-              aria-label={`Model folder ${settings.model_directory || defaultModelDirectory || 'Default folder'}`}
+              aria-label={$t('settings.storage.modelFolder.aria', {
+                path:
+                  settings.model_directory ||
+                  defaultModelDirectory ||
+                  $t('settings.storage.modelFolder.defaultFolder'),
+              })}
               aria-describedby={lockDescribed('settings-model-folder-desc')}
               on:click={() => void chooseModelFolder()}
             ></button>
@@ -1005,14 +1117,24 @@
                 class="directory-path"
                 title={movingModels
                   ? modelMoveProgress
-                    ? `Moving ${modelMoveProgress.moved_files} of ${modelMoveProgress.total_files} files…`
-                    : 'Moving files…'
-                  : settings.model_directory || defaultModelDirectory || 'Default folder'}
+                    ? $t('settings.storage.modelFolder.movingFiles', {
+                        moved: modelMoveProgress.moved_files,
+                        count: modelMoveProgress.total_files,
+                      })
+                    : $t('settings.storage.modelFolder.movingGeneric')
+                  : settings.model_directory ||
+                    defaultModelDirectory ||
+                    $t('settings.storage.modelFolder.defaultFolder')}
                 >{movingModels
                   ? modelMoveProgress
-                    ? `Moving ${modelMoveProgress.moved_files} of ${modelMoveProgress.total_files} files…`
-                    : 'Moving files…'
-                  : settings.model_directory || defaultModelDirectory || 'Default folder'}</span
+                    ? $t('settings.storage.modelFolder.movingFiles', {
+                        moved: modelMoveProgress.moved_files,
+                        count: modelMoveProgress.total_files,
+                      })
+                    : $t('settings.storage.modelFolder.movingGeneric')
+                  : settings.model_directory ||
+                    defaultModelDirectory ||
+                    $t('settings.storage.modelFolder.defaultFolder')}</span
               >
             </div>
             <b
@@ -1020,7 +1142,7 @@
                 ? modelMoveProgress
                   ? `${Math.round(modelMoveProgress.progress)}%`
                   : '0%'
-                : 'Choose…'}</b
+                : $t('common.chooseEllipsis')}</b
             >
           </div>
           {#if movingModels}
@@ -1028,7 +1150,7 @@
               class="download-progress"
               gap="var(--space-3)"
               value={(modelMoveProgress?.progress ?? 0) / 100}
-              label="Moving models"
+              label={$t('settings.storage.modelFolder.movingProgressAria')}
             />
           {:else if !modelDirectoryMissing && settings.model_directory}
             <div class="eyebrow-actions">
@@ -1036,25 +1158,19 @@
                 type="button"
                 class="link-button"
                 disabled={settingsLocked}
-                on:click={() => void resetModelFolder()}>Reset to default</button
+                on:click={() => void resetModelFolder()}
+                >{$t('settings.storage.modelFolder.reset')}</button
               >
             </div>
           {/if}
         </div>
 
         <div class="setting-block settings-block">
-          <span class="setting-label">External FFmpeg</span>
+          <span class="setting-label">{$t('settings.storage.ffmpeg.label')}</span>
           <p class="setting-desc" id="settings-ffmpeg-desc">
-            {#if system}
-              Optional. On this computer, H.264 and HEVC videos open and export through {system.label}'s
-              own codecs. FFmpeg is only needed for other formats (WMV, DivX, FLV) and for
-              H.264/HEVC in MKV; one found on this computer is used automatically.
-            {:else}
-              Optional. An FFmpeg found on this computer is used automatically; select one here to
-              use a different build. It is needed for H.264/HEVC export and for opening most phone
-              and camera videos.
-            {/if}
-            LocalSR never downloads or bundles FFmpeg.
+            {system
+              ? $t('settings.storage.ffmpeg.descSystem', { system: system.label })
+              : $t('settings.storage.ffmpeg.descOther')}
           </p>
           <div class="directory-field">
             <button
@@ -1063,7 +1179,7 @@
               class="directory-hit"
               disabled={settingsLocked}
               data-autofocus={focusTarget === 'ffmpeg' ? '' : undefined}
-              aria-label="Choose FFmpeg"
+              aria-label={$t('settings.storage.ffmpeg.chooseAria')}
               aria-describedby={lockDescribed('settings-ffmpeg-desc')}
               on:click={() => void pickFFmpeg()}
             ></button>
@@ -1071,25 +1187,29 @@
               <span class="directory-path"
                 ><FileName
                   name={settings.external_ffmpeg_path ||
-                    (foundFfmpeg.length ? `Found automatically: ${foundFfmpeg[0]}` : 'Not used')}
+                    (foundFfmpeg.length
+                      ? $t('settings.storage.ffmpeg.foundAuto', { path: foundFfmpeg[0] })
+                      : $t('settings.storage.ffmpeg.notUsed'))}
                 /></span
               >
             </div>
-            <b>Choose…</b>
+            <b>{$t('common.chooseEllipsis')}</b>
           </div>
           <div class="eyebrow-actions">
             <button
               type="button"
               class="button"
               disabled={settingsLocked}
-              on:click={() => void findFFmpeg()}>Find installed</button
+              on:click={() => void findFFmpeg()}
+              >{$t('settings.storage.ffmpeg.findInstalled')}</button
             >
             {#if settings.external_ffmpeg_path}
               <button
                 type="button"
                 class="link-button"
                 disabled={settingsLocked}
-                on:click={() => updateSettings({ external_ffmpeg_path: '' })}>Don’t use</button
+                on:click={() => updateSettings({ external_ffmpeg_path: '' })}
+                >{$t('settings.storage.ffmpeg.dontUse')}</button
               >
             {/if}
           </div>
@@ -1101,15 +1221,17 @@
         <div class="setting-row">
           <div class="setting-copy">
             <span class="setting-label"
-              >Model cache · {cacheSize === null
-                ? 'unavailable'
-                : cacheSize === 0
-                  ? '0 B'
-                  : formatBytes(cacheSize)}</span
+              >{$t('settings.storage.cache.label', {
+                size:
+                  cacheSize === null
+                    ? $t('settings.storage.cache.unavailable')
+                    : cacheSize === 0
+                      ? '0 B'
+                      : formatBytes(cacheSize),
+              })}</span
             >
             <p class="setting-desc" id="settings-cache-desc">
-              Compiled copies of models that make later runs start faster. Clearing is safe; they
-              are rebuilt on the next run.
+              {$t('settings.storage.cache.desc')}
             </p>
           </div>
           <button
@@ -1117,18 +1239,17 @@
             class="button"
             aria-describedby={lockDescribed('settings-cache-desc')}
             disabled={cacheBusy || cacheSize === null || settingsLocked}
-            on:click={() => void clearCache()}>Clear cache</button
+            on:click={() => void clearCache()}>{$t('settings.storage.cache.clear')}</button
           >
         </div>
 
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-auto-cache"
-              >Remove unused caches automatically</label
+              >{$t('settings.storage.autoCache.label')}</label
             >
             <p class="setting-desc" id="settings-auto-cache-desc">
-              Removes compiled model copies not used for 30 days, and the oldest ones above 5 GB,
-              when LocalSR starts.
+              {$t('settings.storage.autoCache.desc')}
             </p>
           </div>
           <input
@@ -1142,16 +1263,18 @@
           />
         </div>
       {:else if section === 'privacy'}
-        <h3 class="settings-section-heading">{storeBuild ? 'Privacy' : 'Privacy & updates'}</h3>
+        <h3 class="settings-section-heading">
+          {storeBuild ? $t('settings.section.privacy') : $t('settings.section.privacyAndUpdates')}
+        </h3>
         {#if !storeBuild}
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
                 <label class="setting-label" for="settings-check-updates"
-                  >Check for updates when LocalSR starts</label
+                  >{$t('settings.privacy.checkUpdates.label')}</label
                 >
                 <HelpTip
-                  label="Check for updates when LocalSR starts"
+                  label={$t('settings.privacy.checkUpdates.label')}
                   text={privacy.updateCheck.full}
                 />
               </span>
@@ -1178,10 +1301,10 @@
             <div class="setting-copy">
               <span class="label-with-tip">
                 <label class="setting-label" for="settings-anonymous-count"
-                  >Send an anonymous count with each update check</label
+                  >{$t('settings.privacy.anonymousCount.label')}</label
                 >
                 <HelpTip
-                  label="Send an anonymous count with each update check"
+                  label={$t('settings.privacy.anonymousCount.label')}
                   text={privacy.anonymousCount.full}
                 />
               </span>
@@ -1205,8 +1328,7 @@
           </div>
           {#if !activeUpdateStatus.configured}
             <p class="settings-note" id="settings-no-feed">
-              This build was made without an update feed, so these two stay off. LocalSR from the
-              website checks for updates as set here.
+              {$t('settings.privacy.noFeedNote')}
             </p>
           {/if}
         {/if}
@@ -1214,18 +1336,20 @@
         {#if !storeBuild}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label" id="settings-software-update-label">Software update</span>
+              <span class="setting-label" id="settings-software-update-label"
+                >{$t('settings.privacy.softwareUpdate.label')}</span
+              >
               <p class="setting-desc" id="settings-software-update-desc">
                 {portable
-                  ? 'Checks for a new version. A portable copy is updated by hand with the new zip from the download page.'
-                  : 'Opens the updater, where you also choose the release channel.'}
+                  ? $t('settings.privacy.softwareUpdate.descPortable')
+                  : $t('settings.privacy.softwareUpdate.descInstalled')}
               </p>
             </div>
             <button
               type="button"
               class="button"
               aria-describedby="settings-software-update-desc"
-              on:click={onOpenUpdates}>Check for Updates…</button
+              on:click={onOpenUpdates}>{$t('settings.privacy.softwareUpdate.checkButton')}</button
             >
           </div>
         {/if}
@@ -1234,9 +1358,12 @@
           <div class="setting-copy">
             <span class="label-with-tip">
               <label class="setting-label" for="settings-crash-reports"
-                >Offer to report crashes</label
+                >{$t('settings.privacy.crashReports.label')}</label
               >
-              <HelpTip label="Offer to report crashes" text={privacy.crashReports.full} />
+              <HelpTip
+                label={$t('settings.privacy.crashReports.label')}
+                text={privacy.crashReports.full}
+              />
             </span>
             <p class="setting-desc" id="settings-crash-reports-desc">
               {privacy.crashReports.summary}
@@ -1256,27 +1383,29 @@
         {#if appVersion}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label">Version</span>
+              <span class="setting-label">{$t('settings.privacy.version.label')}</span>
             </div>
             <div class="engine-value">
               <span class="engine-active-label"
-                >{appVersion}{#if armLabsBuild}{' '}· Windows on ARM{/if}</span
+                >{appVersion}{#if armLabsBuild}{' '}· {$t(
+                    'settings.privacy.version.windowsArm',
+                  )}{/if}</span
               >
               {#if armLabsBuild}
-                <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+                <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
               {/if}
             </div>
           </div>
         {/if}
       {:else if section === 'labs' && labsShown}
-        <h3 class="settings-section-heading">Labs</h3>
+        <h3 class="settings-section-heading">{$t('settings.section.labs')}</h3>
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-suggestions">Suggestions</label>
+            <label class="setting-label" for="settings-suggestions"
+              >{$t('settings.labs.suggestions.label')}</label
+            >
             <p class="setting-desc" id="settings-suggestions-desc">
-              Inspects photos and videos for content domain, scale, faces, noise, compression, blur,
-              low light, and video scan or shake to suggest a full recipe. Nothing changes until you
-              press Use.
+              {$t('settings.labs.suggestions.desc')}
             </p>
           </div>
           <input
@@ -1284,7 +1413,7 @@
             class="switch"
             type="checkbox"
             role="switch"
-            aria-label="Suggestions"
+            aria-label={$t('settings.labs.suggestions.label')}
             aria-describedby="settings-suggestions-desc"
             checked={settings.suggestions ?? false}
             on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
@@ -1294,12 +1423,12 @@
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-label" for="settings-auto-recipe-open"
-              >Run Suggest automatically on open</label
+              >{$t('settings.labs.autoRecipe.label')}</label
             >
             <p class="setting-desc" id="settings-auto-recipe-open-desc">
               {settings.suggestions
-                ? 'Automatically inspects each newly opened photo or video without clicking Suggest first. Still waits for Use before changing settings.'
-                : 'Turn on Suggestions above to inspect newly opened files automatically.'}
+                ? $t('settings.labs.autoRecipe.descOn')
+                : $t('settings.labs.autoRecipe.descOff')}
             </p>
           </div>
           <input
@@ -1307,7 +1436,7 @@
             class="switch"
             type="checkbox"
             role="switch"
-            aria-label="Run Suggest automatically on open"
+            aria-label={$t('settings.labs.autoRecipe.label')}
             aria-describedby="settings-auto-recipe-open-desc"
             disabled={!settings.suggestions}
             checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
@@ -1320,7 +1449,7 @@
 
   {#if movingModels}
     <div class="settings-footer">
-      <span class="settings-footer-note" role="status">Wait for the model move to finish.</span>
+      <span class="settings-footer-note" role="status">{$t('settings.footer.movingWait')}</span>
     </div>
   {/if}
 </Dialog>

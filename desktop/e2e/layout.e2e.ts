@@ -1050,6 +1050,44 @@ test('the interface scale grows text set with the size tokens', async ({ page })
     expect(size).toBeGreaterThan(0);
     expect(scaled[i]).toBeCloseTo(size * 1.25, 1);
   }
+  await openApp(page, {
+    ...ready,
+    settings: { ...ready.settings, interface_scale: 150, interface_font: 'legible' },
+  });
+  await showPane(page, 'enhance');
+  const largest = await sizes();
+  for (const [i, size] of normal.entries()) {
+    expect(largest[i]).toBeCloseTo(size * 1.5, 1);
+  }
+  const cut150 = await page
+    .locator('.upscale-model-name-text, .panel-label, .seg-inline button')
+    .evaluateAll((els) =>
+      els
+        .filter((el) => (el as HTMLElement).offsetParent && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => ({
+          text: el.textContent?.trim(),
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        })),
+    );
+  expect(cut150).toEqual([]);
+  // At 150% with the wider Atkinson font, the label + "?" column stays clear of its control.
+  const keyOverlaps = await page.locator('.panel-row').evaluateAll((rows) =>
+    rows
+      .map((row) => {
+        const key = row.querySelector<HTMLElement>('.panel-key');
+        const control = key?.nextElementSibling as HTMLElement | null;
+        if (!key || !control || !key.offsetParent) return null;
+        const tip = key.querySelector<HTMLElement>('.help-tip');
+        const rightEdge = (tip ?? key).getBoundingClientRect().right;
+        const controlLeft = control.getBoundingClientRect().left;
+        return rightEdge > controlLeft + 0.5
+          ? { label: key.textContent?.trim(), rightEdge, controlLeft }
+          : null;
+      })
+      .filter(Boolean),
+  );
+  expect(keyOverlaps).toEqual([]);
 });
 
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
@@ -1299,4 +1337,20 @@ test.describe('W-19 Media fold, focus-the-photo, and E-7 Preview/Compare header'
     expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(closeBox.x + 0.5);
     expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(pillBox.x + pillBox.width + 0.5);
   });
+});
+
+test('@visual settings-appearance-font', async ({ page }) => {
+  await openApp(page, {
+    ...withOutputs,
+    settings: { ...withOutputs.settings, interface_font: 'legible' },
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-font', 'legible');
+  await emit(page, 'native-menu-action', 'app.settings');
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('tab', { name: 'Appearance' }).click();
+  const fontSelect = dialog.getByLabel('Font');
+  await expect(fontSelect).toHaveValue('legible');
+  await fontSelect.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page).toHaveScreenshot('settings-appearance-font.png');
 });
