@@ -480,3 +480,553 @@ def test_chunked_vae_mid_attention_matches_unchunked():
         _chunk_vae_mid_attention(vae, query_chunk=64)
         actual = vae.decoder.mid_block.attentions[0](sample)
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_load_clip_text_encoder_does_not_alias_pread_buffer_on_cpu(tmp_path):
+    import torch
+    from safetensors.torch import save_file
+
+    from localsr.image_models.kandinsky_i2i.text_encoders import (
+        CLIPTextConfig,
+        CLIPTextEncoder,
+        load_clip_text_encoder,
+    )
+
+    torch.manual_seed(132)
+    cfg = CLIPTextConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        max_position_embeddings=16,
+    )
+    ref = CLIPTextEncoder(cfg).eval()
+    path = tmp_path / "clip.safetensors"
+    save_file({f"text_model.{k}": v.to(torch.float32) for k, v in ref.state_dict().items()}, path)
+    loaded = load_clip_text_encoder(path, torch.device("cpu"), torch.float32, config=cfg)
+    for name, expected_tensor in ref.state_dict().items():
+        assert torch.equal(loaded.state_dict()[name], expected_tensor), (
+            f"CLIP tensor {name} drifted"
+        )
+    ids = torch.randint(0, 64, (1, 16))
+    with torch.no_grad():
+        assert torch.equal(loaded(ids), ref(ids))
+
+
+def test_streamed_dit_bf16_and_two_phase_edit_match_resident_and_validate_blocks(
+    tmp_path, monkeypatch
+):
+    import numpy as np
+    import torch
+    from diffusers.models.transformers import Kandinsky5Transformer3DModel
+    from PIL import Image
+    from safetensors.torch import save_file
+
+    from localsr.image_models.kandinsky_i2i.block_stream import StreamedVisualBlocks
+    from localsr.image_models.kandinsky_i2i.engine import load_kandinsky_dit, run_two_phase_edit
+    from scripts.bench_kandinsky_i2i_caps import _random_bundle
+
+    # 1. BF16 quantized DiT with stream_blocks=True matches resident bit-for-bit across passes.
+    dit_cfg = dict(
+        in_visual_dim=4,
+        out_visual_dim=4,
+        in_text_dim=64,
+        in_text_dim2=32,
+        time_dim=32,
+        patch_size=[1, 2, 2],
+        model_dim=64,
+        ff_dim=128,
+        num_text_blocks=1,
+        num_visual_blocks=4,
+        axes_dims=[8, 12, 12],
+        visual_cond=True,
+        attention_type="regular",
+    )
+    torch.manual_seed(132)
+    dit_path = tmp_path / "dit_bf16.safetensors"
+    save_file(
+        {
+            k: v.to(torch.bfloat16)
+            for k, v in Kandinsky5Transformer3DModel(**dit_cfg).state_dict().items()
+        },
+        dit_path,
+    )
+    resident = load_kandinsky_dit(dit_path, torch.device("cpu"), torch.bfloat16, config=dit_cfg)
+    streamed = load_kandinsky_dit(
+        dit_path,
+        torch.device("cpu"),
+        torch.bfloat16,
+        config=dit_cfg,
+        stream_blocks=True,
+        scratch_dir=tmp_path,
+    )
+    try:
+        inputs = dict(
+            hidden_states=torch.randn(1, 1, 4, 6, 9, dtype=torch.bfloat16),
+            encoder_hidden_states=torch.randn(1, 5, 64, dtype=torch.bfloat16),
+            pooled_projections=torch.randn(1, 32, dtype=torch.bfloat16),
+            timestep=torch.tensor([0.5], dtype=torch.bfloat16),
+            visual_rope_pos=[torch.arange(n) for n in (1, 2, 3)],
+            text_rope_pos=torch.arange(5),
+            scale_factor=(1.0, 1.0, 1.0),
+        )
+        with torch.no_grad():
+            ref_out = resident(**inputs).sample
+            assert torch.equal(streamed(**inputs).sample, ref_out)
+            assert torch.equal(streamed(**inputs).sample, ref_out)
+    finally:
+        streamed.visual_transformer_blocks.close()
+
+    # 2. StreamedVisualBlocks rejects blocks whose tensor signatures diverge from slot 0.
+    bad_blocks = StreamedVisualBlocks(torch.device("cpu"), 2, tmp_path)
+    try:
+        bad_blocks.append(torch.nn.Linear(8, 8))
+        with pytest.raises(ValueError, match=r"signature|same tensors"):
+            bad_blocks.append(torch.nn.Linear(8, 16))
+    finally:
+        bad_blocks.close()
+
+    # 3. Dual-stream CUDA path in StreamedVisualBlocks yields exact block weights across passes.
+    events: list[str] = []
+
+    class _FakeStream:
+        def __init__(self, name: str):
+            self.name = name
+
+        def wait_stream(self, other):
+            events.append(f"{self.name}.wait_stream({other.name})")
+
+        def wait_event(self, ev):
+            events.append(f"{self.name}.wait_event({ev.tag})")
+
+        def synchronize(self):
+            events.append(f"{self.name}.synchronize")
+
+    class _FakeEvent:
+        def __init__(self):
+            self.tag = "unset"
+
+        def record(self, stream):
+            self.tag = f"rec@{stream.name}"
+            events.append(f"event.record({stream.name})")
+
+        def synchronize(self):
+            events.append("event.synchronize")
+
+    class _StreamCtx:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            events.append(f"enter({self.stream.name})")
+
+        def __exit__(self, *_exc):
+            events.append(f"exit({self.stream.name})")
+
+    compute_stream = _FakeStream("compute")
+    copier_stream = _FakeStream("copier")
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _d=None: compute_stream)
+    monkeypatch.setattr(torch.cuda, "Event", _FakeEvent)
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: _StreamCtx(s))
+
+    dual = StreamedVisualBlocks(torch.device("cpu"), 2, tmp_path)
+    try:
+        expected_weights = []
+        for idx in range(4):
+            layer = torch.nn.Linear(8, 8)
+            torch.nn.init.constant_(layer.weight, float(idx + 1))
+            torch.nn.init.constant_(layer.bias, float(idx + 10))
+            expected_weights.append((layer.weight.clone(), layer.bias.clone()))
+            dual.append(layer)
+        dual.copier = copier_stream
+        for _pass in range(2):
+            for idx, slot in enumerate(dual):
+                assert torch.equal(slot.weight, expected_weights[idx][0])
+                assert torch.equal(slot.bias, expected_weights[idx][1])
+        assert "copier.wait_stream(compute)" in events
+        assert "compute.wait_event(rec@copier)" in events
+        assert "event.synchronize" in events
+        assert "copier.synchronize" in events
+    finally:
+        dual.close()
+
+    # 4. End-to-end run_two_phase_edit: stream_dit_blocks=True matches resident pixel-for-pixel.
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    files, configs = _random_bundle(bundle_dir)
+    src = tmp_path / "src.png"
+    rng = np.random.default_rng(132)
+    Image.fromarray(rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)).save(src)
+
+    out_res = tmp_path / "resident.png"
+    out_str = tmp_path / "streamed.png"
+    common = dict(
+        image_path=src,
+        prompt="Add warm evening light",
+        files=files,
+        device="cpu",
+        steps=2,
+        cfg_scale=3.5,
+        seed=42,
+        width=64,
+        height=64,
+        quantize_dit_int8=True,
+        **configs,
+    )
+    run_two_phase_edit(output_path=out_res, stream_dit_blocks=False, **common)
+    run_two_phase_edit(output_path=out_str, stream_dit_blocks=True, **common)
+    arr_res = np.asarray(Image.open(out_res))
+    arr_str = np.asarray(Image.open(out_str))
+    assert np.array_equal(arr_res, arr_str), (
+        f"stream_dit_blocks=True drifted from resident: max abs diff={np.abs(arr_res.astype(int) - arr_str.astype(int)).max()}"
+    )
+
+
+def test_cuda_sdpa_attention_context_and_engine_wire_math_and_flash(monkeypatch, tmp_path):
+    import contextlib
+    from types import SimpleNamespace
+
+    import numpy as np
+    import torch
+    from PIL import Image
+    from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends
+
+    from localsr.image_models.kandinsky_i2i import engine as ki2i_engine
+    from scripts.bench_kandinsky_i2i_caps import _random_bundle
+
+    fake_cuda = SimpleNamespace(
+        version=SimpleNamespace(hip=None),
+        cuda=SimpleNamespace(is_available=lambda: True),
+    )
+    default_backends = list(_cur_sdpa_kernel_backends())
+
+    # Direct context-manager contract on CUDA (hip=None):
+    with ki2i_engine.sdpa_attention_context(
+        torch.device("cuda:0"), use_flash_attention=False, torch_module=fake_cuda
+    ) as using_flash:
+        assert using_flash is False
+        assert list(_cur_sdpa_kernel_backends()) == [SDPBackend.MATH]
+
+    with ki2i_engine.sdpa_attention_context(
+        torch.device("cuda:0"), use_flash_attention=True, torch_module=fake_cuda
+    ) as using_flash:
+        assert using_flash is True
+        assert list(_cur_sdpa_kernel_backends()) == [
+            SDPBackend.FLASH_ATTENTION,
+            SDPBackend.EFFICIENT_ATTENTION,
+            SDPBackend.MATH,
+        ]
+
+    with ki2i_engine.sdpa_attention_context(
+        torch.device("cuda:0"), use_flash_attention=None, torch_module=fake_cuda
+    ) as using_flash:
+        assert using_flash is False
+        assert list(_cur_sdpa_kernel_backends()) == default_backends
+
+    # End-to-end run_two_phase_edit on fake CUDA verifies Phase 1 + VAE + DiT see the selected SDPA.
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    files, configs = _random_bundle(bundle_dir)
+    src = tmp_path / "src.png"
+    rng = np.random.default_rng(7)
+    Image.fromarray(rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)).save(src)
+
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _d=None: (22 * GIB, 24 * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _d=None: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda _d=None: contextlib.nullcontext())
+    monkeypatch.setattr(ki2i_engine, "_choose_compute_dtype", lambda _d: torch.float32)
+
+    orig_to = torch.Tensor.to
+    orig_arange = torch.arange
+
+    def cpu_to(self, *args, **kwargs):
+        args = tuple(
+            torch.device("cpu")
+            if isinstance(a, torch.device) and a.type == "cuda"
+            else ("cpu" if isinstance(a, str) and a.startswith("cuda") else a)
+            for a in args
+        )
+        if "device" in kwargs:
+            dev = kwargs["device"]
+            if (isinstance(dev, torch.device) and dev.type == "cuda") or (
+                isinstance(dev, str) and dev.startswith("cuda")
+            ):
+                kwargs["device"] = torch.device("cpu")
+        return orig_to(self, *args, **kwargs)
+
+    def cpu_arange(*args, **kwargs):
+        dev = kwargs.get("device")
+        if (isinstance(dev, torch.device) and dev.type == "cuda") or (
+            isinstance(dev, str) and dev.startswith("cuda")
+        ):
+            kwargs["device"] = torch.device("cpu")
+        return orig_arange(*args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", cpu_to)
+    monkeypatch.setattr(torch, "arange", cpu_arange)
+
+    observed: dict[str, list[list[SDPBackend]]] = {"phase1": [], "vae": [], "dit": []}
+    orig_phase1 = ki2i_engine.encode_prompts_phase1
+
+    def spy_phase1(**kwargs):
+        observed["phase1"].append(list(_cur_sdpa_kernel_backends()))
+        kwargs["device"] = torch.device("cpu")
+        kwargs["compute_dtype"] = torch.float32
+        return orig_phase1(**kwargs)
+
+    class _SpyVAE(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtype = torch.float32
+            self.config = SimpleNamespace(scaling_factor=0.3611)
+            self.use_tiling = False
+
+        def encode(self, x):
+            observed["vae"].append(list(_cur_sdpa_kernel_backends()))
+            h, w = x.shape[-2] // 8, x.shape[-1] // 8
+            return SimpleNamespace(
+                latent_dist=SimpleNamespace(
+                    mean=torch.zeros(1, 4, h, w), std=torch.ones(1, 4, h, w) * 0.01
+                )
+            )
+
+        def decode(self, z):
+            observed["vae"].append(list(_cur_sdpa_kernel_backends()))
+            h, w = z.shape[-2] * 8, z.shape[-1] * 8
+            return SimpleNamespace(sample=torch.zeros(1, 3, h, w))
+
+    class _SpyDiT(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(in_visual_dim=4, patch_size=[1, 2, 2])
+
+        def forward(self, hidden_states, **_kwargs):
+            observed["dit"].append(list(_cur_sdpa_kernel_backends()))
+            return SimpleNamespace(sample=torch.zeros_like(hidden_states[..., :4]))
+
+    monkeypatch.setattr(ki2i_engine, "encode_prompts_phase1", spy_phase1)
+    monkeypatch.setattr(ki2i_engine, "load_flux_vae", lambda *a, **kw: _SpyVAE())
+    monkeypatch.setattr(ki2i_engine, "load_kandinsky_dit", lambda *a, **kw: _SpyDiT())
+
+    for setting, expected_backends, expected_kernel, expected_used in (
+        (False, [SDPBackend.MATH], "cuda-sdpa-math", False),
+        (
+            True,
+            [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+            "cuda-sdpa-flash",
+            True,
+        ),
+        (None, default_backends, "cuda-sdpa", False),
+    ):
+        for key in observed:
+            observed[key].clear()
+        res = ki2i_engine.run_two_phase_edit(
+            image_path=src,
+            output_path=tmp_path / f"out_{setting}.png",
+            prompt="add snow",
+            files=files,
+            device="cuda:0",
+            steps=1,
+            cfg_scale=1.0,
+            seed=42,
+            width=64,
+            height=64,
+            use_flash_attention=setting,
+            **configs,
+        )
+        assert res["attention_kernel"] == expected_kernel
+        assert res["used_flash_attention"] is expected_used
+        assert observed["phase1"] == [expected_backends]
+        assert observed["vae"] == [expected_backends, expected_backends]
+        assert observed["dit"] == [expected_backends]
+
+
+def test_allocator_budget_bytes_reaches_engine_without_explicit_memory_plan(monkeypatch, tmp_path):
+    import contextlib
+    from types import SimpleNamespace
+
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    from localsr.core import edit_memory
+    from localsr.image_models.kandinsky_i2i import engine as ki2i_engine
+    from scripts.bench_kandinsky_i2i_caps import _random_bundle
+
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    files, configs = _random_bundle(bundle_dir)
+    src = tmp_path / "src.png"
+    rng = np.random.default_rng(11)
+    Image.fromarray(rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)).save(src)
+
+    fractions: list[tuple[float, str]] = []
+    phase1_calls: list[dict] = []
+    dit_calls: list[dict] = []
+
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _d=None: (22 * GIB, 24 * GIB))
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _d=None: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda _d=None: contextlib.nullcontext())
+    monkeypatch.setattr(
+        torch.cuda,
+        "set_per_process_memory_fraction",
+        lambda frac, dev=None: fractions.append((frac, str(dev))),
+    )
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _d=None: 0)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _d=None: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda _d=None: contextlib.nullcontext())
+    monkeypatch.setattr(ki2i_engine, "_choose_compute_dtype", lambda _d: torch.float32)
+    monkeypatch.setattr(
+        edit_memory, "read_host_memory", lambda _u: edit_memory.EditMemory(32 * GIB, 24 * GIB)
+    )
+
+    orig_to = torch.Tensor.to
+    orig_arange = torch.arange
+
+    def cpu_to(self, *args, **kwargs):
+        args = tuple(
+            torch.device("cpu")
+            if isinstance(a, torch.device) and a.type == "cuda"
+            else ("cpu" if isinstance(a, str) and a.startswith("cuda") else a)
+            for a in args
+        )
+        if "device" in kwargs:
+            dev = kwargs["device"]
+            if (isinstance(dev, torch.device) and dev.type == "cuda") or (
+                isinstance(dev, str) and dev.startswith("cuda")
+            ):
+                kwargs["device"] = torch.device("cpu")
+        return orig_to(self, *args, **kwargs)
+
+    def cpu_arange(*args, **kwargs):
+        dev = kwargs.get("device")
+        if (isinstance(dev, torch.device) and dev.type == "cuda") or (
+            isinstance(dev, str) and dev.startswith("cuda")
+        ):
+            kwargs["device"] = torch.device("cpu")
+        return orig_arange(*args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", cpu_to)
+    monkeypatch.setattr(torch, "arange", cpu_arange)
+
+    orig_phase1 = ki2i_engine.encode_prompts_phase1
+
+    def spy_phase1(**kwargs):
+        phase1_calls.append(
+            {
+                "stream_text_encoder": kwargs["stream_text_encoder"],
+                "stream_int8": kwargs["stream_int8"],
+            }
+        )
+        kwargs["device"] = torch.device("cpu")
+        kwargs["compute_dtype"] = torch.float32
+        return orig_phase1(**kwargs)
+
+    class _FakeVAE(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtype = torch.float32
+            self.config = SimpleNamespace(scaling_factor=0.3611)
+            self.use_tiling = False
+            self.encoder = SimpleNamespace(mid_block=None)
+            self.decoder = SimpleNamespace(mid_block=None)
+
+        def enable_tiling(self):
+            self.use_tiling = True
+
+        def encode(self, x):
+            h, w = x.shape[-2] // 8, x.shape[-1] // 8
+            return SimpleNamespace(
+                latent_dist=SimpleNamespace(
+                    mean=torch.zeros(1, 4, h, w), std=torch.ones(1, 4, h, w) * 0.01
+                )
+            )
+
+        def decode(self, z):
+            h, w = z.shape[-2] * 8, z.shape[-1] * 8
+            return SimpleNamespace(sample=torch.zeros(1, 3, h, w))
+
+    class _FakeDiT(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(in_visual_dim=4, patch_size=[1, 2, 2])
+
+        def forward(self, hidden_states, **_kwargs):
+            return SimpleNamespace(sample=torch.zeros_like(hidden_states[..., :4]))
+
+    def spy_dit(*_args, **kwargs):
+        dit_calls.append(
+            {
+                "stream_blocks": kwargs["stream_blocks"],
+                "block_slots": kwargs["block_slots"],
+            }
+        )
+        return _FakeDiT()
+
+    monkeypatch.setattr(ki2i_engine, "encode_prompts_phase1", spy_phase1)
+    monkeypatch.setattr(ki2i_engine, "load_flux_vae", lambda *a, **kw: _FakeVAE())
+    monkeypatch.setattr(ki2i_engine, "load_kandinsky_dit", spy_dit)
+    monkeypatch.setattr(
+        "localsr.image_models.kandinsky_sr.lowmem.use_banded_vae", lambda *_a, **_kw: None
+    )
+
+    # 12288 MiB (12 GiB < 13 GiB) at 384 px with memory_plan=None:
+    # must cap allocator to 12/24, stream Qwen in phase 1, choose resident for phase 2,
+    # and restore allocator fraction to 1.0 on exit.
+    res_384 = ki2i_engine.run_two_phase_edit(
+        image_path=src,
+        output_path=tmp_path / "out_384.png",
+        prompt="add snow",
+        files=files,
+        device="cuda:0",
+        steps=1,
+        cfg_scale=1.0,
+        seed=42,
+        width=384,
+        height=384,
+        memory_plan=None,
+        allocator_budget_bytes=12288 * 1024**2,
+        **configs,
+    )
+    assert res_384["memory_plan"] == "resident"
+    assert phase1_calls[-1]["stream_text_encoder"] is True
+    assert dit_calls[-1]["stream_blocks"] is False
+    assert fractions == [(pytest.approx(0.5), "cuda:0"), (pytest.approx(1.0), "cuda:0")]
+
+    # 12288 MiB at 1024 px with memory_plan=None:
+    # resident needs 13.20 GiB > 12.00 GiB, so it must automatically select stream_banded.
+    fractions.clear()
+    res_1024 = ki2i_engine.run_two_phase_edit(
+        image_path=src,
+        output_path=tmp_path / "out_1024.png",
+        prompt="add snow",
+        files=files,
+        device="cuda:0",
+        steps=1,
+        cfg_scale=1.0,
+        seed=42,
+        width=1024,
+        height=1024,
+        memory_plan=None,
+        allocator_budget_bytes=12288 * 1024**2,
+        **configs,
+    )
+    assert res_1024["memory_plan"] == "stream_banded"
+    assert phase1_calls[-1]["stream_text_encoder"] is True
+    assert phase1_calls[-1]["stream_int8"] is True
+    assert dit_calls[-1]["stream_blocks"] is True
+    assert fractions == [(pytest.approx(0.5), "cuda:0"), (pytest.approx(1.0), "cuda:0")]

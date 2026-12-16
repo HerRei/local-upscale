@@ -34,6 +34,7 @@ class StreamedVisualBlocks(nn.Module):
         self.slot_count = slots
         self.spill = tempfile.TemporaryFile(mode="w+b", buffering=0, dir=scratch_dir)
         self.offsets: list[int] = []
+        self.tensor_spec: list[tuple[str, tuple[int, ...], torch.dtype]] = []
         self.slots = nn.ModuleList()
         self.targets: list[dict[str, torch.Tensor]] = []
         self.staging: list[dict[str, torch.Tensor]] = []
@@ -42,8 +43,15 @@ class StreamedVisualBlocks(nn.Module):
         )
 
     def append(self, block: nn.Module) -> None:
+        tensors = _tensors(block)
+        spec = [(name, tuple(value.shape), value.dtype) for name, value in tensors.items()]
+        if not self.tensor_spec:
+            self.tensor_spec = spec
+        elif spec != self.tensor_spec:
+            raise ValueError("Streamed visual blocks must all have the same tensors and signature.")
         self.offsets.append(self.spill.tell())
-        for value in _tensors(block).values():
+        for name, _, _ in self.tensor_spec:
+            value = tensors[name]
             data = _bytes(value.detach().cpu().contiguous())
             while data:
                 written = self.spill.write(data)
@@ -75,8 +83,9 @@ class StreamedVisualBlocks(nn.Module):
             position += len(data)
 
     def _copy(self, slot: int) -> None:
-        for name, value in self.staging[slot].items():
-            self.targets[slot][name].copy_(value, non_blocking=self.copier is not None)
+        with torch.no_grad():
+            for name, value in self.staging[slot].items():
+                self.targets[slot][name].copy_(value, non_blocking=self.copier is not None)
 
     def __iter__(self) -> Iterator[nn.Module]:
         count = len(self.offsets)

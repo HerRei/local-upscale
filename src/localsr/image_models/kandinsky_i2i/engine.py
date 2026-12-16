@@ -184,14 +184,35 @@ def sdpa_attention_context(
     torch_module: Any = None,
     supported_arches: Iterable[str] | None = None,
 ) -> Iterator[bool]:
-    """Select SDPA backend on ROCm; no-op on CUDA, MPS and CPU.
+    """Select SDPA backend on ROCm and CUDA; no-op on MPS and CPU.
 
-    Yields whether ROCm AOTriton flash attention is active for this scope.
-    By default (``use_flash_attention=None``), follows lane 56's ROCm AOTriton rule
-    (flash on AOTriton arches, math on ``gfx906`` and unsupported arches, user env wins).
+    Yields whether flash attention is active for this scope.
+    - On ROCm: by default (``use_flash_attention=None``), follows lane 56's ROCm AOTriton rule
+      (flash on AOTriton arches, math on ``gfx906`` and unsupported arches, user env wins).
+    - On CUDA: ``use_flash_attention=False`` pins ``SDPBackend.MATH``;
+      ``use_flash_attention=True`` prioritizes ``SDPBackend.FLASH_ATTENTION`` with fallback to
+      efficient/math (required for ``head_dim=512`` VAE mid-block and ``sm_75`` Turing);
+      ``use_flash_attention=None`` keeps PyTorch's default CUDA SDPA dispatch.
     """
     mod = torch if torch_module is None else torch_module
-    if _device_backend(device, torch_module=mod) != "rocm":
+    backend = _device_backend(device, torch_module=mod)
+    if backend == "cuda":
+        if use_flash_attention is None:
+            yield False
+            return
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        if use_flash_attention is False:
+            with sdpa_kernel(SDPBackend.MATH):
+                yield False
+            return
+        with sdpa_kernel(
+            [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+            set_priority=True,
+        ):
+            yield True
+        return
+    if backend != "rocm":
         yield False
         return
     target_env = os.environ if env is None else env
@@ -661,14 +682,19 @@ def run_two_phase_edit(
     compute_dtype = _choose_compute_dtype(torch_device)
     started = time.monotonic()
     selected_plan: I2IMemoryPlan | None = None
+    cuda_cap_fraction: float | None = None
+    applied_cuda_cap = False
     edge = max(width, height)
-    if memory_plan == "auto":
+    backend = _device_backend(torch_device)
+    effective_plan = "auto" if memory_plan is None and allocator_budget_bytes > 0 else memory_plan
+    if effective_plan == "auto":
         if torch_device.type == "cuda":
             available, total = torch.cuda.mem_get_info(torch_device)
-            stream_text_encoder = resident_stream_text(available, total, allocator_budget_bytes)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
             if allocator_budget_bytes:
-                fraction = min(1.0, allocator_budget_bytes / total)
-                torch.cuda.set_per_process_memory_fraction(fraction, torch_device)
+                cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
                 available = min(available, allocator_budget_bytes)
         elif allocator_budget_bytes:
             available = allocator_budget_bytes
@@ -676,7 +702,7 @@ def run_two_phase_edit(
             raise ValueError(
                 "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
             )
-        selected_plan = choose_plan(available, edge, backend=_device_backend(torch_device))
+        selected_plan = choose_plan(available, edge, backend=backend)
         if torch_device.type == "cuda" and selected_plan.block_slots:
             from localsr.core.edit_memory import read_host_memory, reserve_for
 
@@ -687,12 +713,18 @@ def run_two_phase_edit(
                     f"Only {available_host / GIB:.2f} GiB host RAM is available for editing after "
                     f"the system reserve. Kandinsky I2I needs {HOST_STREAM_NEED_BYTES / GIB:.2f} GiB."
                 )
-    elif memory_plan is not None:
-        selected_plan = next((plan for plan in plan_ladder() if plan.name == memory_plan), None)
+    elif effective_plan is not None:
+        selected_plan = next((plan for plan in plan_ladder() if plan.name == effective_plan), None)
         if selected_plan is None:
-            raise ValueError(f"Unknown Kandinsky I2I memory plan {memory_plan!r}.")
+            raise ValueError(f"Unknown Kandinsky I2I memory plan {effective_plan!r}.")
+        if torch_device.type == "cuda" and allocator_budget_bytes:
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
+            cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
     if selected_plan is not None:
-        stream_dit_blocks = bool(selected_plan.block_slots)
+        stream_dit_blocks = stream_dit_blocks or bool(selected_plan.block_slots)
         vae_tiling = False
         if stream_dit_blocks:
             stream_text_encoder = True
@@ -703,13 +735,16 @@ def run_two_phase_edit(
         selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge >= 512 else 0
     )
 
-    # Resolve ROCm flash attention via lane 56's rule before touching env so user values win.
-    flash_enabled = resolve_i2i_flash_attention(
-        torch_device, use_flash_attention=use_flash_attention
-    )
+    # Resolve attention backend: ROCm uses lane 56's AOTriton rule; CUDA honors explicit
+    # math (False) and flash (True) while keeping PyTorch default dispatch on None.
     flash_fallback_reason: str | None = None
     added_rocm_env: dict[str, str] = {}
-    if _device_backend(torch_device) == "rocm":
+    sdpa_use_flash: bool | None
+    if backend == "rocm":
+        flash_enabled = resolve_i2i_flash_attention(
+            torch_device, use_flash_attention=use_flash_attention
+        )
+        sdpa_use_flash = True if flash_enabled else False
         added_rocm_env = configure_rocm_env_for_device(torch_device.type, torch_device.index)
         arch = rocm_gfx_arch(torch_device.index, torch_module=torch)
         if flash_enabled:
@@ -721,7 +756,20 @@ def run_two_phase_edit(
                 env={ROCM_AOTRITON_ENV: "0"},
                 torch_module=torch,
             )
+    elif backend == "cuda":
+        sdpa_use_flash = use_flash_attention
+        flash_enabled = use_flash_attention is True
+        if use_flash_attention is False:
+            attention_kernel = "cuda-sdpa-math"
+        elif use_flash_attention is True:
+            attention_kernel = "cuda-sdpa-flash"
+        else:
+            attention_kernel = rocm_sdpa_kernel_name(
+                torch_device.type, torch_device.index, torch_module=torch
+            )
     else:
+        flash_enabled = False
+        sdpa_use_flash = None
         attention_kernel = rocm_sdpa_kernel_name(
             torch_device.type, torch_device.index, torch_module=torch
         )
@@ -757,10 +805,10 @@ def run_two_phase_edit(
     cleaned_up = False
 
     def _run_sdpa_op(fn: Callable[[], Any]) -> Any:
-        nonlocal flash_enabled, flash_fallback_reason, attention_kernel
+        nonlocal flash_enabled, sdpa_use_flash, flash_fallback_reason, attention_kernel
         fallback_reason: str | None = None
         with sdpa_attention_context(
-            torch_device, use_flash_attention=True if flash_enabled else False
+            torch_device, use_flash_attention=sdpa_use_flash
         ) as using_flash:
             try:
                 return fn()
@@ -770,12 +818,17 @@ def run_two_phase_edit(
                 fallback_reason = f"{type(error).__name__}: {error}"
         # Outside the except block so error/__traceback__ frames do not pin GPU tensors.
         flash_enabled = False
+        sdpa_use_flash = False
         flash_fallback_reason = fallback_reason
-        attention_kernel = rocm_sdpa_kernel_name(
-            torch_device.type, torch_device.index, force_math=True, torch_module=torch
-        )
+        if backend == "rocm":
+            attention_kernel = rocm_sdpa_kernel_name(
+                torch_device.type, torch_device.index, force_math=True, torch_module=torch
+            )
+        else:
+            attention_kernel = "cuda-sdpa-math (fallback)"
+        label = "ROCm" if backend == "rocm" else "CUDA"
         log(
-            f"ROCm flash attention kernel failed ({fallback_reason}); "
+            f"{label} flash attention kernel failed ({fallback_reason}); "
             "falling back to math SDPA for this job."
         )
         gc.collect()
@@ -784,6 +837,9 @@ def run_two_phase_edit(
             return fn()
 
     try:
+        if cuda_cap_fraction is not None:
+            torch.cuda.set_per_process_memory_fraction(cuda_cap_fraction, torch_device)
+            applied_cuda_cap = True
         with Image.open(image_path) as src:
             source_image = src.convert("RGB")
         if source_image.size != (width, height):
@@ -798,24 +854,26 @@ def run_two_phase_edit(
             raise InterruptedError("Editing cancelled.")
         t_p1 = time.monotonic()
         qwen_shards = [Path(p) for p in files["text_encoder_shards"]]
-        embeds = encode_prompts_phase1(
-            image=source_image,
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            guidance_scale=cfg_scale,
-            qwen_shards=qwen_shards,
-            qwen_vocab=Path(files["qwen_vocab"]),
-            qwen_merges=Path(files["qwen_merges"]),
-            clip_path=Path(files["clip_text_encoder"]),
-            clip_vocab=Path(files["clip_vocab"]),
-            clip_merges=Path(files["clip_merges"]),
-            device=torch_device,
-            compute_dtype=compute_dtype,
-            stream_text_encoder=stream_text_encoder,
-            stream_int8=bool(selected_plan and selected_plan.block_slots),
-            tight_memory=tight_text,
-            qwen_config=qwen_config,
-            clip_config=clip_config,
+        embeds = _run_sdpa_op(
+            lambda: encode_prompts_phase1(
+                image=source_image,
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                guidance_scale=cfg_scale,
+                qwen_shards=qwen_shards,
+                qwen_vocab=Path(files["qwen_vocab"]),
+                qwen_merges=Path(files["qwen_merges"]),
+                clip_path=Path(files["clip_text_encoder"]),
+                clip_vocab=Path(files["clip_vocab"]),
+                clip_merges=Path(files["clip_merges"]),
+                device=torch_device,
+                compute_dtype=compute_dtype,
+                stream_text_encoder=stream_text_encoder,
+                stream_int8=bool(selected_plan and selected_plan.block_slots),
+                tight_memory=tight_text,
+                qwen_config=qwen_config,
+                clip_config=clip_config,
+            )
         )
         phase1_seconds = time.monotonic() - t_p1
         gc.collect()
@@ -1079,5 +1137,8 @@ def run_two_phase_edit(
             scheduler = timesteps = t = timestep = pred_velocity = None
             gc.collect()
             _flush_cache(device, "after_edit", on_empty_cache)
+        if applied_cuda_cap:
+            with contextlib.suppress(RuntimeError, AssertionError, AttributeError, TypeError):
+                torch.cuda.set_per_process_memory_fraction(1.0, torch_device)
         if ROCM_AOTRITON_ENV in added_rocm_env:
             os.environ.pop(ROCM_AOTRITON_ENV, None)

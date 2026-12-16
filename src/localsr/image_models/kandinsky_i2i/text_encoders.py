@@ -1105,9 +1105,17 @@ def load_clip_text_encoder(
             target_key = key[len("text_model.") :]
             tensor = reader.get_tensor(key, clone=False)
             if target_key == "embeddings.position_ids":
-                assign_tensor(model, target_key, tensor.to(device=device, dtype=torch.long))
+                assign_tensor(
+                    model,
+                    target_key,
+                    tensor.to(device=device, dtype=torch.long, copy=device.type == "cpu"),
+                )
             else:
-                assign_tensor(model, target_key, tensor.to(device=device, dtype=compute_dtype))
+                assign_tensor(
+                    model,
+                    target_key,
+                    tensor.to(device=device, dtype=compute_dtype, copy=device.type == "cpu"),
+                )
     if model.embeddings.position_ids.device.type == "meta":
         model.embeddings.position_ids = torch.arange(
             cfg.max_position_embeddings, dtype=torch.long, device=device
