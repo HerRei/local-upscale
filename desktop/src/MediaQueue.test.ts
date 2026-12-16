@@ -315,6 +315,33 @@ describe('row styles', () => {
       'FFmpeg could not encode the video; try another codec or format.',
     );
   });
+
+  it('a file with its own settings has the dot', () => {
+    const baseProps = props([], 2);
+    const own = {
+      quality: 'quick' as const,
+      content: 'photo' as const,
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    const items = [
+      { ...baseProps.items[0], name: 'Market.jpg', own_settings: own },
+      { ...baseProps.items[1], name: 'Bridge.jpg', own_settings: null },
+    ];
+    const { container } = render(MediaQueue, { ...baseProps, items });
+    const mark = row(container, 1).querySelector('.pick-mark');
+    expect(mark).not.toBeNull();
+    expect(mark?.getAttribute('title')).toBe('Has its own settings');
+    expect(mark?.getAttribute('aria-label')).toBe('Has its own settings');
+    expect(row(container, 1).querySelector('strong')?.textContent).toBe('Market.jpg');
+    expect(row(container, 2).querySelector('.pick-mark')).toBeNull();
+  });
 });
 
 describe('A long Inputs list', () => {

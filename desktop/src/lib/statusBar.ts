@@ -38,6 +38,8 @@ export interface StatusBarView {
   folderScanNote: string;
   resumedQueueNote: string;
   addNote: string;
+  /** Short 3 s status announcement for scope drop (W-24) and panel Undo/Redo (W-09). */
+  panelNote?: string;
   skippedUnreadableNote: string;
   allBlockedNote: string;
   savedCopyNote: string;

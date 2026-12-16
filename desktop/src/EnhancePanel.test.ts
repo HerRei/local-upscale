@@ -1,15 +1,94 @@
 // @vitest-environment jsdom
 
-import { render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import App from './App.svelte';
 import EnhancePanel from './EnhancePanel.svelte';
 import { demoSnapshot } from './lib/demo';
 import type { EnhancePanelActions, EnhancePanelView } from './lib/enhancePanel';
 import { NO_AREAS } from './lib/maskPaint';
 import type { PlanStage } from './lib/plan';
-import type { AppSnapshot, MediaItem, UiSettings } from './lib/types';
+import type { AppSnapshot, EnhanceSettings, MediaItem, UiSettings } from './lib/types';
+
+const scopeApi = vi.hoisted(() => ({
+  enabled: false,
+  bootstrap: vi.fn<() => Promise<AppSnapshot>>(),
+  refreshSnapshot: vi.fn<() => Promise<AppSnapshot>>(),
+  saveSettings: vi.fn<(settings: UiSettings, onlyIfQueueIdle?: boolean) => Promise<void>>(
+    async () => undefined,
+  ),
+  setMediaSettings: vi.fn<(mediaId: string, settings: EnhanceSettings | null) => Promise<void>>(
+    async () => undefined,
+  ),
+  selectMedia: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+  startJobs: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
+}));
+
+vi.mock('./lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/api')>();
+  return {
+    ...actual,
+    isTauri: vi.fn(() => scopeApi.enabled),
+    bootstrap: (...args: Parameters<typeof actual.bootstrap>) =>
+      scopeApi.enabled ? scopeApi.bootstrap(...args) : actual.bootstrap(...args),
+    refreshSnapshot: (...args: Parameters<typeof actual.refreshSnapshot>) =>
+      scopeApi.enabled ? scopeApi.refreshSnapshot(...args) : actual.refreshSnapshot(...args),
+    saveSettings: (...args: Parameters<typeof actual.saveSettings>) =>
+      scopeApi.enabled ? scopeApi.saveSettings(...args) : actual.saveSettings(...args),
+    setMediaSettings: (...args: Parameters<typeof actual.setMediaSettings>) =>
+      scopeApi.enabled ? scopeApi.setMediaSettings(...args) : actual.setMediaSettings(...args),
+    selectMedia: (...args: Parameters<typeof actual.selectMedia>) =>
+      scopeApi.enabled ? scopeApi.selectMedia(...args) : actual.selectMedia(...args),
+    startJobs: (...args: Parameters<typeof actual.startJobs>) =>
+      scopeApi.enabled ? scopeApi.startJobs(...args) : actual.startJobs(...args),
+    listenForWorker: vi.fn(async () => () => {}),
+    listenForStateChange: vi.fn(async () => () => {}),
+    listenForNativeMenu: vi.fn(async () => () => {}),
+    listenForLaunchIntent: vi.fn(async () => () => {}),
+    listenForSecondCopy: vi.fn(async () => () => {}),
+    listenForFileDrops: vi.fn(async () => () => {}),
+    listenForEngineStatus: vi.fn(async () => () => {}),
+    listenForModelMove: vi.fn(async () => () => {}),
+    listenForUpdates: vi.fn(async () => () => {}),
+    takeLaunchIntents: vi.fn(async () => []),
+    listAllMediaResults: vi.fn(async () => []),
+    listAllResults: vi.fn(async () => []),
+    listMediaResults: vi.fn(async () => ({
+      media_id: '',
+      results: [],
+      total_count: 0,
+      completed_count: 0,
+      available_count: 0,
+      default_result_id: null,
+    })),
+    planJob: vi.fn(async () => []),
+    estimateJob: vi.fn(async () => null),
+    estimateEdit: vi.fn(async () => null),
+    systemAccent: vi.fn(async () => null),
+    getCacheSize: vi.fn(async () => 0),
+    getStepStrokes: vi.fn(async () => []),
+    getRepairStrokes: vi.fn(async () => []),
+    getFoundMarks: vi.fn(async () => []),
+    getFoundMask: vi.fn(async () => null),
+    listCrashReports: vi.fn(async () => []),
+    updateStatus: vi.fn(async () => ({
+      state: 'idle',
+      current_version: '0.8.0',
+      checked_at: null,
+      update: null,
+      progress: null,
+      error: '',
+    })),
+    checkForUpdates: vi.fn(async () => null),
+    previewOutputName: vi.fn(async () => ({ name: 'photo_4x.png' })),
+    probePath: vi.fn(async () => undefined),
+    requestThumbnail: vi.fn(async () => undefined),
+    modelSpeeds: vi.fn(async () => ({ speeds: [], runs: [] })),
+    prepareRequest: vi.fn(async () => undefined),
+  };
+});
 
 function photoMedia(): MediaItem {
   return {
@@ -242,6 +321,14 @@ function makeView(
 }
 
 afterEach(() => {
+  scopeApi.enabled = false;
+  scopeApi.bootstrap.mockReset();
+  scopeApi.refreshSnapshot.mockReset();
+  scopeApi.saveSettings.mockClear();
+  scopeApi.setMediaSettings.mockClear();
+  scopeApi.selectMedia.mockClear();
+  scopeApi.startJobs.mockClear();
+  cleanup();
   vi.useRealTimers();
 });
 
@@ -742,5 +829,228 @@ describe('EnhancePanel', () => {
       then_upscale: false,
       then_scale: 3,
     });
+  });
+
+  it('the switch shows only with two or more files', async () => {
+    const p1 = photoMedia();
+    const p2: MediaItem = { ...photoMedia(), id: 'photo-2', name: 'Bridge.jpg', selected: false };
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    snapshot.media = [p1];
+    const actions = makeActions();
+    const mounted = render(EnhancePanel, {
+      props: {
+        view: { ...view, snapshot, selectedMedia: p1 },
+        actions,
+        editPrompt: '',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+
+    // One file: no Applies to switch.
+    expect(screen.queryByRole('radiogroup', { name: 'Applies to' })).toBeNull();
+
+    // Two photos: Applies to switch with All photos / This photo.
+    snapshot.media = [p1, p2];
+    await mounted.rerender({
+      view: { ...view, snapshot: { ...snapshot, media: [p1, p2] }, selectedMedia: p1 },
+    });
+    const group = screen.getByRole('radiogroup', { name: 'Applies to' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((r) => [r.textContent?.trim(), r.getAttribute('aria-checked')])).toEqual([
+      ['All photos', 'true'],
+      ['This photo', 'false'],
+    ]);
+
+    // Edit task: no Applies to switch even with two photos.
+    await mounted.rerender({
+      view: {
+        ...view,
+        snapshot: { ...snapshot, media: [p1, p2] },
+        settings: { ...view.settings, task: 'edit' },
+        selectedMedia: p1,
+      },
+    });
+    expect(screen.queryByRole('radiogroup', { name: 'Applies to' })).toBeNull();
+  });
+});
+
+describe('Applies to scope switch (W-24)', () => {
+  function twoPhotoHost(): AppSnapshot {
+    const snapshot = demoSnapshot();
+    snapshot.runtime.worker = 'ready';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.8.0',
+      features: ['image_multi_fix', 'fix_strength'],
+      model_formats: ['pth'],
+      video_engines: [],
+    };
+    const p1: MediaItem = {
+      ...photoMedia(),
+      id: 'photo-1',
+      name: 'Market.jpg',
+      path: '/photos/Market.jpg',
+      selected: true,
+    };
+    const p2: MediaItem = {
+      ...photoMedia(),
+      id: 'photo-2',
+      name: 'Bridge.jpg',
+      path: '/photos/Bridge.jpg',
+      selected: false,
+    };
+    snapshot.media = [p1, p2];
+    snapshot.settings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      quality: 'quick',
+      content: 'photo',
+      output_scale: 4,
+      selected_model_id: 'localsr_quick_x4_v1',
+      fixes: [],
+      fix_stages: [],
+      step_stages: [],
+      output_directory: '/Users/test/Desktop',
+      output_format: 'png',
+      device_id: 'mps',
+      tile_size: 256,
+      check_updates_at_launch: false,
+    };
+    return snapshot;
+  }
+
+  async function mountTwoPhotos(snapshot: AppSnapshot) {
+    scopeApi.enabled = true;
+    const live = structuredClone(snapshot);
+    scopeApi.bootstrap.mockResolvedValue(structuredClone(live));
+    scopeApi.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+    scopeApi.setMediaSettings.mockImplementation(
+      async (mediaId: string, own: EnhanceSettings | null) => {
+        const target = live.media.find((m) => m.id === mediaId);
+        if (target) target.own_settings = own ? structuredClone(own) : null;
+      },
+    );
+    scopeApi.saveSettings.mockImplementation(async (next: UiSettings) => {
+      live.settings = structuredClone(next);
+    });
+    scopeApi.selectMedia.mockImplementation(async (id: string) => {
+      live.media = live.media.map((m) => ({ ...m, selected: m.id === id }));
+    });
+    render(App);
+    const scope = await screen.findByRole('radiogroup', { name: 'Applies to' });
+    return { scope, live };
+  }
+
+  it('This photo copies the shared settings to the open photo', async () => {
+    const user = userEvent.setup();
+    const { scope } = await mountTwoPhotos(twoPhotoHost());
+    const thisPhoto = within(scope).getByRole('radio', { name: 'This photo' });
+
+    await user.click(thisPhoto);
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    const [mediaId, copied] = scopeApi.setMediaSettings.mock.calls[0];
+    expect(mediaId).toBe('photo-1');
+    expect(copied).toEqual(
+      expect.objectContaining({
+        quality: 'quick',
+        content: 'photo',
+        output_scale: 4,
+        selected_model_id: 'localsr_quick_x4_v1',
+      }),
+    );
+    const record = copied as unknown as Record<string, unknown>;
+    expect(record.output_directory).toBeUndefined();
+    expect(record.device_id).toBeUndefined();
+    expect(thisPhoto.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it("a change goes to the photo's own settings when it has them", async () => {
+    const user = userEvent.setup();
+    const { scope, live } = await mountTwoPhotos(twoPhotoHost());
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.saveSettings.mockClear();
+    scopeApi.setMediaSettings.mockClear();
+
+    const sharedScaleBefore = live.settings.output_scale;
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: '2×' }));
+
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    expect(scopeApi.setMediaSettings).toHaveBeenCalledWith(
+      'photo-1',
+      expect.objectContaining({ output_scale: 2 }),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+    expect(live.settings.output_scale).toBe(sharedScaleBefore);
+  });
+
+  it('All photos drops them', async () => {
+    const user = userEvent.setup();
+    const { scope } = await mountTwoPhotos(twoPhotoHost());
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.setMediaSettings.mockClear();
+
+    const allPhotos = within(scope).getByRole('radio', { name: 'All photos' });
+    expect(allPhotos.getAttribute('title')).toBe(
+      "Drops this photo's own settings and uses the shared ones.",
+    );
+    await user.click(allPhotos);
+
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledWith('photo-1', null));
+    expect(allPhotos.getAttribute('aria-checked')).toBe('true');
+    const status = document.querySelector('.status-bar [role="status"]');
+    expect(status?.textContent).toContain('Market.jpg uses the shared settings again.');
+  });
+
+  it('Ctrl+Z restores item-scoped settings without touching shared settings, and Redo reapplies them', async () => {
+    const user = userEvent.setup();
+    const { scope, live } = await mountTwoPhotos(twoPhotoHost());
+    // Give photo-1 its own settings and change Size to 2×.
+    await user.click(within(scope).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() => expect(scopeApi.setMediaSettings).toHaveBeenCalledTimes(1));
+    scopeApi.saveSettings.mockClear();
+    scopeApi.setMediaSettings.mockClear();
+
+    const sizeGroup = screen.getByRole('radiogroup', { name: 'Size' });
+    await user.click(within(sizeGroup).getByRole('radio', { name: '2×' }));
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 2 }),
+      ),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+
+    // Ctrl+Z undoes photo-1's Size back to 4× via set_media_settings and announces Undone: Size.
+    await user.keyboard('{Control>}z{/Control}');
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 4 }),
+      ),
+    );
+    expect(scopeApi.saveSettings).not.toHaveBeenCalled();
+    expect(live.settings.output_scale).toBe(4);
+    expect(document.querySelector('.status-bar [role="status"]')?.textContent).toContain(
+      'Undone: Size',
+    );
+
+    // Ctrl+Shift+Z redoes photo-1's Size back to 2× and announces Redone: Size.
+    await user.keyboard('{Control>}{Shift>}z{/Shift}{/Control}');
+    await waitFor(() =>
+      expect(scopeApi.setMediaSettings).toHaveBeenLastCalledWith(
+        'photo-1',
+        expect.objectContaining({ output_scale: 2 }),
+      ),
+    );
+    expect(document.querySelector('.status-bar [role="status"]')?.textContent).toContain(
+      'Redone: Size',
+    );
   });
 });

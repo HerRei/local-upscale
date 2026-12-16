@@ -1656,6 +1656,11 @@ select:focus-visible {
   font-size: var(--text-lg);
   font-weight: 500;
 }
+.media-copy strong.has-own-settings {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .media-copy span {
   color: var(--secondary);
   font-size: var(--text-md);
@@ -3007,6 +3012,18 @@ select:focus-visible {
 }
 .seg-inline.task-switch {
   grid-template-columns: minmax(max-content, 1.45fr) minmax(0, 1fr);
+}
+.seg-inline.scope-switch {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.seg-inline.scope-switch button {
+  padding: 0 var(--space-3);
+}
+.scope-row .panel-label {
+  white-space: nowrap;
+}
+.top-section > .panel-row + .panel-row {
+  margin-top: 0;
 }
 .seg-inline button:disabled {
   cursor: not-allowed;
