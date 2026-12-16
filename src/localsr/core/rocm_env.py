@@ -513,18 +513,6 @@ def _visible_rocm_arches(
     return list(arches) if arches is not None else None
 
 
-def is_rocm_gfx906(
-    device_type: str,
-    device_index: int | None = None,
-    *,
-    torch_module: Any = None,
-) -> bool:
-    """Whether ``(device_type, device_index)`` resolves to a ROCm ``gfx906`` GPU."""
-    if device_type != "cuda":
-        return False
-    return rocm_gfx_arch(device_index, torch_module=torch_module) == GFX906_ARCH
-
-
 def target_device_is_gfx906(
     device: str | Any | None,
     *,

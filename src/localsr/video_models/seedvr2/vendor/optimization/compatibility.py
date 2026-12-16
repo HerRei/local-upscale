@@ -684,11 +684,12 @@ if not os.environ.get("SEEDVR2_OPTIMIZATIONS_LOGGED"):
 def _probe_bfloat16_support() -> bool:
     if not torch.cuda.is_available():
         return True
-    from localsr.core.rocm_env import is_rocm_gfx906
-
-    # Radeon VII (gfx906) emulates BF16 in software (8-85x slower); stay on FP16.
-    if is_rocm_gfx906("cuda", 0, torch_module=torch):
-        return False
+    # SeedVR2 DiT overflows in FP16 on ROCm (14.3/10.7/10.9/11.0/10.7 dB vs BF16 on
+    # Radeon VII gfx906, 16 Dec 2026; 9.9-11.3 dB on RX 9060 XT gfx1200 in lane 136).
+    # Keep BF16 on ROCm (on gfx906 with GEMM unset, BF16 runs at 20.7 s/frame vs
+    # 176.7 with GEMM=0 and stays within the 30.3-34.5 dB VII noise floor).
+    if getattr(getattr(torch, "version", None), "hip", None):
+        return True
     try:
         a = torch.randn(8, 8, dtype=torch.bfloat16, device='cuda:0')
         _ = torch.matmul(a, a)

@@ -120,16 +120,15 @@ def resolve_seedvr2_compute_dtype(
     *,
     torch_module=None,
 ) -> torch.dtype:
-    """Avoid emulated BF16 for SeedVR2 on ROCm gfx906; leave every other GPU unchanged."""
+    """Return SeedVR2's compute dtype, keeping BF16 on ROCm (including gfx906).
+
+    On ROCm, SeedVR2 DiT overflows in FP16 (14.3/10.7/10.9/11.0/10.7 dB vs BF16 on
+    Radeon VII gfx906, 16 Dec 2026; 9.9-11.3 dB on RX 9060 XT gfx1200 in lane 136).
+    Keeping BF16 on gfx906 with the GEMM-unset allowlist runs at 20.7 s/frame vs
+    176.7 s/frame with GEMM=0 and stays within the 30.3-34.5 dB VII noise floor.
+    """
+    del device
     mod = torch if torch_module is None else torch_module
-    dev = mod.device(device)
-    if dev.type == "cuda":
-        from localsr.core.rocm_env import is_rocm_gfx906
-
-        if is_rocm_gfx906(dev.type, dev.index, torch_module=mod):
-            from localsr.core.cuda_precision import choose_cuda_bf16_dtype
-
-            return choose_cuda_bf16_dtype(dev, fp16_safe=True, torch_module=mod)
     return mod.bfloat16 if default_dtype is None else default_dtype
 
 

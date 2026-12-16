@@ -510,8 +510,80 @@ def test_gfx906_never_auto_picks_emulated_bf16_in_helper_or_engines(monkeypatch)
     dtype_vosr, _ = vosr_sr.configure_device(torch.device("cuda:0"))
     assert dtype_vosr == torch.float16
 
-    # SeedVR2 must also avoid emulated bf16 on gfx906 and use fp16.
-    assert seedvr2_engine.resolve_seedvr2_compute_dtype("cuda:0") == torch.float16
+    # SeedVR2 DiT overflows in fp16 on ROCm (14.3/10.7/10.9/11.0/10.7 dB vs bf16 on Radeon VII
+    # gfx906, 16 Dec 2026; 9.9-11.3 dB on RX 9060 XT gfx1200). Keep SeedVR2 on bf16 on gfx906
+    # (20.7 s/frame with GEMM unset vs 176.7 with GEMM=0, within the 30.3-34.5 dB VII noise floor).
+    assert seedvr2_engine.resolve_seedvr2_compute_dtype("cuda:0") == torch.bfloat16
+
+
+@pytest.mark.parametrize(
+    "arch,major,minor",
+    [
+        ("gfx906:sramecc+:xnack-", 9, 0),
+        ("gfx1200", 12, 0),
+    ],
+)
+def test_seedvr2_keeps_bf16_and_never_auto_picks_fp16_on_rocm(
+    monkeypatch, tmp_path, arch, major, minor
+):
+    """No automatic path may pick fp16 compute for SeedVR2 DiT on ROCm (gfx906 or gfx1200)."""
+    from localsr.core.rocm_env import GFX906_GEMM_SAFE_MODELS, MIOPEN_GEMM_ENV
+    from localsr.video_models.seedvr2 import engine as seedvr2_engine
+    from localsr.video_models.seedvr2.vendor.core import generation_utils
+    from localsr.video_models.seedvr2.vendor.optimization import compatibility
+
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2.0",
+        devices={0: SimpleNamespace(major=major, minor=minor, gcnArchName=arch)},
+    )
+    monkeypatch.delenv(MIOPEN_GEMM_ENV, raising=False)
+    monkeypatch.setenv("LOCALSR_CUDA_NON_NATIVE_BF16", "fp32")
+
+    # 1. Engine helper stays bf16 on both gfx906 and gfx1200.
+    assert seedvr2_engine.resolve_seedvr2_compute_dtype("cuda:0") == torch.bfloat16
+
+    # 2. Vendor compatibility probe stays bf16 (never falls back to fp16) on ROCm.
+    bf16_ok = compatibility._probe_bfloat16_support()
+    assert bf16_ok is True
+    computed_dtype = torch.bfloat16 if bf16_ok else torch.float16
+    assert computed_dtype == torch.bfloat16
+
+    # 3. Full SeedVR2Engine.__init__ context setup keeps bf16 compute_dtype and GEMM unset.
+    monkeypatch.setattr(generation_utils, "BFLOAT16_SUPPORTED", bf16_ok)
+    monkeypatch.setattr(generation_utils, "COMPUTE_DTYPE", computed_dtype)
+    monkeypatch.setattr(
+        seedvr2_engine,
+        "setup_generation_context",
+        generation_utils.setup_generation_context,
+    )
+    seen: dict[str, object] = {}
+
+    def _fake_prepare_runner(**kw):
+        seen["runner_compute_dtype"] = kw["ctx"]["compute_dtype"]
+        return SimpleNamespace(), {}
+
+    def _fake_load_text_embeddings(_pkg_dir, _dev, dtype, _debug):
+        seen["text_embed_dtype"] = dtype
+        return {}
+
+    monkeypatch.setattr(seedvr2_engine, "prepare_runner", _fake_prepare_runner)
+    monkeypatch.setattr(seedvr2_engine, "load_text_embeddings", _fake_load_text_embeddings)
+
+    (tmp_path / seedvr2_engine.VAE_FILENAME).write_bytes(b"")
+    (tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf").write_bytes(b"")
+
+    eng = seedvr2_engine.SeedVR2Engine(
+        str(tmp_path),
+        device="cuda:0",
+        precision="fp16",
+        low_memory=True,
+    )
+    assert eng.ctx["compute_dtype"] == torch.bfloat16
+    assert seen["runner_compute_dtype"] == torch.bfloat16
+    assert seen["text_embed_dtype"] == torch.bfloat16
+    assert "seedvr2" in GFX906_GEMM_SAFE_MODELS
+    assert os.environ.get(MIOPEN_GEMM_ENV) is None
 
 
 def test_triton_warmup_never_picks_bf16_on_gfx906(monkeypatch):
