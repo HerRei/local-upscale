@@ -38,6 +38,96 @@ def test_mps_configuration_loads_weights_via_cpu_and_bounds_vae_work(tmp_path, m
     assert model.max_temporal_window == 5
 
 
+def test_seedvr2_mlx_vae_default_and_disable_switch(tmp_path, monkeypatch):
+    model_id = "seedvr2_3b_q4"
+    model = adapter.VIDEO_CATALOG_BY_ID[model_id]
+    checkpoint = next(file.filename for file in model.files if file.role == "dit")
+    (tmp_path / checkpoint).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        adapter,
+        "setup_generation_context",
+        lambda **_: {"dit_device": "mps", "compute_dtype": torch.bfloat16},
+    )
+    monkeypatch.setattr(adapter, "prepare_runner", lambda **_: (object(), {}))
+    monkeypatch.setattr(adapter, "load_text_embeddings", lambda *args: {})
+    monkeypatch.setattr(adapter, "_should_use_mlx_dit", lambda *_: True)
+
+    # Mock hardware check inside _should_use_mlx_vae without bypassing env checks.
+    monkeypatch.delenv("LOCALSR_DISABLE_SEEDVR2_MLX_VAE", raising=False)
+    monkeypatch.delenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE", raising=False)
+    monkeypatch.setattr(adapter, "_mlx_vae_hardware_supported", lambda: True, raising=False)
+
+    default = adapter.SeedVR2Engine(str(tmp_path), "mps", "bf16", model_id=model_id)
+    assert default.ctx.get("use_mlx_vae", False) is True
+    assert default.ctx["use_mlx_dit"] is False
+
+    monkeypatch.setenv("LOCALSR_DISABLE_SEEDVR2_MLX_VAE", "1")
+    disabled = adapter.SeedVR2Engine(str(tmp_path), "mps", "bf16", model_id=model_id)
+    assert not disabled.ctx.get("use_mlx_vae", False)
+    assert disabled.ctx["use_mlx_dit"] is True
+
+    monkeypatch.delenv("LOCALSR_DISABLE_SEEDVR2_MLX_VAE", raising=False)
+    monkeypatch.setenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE", "0")
+    disabled_legacy = adapter.SeedVR2Engine(str(tmp_path), "mps", "bf16", model_id=model_id)
+    assert not disabled_legacy.ctx.get("use_mlx_vae", False)
+    assert disabled_legacy.ctx["use_mlx_dit"] is True
+
+
+def test_seedvr2_mlx_vae_area_gate_covers_720p_and_falls_back_above_720p(monkeypatch):
+    seen = []
+    model = adapter.SeedVR2Engine.__new__(adapter.SeedVR2Engine)
+    model.device = "mps"
+    model._mlx_vae_enabled = True
+    model._mlx_dit_enabled = True
+    model.ctx = {
+        "dit_device": "mps",
+        "vae_device": "mps",
+        "compute_dtype": torch.bfloat16,
+        "text_embeds": {"loaded": True},
+    }
+    model.runner, model.debug = object(), SimpleNamespace()
+
+    monkeypatch.setattr(adapter, "_release_phase_cache", lambda *_: None, raising=False)
+    model._release_phase_cache = lambda: None
+
+    def make_gen_info(dims):
+        def fake_info(**kwargs):
+            kwargs["ctx"]["true_target_dims"] = dims
+            return kwargs["images"], {}
+
+        return fake_info
+
+    def fake_encode(_runner, **kwargs):
+        ctx = kwargs["ctx"]
+        seen.append(("encode", ctx["true_target_dims"], ctx["use_mlx_vae"], ctx["use_mlx_dit"]))
+        return ctx
+
+    monkeypatch.setattr(adapter, "encode_all_batches", fake_encode)
+    monkeypatch.setattr(adapter, "upscale_all_batches", lambda _r, **kw: kw["ctx"])
+    monkeypatch.setattr(adapter, "decode_all_batches", lambda _r, **kw: kw["ctx"])
+
+    def fake_post(**kwargs):
+        ctx = kwargs["ctx"]
+        ctx["final_video"] = torch.zeros((5, 8, 8, 3), dtype=torch.float32)
+        return ctx
+
+    monkeypatch.setattr(adapter, "postprocess_all_batches", fake_post)
+    monkeypatch.setattr(
+        model, "_mlx_vae_phase", lambda ctx, encode: adapter.contextmanager(lambda: (yield))()
+    )
+
+    frames = [np.zeros((8, 8, 3), dtype=np.uint8) for _ in range(5)]
+    for dims in ((540, 960), (720, 1280), (1080, 1920)):
+        monkeypatch.setattr(adapter, "compute_generation_info", make_gen_info(dims))
+        model.process_frames(frames, resolution=dims[0], batch_size=5)
+
+    assert seen == [
+        ("encode", (540, 960), True, False),
+        ("encode", (720, 1280), True, False),
+        ("encode", (1080, 1920), False, True),
+    ]
+
+
 def test_smaller_output_is_prepared_on_cpu_before_buffering():
     frame = np.zeros((3840, 2160, 3), dtype=np.uint8)
     frame[:1920, :, 0] = 255

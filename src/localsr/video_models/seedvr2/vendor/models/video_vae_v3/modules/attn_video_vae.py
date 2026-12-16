@@ -1332,6 +1332,13 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
 
     def _encode(
         self, x: torch.Tensor, memory_state: MemoryState = MemoryState.DISABLED) -> torch.Tensor:
+        # Modified for LocalSR: the optional phase can evaluate supported tiles in MLX.
+        mlx_tile = getattr(self, "_localsr_mlx_vae_tile", None)
+        if mlx_tile is not None:
+            output = mlx_tile(x, memory_state)
+            if output is not None:
+                return output
+
         # Only transfer if not already on correct device
         _x = x if x.device == self.device else x.to(self.device)
         
@@ -1354,6 +1361,13 @@ class VideoAutoencoderKL(diffusers.AutoencoderKL):
 
     def _decode(
         self, z: torch.Tensor, memory_state: MemoryState = MemoryState.DISABLED) -> torch.Tensor:
+        # Modified for LocalSR: the optional phase can evaluate supported tiles in MLX.
+        mlx_tile = getattr(self, "_localsr_mlx_vae_tile", None)
+        if mlx_tile is not None:
+            output = mlx_tile(z, memory_state)
+            if output is not None:
+                return output
+
         # Only transfer if not already on correct device
         _z = z if z.device == self.device else z.to(self.device)
         
