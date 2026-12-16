@@ -1920,7 +1920,13 @@ class WorkerServer:
                 send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
             return
         if self.active_job_id is not None:
-            send_message(PatchFailed(patch_id=patch_id, error_message="A job is already running."))
+            send_message(
+                PatchFailed(
+                    patch_id=patch_id,
+                    error_message="A job is already running.",
+                    error_code="errors.worker.jobAlreadyRunning",
+                )
+            )
             return
         from localsr.worker.patch_preview import PatchCache, PatchRunner
 
@@ -2516,7 +2522,9 @@ class WorkerServer:
                         if self.active_job_id is not None:
                             send_message(
                                 JobFailed(
-                                    job_id=data["job_id"], error_message="A job is already running."
+                                    job_id=data["job_id"],
+                                    error_message="A job is already running.",
+                                    error_code="errors.worker.jobAlreadyRunning",
                                 )
                             )
                             continue
@@ -2569,7 +2577,9 @@ class WorkerServer:
                         if self.active_job_id is not None:
                             send_message(
                                 JobFailed(
-                                    job_id=data["job_id"], error_message="A job is already running."
+                                    job_id=data["job_id"],
+                                    error_message="A job is already running.",
+                                    error_code="errors.worker.jobAlreadyRunning",
                                 )
                             )
                             continue
@@ -2651,6 +2661,7 @@ class WorkerServer:
                             BenchmarkFailed(
                                 job_id=str(data.get("job_id") or ""),
                                 error_message="The inference worker is already busy.",
+                                error_code="errors.worker.busy",
                             )
                         )
                         continue
@@ -3282,7 +3293,11 @@ class WorkerServer:
         if not 2 <= len(ids) <= MAX_BATCH_PHOTOS:
             for job_id in known:
                 send_message(
-                    JobFailed(job_id=job_id, error_message="The photo batch request is invalid.")
+                    JobFailed(
+                        job_id=job_id,
+                        error_message="The photo batch request is invalid.",
+                        error_code="errors.worker.invalidPhotoBatch",
+                    )
                 )
             return
         for job in named:

@@ -110,6 +110,7 @@ const api = vi.hoisted(() => ({
   getCacheSize: vi.fn(async () => 0),
   clearCache: vi.fn(async () => 0),
   setRunLowPriority: vi.fn(async () => undefined),
+  setNativeStrings: vi.fn(async () => undefined),
   chooseMediaFiles: vi.fn(async (): Promise<string[]> => []),
   chooseMediaFolder: vi.fn(
     async (): ReturnType<typeof import('./lib/api').chooseMediaFolder> => null,

@@ -1711,11 +1711,21 @@ pub async fn choose_engine_manifest(
     let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
         return Ok(None);
     };
+    let strings = state.native_strings_snapshot();
     let dialog = app
         .dialog()
         .file()
-        .set_title("Choose engine payload manifest")
-        .add_filter("Engine payload manifest", &["json"]);
+        .set_title(strings.get(
+            "native.dialog.chooseEngineManifestTitle",
+            "Choose engine payload manifest",
+        ))
+        .add_filter(
+            strings.get(
+                "native.dialog.engineManifestFilter",
+                "Engine payload manifest",
+            ),
+            &["json"],
+        );
     let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
         .await
         .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;

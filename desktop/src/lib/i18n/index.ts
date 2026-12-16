@@ -113,6 +113,20 @@ export function translate(
   return translateFromCatalogs(key, params, locale, CATALOGS);
 }
 
+/** Resolve the active-locale template string without interpolating `{{...}}` placeholders. */
+export function translateTemplate(
+  key: MessageKey,
+  count?: number,
+  locale: ActiveLocale = getLocale(),
+): string {
+  if (locale === 'pseudo') {
+    return lookupPseudo(key, count) ?? key;
+  }
+  const active =
+    locale !== 'en' ? lookupInCatalog(CATALOGS[locale], key, count, locale) : undefined;
+  return active ?? lookupInCatalog(CATALOGS.en, key, count, 'en') ?? key;
+}
+
 export const t: Readable<Translator> = derived(activeLocale, ($locale) => {
   return (key: MessageKey, params?: TranslationParams) => translate(key, params, $locale);
 });

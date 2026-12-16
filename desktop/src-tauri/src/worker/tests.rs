@@ -2895,6 +2895,44 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
     assert_eq!(finished_notice(&state, &done), None);
 }
 
+#[test]
+fn finished_notice_uses_localized_native_strings_when_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.fileReady".into(),
+                "{{name}} ist fertig.".into(),
+            ),
+            (
+                "native.notification.skippedSuffix".into(),
+                "{{base}} Eine Korrektur wurde übersprungen.".into(),
+            ),
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a"})).as_deref(),
+        Some("a ist fertig.")
+    );
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur skipped"})).as_deref(),
+        Some("a ist fertig. Eine Korrektur wurde übersprungen.")
+    );
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "no faces"}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Blur übersprungen: no faces")
+    );
+}
+
 fn ready_for_batches(state: &AppState) {
     *lock(&state.engine).unwrap() = Some(
         serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,

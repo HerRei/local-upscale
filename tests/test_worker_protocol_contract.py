@@ -634,3 +634,51 @@ def test_rust_and_typescript_contract_types_have_the_same_field_names():
         rust_only, ts_only = RUST_TS_DIFFERENCES.get(name, (set(), set()))
         assert rust[name] - typescript[name] == rust_only, name
         assert typescript[name] - rust[name] == ts_only, name
+
+
+def test_worker_failure_messages_carry_optional_error_code_without_breaking_legacy_wire_format():
+    from localsr.protocol.messages import (
+        BenchmarkFailed,
+        JobFailed,
+        MediaProbeFailed,
+        PatchFailed,
+        PreviewFailed,
+    )
+
+    # Without error_code, legacy payloads omit the new optional fields.
+    plain_job = _message(JobFailed(job_id="j1", error_message="boom"))
+    assert "error_code" not in plain_job["data"]
+    assert "error_params" not in plain_job["data"]
+
+    coded_job = _message(
+        JobFailed(
+            job_id="j2",
+            error_message="A job is already running.",
+            error_code="errors.worker.jobAlreadyRunning",
+        )
+    )
+    assert coded_job["data"]["error_code"] == "errors.worker.jobAlreadyRunning"
+    assert "error_params" not in coded_job["data"]
+
+    coded_probe = _message(
+        MediaProbeFailed(
+            media_path="/tmp/a.mp4",
+            error_message="No video",
+            error_code="errors.probe.noVideo",
+            error_params={"name": "a.mp4"},
+        )
+    )
+    assert coded_probe["data"]["error_code"] == "errors.probe.noVideo"
+    assert coded_probe["data"]["error_params"] == {"name": "a.mp4"}
+
+    for msg in (
+        BenchmarkFailed(job_id="b1", error_message="busy", error_code="errors.worker.busy"),
+        PatchFailed(
+            patch_id="p1", error_message="busy", error_code="errors.worker.jobAlreadyRunning"
+        ),
+        PreviewFailed(
+            image_path="/tmp/a.png", error_message="slow", error_code="errors.worker.previewTimeout"
+        ),
+    ):
+        payload = _message(msg)
+        assert payload["data"]["error_code"].startswith("errors.worker.")

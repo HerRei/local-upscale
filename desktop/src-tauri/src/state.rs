@@ -215,6 +215,10 @@ pub struct AppState {
     pub last_saved_copy: Mutex<Option<PathBuf>>,
     /// The recent revisions of the window's state (`get_snapshot_changes`).
     pub snapshot_ledger: Mutex<crate::snapshot_changes::SnapshotLedger>,
+    /// Localized labels pushed by the frontend for native menus, tray, dialogs, and notifications.
+    pub native_strings: Mutex<crate::native_strings::NativeStrings>,
+    /// Whether the View menu currently labels the comparison sides as Reference / Showing Result.
+    pub compare_reference_is_result: AtomicBool,
 }
 
 impl AppState {
@@ -388,6 +392,8 @@ impl AppState {
             output_fallback,
             last_saved_copy: Mutex::new(None),
             snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
+            native_strings: Mutex::new(crate::native_strings::NativeStrings::default()),
+            compare_reference_is_result: AtomicBool::new(false),
         })
     }
 
@@ -403,6 +409,13 @@ impl AppState {
         self.startup_notices
             .lock()
             .map(|mut notices| std::mem::take(&mut *notices))
+            .unwrap_or_default()
+    }
+
+    pub fn native_strings_snapshot(&self) -> crate::native_strings::NativeStrings {
+        self.native_strings
+            .lock()
+            .map(|strings| strings.clone())
             .unwrap_or_default()
     }
 

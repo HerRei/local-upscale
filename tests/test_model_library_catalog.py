@@ -200,3 +200,38 @@ def test_relative_time_is_a_measured_weight_that_defaults_to_not_measured() -> N
     exported = {entry["model_id"]: entry for entry in build_manifest()["models"]}
     assert exported["hat_s_x4"]["relative_time"] == CATALOG_BY_ID["hat_s_x4"].relative_time
     assert all("relative_time" in entry for entry in exported.values())
+
+
+def test_export_desktop_catalog_check_catches_stale_en_locale_model_copy(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    en_source = ROOT / "desktop" / "src" / "locales" / "en.json"
+    en_data = json.loads(en_source.read_text(encoding="utf-8"))
+    en_data["modelCatalog.span_photo_x4.description"] = "Stale English description."
+    stale_en = tmp_path / "en.json"
+    stale_en.write_text(json.dumps(en_data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "export_desktop_catalog.py"),
+            "--check",
+            "--en-locale",
+            str(stale_en),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "modelCatalog.span_photo_x4.description" in result.stderr
+
+    ok = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "export_desktop_catalog.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr

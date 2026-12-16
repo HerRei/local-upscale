@@ -15,7 +15,8 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
-  import { formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import { buildNativeStrings } from './lib/i18n/nativeStrings';
   import { createThemeController } from './lib/theme';
 
   import {
@@ -4274,6 +4275,13 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    unlisteners.push(
+      activeLocale.subscribe((locale) => {
+        if (api.isTauri()) {
+          void api.setNativeStrings?.(buildNativeStrings(locale)).catch(() => {});
+        }
+      }),
+    );
     const compactQuery =
       typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
     const syncCompact = (): void => {
