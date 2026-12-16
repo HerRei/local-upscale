@@ -44,8 +44,11 @@ MAC_COMPACT_METAL_BYTES = int(5.3 * GIB)
 MAC_RESIDENT_FREE_BYTES = 9 * GIB
 MAC_COMPACT_CACHE_BYTES = 64 * 1024**2
 MAC_COMPACT_TILE = (512, 384)
+MAC_COMPACT_LARGE_OUTPUT_TILE = (384, 384)
 MAC_COMPACT_WINDOW = 13
-MAC_COMPACT_OUTPUT = (1920, 1080)
+MAC_COMPACT_STANDARD_OUTPUT = (1920, 1080)
+MAC_COMPACT_OUTPUT = (3842, 2160)
+MAC_COMPACT_MODEL_OUTPUT = (3416, 1920)
 
 # FlashVSR outputs 8n - 3 frames when fed 8n + 1 frames (n >= 3).
 # Window 37 + 4 repeated tail frames = 41 = 8*5 + 1, yielding 37 outputs with
@@ -566,14 +569,22 @@ def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, in
 
 def compact_mac_output_issue(in_width: int, in_height: int, resolution: int) -> str | None:
     """Only admit the compact plan's measured output envelope and recommend a target that fits."""
+
+    def fits(width: int, height: int) -> bool:
+        work_w, work_h = model_size(in_width, in_height, width, height)
+        return (
+            max(width, height) <= MAC_COMPACT_OUTPUT[0]
+            and min(width, height) <= MAC_COMPACT_OUTPUT[1]
+            and max(work_w, work_h) <= MAC_COMPACT_MODEL_OUTPUT[0]
+            and min(work_w, work_h) <= MAC_COMPACT_MODEL_OUTPUT[1]
+        )
+
     out_width, out_height = output_size(in_width, in_height, resolution)
-    long_edge, short_edge = MAC_COMPACT_OUTPUT
-    if max(out_width, out_height) <= long_edge and min(out_width, out_height) <= short_edge:
+    if fits(out_width, out_height):
         return None
     detail = f"{min(out_width, out_height)} px won’t fit right now."
-    for target in (short_edge, 720, 512, 256):
-        width, height = output_size(in_width, in_height, target)
-        if max(width, height) <= long_edge:
+    for target in (MAC_COMPACT_OUTPUT[1], 1440, 1080, 720, 512, 256):
+        if fits(*output_size(in_width, in_height, target)):
             return f"{detail} Use {target} px."
     return f"{detail} Use Per frame with Real-ESRGAN."
 
@@ -1045,7 +1056,13 @@ class FlashVSREngine:
                         "or fewer with the free memory on this Mac."
                     )
                 if tile_size is None:
-                    max_w, max_h = MAC_COMPACT_TILE if out_w >= out_h else MAC_COMPACT_TILE[::-1]
+                    long_edge, short_edge = MAC_COMPACT_STANDARD_OUTPUT
+                    if max(final_w, final_h) > long_edge or min(final_w, final_h) > short_edge:
+                        max_w, max_h = MAC_COMPACT_LARGE_OUTPUT_TILE
+                    else:
+                        max_w, max_h = (
+                            MAC_COMPACT_TILE if out_w >= out_h else MAC_COMPACT_TILE[::-1]
+                        )
                     tile_size = min(max_w, ceil_multiple(out_w)), min(max_h, ceil_multiple(out_h))
         plan = plan_tiles(
             out_w,
