@@ -18,9 +18,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import cpu_threads
+from . import cpu_threads, fast_cnn
 from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
+from .mps_quantise import quantise_core, quantise_core_hwc
 from .output_writer import OutputWriter
 from .rocm_env import configure_rocm_env_for_device, rocm_gfx_arch
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
@@ -215,6 +216,10 @@ def _require_finite(finite: torch.Tensor) -> None:
 def _quantise_8bit(values: torch.Tensor) -> torch.Tensor:
     """8-bit levels of model output: clamped to [0, 1], times 255, rounded half to even, all in
     float32. Every device must give the CPU's bytes for this; see _quantises_like_cpu."""
+    if values.device.type == "mps" and values.ndim == 3:
+        pixels = quantise_core(values)
+        if pixels is not None:
+            return pixels
     return values.to(torch.float32, copy=True).clamp_(0, 1).mul_(255.0).round_().to(torch.uint8)
 
 
@@ -512,7 +517,9 @@ class _LaunchedTile:
             raise UnstableRestorationError("NAFNet produced unstable SDR values or colour changes.")
         _require_finite(self.finite)
 
-    def pixels(self, float_output: bool, bit_depth: int) -> np.ndarray:
+    def pixels(
+        self, float_output: bool, bit_depth: int, *, interleaved: bool = False
+    ) -> np.ndarray:
         """The core's pixels, read back now."""
         core = self.core
         if float_output or bit_depth == 16:
@@ -520,6 +527,12 @@ class _LaunchedTile:
             self.require_usable()
             return _wide_pixels(core, float_output)
         if core.device.type != "cpu" and _quantises_like_cpu(core.device):
+            if interleaved and core.device.type == "mps" and core.ndim == 3 and core.shape[0] == 3:
+                hwc = quantise_core_hwc(core)
+                if hwc is not None:
+                    pixels = hwc.cpu()
+                    self.require_usable()
+                    return pixels.numpy().transpose(2, 0, 1)
             pixels = _quantise_8bit(core).cpu()
         else:
             pixels = _quantise_8bit(core.cpu())
@@ -640,11 +653,13 @@ class _GpuAhead:
         bit_depth: int,
         tile_size: int | None = None,
         frame_cache: VideoFixTileCache | None = None,
+        interleaved: bool = False,
     ):
         self.engine, self.tiles, self.image = engine, tiles, img_tensor
         self.info, self.device, self.precision = model_info, device, precision
         self.model, self.halo = model, halo
         self.float_output, self.bit_depth, self.tile_size = float_output, bit_depth, tile_size
+        self.interleaved = interleaved
         self.wide = float_output or bit_depth == 16
         self.rounds_here = not self.wide and _quantises_like_cpu(device)
         self.mark, self.synchronize = _queue_backend(device)
@@ -688,15 +703,27 @@ class _GpuAhead:
             left,
             keep=self.sources.setdefault(index, []),
         )
+        is_hwc = False
         if self.rounds_here:
-            core = _quantise_8bit(launched.core)
+            if (
+                self.interleaved
+                and launched.core.device.type == "mps"
+                and launched.core.ndim == 3
+                and launched.core.shape[0] == 3
+            ):
+                hwc = quantise_core_hwc(launched.core)
+                if hwc is not None:
+                    core = hwc
+                    is_hwc = True
+            if not is_hwc:
+                core = _quantise_8bit(launched.core)
         else:
             # A queued copy needs one dense block on the device.
             core = launched.core.to(torch.float32, memory_format=torch.contiguous_format, copy=True)
         flags = torch.stack([launched.finite, *launched.unstable])
         pixels = core.to("cpu", non_blocking=True)
         checks = flags.to("cpu", non_blocking=True)
-        self.pending[index] = (pixels, checks, self.mark(), (launched, core, flags))
+        self.pending[index] = (pixels, checks, self.mark(), is_hwc, (launched, core, flags))
 
     def take(self, index: int) -> np.ndarray | None:
         """Tile ``index``'s pixels, or None for the normal path; queues the next tile first."""
@@ -706,14 +733,17 @@ class _GpuAhead:
         if reused is not None:
             self.checked[index] = reused
             return reused.copy()
-        pixels, checks, event, _ = self.pending.pop(index)
+        pixels, checks, event, is_hwc, _ = self.pending.pop(index)
         event.synchronize()
         self.sources.pop(index, None)
         if not bool(checks[0]) or bool(checks[1:].any()):
             return None
         if self.wide:
             return _wide_pixels(pixels, self.float_output)
-        output = pixels.numpy() if self.rounds_here else _quantise_8bit(pixels).numpy()
+        if self.rounds_here:
+            output = pixels.numpy().transpose(2, 0, 1) if is_hwc else pixels.numpy()
+        else:
+            output = _quantise_8bit(pixels).numpy()
         if self.frame_cache is not None:
             self.checked[index] = output.copy()
         return output
@@ -898,6 +928,8 @@ class _TilesInstead(Exception):
 def _receptive_radius(model, architecture: str) -> int | None:
     """How far, in input pixels, an output pixel of these networks can see; None if unknown."""
     network = getattr(model, "model", model)
+    if not isinstance(network, torch.nn.Module):
+        return None
     if architecture == "PULSE":
         body = getattr(network, "body", None)
         # stem and head 3x3 (1 each), two 3x3 per block, Magic Kernel 5x5 alongside (2)
@@ -907,6 +939,25 @@ def _receptive_radius(model, architecture: str) -> int | None:
         # conv_1, three 3x3 Conv3XC per block, conv_2 and the upsampler's 3x3
         return 3 + 3 * len(blocks) if blocks else None
     return None
+
+
+def _effective_halo(model, architecture: str, halo: int, min_dim: int | None = None) -> int:
+    """Clamp a tiled halo to the 8-pixel-aligned receptive radius when lossless.
+
+    A pixel inside a tile depends only on input pixels within the network's receptive radius.
+    Keeping the halo on a multiple of 8 preserves 8x8 GPU convolution block alignment so
+    tiles match the full-halo and whole-frame output byte-for-byte. When an image dimension
+    is at most ``halo``, keep ``halo`` unchanged so border padding mode stays identical.
+    """
+    if halo <= 0 or os.environ.get("LOCALSR_DISABLE_MIN_HALO") == "1":
+        return halo
+    if min_dim is not None and min_dim <= halo:
+        return halo
+    radius = _receptive_radius(model, architecture)
+    if radius is None:
+        return halo
+    aligned = ((radius + 7) // 8) * 8
+    return min(halo, aligned)
 
 
 def _network_config(model, architecture: str, scale: int) -> tuple | None:
@@ -1312,6 +1363,7 @@ def _park_tensors(model, target: torch.device) -> list[tuple]:
     Each parameter keeps its identity (only its data moves), so wrappers that hold the
     module keep working once the data is back. Copies are exact in both directions.
     """
+    fast_cnn.clear_runtime_caches(model)
     moved: list[tuple] = []
     for module in _model_modules(model):
         for owner in module.modules():
@@ -1603,6 +1655,7 @@ class InferenceEngine:
                 from .restore_kernels import accelerate_restoration_model
 
                 accelerate_restoration_model(model, architecture)
+            fast_cnn.optimize_model(model, architecture)
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -1822,6 +1875,7 @@ class InferenceEngine:
         cancel_event: threading.Event | None = None,
         tile_size: int | None = None,
         on_direct_output: Callable[[np.ndarray], None] | None = None,
+        interleaved: bool = False,
     ) -> np.ndarray:
         """Render a tile, recovering unstable regions with more real context.
 
@@ -1856,6 +1910,7 @@ class InferenceEngine:
                 float_output=float_output,
                 bit_depth=bit_depth,
                 tile_size=tile_size,
+                **({"interleaved": True} if interleaved else {}),
             )
 
         try:
@@ -2095,6 +2150,7 @@ class InferenceEngine:
         photo: bool = False,
         tile_size: int | None = None,
         frame_cache: VideoFixTileCache | None = None,
+        interleaved: bool = False,
     ) -> "_GpuAhead | _NeuralEngineAhead | None":
         """The next tile's work, started while the loop handles this one, where the backend
         allows it: two Neural Engine runners for a ``photo``, or a GPU's queue (Apple; CUDA
@@ -2126,6 +2182,7 @@ class InferenceEngine:
             bit_depth=bit_depth,
             tile_size=tile_size,
             frame_cache=frame_cache,
+            interleaved=interleaved,
         )
 
     def _neural_engine_ahead(
@@ -2242,6 +2299,7 @@ class InferenceEngine:
         float_output: bool = False,
         bit_depth: int = 8,
         tile_size: int | None = None,
+        interleaved: bool = False,
     ) -> np.ndarray:
         """Run inference on a single tile and return the core output as uint8 or uint16 (C, H, W).
 
@@ -2263,6 +2321,7 @@ class InferenceEngine:
             core_left,
             float_output=float_output,
             bit_depth=bit_depth,
+            **({"interleaved": True} if interleaved else {}),
         )
 
     def _infer_tile(
@@ -2278,6 +2337,7 @@ class InferenceEngine:
         *,
         float_output: bool = False,
         bit_depth: int = 8,
+        interleaved: bool = False,
     ) -> np.ndarray:
         """Run one prepared tile input and return its core output.
 
@@ -2287,7 +2347,7 @@ class InferenceEngine:
         launched = self._launch_tile(
             tile_input, tile, model_info, device, precision, model, core_top, core_left
         )
-        return launched.pixels(float_output, bit_depth)
+        return launched.pixels(float_output, bit_depth, interleaved=interleaved)
 
     def _launch_tile(
         self,
@@ -2446,14 +2506,16 @@ class InferenceEngine:
         out_channels = model_info.out_channels
         output_dtype = np.float32 if float_output else np.uint8
 
-        def new_output() -> np.ndarray:
-            # A (C, H, W) view of (H, W, C) memory: video encoders want
-            # interleaved pixels, which then need no transposing copy.
-            return np.zeros((h * scale, w * scale, out_channels), dtype=output_dtype).transpose(
-                2, 0, 1
-            )
+        interleaved_8bit = not float_output and out_channels == 3
 
-        out_array = new_output()
+        def new_output() -> tuple[np.ndarray, np.ndarray]:
+            # A (C, H, W) view of (H, W, C) memory: video encoders want
+            # interleaved pixels, which then need no transposing copy. Every
+            # tile overwrites its core before the frame is returned.
+            hwc = np.empty((h * scale, w * scale, out_channels), dtype=output_dtype)
+            return hwc, hwc.transpose(2, 0, 1)
+
+        out_hwc, out_array = new_output()
 
         current_tile_size = select_cuda_restoration_tile_size(
             getattr(model_info, "architecture", ""), device, tile_size
@@ -2481,6 +2543,10 @@ class InferenceEngine:
         )
         if whole or whole_on_gpu:
             current_tile_size = max(w, h)
+        elif self._torch_route and getattr(model, "fixed_input_shape", None) is None:
+            halo = _effective_halo(
+                model, str(getattr(model_info, "architecture", "")), halo, min(h, w)
+            )
 
         ahead: _GpuAhead | _NeuralEngineAhead | None = None
         try:
@@ -2533,6 +2599,7 @@ class InferenceEngine:
                         safe_memory=safe_memory,
                         float_output=float_output,
                         tile_size=current_tile_size,
+                        interleaved=interleaved_8bit,
                         **({"frame_cache": frame_cache} if frame_cache is not None else {}),
                     )
 
@@ -2568,6 +2635,7 @@ class InferenceEngine:
                                     halo,
                                     model,
                                     float_output=float_output,
+                                    interleaved=interleaved_8bit,
                                 )
                             except UnstableRestorationError:
                                 # Recovered tile by tile, as before: a whole frame
@@ -2591,6 +2659,7 @@ class InferenceEngine:
                                 model,
                                 cancel_event=cancel_event,
                                 tile_size=current_tile_size,
+                                **({"interleaved": True} if interleaved_8bit else {}),
                                 **({"float_output": True} if float_output else {}),
                                 **(
                                     {"on_direct_output": functools.partial(remember_direct, i)}
@@ -2599,9 +2668,22 @@ class InferenceEngine:
                                 ),
                             )
 
-                        out_array[:, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w] = (
-                            out_core_np
-                        )
+                        if out_core_np.ndim == 3 and out_core_np.shape[0] == out_channels:
+                            core_hwc = out_core_np.transpose(1, 2, 0)
+                            if core_hwc.flags.c_contiguous:
+                                out_hwc[
+                                    t.out_y : t.out_y + t.out_h,
+                                    t.out_x : t.out_x + t.out_w,
+                                    :,
+                                ] = core_hwc
+                            else:
+                                out_array[
+                                    :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
+                                ] = out_core_np
+                        else:
+                            out_array[
+                                :, t.out_y : t.out_y + t.out_h, t.out_x : t.out_x + t.out_w
+                            ] = out_core_np
 
                         if tile_callback is not None:
                             tile_callback(
@@ -2634,7 +2716,7 @@ class InferenceEngine:
                         tile_callback(
                             "reset", None, None, 0, 0, w * scale, h * scale, current_tile_size
                         )
-                    out_array = new_output()
+                    out_hwc, out_array = new_output()
                     continue
 
                 except RuntimeError as e:
@@ -2684,7 +2766,7 @@ class InferenceEngine:
                                 h * scale,
                                 current_tile_size,
                             )
-                        out_array = new_output()
+                        out_hwc, out_array = new_output()
                         continue
                     raise
 
@@ -2850,6 +2932,11 @@ class InferenceEngine:
             getattr(model_info, "architecture", ""), device, tile_size
         )
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
+
+        if self._torch_route and getattr(model, "fixed_input_shape", None) is None:
+            halo = _effective_halo(
+                model, str(getattr(model_info, "architecture", "")), halo, min(h, w)
+            )
 
         writer = OutputWriter(
             (model_info.out_channels, h * scale, w * scale),
