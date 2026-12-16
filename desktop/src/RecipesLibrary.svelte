@@ -5,6 +5,8 @@
   import { formatBytes } from './lib/format';
   import { tabFromKey } from './lib/keyboard';
   import Dialog from './Dialog.svelte';
+  import InlineMessage from './InlineMessage.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import {
     MAX_RECIPE_PINS,
     recipeDetails,
@@ -34,6 +36,8 @@
     undefined;
   export let renameRecipe: (recipe: Recipe, name: string) => Promise<boolean>;
   export let deleteRecipe: (id: string) => Promise<boolean>;
+  export let actionError: ActionError | null = null;
+  export let onShowErrorDetails: ((error: ActionError) => void) | undefined = undefined;
 
   type GroupId = 'my' | 'recommended' | 'photo' | 'video';
   type Item =
@@ -359,6 +363,20 @@
       >
     </div>
   </div>
+
+  {#if actionError}
+    {@const activeError = actionError}
+    <div class="sheet-action-error">
+      <InlineMessage
+        raw={activeError.details || activeError.message}
+        message={formatActionErrorLine(activeError)}
+        context={activeError.context ?? ''}
+        onDetails={onShowErrorDetails && (activeError.details || activeError.context)
+          ? () => onShowErrorDetails?.(activeError)
+          : undefined}
+      />
+    </div>
+  {/if}
 
   <div class="sheet-body">
     <nav class="rail" aria-label="Recipe groups">

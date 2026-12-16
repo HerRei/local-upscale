@@ -1,6 +1,13 @@
 <script lang="ts">
+  import DetailsDialog from './DetailsDialog.svelte';
   import StatusBar from './StatusBar.svelte';
   import InlineMessage from './InlineMessage.svelte';
+  import {
+    formatActionErrorLine,
+    makeActionError,
+    type ActionError,
+    type MakeActionErrorOptions,
+  } from './lib/actionError';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -975,9 +982,8 @@
   let modalTitle = '';
   let modalMessage = '';
   let modalDetails: string[] = [];
-  let modalRawDetails = '';
-  let modalDetailsCopied = false;
-  let modalDetailsCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let actionError: ActionError | null = null;
+  let detailsDialog: ActionError | null = null;
   let modalElement: HTMLElement | undefined;
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
@@ -4429,7 +4435,6 @@
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
       if (panelNoteTimer) clearTimeout(panelNoteTimer);
       if (trashNoteTimer) clearTimeout(trashNoteTimer);
-      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
       clearRunThresholdTimers();
       for (const timer of savingTimers.values()) clearTimeout(timer);
       savingTimers.clear();
@@ -5417,6 +5422,7 @@
   function closeLibrary(): void {
     const returnToTry = libraryContext.slot === 'try';
     libraryOpen = false;
+    actionError = null;
     // Focus goes back to where the sheet was opened, as for Change….
     if (returnToTry)
       void tick().then(() =>
@@ -8845,6 +8851,7 @@
     // A dialog takes the input until it is answered; only Cancel, which ends work, still acts.
     if (
       (modalTitle ||
+        detailsDialog ||
         aboutOpen ||
         stopPrompt ||
         folderQuestion ||
@@ -9227,17 +9234,63 @@
     return mediaNamesForPaths(paths, snapshot.media);
   }
 
+  function buildActionContext(extra?: string): string {
+    const lines: string[] = [];
+    const activeModel =
+      settings.task === 'edit'
+        ? editModel
+        : settings.task === 'video'
+          ? selectedVideoModel
+          : selectedModel;
+    const modelName = activeModel ? modelDisplayName(snapshot, activeModel.model_id) : '';
+    if (modelName) lines.push(`Model: ${modelName}`);
+    if (selectedMedia?.kind) {
+      lines.push(`File type: ${selectedMedia.kind === 'video' ? 'video' : 'photo'}`);
+    }
+    if (extra?.trim()) lines.push(extra.trim());
+    return lines.join('\n');
+  }
+
+  function clearActionError(): void {
+    actionError = null;
+  }
+
+  /** Route a recoverable failure to Level 2 (status bar or open sheet InlineMessage), with Details on demand (G-4). */
+  function reportError(title: string, raw: unknown, options?: MakeActionErrorOptions): void {
+    const context = buildActionContext(options?.context);
+    actionError = makeActionError(title, raw, {
+      ...options,
+      ...(context ? { context } : {}),
+    });
+  }
+
+  function openDetailsDialog(error: ActionError): void {
+    detailsDialog = error;
+  }
+
+  /** Open the Level 3 structured Details dialog directly (for unexpected/fatal failures or user-clicked Details). */
+  function showDetailsDialog(title: string, raw: unknown, options?: MakeActionErrorOptions): void {
+    const context = buildActionContext(options?.context);
+    detailsDialog = makeActionError(title, raw, {
+      ...options,
+      ...(context ? { context } : {}),
+    });
+  }
+
+  function closeDetailsDialog(): void {
+    detailsDialog = null;
+  }
+
   function showModal(
     title: string,
     message: string,
     kind: 'message' | 'performance' | 'integrations' = 'message',
   ): void {
     const replacedCancel = modalConfirm?.cancel;
+    detailsDialog = null;
     modalTitle = title;
     modalMessage = message;
     modalDetails = [];
-    modalRawDetails = '';
-    modalDetailsCopied = false;
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
@@ -9321,16 +9374,11 @@
     modalTitle = '';
     modalMessage = '';
     modalDetails = [];
-    modalRawDetails = '';
-    modalDetailsCopied = false;
-    if (modalDetailsCopyTimer) {
-      clearTimeout(modalDetailsCopyTimer);
-      modalDetailsCopyTimer = undefined;
-    }
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
     integration = null;
+    actionError = null;
     onCancel?.();
   }
 
@@ -9489,31 +9537,10 @@
   }
 
   function showTrashDetailsModal(err: TrashErrorState): void {
-    const parsed = plainError(err.raw);
-    const payload = [
-      ...errorContextLines(),
-      err.path ? `File: ${err.path}` : '',
-      parsed.details || errorMessageText(err.raw),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    showModal(`Could not move to the ${trashWord}`, trashErrorMessage(err, trashWord));
-    modalRawDetails = payload;
-  }
-
-  async function copyModalRawDetails(): Promise<void> {
-    if (!modalRawDetails) return;
-    try {
-      await navigator.clipboard?.writeText(modalRawDetails);
-      modalDetailsCopied = true;
-      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
-      modalDetailsCopyTimer = setTimeout(() => {
-        modalDetailsCopied = false;
-        modalDetailsCopyTimer = undefined;
-      }, 2000);
-    } catch {
-      // Clipboard unavailable in this environment.
-    }
+    showDetailsDialog(`Could not move to the ${trashWord}`, err.raw ?? '', {
+      message: trashErrorMessage(err, trashWord),
+      context: err.path ? `File: ${err.path}` : undefined,
+    });
   }
 
   async function hideSingleResult(mediaId: string, result: ResultSummary): Promise<void> {
@@ -9717,6 +9744,7 @@
 
   function closeRecipesLibrary(): void {
     recipesLibraryOpen = false;
+    actionError = null;
     void tick().then(() => document.querySelector<HTMLButtonElement>('.recipes-trigger')?.focus());
   }
 
@@ -9831,6 +9859,9 @@
     },
     showTrashErrorDetails: () => {
       if (trashError) showTrashDetailsModal(trashError);
+    },
+    showActionErrorDetails: () => {
+      if (actionError) openDetailsDialog(actionError);
     },
     addToQueue,
     cancelSelectedImage,
@@ -10142,6 +10173,14 @@
     savedCopyNote,
     trashNote,
     trashError,
+    actionError:
+      customEditOpen ||
+      recipesLibraryOpen ||
+      libraryOpen ||
+      settingsOpen ||
+      Boolean(modalTitle && (modalKind === 'performance' || modalKind === 'integrations'))
+        ? null
+        : actionError,
     trashName: trashWord,
     canTrashResult,
     trashingResult: Boolean(selectedOutputJobId && trashingJobIds.has(selectedOutputJobId)),
@@ -10658,6 +10697,8 @@
     openSource={openAnySource}
     openExampleSource={api.openExampleSource}
     loadSpeeds={api.modelSpeeds}
+    actionError={customEditOpen ? null : actionError}
+    onShowErrorDetails={openDetailsDialog}
     {photoPlans}
     jobPhoto={libraryContext.slot !== 'browse' &&
     selectedMedia?.kind === 'image' &&
@@ -10687,6 +10728,8 @@
     {duplicateWorkflow}
     {renameRecipe}
     {deleteRecipe}
+    {actionError}
+    onShowErrorDetails={openDetailsDialog}
   />
 {/if}
 
@@ -10726,6 +10769,8 @@
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
     linuxMenuBusy={$linuxMenuBusy}
+    {actionError}
+    onShowErrorDetails={openDetailsDialog}
     portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
@@ -10752,6 +10797,7 @@
     onClose={() => {
       settingsOpen = false;
       settingsFocusTarget = null;
+      actionError = null;
     }}
   />
 {/if}
@@ -10772,7 +10818,12 @@
       libraryOpen = false;
       termsAccepted = {};
     }}
-    close={() => (customEditOpen = false)}
+    close={() => {
+      customEditOpen = false;
+      actionError = null;
+    }}
+    {actionError}
+    onShowErrorDetails={openDetailsDialog}
   />
 {/if}
 
@@ -10975,19 +11026,20 @@
       </p>
     {:else if diagnostics}
       <textarea readonly>{diagnostics}</textarea>
-    {:else if modalRawDetails}
-      <details class="modal-raw-details">
-        <summary>{$t('common.details')}</summary>
-        <pre>{modalRawDetails}</pre>
-      </details>
+    {/if}
+    {#if actionError && (modalKind === 'performance' || modalKind === 'integrations')}
+      {@const activeModalError = actionError}
+      <InlineMessage
+        raw={activeModalError.details || activeModalError.message}
+        message={formatActionErrorLine(activeModalError)}
+        context={activeModalError.context ?? ''}
+        onDetails={activeModalError.details || activeModalError.context
+          ? () => openDetailsDialog(activeModalError)
+          : undefined}
+      />
     {/if}
     <div class="modal-actions">
-      {#if modalRawDetails}<button
-          type="button"
-          class="link-button modal-copy-details"
-          on:click={() => void copyModalRawDetails()}
-          >{modalDetailsCopied ? $t('common.copied') : $t('common.copyDetails')}</button
-        >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
+      {#if modalKind === 'performance'}<button class="button" on:click={showReport}
           >Report a problem…</button
         ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
       {#if modalKind === 'integrations' && integration}<button
@@ -11023,4 +11075,14 @@
       {/if}
     </div>
   </Dialog>
+{/if}
+
+{#if detailsDialog}
+  <DetailsDialog
+    title={detailsDialog.title}
+    message={detailsDialog.message}
+    raw={detailsDialog.details}
+    context={detailsDialog.context ?? ''}
+    onClose={closeDetailsDialog}
+  />
 {/if}
