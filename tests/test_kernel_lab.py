@@ -167,6 +167,7 @@ def test_kvae_fused_norms_and_conv_taps_preserve_output(monkeypatch):
 
     with torch.inference_mode():
         ref_slice = rms(frame_slice)
+        monkeypatch.setenv("LOCALSR_ENABLE_FUSED_KVAE_NORMS", "1")
         with fused_kvae_norms(rms, device):
             out_slice = rms(frame_slice)
     tol = (2e-2, 4e-2) if dtype == torch.bfloat16 else (2e-5, 2e-5)
@@ -185,6 +186,42 @@ def test_kvae_fused_norms_and_conv_taps_preserve_output(monkeypatch):
         # Copy-opt alone is bit-identical.
         assert torch.equal(opt_taps_block, ref_block)
 
+        monkeypatch.setenv("LOCALSR_ENABLE_FUSED_KVAE_NORMS", "1")
         with fused_kvae_norms(block, device), conv3d_by_taps(block, device, force=True):
             fused_block = block(x, block.make_cache())
     torch.testing.assert_close(fused_block.float(), ref_block.float(), rtol=tol[0], atol=tol[1])
+
+
+def test_fused_kvae_norms_off_by_default(monkeypatch):
+    block = Kandinsky6SRResnetBlock3D(16, 16).eval()
+    monkeypatch.delenv("LOCALSR_ENABLE_FUSED_KVAE_NORMS", raising=False)
+    for backend in ("mps", "cuda"):
+        with fused_kvae_norms(block, torch.device(backend)):
+            assert "forward" not in block.__dict__
+            assert "forward" not in block.norm1.__dict__
+            assert "forward" not in block.norm2.__dict__
+
+    monkeypatch.setenv("LOCALSR_ENABLE_FUSED_KVAE_NORMS", "0")
+    for backend in ("mps", "cuda"):
+        with fused_kvae_norms(block, torch.device(backend)):
+            assert "forward" not in block.__dict__
+            assert "forward" not in block.norm1.__dict__
+            assert "forward" not in block.norm2.__dict__
+
+
+def test_fused_kvae_norms_switch_patches_mps_and_cuda(monkeypatch):
+    block = Kandinsky6SRResnetBlock3D(16, 16).eval()
+    monkeypatch.setenv("LOCALSR_ENABLE_FUSED_KVAE_NORMS", "1")
+    for backend in ("mps", "cuda"):
+        with fused_kvae_norms(block, torch.device(backend)):
+            assert "forward" in block.__dict__
+            assert "forward" in block.norm1.__dict__
+            assert "forward" in block.norm2.__dict__
+        assert "forward" not in block.__dict__
+        assert "forward" not in block.norm1.__dict__
+        assert "forward" not in block.norm2.__dict__
+
+    with fused_kvae_norms(block, torch.device("cpu")):
+        assert "forward" not in block.__dict__
+        assert "forward" not in block.norm1.__dict__
+        assert "forward" not in block.norm2.__dict__

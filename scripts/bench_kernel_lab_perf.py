@@ -488,6 +488,9 @@ def variant_scope(variant, model_name, model):
             "LOCALSR_ENABLE_SEEDVR2_METAL_GROUP": "1"
             if variant in ("metal-group", "metal-all")
             else "0",
+            "LOCALSR_ENABLE_FUSED_KVAE_NORMS": "1"
+            if variant in ("metal-rms", "metal-all", "triton-rms")
+            else "0",
             "LOCALSR_DISABLE_TAPS_COPY_OPT": "0"
             if variant in ("metal-taps", "metal-all", "conv2d-taps", "conv2d-taps+triton-group")
             else "1",

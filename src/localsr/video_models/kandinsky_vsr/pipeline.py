@@ -1040,12 +1040,19 @@ def _make_fused_kvae_resnet_forward(original):
     return _forward
 
 
+ENABLE_FUSED_KVAE_NORMS_ENV = "LOCALSR_ENABLE_FUSED_KVAE_NORMS"
+
+
 @contextmanager
 def fused_kvae_norms(module: nn.Module, device: torch.device) -> Iterator[None]:
-    """Fuse ``Kandinsky6VAERMSNorm`` (and encoder ``RMSNorm + SiLU``) on MPS/Triton."""
+    """Fuse ``Kandinsky6VAERMSNorm`` (and encoder ``RMSNorm + SiLU``) on MPS/Triton.
+
+    Opt-in via ``LOCALSR_ENABLE_FUSED_KVAE_NORMS=1`` (OFF by default on both MPS and
+    CUDA until verified with real KVAE weights).
+    """
     import types
 
-    if device.type not in ("mps", "cuda"):
+    if device.type not in ("mps", "cuda") or os.getenv(ENABLE_FUSED_KVAE_NORMS_ENV) != "1":
         yield
         return
     rms_norms = [m for m in module.modules() if type(m).__name__ == "Kandinsky6VAERMSNorm"]
