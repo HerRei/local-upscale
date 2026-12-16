@@ -1090,6 +1090,21 @@ mod tests {
     }
 
     #[test]
+    fn language_defaults_round_trips_and_rejects_unknown_values() {
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.language, "system");
+        let settings = UiSettings {
+            language: "de".into(),
+            ..defaults
+        };
+        let restored: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.language, "de");
+        let unknown: UiSettings = serde_json::from_str(r#"{"language":"klingon"}"#).unwrap();
+        assert_eq!(unknown.language, "system");
+    }
+
+    #[test]
     fn accent_defaults_round_trips_and_rejects_unknown_values() {
         let defaults: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.accent, "system");

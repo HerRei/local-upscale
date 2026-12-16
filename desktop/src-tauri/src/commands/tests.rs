@@ -739,6 +739,7 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
         ("viewer_background", serde_json::json!("grey")),
         ("accent", serde_json::json!("localsr")),
         ("interface_scale", serde_json::json!(125)),
+        ("language", serde_json::json!("zh-CN")),
     ] {
         apply_preference(&state, name, &value).unwrap();
     }
@@ -761,6 +762,7 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert_eq!(saved.viewer_background, "grey");
     assert_eq!(saved.accent, "localsr");
     assert_eq!(saved.interface_scale, 125);
+    assert_eq!(saved.language, "zh-CN");
 
     apply_preference(&state, "stopped_job_result", &serde_json::json!("discard")).unwrap();
     assert_eq!(
@@ -778,6 +780,8 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert!(apply_preference(&state, "appearance", &serde_json::json!(123)).is_err());
     assert!(apply_preference(&state, "contrast", &serde_json::json!("loud")).is_err());
     assert!(apply_preference(&state, "contrast", &serde_json::json!(true)).is_err());
+    assert!(apply_preference(&state, "language", &serde_json::json!("fr")).is_err());
+    assert!(apply_preference(&state, "language", &serde_json::json!(123)).is_err());
     assert!(apply_preference(&state, "viewer_background", &serde_json::json!("blue")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!("red")).is_err());
     assert!(apply_preference(&state, "accent", &serde_json::json!(true)).is_err());

@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { formatNumber } from './i18n/format';
 import {
   normalizeHardwareKey,
   type LeaderboardEntry,
@@ -13,7 +14,7 @@ export interface ShareLine {
   fields: string[];
 }
 
-const number = (value: number) => value.toLocaleString('en-US');
+const number = (value: number) => formatNumber(value);
 
 function duration(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds));

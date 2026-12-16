@@ -1,4 +1,5 @@
 import { formatRoughDuration } from './format';
+import { formatDayMonth } from './i18n/format';
 import type { Estimate } from './types';
 
 export interface TimeText {
@@ -72,11 +73,10 @@ function dateText(seconds: number | null | undefined, spoken = false): string {
   if (Number.isNaN(date.getTime())) return '';
   const now = new Date();
   if (date.toDateString() === now.toDateString()) return 'today';
-  return new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric',
-    month: spoken ? 'long' : 'short',
-    ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
-  }).format(date);
+  return formatDayMonth(date, {
+    longMonth: spoken,
+    includeYear: date.getFullYear() !== now.getFullYear(),
+  });
 }
 
 function roundedBound(value: number, direction: 'down' | 'up', frames: boolean): number {

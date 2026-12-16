@@ -1,4 +1,5 @@
 import { detectPlatform } from './platform';
+import { formatNumber } from './i18n/format';
 import type {
   BenchmarkDeviceResult,
   BenchmarkResult,
@@ -912,14 +913,14 @@ export function formatEntryHardware(
   const parts = [memory.join(', ')].filter(Boolean);
   const runs = entry.runs ?? 1;
   if (runs > 1) {
-    parts.push(`${runs.toLocaleString()} results`);
+    parts.push(`${formatNumber(runs)} results`);
     if (
       bucket === 'overall' &&
       entry.minOverall &&
       entry.maxOverall &&
       entry.maxOverall > entry.minOverall
     ) {
-      parts.push(`${entry.minOverall.toLocaleString()}–${entry.maxOverall.toLocaleString()}`);
+      parts.push(`${formatNumber(entry.minOverall)}–${formatNumber(entry.maxOverall)}`);
     }
   }
   return {
@@ -1120,13 +1121,13 @@ export function computePlacement(
   if (rank !== null) {
     rankBox = {
       label: BUCKET_LABEL[bucket],
-      text: `${rank.toLocaleString()} of ${rankTotal.toLocaleString()}`,
+      text: `${formatNumber(rank)} of ${formatNumber(rankTotal)}`,
       wouldBe: false,
     };
   } else if (wouldBe) {
     rankBox = {
       label: BUCKET_LABEL[bucket],
-      text: `would be ${wouldBe.rank.toLocaleString()} of ${wouldBe.total.toLocaleString()}`,
+      text: `would be ${formatNumber(wouldBe.rank)} of ${formatNumber(wouldBe.total)}`,
       wouldBe: true,
     };
   }
