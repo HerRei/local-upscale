@@ -227,8 +227,9 @@ def test_rejects_workflows_on_self_hosted_runners(tmp_path: Path) -> None:
 
 def test_release_workflows_install_the_pinned_face_extra() -> None:
     with (ROOT / "pyproject.toml").open("rb") as stream:
-        extras = tomllib.load(stream)["project"]["optional-dependencies"]
-    assert extras["face"] == ["opencv-python-headless==4.10.0.84"]
+        project = tomllib.load(stream)["project"]
+    assert "opencv-python-headless==4.10.0.84" in project["dependencies"]
+    assert project["optional-dependencies"]["face"] == []
 
     for workflow_name in ("linux-appimages.yml", "windows-installers.yml", "tauri-preview.yml"):
         workflow = (ROOT / ".github/workflows" / workflow_name).read_text()
