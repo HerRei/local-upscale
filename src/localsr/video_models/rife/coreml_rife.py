@@ -36,7 +36,7 @@ class _DynamicTimestepWrapper(nn.Module):
     def forward(
         self, img0: torch.Tensor, img1: torch.Tensor, timestep: torch.Tensor
     ) -> torch.Tensor:
-        return self.model(img0, img1, timestep, self.scale_list)
+        return self.model(img0, img1, timestep, self.scale_list, vectorized=True)
 
 
 class CoreMLRifeRunner:
@@ -62,18 +62,10 @@ class CoreMLRifeRunner:
         ex0 = torch.zeros(1, 3, padded_h, padded_w, dtype=torch.float32)
         ex1 = torch.zeros(1, 3, padded_h, padded_w, dtype=torch.float32)
         ext = torch.tensor([0.5], dtype=torch.float32)
-        # Always trace IFNet's functional batched path (avoids in-place slice copy_ into
+        # Trace IFNet's functional vectorized path (avoids in-place slice copy_ into
         # torch.empty_like, which coremltools does not lower properly).
-        prev_batched = os.environ.get("LOCALSR_RIFE_BATCHED_IFNET")
-        os.environ["LOCALSR_RIFE_BATCHED_IFNET"] = "1"
-        try:
-            with torch.inference_mode():
-                traced = torch.jit.trace(wrapper, (ex0, ex1, ext))
-        finally:
-            if prev_batched is None:
-                os.environ.pop("LOCALSR_RIFE_BATCHED_IFNET", None)
-            else:
-                os.environ["LOCALSR_RIFE_BATCHED_IFNET"] = prev_batched
+        with torch.inference_mode():
+            traced = torch.jit.trace(wrapper, (ex0, ex1, ext))
         mlmodel = ct.convert(
             traced,
             inputs=[

@@ -66,6 +66,7 @@ BOOL_OPTIONS = {
     "stream_weights",
     "queue_tiles",
     "pipeline",
+    "vectorized",
 }
 ENGINE_OPTIONS = {
     "seedvr2": {"tile", "batch", "resident", "compile", "attention", "precision", "seed_tuning"},
@@ -74,7 +75,7 @@ ENGINE_OPTIONS = {
     "kvsr": {"block", "batch", "attention", "precision", "resident", "scale", "compile"},
     "i2i": {"attention", "stream_weights", "steps"},
     "vosr": {"tile", "attention"},
-    "rife": {"precision", "channels_last", "compile", "compile_cache", "benchmark"},
+    "rife": {"precision", "channels_last", "compile", "compile_cache", "benchmark", "vectorized"},
     "photo": {"precision", "channels_last", "compile", "tile", "benchmark", "graph", "queue_tiles"},
     "ort": {"provider"},
     "faces": {"precision", "batch", "channels_last", "benchmark"},
