@@ -80,8 +80,10 @@
       stroke="currentColor"
       stroke-width="2.25"
       stroke-linecap="round"
-      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+      stroke-linejoin="round"
     >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   </svelte:fragment>
   <div class="fix-pop-head find-head">
     <span>Find on this photo</span><HelpTip
@@ -116,8 +118,10 @@
       class="button find-go"
       disabled={selectedKinds.length === 0}
       title={selectedKinds.length === 0 ? 'Choose Date stamp or Text first.' : undefined}
-      on:click={runFind}>{findLabel}</button
+      on:click={runFind}
     >
+      {findLabel}
+    </button>
     {#if status === 'found'}
       <p class="fix-pop-note find-count" role="status">{stampCountsText(regions)}</p>
       {#if regions.length > 0}
@@ -128,8 +132,10 @@
           title={keptRegions.length === 0
             ? 'Click an outline on the photo to include it.'
             : undefined}
-          on:click={handlePaintOver}>Paint over these</button
+          on:click={handlePaintOver}
         >
+          Paint over these
+        </button>
         <div class="fix-pop-change find-clear">
           <button type="button" class="link-button" on:click={clearFound}>Clear found</button>
         </div>

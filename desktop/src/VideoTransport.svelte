@@ -143,9 +143,9 @@
     on:click={toggle}
   >
     {#if playing}
-      <svg viewBox="0 0 16 16" aria-hidden="true"
-        ><rect x="4" y="3" width="3" height="10" /><rect x="9" y="3" width="3" height="10" /></svg
-      >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="4" y="3" width="3" height="10" /><rect x="9" y="3" width="3" height="10" />
+      </svg>
     {:else}
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l8 5-8 5z" /></svg>
     {/if}
@@ -160,9 +160,9 @@
       aria-disabled={frames > 0 && frame <= 0}
       on:click={() => step?.(-1)}
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true"
-        ><rect x="3" y="4" width="2" height="8" /><path d="M13 4l-6 4 6 4z" /></svg
-      >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="3" y="4" width="2" height="8" /><path d="M13 4l-6 4 6 4z" />
+      </svg>
     </button>
     <button
       type="button"
@@ -172,9 +172,9 @@
       aria-disabled={frames > 0 && frame >= frames - 1}
       on:click={() => step?.(1)}
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true"
-        ><path d="M3 4l6 4-6 4z" /><rect x="11" y="4" width="2" height="8" /></svg
-      >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 4l6 4-6 4z" /><rect x="11" y="4" width="2" height="8" />
+      </svg>
     </button>
   {/if}
   {#if counted}
@@ -263,23 +263,29 @@
     class="transport-rate"
     title="Playback speed"
     aria-label="Playback speed"
-    on:click={nextRate}>{playbackRate}×</button
+    on:click={nextRate}
   >
+    {playbackRate}×
+  </button>
   {#if section && onSectionSet}
     <button
       type="button"
       class="transport-mark"
       title="Start the section here (I)"
       aria-label="Set section start"
-      on:click={() => onSectionSet?.('start')}>[</button
+      on:click={() => onSectionSet?.('start')}
     >
+      [
+    </button>
     <button
       type="button"
       class="transport-mark"
       title="End the section here (O)"
       aria-label="Set section end"
-      on:click={() => onSectionSet?.('end')}>]</button
+      on:click={() => onSectionSet?.('end')}
     >
+      ]
+    </button>
   {/if}
   <slot />
 </div>

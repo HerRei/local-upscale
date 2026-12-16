@@ -100,14 +100,14 @@
   <div class="text">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <span
-          >{$t('engine.card.downloading', {
+        <span>
+          {$t('engine.card.downloading', {
             name: offer.shortName,
             status: downloadResuming
               ? $t('common.resumingEllipsis')
               : `${formatNumber(percent, { useGrouping: false })}%`,
-          })}</span
-        >
+          })}
+        </span>
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}
@@ -140,37 +140,42 @@
   <div class="buttons">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <button class="button compact" type="button" on:click={onCancel}
-          >{$t('statusBar.action.cancel')}</button
-        >
+        <button class="button compact" type="button" on:click={onCancel}>
+          {$t('statusBar.action.cancel')}
+        </button>
       {/if}
     {:else if unreachable}
       <button
         class="button primary compact"
         type="button"
         disabled={processing}
-        on:click={handleTryAgain}>{$t('common.tryAgain')}</button
+        on:click={handleTryAgain}
       >
+        {$t('common.tryAgain')}
+      </button>
       <button
         class="button compact"
         type="button"
         title={unreachable.portableTitle}
         on:click={() => void openPortable(unreachable.portableUrl)}
-        >{$t('common.portableDownload')}</button
       >
-      <button class="button compact" type="button" on:click={onDismiss}
-        >{$t('common.notNow')}</button
-      >
+        {$t('common.portableDownload')}
+      </button>
+      <button class="button compact" type="button" on:click={onDismiss}>
+        {$t('common.notNow')}
+      </button>
     {:else}
       <button
         class="button primary compact"
         type="button"
         disabled={processing}
-        on:click={onDownload}>{$t('common.download')}</button
+        on:click={onDownload}
       >
-      <button class="button compact" type="button" on:click={onDismiss}
-        >{$t('common.notNow')}</button
-      >
+        {$t('common.download')}
+      </button>
+      <button class="button compact" type="button" on:click={onDismiss}>
+        {$t('common.notNow')}
+      </button>
     {/if}
   </div>
 </div>

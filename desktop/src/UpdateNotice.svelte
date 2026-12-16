@@ -76,9 +76,9 @@
 {#if visible}
   <div class="update-notice" role="status" aria-live="polite" data-tauri-drag-region>
     <div class="glyph" aria-hidden="true">
-      <svg viewBox="0 0 24 24"
-        ><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5" /><path d="M5 19h14" /></svg
-      >
+      <svg viewBox="0 0 24 24">
+        <path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5" /><path d="M5 19h14" />
+      </svg>
     </div>
     <div class="text">
       {#if status.stage === 'available' && status.managed_by_package_manager}
@@ -89,11 +89,11 @@
         <span>{$t('update.notice.availablePortable', { folder: portableFolder })}</span>
       {:else if status.stage === 'available'}
         <b>{$t('update.notice.availableTitle', { version: status.version })}</b>
-        <span
-          >{availableSizeText
+        <span>
+          {availableSizeText
             ? $t('update.notice.availableDetailWithSize', { size: availableSizeText })
-            : $t('update.notice.availableDetail')}</span
-        >
+            : $t('update.notice.availableDetail')}
+        </span>
       {:else if status.stage === 'downloading'}
         <b>{$t('update.notice.downloadingTitle', { version: status.version })}</b>
         {#if downloadDetailText}<span>{downloadDetailText}</span>{/if}
@@ -107,13 +107,13 @@
         <span>{$t('update.notice.installingDetail')}</span>
       {:else}
         <b>{$t('update.notice.readyTitle', { version: status.version })}</b>
-        <span
-          >{status.settings_recovery
+        <span>
+          {status.settings_recovery
             ? $t('update.notice.readyRecovery')
             : processing
               ? $t('update.notice.readyWaiting')
-              : $t('update.notice.readyRestart')}</span
-        >
+              : $t('update.notice.readyRestart')}
+        </span>
       {/if}
       {#if error}<InlineMessage
           raw={error}
@@ -129,38 +129,44 @@
             class="button primary compact"
             type="button"
             on:click={() => api.openDownloadPage().catch((error) => updateError.set(String(error)))}
-            >{$t('common.download')}</button
           >
+            {$t('common.download')}
+          </button>
         {:else}
-          <button class="button primary compact" type="button" on:click={start}
-            >{$t('update.notice.updateAction')}</button
-          >
+          <button class="button primary compact" type="button" on:click={start}>
+            {$t('update.notice.updateAction')}
+          </button>
         {/if}
-        <button class="button compact" type="button" on:click={skip}
-          >{$t('update.notice.skipVersion')}</button
-        >
+        <button class="button compact" type="button" on:click={skip}>
+          {$t('update.notice.skipVersion')}
+        </button>
         <button
           class="button compact"
           type="button"
           on:click={() => api.openUpdateDiscover().catch((error) => updateError.set(String(error)))}
-          >{$t('update.notice.whatsNew')}</button
         >
+          {$t('update.notice.whatsNew')}
+        </button>
         <button
           class="button compact"
           type="button"
           aria-label={$t('update.notice.closeAria')}
-          on:click={later}>×</button
+          on:click={later}
         >
+          ×
+        </button>
       {:else if status.stage === 'downloaded'}
-        <button class="button compact" type="button" on:click={() => updateDialogOpen.set(true)}
-          >{$t('common.details')}</button
-        >
+        <button class="button compact" type="button" on:click={() => updateDialogOpen.set(true)}>
+          {$t('common.details')}
+        </button>
         <button
           class="button primary compact"
           type="button"
           disabled={processing || status.settings_recovery}
-          on:click={start}>{$t('update.notice.restartToUpdate')}</button
+          on:click={start}
         >
+          {$t('update.notice.restartToUpdate')}
+        </button>
       {:else if status.stage === 'downloading'}
         <span class="percent">{formatNumber(percent, { useGrouping: false })}%</span>
       {/if}

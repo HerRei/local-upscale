@@ -28,7 +28,8 @@
       value={option.value}
       disabled={Boolean(reason) && option.value !== method}
       title={reason || option.title}
-      >{showTooLarge ? `${option.label} · area too large` : option.label}</option
     >
+      {showTooLarge ? `${option.label} · area too large` : option.label}
+    </option>
   {/each}
 </select>

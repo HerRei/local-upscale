@@ -32,10 +32,15 @@
     class:compact
     style={pairStyle || undefined}
   >
-    <span class:original-chip={compare} class:side={compare} title={left}
-      >{#if leftBadge}<b class="slot-number">{leftBadge}</b>{/if}{left}</span
-    ><span class:original-chip={compare} class:side={compare} class:right={compare} title={right}
-      >{#if rightBadge}<b class="slot-number">{rightBadge}</b>{/if}{right}</span
+    <span class:original-chip={compare} class:side={compare} title={left}>
+      {#if leftBadge}<b class="slot-number">{leftBadge}</b>{/if}{left}
+    </span><span
+      class:original-chip={compare}
+      class:side={compare}
+      class:right={compare}
+      title={right}
     >
+      {#if rightBadge}<b class="slot-number">{rightBadge}</b>{/if}{right}
+    </span>
   </div>
 {/if}

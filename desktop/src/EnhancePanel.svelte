@@ -1390,15 +1390,15 @@
         {#if movingModels}
           <span data-tauri-drag-region>{$t('shell.enhance.movingModels')}</span>
         {:else if settingsLocked && lockLineShown}
-          <span data-tauri-drag-region class="pane-heading-lock" title={lockedTitle}
-            >{$t('shell.enhance.lockedWhileRunning')}</span
-          >
+          <span data-tauri-drag-region class="pane-heading-lock" title={lockedTitle}>
+            {$t('shell.enhance.lockedWhileRunning')}
+          </span>
         {:else if facts}
           <span data-tauri-drag-region class="pane-heading-facts" title={facts}>{facts}</span>
         {:else}
-          <span data-tauri-drag-region class="pane-heading-placeholder" aria-hidden="true"
-            >&nbsp;</span
-          >
+          <span data-tauri-drag-region class="pane-heading-placeholder" aria-hidden="true">
+            &nbsp;
+          </span>
         {/if}
       </span>
       {#if !compactLayout}
@@ -1423,19 +1423,20 @@
             stroke-width="1.8"
             stroke-linecap="round"
             stroke-linejoin="round"
-            ><circle cx="12" cy="12" r="3" /><path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
-            /></svg
           >
+            <circle cx="12" cy="12" r="3" /><path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+            />
+          </svg>
         </button>
       {/if}
     </div>
   </div>
   <!-- Locked: the header says so once, and the dimmed controls show the rest. Screen readers
        hear the explanation when the lock starts, and it describes the settings region. -->
-  {#if settingsLocked}<span id="settings-lock-reason" class="visually-hidden" role="status"
-      >{lockReason}</span
-    >{/if}
+  {#if settingsLocked}<span id="settings-lock-reason" class="visually-hidden" role="status">
+      {lockReason}
+    </span>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     bind:this={inspectorScroll}
@@ -1473,8 +1474,10 @@
                       ? 'denoise'
                       : 'upscale',
                   );
-              }}>Upscale & restore</button
+              }}
             >
+              Upscale & restore
+            </button>
             <button
               type="button"
               role="radio"
@@ -1483,8 +1486,10 @@
               disabled={selectedMedia?.kind === 'video'}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
-              on:click={() => setTask('edit')}>Edit</button
+              on:click={() => setTask('edit')}
             >
+              Edit
+            </button>
           </div>
         </div>
         {#if scopeSwitchShown}
@@ -1504,16 +1509,20 @@
                 class:active={!hasOwnSettings}
                 title={dropOwnTitle}
                 on:keydown={radioGroupKeydown}
-                on:click={() => setMediaScope?.('all')}>{scopeLabels.all}</button
-              ><button
+                on:click={() => setMediaScope?.('all')}
+              >
+                {scopeLabels.all}
+              </button><button
                 type="button"
                 role="radio"
                 aria-checked={hasOwnSettings}
                 tabindex={hasOwnSettings ? 0 : -1}
                 class:active={hasOwnSettings}
                 on:keydown={radioGroupKeydown}
-                on:click={() => setMediaScope?.('one')}>{scopeLabels.one}</button
+                on:click={() => setMediaScope?.('one')}
               >
+                {scopeLabels.one}
+              </button>
             </div>
           </div>
         {/if}
@@ -1543,8 +1552,10 @@
                   stroke="currentColor"
                   stroke-width="2.25"
                   stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  stroke-linejoin="round"
                 >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
               </svelte:fragment>
               <RecipesMenu
                 recipes={snapshot.recipes}
@@ -1597,13 +1608,14 @@
                   stroke-width="2"
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  ><path d="M4 8h16M4 16h16" /><circle
+                >
+                  <path d="M4 8h16M4 16h16" /><circle
                     cx="9"
                     cy="8"
                     r="2.4"
                     fill="var(--panel)"
-                  /><circle cx="15" cy="16" r="2.4" fill="var(--panel)" /></svg
-                >
+                  /><circle cx="15" cy="16" r="2.4" fill="var(--panel)" />
+                </svg>
                 <span>Suggest</span>
               </button>
             {/if}
@@ -1636,8 +1648,9 @@
                     title={`${qualityBlurb(quality as 'quick' | 'best')}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
                     on:keydown={radioGroupKeydown}
                     on:click={() => applyPreset(quality as 'quick' | 'best')}
-                    >{quality === 'quick' ? 'Quick' : 'Best'}</button
-                  >{/each}
+                  >
+                    {quality === 'quick' ? 'Quick' : 'Best'}
+                  </button>{/each}
               </div>
             </div>
             <div class="preset-meta">
@@ -1649,8 +1662,9 @@
                     ? changedTitle
                     : undefined}
               >
-                {#if presetSummaryLeft}<span>{presetSummaryLeft}</span
-                  >{/if}{#if hasCustomModels}<button
+                {#if presetSummaryLeft}<span>
+                    {presetSummaryLeft}
+                  </span>{/if}{#if hasCustomModels}<button
                     type="button"
                     class="link-button preset-reset-btn"
                     aria-label="Reset custom models to preset"
@@ -1658,12 +1672,14 @@
                       ? 'Switch back to automatic preset models'
                       : `Back to ${qualityName}'s models`}
                     on:click={() =>
-                      activeQuality === 'custom' ? applyPreset('best') : resetPicks()}>Reset</button
-                  >{/if}
+                      activeQuality === 'custom' ? applyPreset('best') : resetPicks()}
+                  >
+                    Reset
+                  </button>{/if}
               </span>
-              {#if hardwareTag}<span class="preset-meta-hw" title={hardwareTagTitle}
-                  >{hardwareTag}</span
-                >{/if}
+              {#if hardwareTag}<span class="preset-meta-hw" title={hardwareTagTitle}>
+                  {hardwareTag}
+                </span>{/if}
             </div>
           </div>
           {#if settings.suggestions && diagnosisSupported}<SuggestionRows
@@ -1747,8 +1763,10 @@
                       stroke="currentColor"
                       stroke-width="2.25"
                       stroke-linecap="round"
-                      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                      stroke-linejoin="round"
                     >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
                   </svelte:fragment>
                   <PromptExamples
                     examples={promptExamples}
@@ -1790,11 +1808,11 @@
                     label="Lightning"
                     text={editLightningTipText}
                   />
-                  <span class="edit-lightning-meta"
-                    >{editSpeed === 'lightning'
+                  <span class="edit-lightning-meta">
+                    {editSpeed === 'lightning'
                       ? `${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`
-                      : `${bestSteps} steps`}</span
-                  >
+                      : `${bestSteps} steps`}
+                  </span>
                 </div>
                 <input
                   id="edit-lightning"
@@ -1820,9 +1838,9 @@
                     label="Fast"
                     text={`Fast runs ${editModel.fast_steps} steps instead of ${editModel.default_steps}, cutting edit time by about 30% with slight detail softening.`}
                   />
-                  <span class="edit-lightning-meta"
-                    >{fastOn ? `${editModel.fast_steps} steps` : `${bestSteps} steps`}</span
-                  >
+                  <span class="edit-lightning-meta">
+                    {fastOn ? `${editModel.fast_steps} steps` : `${bestSteps} steps`}
+                  </span>
                 </div>
                 <input
                   id="edit-fast"
@@ -1889,8 +1907,10 @@
               <span class="panel-head-title">Upscale</span>
               {#if upscaleDimsText}<span
                   class="panel-head-value field-value"
-                  title={upscaleDimsText}>{upscaleDimsText}</span
-                >{/if}
+                  title={upscaleDimsText}
+                >
+                  {upscaleDimsText}
+                </span>{/if}
             </div>
             {#if methodOffered}
               <div class="panel-row">
@@ -1919,8 +1939,9 @@
                     on:keydown={radioGroupKeydown}
                     on:click={() =>
                       setUpscaleMethod ? setUpscaleMethod('faithful') : applyPreset(presetKind)}
-                    >{settings.task === 'video' ? 'Per frame' : 'Faithful'}</button
-                  ><button
+                  >
+                    {settings.task === 'video' ? 'Per frame' : 'Faithful'}
+                  </button><button
                     type="button"
                     role="radio"
                     aria-checked={methodIsGenerative}
@@ -1941,8 +1962,10 @@
                       else if (settings.task === 'video' && preferredVideoBundle)
                         pickVideoModel?.(preferredVideoBundle);
                       else if (preferredPhotoBundle) pickPhotoModel?.(preferredPhotoBundle);
-                    }}>Redraw</button
+                    }}
                   >
+                    Redraw
+                  </button>
                 </div>
               </div>
             {/if}
@@ -1976,35 +1999,34 @@
                   on:change={(event) =>
                     setContent(event.currentTarget.value as typeof settings.content)}
                 >
-                  <option value="photo"
-                    >{settings.task === 'video' ? 'Video' : 'Photo'}{contentAuto &&
+                  <option value="photo">
+                    {settings.task === 'video' ? 'Video' : 'Photo'}{contentAuto &&
                     contentSelectValue === 'photo'
                       ? ' (Auto)'
-                      : ''}</option
-                  >
-                  <option value="illustration"
-                    >{settings.task === 'video' ? 'Animation' : 'Illustration'}{contentAuto &&
+                      : ''}
+                  </option>
+                  <option value="illustration">
+                    {settings.task === 'video' ? 'Animation' : 'Illustration'}{contentAuto &&
                     contentSelectValue === 'illustration'
                       ? ' (Auto)'
-                      : ''}</option
-                  >
-                  <option value="film"
-                    >Film{contentAuto && contentSelectValue === 'film' ? ' (Auto)' : ''}</option
-                  >
-                  <option value="old_video"
-                    >Old video{contentAuto && contentSelectValue === 'old_video'
-                      ? ' (Auto)'
-                      : ''}</option
-                  >
+                      : ''}
+                  </option>
+                  <option value="film">
+                    Film{contentAuto && contentSelectValue === 'film' ? ' (Auto)' : ''}
+                  </option>
+                  <option value="old_video">
+                    Old video{contentAuto && contentSelectValue === 'old_video' ? ' (Auto)' : ''}
+                  </option>
                   {#if astroListed}
                     <option
                       value="astro"
                       disabled={!astroAvailable && contentSelectValue !== 'astro'}
                       title={!astroAvailable ? 'Coming in an update.' : undefined}
-                      >{!astroAvailable
-                        ? 'Astro · soon'
-                        : `Astro${contentAuto && contentSelectValue === 'astro' ? ' (Auto)' : ''}`}</option
                     >
+                      {!astroAvailable
+                        ? 'Astro · soon'
+                        : `Astro${contentAuto && contentSelectValue === 'astro' ? ' (Auto)' : ''}`}
+                    </option>
                   {/if}
                 </select>
               </div>
@@ -2029,16 +2051,20 @@
                     tabindex={fitsStretchValue === 'auto' ? 0 : -1}
                     class:active={fitsStretchValue === 'auto'}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ fits_stretch: 'auto' })}>Automatic</button
-                  ><button
+                    on:click={() => updateSettings({ fits_stretch: 'auto' })}
+                  >
+                    Automatic
+                  </button><button
                     type="button"
                     role="radio"
                     aria-checked={fitsStretchValue === 'none'}
                     tabindex={fitsStretchValue === 'none' ? 0 : -1}
                     class:active={fitsStretchValue === 'none'}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ fits_stretch: 'none' })}>None</button
+                    on:click={() => updateSettings({ fits_stretch: 'none' })}
                   >
+                    None
+                  </button>
                 </div>
               </div>
             {/if}
@@ -2084,8 +2110,10 @@
                         updateSettings({
                           output_scale: scale,
                           video_target_resolution: 0,
-                        })}>{scale}×</button
-                    >{/each}<Popover
+                        })}
+                    >
+                      {scale}×
+                    </button>{/each}<Popover
                     label="Target resolution"
                     width={244}
                     triggerClass={targetOn ? 'active' : ''}
@@ -2097,9 +2125,9 @@
                     bind:open={videoTargetOpen}
                     let:close
                   >
-                    <svelte:fragment slot="trigger"
-                      >{targetOn ? `${settings.video_target_resolution}p` : 'Target'} ▾</svelte:fragment
-                    >
+                    <svelte:fragment slot="trigger">
+                      {targetOn ? `${settings.video_target_resolution}p` : 'Target'} ▾
+                    </svelte:fragment>
                     <div class="video-target-pop">
                       <div class="video-target-head">Shorter edge target</div>
                       <div class="video-target-grid">
@@ -2111,8 +2139,10 @@
                             on:click={() => {
                               updateSettings({ video_target_resolution: resolution });
                               close(true);
-                            }}>{resolution}p</button
+                            }}
                           >
+                            {resolution}p
+                          </button>
                         {/each}
                       </div>
                       <p class="video-target-note">
@@ -2159,11 +2189,16 @@
                               : undefined}
                       on:keydown={radioGroupKeydown}
                       on:click={() => setSize(scale)}
-                      ><span id={`size-main-${scale}`}>{scale === 1 ? 'Same' : `${scale}×`}</span
-                      >{#if isNative}<span id={`size-native-${scale}`} class="size-native-sub"
-                          >native</span
-                        >{/if}</button
-                    >{/each}{#if customOffered}<Popover
+                    >
+                      <span id={`size-main-${scale}`}>
+                        {scale === 1 ? 'Same' : `${scale}×`}
+                      </span>{#if isNative}<span
+                          id={`size-native-${scale}`}
+                          class="size-native-sub"
+                        >
+                          native
+                        </span>{/if}
+                    </button>{/each}{#if customOffered}<Popover
                       label="Size"
                       width={308}
                       triggerClass={customOn ? 'active' : ''}
@@ -2214,8 +2249,11 @@
                     <svelte:fragment slot="trigger">
                       <span class="upscale-model-name" title={upscalerTitle}>
                         {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
-                          ></span>{/if}<span class="upscale-model-name-text">{primaryName}</span
-                        >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                          ></span>{/if}<span class="upscale-model-name-text">
+                          {primaryName}
+                        </span>{#if upscalerPick}<span class="visually-hidden">
+                            , chosen by you
+                          </span>{/if}
                       </span><svg
                         class="pop-chevron"
                         aria-hidden="true"
@@ -2227,8 +2265,10 @@
                         stroke="currentColor"
                         stroke-width="2.25"
                         stroke-linecap="round"
-                        stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                        stroke-linejoin="round"
                       >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
                     </svelte:fragment>
                     <div class="fix-pop-head">Upscale model</div>
                     <ModelPicker
@@ -2251,12 +2291,13 @@
                     <span
                       class="state"
                       class:warn={Boolean(!upscaleStageDownload && primaryStage?.needsFile)}
-                      >{upscaleStageDownload
+                    >
+                      {upscaleStageDownload
                         ? upscaleStageDownload.status === 'queued'
                           ? 'Waiting'
                           : `${Math.round(upscaleStageDownload.progress)}%`
-                        : 'Needs your file'}</span
-                    >
+                        : 'Needs your file'}
+                    </span>
                   {/if}
                 </div>
                 {#if upscaleModelNote || primaryStage?.custom !== undefined}
@@ -2266,12 +2307,12 @@
                       ? settings.custom_model_path
                       : upscaleModelNote) || undefined}
                   >
-                    {#if primaryStage?.custom !== undefined}<span class="path-text"
-                        >{#if settings.custom_model_path}<FileName
+                    {#if primaryStage?.custom !== undefined}<span class="path-text">
+                        {#if settings.custom_model_path}<FileName
                             name={pathFileName(settings.custom_model_path)}
                             title={settings.custom_model_path}
-                          />{:else}Safetensors is strongly recommended.{/if}</span
-                      >{:else}{upscaleModelNote}{/if}
+                          />{:else}Safetensors is strongly recommended.{/if}
+                      </span>{:else}{upscaleModelNote}{/if}
                   </p>
                 {/if}
                 {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
@@ -2285,8 +2326,10 @@
                         : runBusy
                           ? 'Available when the queue is done.'
                           : undefined}
-                      on:click={openUpscaleLibrary}>Try others on this photo</button
+                      on:click={openUpscaleLibrary}
                     >
+                      Try others on this photo
+                    </button>
                   </p>
                 {/if}
               </div>
@@ -2330,11 +2373,13 @@
                       selectedMedia.id,
                       event.currentTarget.value === '' ? null : Number(event.currentTarget.value),
                     )}
-                  >{#each sequenceRateOptions(selectedMedia.fps, selectedMedia.sequence_fps) as option (option.value)}<option
-                      value={option.value === null ? '' : String(option.value)}
-                      >{option.label}</option
-                    >{/each}</select
                 >
+                  {#each sequenceRateOptions(selectedMedia.fps, selectedMedia.sequence_fps) as option (option.value)}<option
+                      value={option.value === null ? '' : String(option.value)}
+                    >
+                      {option.label}
+                    </option>{/each}
+                </select>
               </div>{/if}
             {#if temporalHidesSteps}
               {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
@@ -2379,17 +2424,21 @@
                       title={scanTitle}
                       value={scanSelected}
                       on:change={(event) => setScan(event.currentTarget.value as ScanChoice)}
-                      >{#each scanChoices.filter((option) => option.group === '') as option}<option
+                    >
+                      {#each scanChoices.filter((option) => option.group === '') as option}<option
                           value={option.value}
                           disabled={!scanSupported && option.value !== 'auto'}
-                          >{option.label}</option
-                        >{/each}<optgroup label="Field order by hand"
-                        >{#each scanChoices.filter((option) => option.group === 'hand') as option}<option
+                        >
+                          {option.label}
+                        </option>{/each}<optgroup label="Field order by hand">
+                        {#each scanChoices.filter((option) => option.group === 'hand') as option}<option
                             value={option.value}
-                            disabled={!scanSupported}>{option.label}</option
-                          >{/each}</optgroup
-                      ></select
-                    >
+                            disabled={!scanSupported}
+                          >
+                            {option.label}
+                          </option>{/each}
+                      </optgroup>
+                    </select>
                   </div>{/if}
                 {#if deinterlacerShown}<div class="panel-row deinterlacer-row">
                     <div class="panel-key">
@@ -2421,8 +2470,10 @@
                             stroke="currentColor"
                             stroke-width="2.25"
                             stroke-linecap="round"
-                            stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                            stroke-linejoin="round"
                           >
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
                         </svelte:fragment>
                         <div class="fix-pop-head">Deinterlacer</div>
                         <StepModelSelect
@@ -2482,28 +2533,34 @@
                         video_slow_motion: false,
                       });
                     }}
-                    ><option value="off">Original</option
-                    >{#each ['after_upscale', 'before_upscale'] as order}<optgroup
+                  >
+                    <option value="off">
+                      Original
+                    </option>{#each ['after_upscale', 'before_upscale'] as order}<optgroup
                         label={order === 'after_upscale'
                           ? 'Add frames after upscaling'
                           : 'Add frames before upscaling (slower)'}
-                        >{#each ['x2', 'x4', 'fps60', 'fps120'] as target}<option
+                      >
+                        {#each ['x2', 'x4', 'fps60', 'fps120'] as target}<option
                             value={`${target}:${order}`}
                             disabled={highDepth}
-                            >{frameLabel(
+                          >
+                            {frameLabel(
                               target as Exclude<InterpolationTarget, 'off'>,
                               baseFps,
-                            )}{order === 'before_upscale' ? ' · before upscaling' : ''}</option
-                          >{/each}</optgroup
-                      >{/each}{#if slowSupported || slowMotion}<optgroup
+                            )}{order === 'before_upscale' ? ' · before upscaling' : ''}
+                          </option>{/each}
+                      </optgroup>{/each}{#if slowSupported || slowMotion}<optgroup
                         label="Slow motion (no sound)"
-                        >{#each [2, 4].filter((factor) => slowSupported || settings.video_interpolation === `x${factor}`) as factor}<option
+                      >
+                        {#each [2, 4].filter((factor) => slowSupported || settings.video_interpolation === `x${factor}`) as factor}<option
                             value={`slow:x${factor}`}
                             disabled={!slowSupported || highDepth}
-                            >{slowLabel(factor as 2 | 4)}</option
-                          >{/each}</optgroup
-                      >{/if}</select
-                  >
+                          >
+                            {slowLabel(factor as 2 | 4)}
+                          </option>{/each}
+                      </optgroup>{/if}
+                  </select>
                 </div>
                 <FixList
                   onlyIds={MOTION_FIX_IDS}
@@ -2744,11 +2801,11 @@
                       text={`Makes everything behind the main subject transparent with BiRefNet and saves a PNG.${cutoutDownload ? ` First use downloads ${cutoutDownload}.` : ''}`}
                     />
                     {#if cutoutRemoved}
-                      <span class="fix-value"
-                        ><span class="fix-value-text"
-                          >BiRefNet{cutoutDownload ? ` · ${cutoutDownload}` : ''}</span
-                        ></span
-                      >
+                      <span class="fix-value">
+                        <span class="fix-value-text">
+                          BiRefNet{cutoutDownload ? ` · ${cutoutDownload}` : ''}
+                        </span>
+                      </span>
                     {/if}
                   </div>
                 {/if}
@@ -2796,8 +2853,10 @@
                     type="button"
                     disabled={settingsLocked}
                     title={settingsLocked ? lockedTitle : undefined}
-                    on:click={() => openLibrary('edit')}>{`All ${editModelCount} models…`}</button
-                  >{/if}
+                    on:click={() => openLibrary('edit')}
+                  >
+                    {`All ${editModelCount} models…`}
+                  </button>{/if}
               </span>
             </div>
             <div
@@ -2859,8 +2918,10 @@
                             stroke="currentColor"
                             stroke-width="2.25"
                             stroke-linecap="round"
-                            stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                            stroke-linejoin="round"
                           >
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
                         </svelte:fragment>
                         <div class="fix-pop-head">Edit model</div>
                         <ModelPicker
@@ -2886,9 +2947,9 @@
                   {:else}
                     <div class="name" title={name || undefined}>{name}</div>
                     <div class="plan-end">
-                      <span class="state" class:warn={stage.needsFile}
-                        >{stage.needsFile && !stage.installed ? 'Needs your file' : ''}</span
-                      >
+                      <span class="state" class:warn={stage.needsFile}>
+                        {stage.needsFile && !stage.installed ? 'Needs your file' : ''}
+                      </span>
                     </div>
                   {/if}
                   {#if meta || stage.custom !== undefined}<p
@@ -2897,12 +2958,12 @@
                         ? settings.custom_model_path
                         : metaTitle) || undefined}
                     >
-                      {#if stage.custom !== undefined}<span class="path-text"
-                          >{#if settings.custom_model_path}<FileName
+                      {#if stage.custom !== undefined}<span class="path-text">
+                          {#if settings.custom_model_path}<FileName
                               name={pathFileName(settings.custom_model_path)}
                               title={settings.custom_model_path}
-                            />{:else}Safetensors is strongly recommended.{/if}</span
-                        >{:else}{meta}{/if}
+                            />{:else}Safetensors is strongly recommended.{/if}
+                        </span>{:else}{meta}{/if}
                     </p>{/if}{#if editKindHint && stage.editModel}
                     <div class="plan-extra edit-kind-hint">
                       <span class="edit-kind-hint-copy">
@@ -2918,8 +2979,9 @@
                         title={settingsLocked ? lockedTitle : undefined}
                         on:click={() =>
                           editKindHint && chooseEditModel(editKindHint.model.model_id)}
-                        >{editKindHint.actionLabel}</button
                       >
+                        {editKindHint.actionLabel}
+                      </button>
                     </div>
                   {/if}
                 </div>
@@ -2994,20 +3056,18 @@
         <div class="needs-you">
           <p class="needs-you-head">{head}</p>
           {#if stage.custom !== undefined}
-            <button class="button" disabled={settingsLocked} on:click={chooseCustomModel}
-              >{settings.custom_model_path
-                ? 'Choose another checkpoint…'
-                : 'Choose checkpoint…'}</button
-            >
+            <button class="button" disabled={settingsLocked} on:click={chooseCustomModel}>
+              {settings.custom_model_path ? 'Choose another checkpoint…' : 'Choose checkpoint…'}
+            </button>
             {#if customModelNeedsOptIn}
-              <label class="terms"
-                ><input
+              <label class="terms">
+                <input
                   type="checkbox"
                   disabled={settingsLocked}
                   checked={settings.allow_unsafe_pickle_model}
                   on:change={(event) => void changeCheckpointConsent(event.currentTarget.checked)}
-                /> Allow this pickle-based checkpoint. It may execute code inside the inference worker.</label
-              >
+                /> Allow this pickle-based checkpoint. It may execute code inside the inference worker.
+              </label>
             {/if}
           {:else if stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed}
             <ModelCredit
@@ -3016,18 +3076,23 @@
               openSource={() => openAnySource(stage.model!.model_id)}
             />
           {:else if stage.editModel?.model_id === '__custom__' && !stage.installed}
-            <button class="button" type="button" disabled={settingsLocked} on:click={openCustomEdit}
-              >Choose edit model files…</button
+            <button
+              class="button"
+              type="button"
+              disabled={settingsLocked}
+              on:click={openCustomEdit}
             >
+              Choose edit model files…
+            </button>
           {:else if target && !stage.installed}
             {#if (stage.model ?? stage.editModel)?.terms_acceptance_required}
-              <label class="terms"
-                ><input
+              <label class="terms">
+                <input
                   type="checkbox"
                   disabled={settingsLocked}
                   bind:checked={termsAccepted[target.model_id]}
-                /> I reviewed the model license and restrictions.</label
-              >
+                /> I reviewed the model license and restrictions.
+              </label>
             {/if}
             {#if !stage.canDownload}
               <button
@@ -3036,18 +3101,19 @@
                   (stage.videoModel && Boolean(temporalUnavailableReason)) ||
                   preparing}
                 on:click={() => runDownload(target)}
-                >Choose externally downloaded checkpoint…</button
               >
+                Choose externally downloaded checkpoint…
+              </button>
             {/if}
           {:else if settings.task === 'edit' && stage.kind === 'edit' && stage.installed && editModel?.terms_acceptance_required}
-            <label class="terms"
-              ><input
+            <label class="terms">
+              <input
                 type="checkbox"
                 disabled={settingsLocked}
                 bind:checked={termsAccepted[editModel.model_id]}
               />
-              I reviewed the {editModel.license_name} terms and accept them for this edit.</label
-            >
+              I reviewed the {editModel.license_name} terms and accept them for this edit.
+            </label>
           {/if}
         </div>
       {/each}{#if hasNothingToRun}
@@ -3096,25 +3162,28 @@
               class="link-button"
               type="button"
               disabled={settingsLocked}
-              on:click={chooseEditRuntime}>Choose runtime…</button
-            >{/if}
+              on:click={chooseEditRuntime}
+            >
+              Choose runtime…
+            </button>{/if}
           {#if editAlternativeText && useEditAlternative && !editMemoryPreview?.smaller_size}
-            <button class="link-button" type="button" on:click={useEditAlternative}
-              >{editAlternativeText}</button
-            >
+            <button class="link-button" type="button" on:click={useEditAlternative}>
+              {editAlternativeText}
+            </button>
           {:else if editMemoryPreview?.smaller_size && useEditAlternative}
-            <button class="link-button" type="button" on:click={useEditAlternative}
-              >Use {editMemoryPreview.smaller_size} px</button
-            >
+            <button class="link-button" type="button" on:click={useEditAlternative}>
+              Use {editMemoryPreview.smaller_size} px
+            </button>
           {/if}
           {#if editBlockReason && editPreviews && checkEditMemory && !editBlockReason.startsWith('Checking') && !runBusy}
-            <button class="link-button" type="button" on:click={checkEditMemory}>Check again</button
-            >
+            <button class="link-button" type="button" on:click={checkEditMemory}>
+              Check again
+            </button>
           {/if}
           {#if editBlockReason && editPreviews && settings.edit_model_id && useRecommendedEdit}
-            <button class="link-button" type="button" on:click={useRecommendedEdit}
-              >Use recommended</button
-            >
+            <button class="link-button" type="button" on:click={useRecommendedEdit}>
+              Use recommended
+            </button>
           {/if}
         </InlineMessage>
       {/if}{#if editMaskSofter}
@@ -3148,15 +3217,16 @@
         >
           <svelte:fragment slot="trigger">
             <span class="foot-advanced-key">Advanced settings</span>
-            <span class="foot-advanced-value" class:marked={activePlanMarks.length > 0}
-              >{#if activePlanMarks.length > 0}{#each activePlanMarks as mark, index (index)}{#if index > 0}{' → '}{/if}<span
+            <span class="foot-advanced-value" class:marked={activePlanMarks.length > 0}>
+              {#if activePlanMarks.length > 0}{#each activePlanMarks as mark, index (index)}{#if index > 0}{' → '}{/if}<span
                     class={`foot-plan-step ${mark.state}`}
-                    >{mark.state === 'done' ? `✓ ${mark.name}` : mark.name}</span
-                  >{/each}{:else if planState.status === 'loading' && planState.first}Preparing…{:else if planSteps.length > 0}{hasCustomModels
+                  >
+                    {mark.state === 'done' ? `✓ ${mark.name}` : mark.name}
+                  </span>{/each}{:else if planState.status === 'loading' && planState.first}Preparing…{:else if planSteps.length > 0}{hasCustomModels
                   ? 'Custom · '
                   : ''}{planSteps.length}
-                {planSteps.length === 1 ? 'step' : 'steps'}{:else}Nothing to run{/if}</span
-            >
+                {planSteps.length === 1 ? 'step' : 'steps'}{:else}Nothing to run{/if}
+            </span>
             <svg
               class="pop-chevron"
               aria-hidden="true"
@@ -3168,8 +3238,10 @@
               stroke="currentColor"
               stroke-width="2.25"
               stroke-linecap="round"
-              stroke-linejoin="round"><path d={planOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} /></svg
+              stroke-linejoin="round"
             >
+              <path d={planOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+            </svg>
           </svelte:fragment>
           <PlanSheet
             {snapshot}
@@ -3216,8 +3288,9 @@
             onResetModels={() => (activeQuality === 'custom' ? applyPreset('best') : resetPicks())}
           />
         </Popover>
-        {#if planLineLabel}<span id="foot-plan-detail" class="visually-hidden">{planLineLabel}</span
-          >{/if}
+        {#if planLineLabel}<span id="foot-plan-detail" class="visually-hidden">
+            {planLineLabel}
+          </span>{/if}
       {/if}{#if settings.task !== 'edit'}
         <Popover
           bind:open={outputOpen}
@@ -3241,8 +3314,10 @@
               stroke="currentColor"
               stroke-width="2.25"
               stroke-linecap="round"
-              stroke-linejoin="round"><path d={outputOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} /></svg
+              stroke-linejoin="round"
             >
+              <path d={outputOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+            </svg>
           </svelte:fragment>
           <OutputSheet
             {settings}
@@ -3274,10 +3349,13 @@
               class="foot-cost-time"
               title={costTitle}
               aria-describedby="start-estimate-description"
-              ><span aria-hidden="true"
-                >{costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}</span
-              ><span class="visually-hidden">{costTime.spoken}</span></span
-            ><span id="start-estimate-description" class="visually-hidden">{costTitle}</span>{/if}
+            >
+              <span aria-hidden="true">
+                {costTime.text}{costTime.label ? ` · ${costTime.label}` : ''}
+              </span><span class="visually-hidden">{costTime.spoken}</span>
+            </span><span id="start-estimate-description" class="visually-hidden">
+              {costTitle}
+            </span>{/if}
           {#if engineFeatures.includes('speed_probe_v1') || startAnswer?.improve}<ImproveEstimate
               estimate={startAnswer}
               scope={estimateScope}

@@ -77,12 +77,12 @@
       <span>{$t('armNotice.labsMessage', { device: chosenDevice })}</span>
     </div>
     <div class="buttons">
-      <button class="button compact" type="button" on:click={onOpenHardware}
-        >{$t('armNotice.hardwareButton')}</button
-      >
-      <button class="button primary compact" type="button" on:click={dismissLabs}
-        >{$t('common.ok')}</button
-      >
+      <button class="button compact" type="button" on:click={onOpenHardware}>
+        {$t('armNotice.hardwareButton')}
+      </button>
+      <button class="button primary compact" type="button" on:click={dismissLabs}>
+        {$t('common.ok')}
+      </button>
     </div>
   </div>
 {:else if showEmulated}
@@ -100,12 +100,12 @@
       {/if}
     </div>
     <div class="buttons">
-      <button class="button primary compact" type="button" on:click={() => void openDownload()}
-        >{$t('common.openDownloadPage')}</button
-      >
-      <button class="button compact" type="button" on:click={dismissEmulated}
-        >{$t('common.notNow')}</button
-      >
+      <button class="button primary compact" type="button" on:click={() => void openDownload()}>
+        {$t('common.openDownloadPage')}
+      </button>
+      <button class="button compact" type="button" on:click={dismissEmulated}>
+        {$t('common.notNow')}
+      </button>
     </div>
   </div>
 {/if}

@@ -9,12 +9,12 @@
 <!-- Attribution for a permissive license; the Start button does the download. -->
 <p class="model-credit" role="note" aria-label={$t('modelCredit.licenseAria')}>
   {$t('modelCredit.attributionLine', { license: model.license_name, author: model.author })}
-  <button type="button" aria-label={$t('modelCredit.sourceAria')} on:click={openSource}
-    >{$t('modelCredit.sourceLink')}</button
-  >
-  <button type="button" aria-label={$t('modelCredit.termsAria')} on:click={openLicense}
-    >{$t('modelCredit.termsLink')}</button
-  >
+  <button type="button" aria-label={$t('modelCredit.sourceAria')} on:click={openSource}>
+    {$t('modelCredit.sourceLink')}
+  </button>
+  <button type="button" aria-label={$t('modelCredit.termsAria')} on:click={openLicense}>
+    {$t('modelCredit.termsLink')}
+  </button>
 </p>
 
 <style>

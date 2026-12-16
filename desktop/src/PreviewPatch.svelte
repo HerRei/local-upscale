@@ -785,9 +785,9 @@
               : 'Show the original · hold M to peek'}
           on:click={togglePreviewResult}
         >
-          <span class="patch-switch-track" aria-hidden="true"
-            ><span class="patch-switch-thumb"></span></span
-          >
+          <span class="patch-switch-track" aria-hidden="true">
+            <span class="patch-switch-thumb"></span>
+          </span>
           <span class="patch-switch-label">{originalNow ? 'Off' : 'On'}</span>
         </button>
         {#if compare}
@@ -806,8 +806,11 @@
               class:incomplete={Boolean(aMark)}
               aria-pressed={side === 'a'}
               title={aMark || `A: ${compare.aName}`}
-              on:click={() => (side = 'a')}><b>A</b> {compare.aName}</button
+              on:click={() => (side = 'a')}
             >
+              <b>A</b>
+              {compare.aName}
+            </button>
             <button
               bind:this={sideBBtn}
               type="button"
@@ -815,8 +818,11 @@
               class:incomplete={Boolean(bMark)}
               aria-pressed={side === 'b'}
               title={bMark || `B: ${compare.bName}`}
-              on:click={() => (side = 'b')}><b>B</b> {compare.bName}</button
+              on:click={() => (side = 'b')}
             >
+              <b>B</b>
+              {compare.bName}
+            </button>
           </div>
           {#if compare.kind !== 'plan'}
             <!-- A plan is used or dismissed on its card; a model tried from the library has no
@@ -829,8 +835,10 @@
               title={bReady
                 ? `Uses ${compare.bName} for the job`
                 : 'Available when both sides show their last step.'}
-              on:click={onUseB}>Use B</button
+              on:click={onUseB}
             >
+              Use B
+            </button>
           {/if}
         {/if}
         {#if backTo && !compactBack}
@@ -839,8 +847,10 @@
             type="button"
             class="patch-status-btn patch-back-btn"
             title={`Back to ${backTo}`}
-            on:click={onBack}>Back to {backTo}</button
+            on:click={onBack}
           >
+            Back to {backTo}
+          </button>
         {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <button
@@ -932,9 +942,9 @@
         >
           <span class="patch-status-text">{barState.name} needs your file</span>
           {#if barState.openEnhance}
-            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}
-              >Open Enhance</button
-            >
+            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}>
+              Open Enhance
+            </button>
           {/if}
         </div>
       {:else if barState.kind === 'empty'}
@@ -960,8 +970,10 @@
             on:click={() => {
               flushMove();
               onRetry();
-            }}>Retry</button
+            }}
           >
+            Retry
+          </button>
         </div>
       {:else if compareEndedNotice}
         <div

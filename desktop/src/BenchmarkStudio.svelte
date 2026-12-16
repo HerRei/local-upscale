@@ -198,21 +198,21 @@
       </div>{/if}
   </div>
   <div class="render-details">
-    <span
-      >{modelName || current?.model_name || $t('benchmark.studio.presetModel')}{device && running
+    <span>
+      {modelName || current?.model_name || $t('benchmark.studio.presetModel')}{device && running
         ? ` · ${device}`
-        : ''}</span
-    >
-    <span
-      >{running && visible
+        : ''}
+    </span>
+    <span>
+      {running && visible
         ? $t('benchmark.studio.tileProgress', {
             scene: sceneLabel(sceneId, $t),
             completed: fmtInt(completed),
             total: fmtInt(total),
             count: total,
           })
-        : ''}</span
-    >
+        : ''}
+    </span>
   </div>
 </section>
 

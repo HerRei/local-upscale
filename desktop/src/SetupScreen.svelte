@@ -99,11 +99,12 @@
         step: formatNumber(step, { useGrouping: false }),
         total: formatNumber(2, { useGrouping: false }),
       })}
-      >{$t('setup.stepLabel', {
+    >
+      {$t('setup.stepLabel', {
         step: formatNumber(step, { useGrouping: false }),
         total: formatNumber(2, { useGrouping: false }),
-      })}</span
-    >
+      })}
+    </span>
   </div>
   {#if step === 1}
     <h3 bind:this={heading} tabindex="-1">{$t('settings.section.privacy')}</h3>
@@ -112,14 +113,14 @@
       {#if showUpdateOptions}
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-check-updates"
-                >{$t('settings.privacy.checkUpdates.label')}</label
-              ><HelpTip
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-check-updates">
+                {$t('settings.privacy.checkUpdates.label')}
+              </label><HelpTip
                 label={$t('settings.privacy.checkUpdates.label')}
                 text={privacy.updateCheck.full}
-              /></span
-            >
+              />
+            </span>
           </div>
           <input
             id="setup-check-updates"
@@ -131,14 +132,14 @@
         </div>
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-anonymous-count"
-                >{$t('settings.privacy.anonymousCount.label')}</label
-              ><HelpTip
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-anonymous-count">
+                {$t('settings.privacy.anonymousCount.label')}
+              </label><HelpTip
                 label={$t('settings.privacy.anonymousCount.label')}
                 text={privacy.anonymousCount.full}
-              /></span
-            >
+              />
+            </span>
           </div>
           <input
             id="setup-anonymous-count"
@@ -151,14 +152,14 @@
       {/if}
       <div class="setting-row">
         <div class="setting-copy">
-          <span class="label-with-tip"
-            ><label class="setting-label" for="setup-crash-reports"
-              >{$t('settings.privacy.crashReports.label')}</label
-            ><HelpTip
+          <span class="label-with-tip">
+            <label class="setting-label" for="setup-crash-reports">
+              {$t('settings.privacy.crashReports.label')}
+            </label><HelpTip
               label={$t('settings.privacy.crashReports.label')}
               text={privacy.crashReports.full}
-            /></span
-          >
+            />
+          </span>
         </div>
         <input
           id="setup-crash-reports"
@@ -177,25 +178,25 @@
               ? $t('settings.section.privacy')
               : $t('settings.section.privacyAndUpdates'),
           })}
-          <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
-            >{$t('setup.privacy.learnMore')}</button
-          >
+          <button type="button" class="link-button" on:click={() => void openPrivacyLink()}>
+            {$t('setup.privacy.learnMore')}
+          </button>
         </p>
         {#if privacyLinkError}
           <OpenerFeedback error={privacyLinkError} kind="link" />
         {/if}
       </div>
       <div class="setup-buttons">
-        <button type="button" class="button primary" on:click={() => go(2)}
-          >{$t('setup.action.continue')}</button
-        >
+        <button type="button" class="button primary" on:click={() => go(2)}>
+          {$t('setup.action.continue')}
+        </button>
       </div>
     </div>
   {:else}
     <h3 bind:this={heading} tabindex="-1">{$t('setup.lookAndFeel.heading')}</h3>
-    <span id="setup-theme-label" class="visually-hidden"
-      >{$t('settings.appearance.theme.label')}</span
-    >
+    <span id="setup-theme-label" class="visually-hidden">
+      {$t('settings.appearance.theme.label')}
+    </span>
     <ThemePicker
       {appearance}
       {colourBlind}
@@ -206,9 +207,9 @@
       }}
     />
     <div class="setting-row setup-appearance-toggle">
-      <label class="setting-label" for="setup-colour-blind"
-        >{$t('settings.appearance.colourBlind.label')}</label
-      ><input
+      <label class="setting-label" for="setup-colour-blind">
+        {$t('settings.appearance.colourBlind.label')}
+      </label><input
         id="setup-colour-blind"
         class="switch"
         type="checkbox"
@@ -219,14 +220,14 @@
     </div>
     <div class="setting-row">
       <div class="setting-copy">
-        <span class="label-with-tip"
-          ><label class="setting-label" for="setup-contrast"
-            >{$t('settings.appearance.contrast.label')}</label
-          ><HelpTip
+        <span class="label-with-tip">
+          <label class="setting-label" for="setup-contrast">
+            {$t('settings.appearance.contrast.label')}
+          </label><HelpTip
             label={$t('settings.appearance.contrast.label')}
             text={$t('setup.contrast.tip')}
-          /></span
-        >
+          />
+        </span>
       </div>
       <input
         id="setup-contrast"
@@ -243,12 +244,12 @@
     <section class="setup-section">
       {#if trayName !== null}<div class="setting-row">
           <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-menu-bar">{trayLabel}</label><HelpTip
+            <span class="label-with-tip">
+              <label class="setting-label" for="setup-menu-bar">{trayLabel}</label><HelpTip
                 label={trayLabel}
                 text={trayTip}
-              /></span
-            >
+              />
+            </span>
           </div>
           <input
             id="setup-menu-bar"
@@ -260,10 +261,12 @@
         </div>{/if}
       <div class="setting-row">
         <div class="setting-copy">
-          <span class="label-with-tip"
-            ><label class="setting-label" for="setup-sound">{$t('setup.sound.label')}</label
-            ><HelpTip label={$t('setup.sound.label')} text={$t('setup.sound.tip')} /></span
-          >
+          <span class="label-with-tip">
+            <label class="setting-label" for="setup-sound">{$t('setup.sound.label')}</label><HelpTip
+              label={$t('setup.sound.label')}
+              text={$t('setup.sound.tip')}
+            />
+          </span>
         </div>
         <input id="setup-sound" class="switch" type="checkbox" role="switch" bind:checked={sound} />
       </div>
@@ -272,11 +275,11 @@
     <div class="setup-footer">
       <p class="setup-note">{$t('setup.lookAndFeel.note')}</p>
       <div class="setup-buttons">
-        <button type="button" class="button" disabled={saving} on:click={() => go(1)}
-          >{$t('setup.action.back')}</button
-        ><button type="button" class="button primary" disabled={saving} on:click={finish}
-          >{saving ? $t('common.savingEllipsis') : $t('settings.footer.done')}</button
-        >
+        <button type="button" class="button" disabled={saving} on:click={() => go(1)}>
+          {$t('setup.action.back')}
+        </button><button type="button" class="button primary" disabled={saving} on:click={finish}>
+          {saving ? $t('common.savingEllipsis') : $t('settings.footer.done')}
+        </button>
       </div>
     </div>
   {/if}

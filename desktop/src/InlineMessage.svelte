@@ -120,51 +120,64 @@
           type="button"
           disabled={busy}
           title={item.title}
-          on:click={() => item.onClick()}>{item.label}</button
+          on:click={() => item.onClick()}
         >
+          {item.label}
+        </button>
       {/each}
       {#if actionLabel && onAction}
-        <button class="button compact" type="button" disabled={busy} on:click={() => onAction?.()}
-          >{actionLabel}</button
-        >
+        <button class="button compact" type="button" disabled={busy} on:click={() => onAction?.()}>
+          {actionLabel}
+        </button>
       {/if}
       {#if onTryAgainWithSafeMemory}
         <button
           class="button compact"
           type="button"
           disabled={busy}
-          on:click={() => onTryAgainWithSafeMemory?.()}>Try again with Safe memory</button
+          on:click={() => onTryAgainWithSafeMemory?.()}
         >
+          Try again with Safe memory
+        </button>
       {/if}
       {#if onUpscaleAt2x}
         <button
           class="button compact"
           type="button"
           disabled={busy}
-          on:click={() => onUpscaleAt2x?.()}>Upscale at 2×</button
+          on:click={() => onUpscaleAt2x?.()}
         >
+          Upscale at 2×
+        </button>
       {/if}
       {#if onTryAgain}
-        <button class="button compact" type="button" disabled={busy} on:click={() => onTryAgain?.()}
-          >{$t('common.tryAgain')}</button
+        <button
+          class="button compact"
+          type="button"
+          disabled={busy}
+          on:click={() => onTryAgain?.()}
         >
+          {$t('common.tryAgain')}
+        </button>
       {/if}
       {#if onTryAgainOnCpu}
         <button
           class="button compact"
           type="button"
           disabled={busy}
-          on:click={() => onTryAgainOnCpu?.()}>{$t('inlineMessage.tryAgainOnCpu')}</button
+          on:click={() => onTryAgainOnCpu?.()}
         >
+          {$t('inlineMessage.tryAgainOnCpu')}
+        </button>
       {/if}
       {#if onDetails}
-        <button class="link-button" type="button" on:click={() => onDetails?.()}
-          >{$t('common.details')}</button
-        >
+        <button class="link-button" type="button" on:click={() => onDetails?.()}>
+          {$t('common.details')}
+        </button>
       {:else if canCopy}
-        <button class="link-button" type="button" on:click={() => void copyDetails()}
-          >{copied ? $t('common.copied') : $t('common.copyDetails')}</button
-        >
+        <button class="link-button" type="button" on:click={() => void copyDetails()}>
+          {copied ? $t('common.copied') : $t('common.copyDetails')}
+        </button>
       {/if}
     </span>
   {/if}

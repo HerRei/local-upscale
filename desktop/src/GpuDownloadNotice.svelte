@@ -17,9 +17,9 @@
     <span>{message}</span>
   </div>
   <div class="buttons">
-    <button class="button primary compact" type="button" on:click={onOpenDownloadPage}
-      >{$t('common.openDownloadPage')}</button
-    >
+    <button class="button primary compact" type="button" on:click={onOpenDownloadPage}>
+      {$t('common.openDownloadPage')}
+    </button>
     <button class="button compact" type="button" on:click={onDismiss}>{$t('common.notNow')}</button>
   </div>
 </div>

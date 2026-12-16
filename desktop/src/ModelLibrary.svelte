@@ -1858,33 +1858,39 @@
   <div class="sheet-head">
     <h2 id="library-title">{$t('modelLibrary.title')}</h2>
     {#if context.slot === 'try'}
-      <span class="sheet-context"
-        >{restoring
+      <span class="sheet-context">
+        {restoring
           ? $t('modelLibrary.context.tryRestoration', {
               name: trialMedia?.name ?? $t('modelLibrary.context.thisPhoto'),
             })
           : $t('modelLibrary.context.tryUpscalers', {
               name: trialMedia?.name ?? $t('modelLibrary.context.thisPhoto'),
-            })}</span
-      >
+            })}
+      </span>
     {:else if context.slot === 'edit'}
       <span class="sheet-context">{$t('modelLibrary.context.choosingForEdit')}</span>
     {:else if context.slot !== 'browse' && context.task}
-      <span class="sheet-context"
-        >{$t('modelLibrary.context.choosingFor', { target: choosingContextTarget })}</span
-      >
+      <span class="sheet-context">
+        {$t('modelLibrary.context.choosingFor', { target: choosingContextTarget })}
+      </span>
     {/if}
     <div class="sheet-right">
       <span
         title={$t('modelLibrary.catalogRevisionTitle', {
           rev: snapshot.catalog.catalog_revision.slice(0, 7),
         })}
-        >{installedBytes
-          ? $t('modelLibrary.installedOnComputer', { size: fmtBytes(installedBytes) })
-          : ''}</span
       >
-      <button class="close" type="button" aria-label={$t('modelLibrary.closeAria')} on:click={close}
-        ><svg
+        {installedBytes
+          ? $t('modelLibrary.installedOnComputer', { size: fmtBytes(installedBytes) })
+          : ''}
+      </span>
+      <button
+        class="close"
+        type="button"
+        aria-label={$t('modelLibrary.closeAria')}
+        on:click={close}
+      >
+        <svg
           xmlns="http://www.w3.org/2000/svg"
           width="16"
           height="16"
@@ -1893,9 +1899,11 @@
           stroke="currentColor"
           stroke-width="2"
           stroke-linecap="round"
-          stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg
-        ></button
-      >
+          stroke-linejoin="round"
+        >
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
     </div>
   </div>
   {#if actionError}
@@ -1926,14 +1934,18 @@
             class="button compact"
             type="button"
             disabled={folderLocked}
-            on:click={chooseModelFolder}>{$t('modelLibrary.missingFolder.chooseFolder')}</button
+            on:click={chooseModelFolder}
           >
+            {$t('modelLibrary.missingFolder.chooseFolder')}
+          </button>
           <button
             class="button compact"
             type="button"
             disabled={folderLocked}
-            on:click={resetModelFolder}>{$t('settings.storage.modelFolder.reset')}</button
+            on:click={resetModelFolder}
           >
+            {$t('settings.storage.modelFolder.reset')}
+          </button>
         </div>
       </div>
     </section>
@@ -1962,8 +1974,10 @@
               <button
                 class="library-download-name"
                 type="button"
-                on:click={() => selectByModelId(item.model_id)}>{name}</button
+                on:click={() => selectByModelId(item.model_id)}
               >
+                {name}
+              </button>
               <span class="library-download-meta">
                 {#if item.status === 'queued'}
                   {item.total_bytes
@@ -1981,8 +1995,9 @@
                 type="button"
                 aria-label={$t('modelLibrary.downloads.cancelAria', { name })}
                 on:click={() => void cancelDownload(item.model_id)}
-                >{$t('statusBar.action.cancel')}</button
               >
+                {$t('statusBar.action.cancel')}
+              </button>
             </div>
             {#if item.status === 'downloading'}
               <Progress
@@ -2008,23 +2023,28 @@
               <button
                 class="library-download-name"
                 type="button"
-                on:click={() => selectByModelId(modelId)}>{name}</button
+                on:click={() => selectByModelId(modelId)}
               >
+                {name}
+              </button>
               <div class="eyebrow-actions">
                 <button
                   class="link-button"
                   type="button"
                   disabled={busy}
                   aria-label={$t('modelLibrary.downloads.retryAria', { name })}
-                  on:click={() => void retryDownload(modelId)}>{$t('common.tryAgain')}</button
+                  on:click={() => void retryDownload(modelId)}
                 >
+                  {$t('common.tryAgain')}
+                </button>
                 <button
                   class="link-button"
                   type="button"
                   aria-label={$t('modelLibrary.downloads.dismissAria', { name })}
                   on:click={() => dismissDownloadError(modelId)}
-                  >{$t('modelLibrary.downloads.dismiss')}</button
                 >
+                  {$t('modelLibrary.downloads.dismiss')}
+                </button>
               </div>
             </div>
             <p class="library-download-error" title={failure.message || undefined}>
@@ -2057,14 +2077,15 @@
           type="button"
           aria-pressed={group === item.id}
           on:click={() => pickGroup(item.id)}
-          ><span>{item.label}</span><small
-            >{item.id === 'installed'
+        >
+          <span>{item.label}</span><small>
+            {item.id === 'installed'
               ? `${fmtInt(item.count)}${installedBytes ? ` · ${fmtBytes(installedBytes)}` : ''}`
               : item.id === 'own'
                 ? ''
-                : fmtInt(item.count)}</small
-          ></button
-        >
+                : fmtInt(item.count)}
+          </small>
+        </button>
       {/each}
     </nav>
 
@@ -2081,8 +2102,10 @@
         <div class="right time" title={cell?.title}>
           {#if cell}<b aria-hidden="true">{cell.text}</b><span
               aria-hidden="true"
-              class:long-edit-basis={Boolean(cell.longBasis)}>{cell.basis}</span
-            ><span class="visually-hidden">{cell.spoken}</span>{/if}
+              class:long-edit-basis={Boolean(cell.longBasis)}
+            >
+              {cell.basis}
+            </span><span class="visually-hidden">{cell.spoken}</span>{/if}
         </div>
       {/snippet}
       {#snippet videoRow(model: CatalogVideoModel)}
@@ -2108,19 +2131,24 @@
             <div class="name">{model.name}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
-              <span class="pill labs">{$t('common.labs')}</span><span class="pill"
-                >{bundle ? photoModelLicences(model) : model.license_name}</span
-              >{#if chosen}<span class="pill quick">{$t('modelLibrary.pill.chosen')}</span
-                >{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
+              <span class="pill labs">{$t('common.labs')}</span><span class="pill">
+                {bundle ? photoModelLicences(model) : model.license_name}
+              </span>{#if chosen}<span class="pill quick">
+                  {$t('modelLibrary.pill.chosen')}
+                </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
           </div>
           {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
-                class:downloading={dl.status === 'downloading'}>{downloadRowStatus(dl)}</span
-              >{:else if dlError}<span class="error">{$t('modelLibrary.status.failed')}</span
-              >{:else if model.installed}<span class="ok">{$t('engine.meta.installed')}</span
-              >{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
+                class:downloading={dl.status === 'downloading'}
+              >
+                {downloadRowStatus(dl)}
+              </span>{:else if dlError}<span class="error">
+                {$t('modelLibrary.status.failed')}
+              </span>{:else if model.installed}<span class="ok">
+                {$t('engine.meta.installed')}
+              </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
           </div>
         </button>
       {/snippet}
@@ -2164,12 +2192,12 @@
           >
             <div>
               <div class="name">
-                {family.label}<small class="tech"
-                  >{$t('modelLibrary.quantisations', {
+                {family.label}<small class="tech">
+                  {$t('modelLibrary.quantisations', {
                     count: family.members.length,
                     formatted: fmtInt(family.members.length),
-                  })}</small
-                >
+                  })}
+                </small>
               </div>
               <div class="role">{family.summary}</div>
               <div class="quant-strip" aria-hidden="true">
@@ -2186,29 +2214,36 @@
                     class:dimmed={Boolean(unavailMap[member.model_id])}
                     title={`${videoModelShortName(member)} · ${fmtBytes(member.total_size_bytes)}`}
                     on:click|stopPropagation={() => selectRow(member)}
-                    >{videoQuantChipLabel(member)}</span
                   >
+                    {videoQuantChipLabel(member)}
+                  </span>
                 {/each}
               </div>
               <div class="pills">
-                <span class="pill labs">{$t('common.labs')}</span><span class="pill"
-                  >{bundle ? photoModelLicences(rep) : rep.license_name}</span
-                >{#if isChosen}<span class="pill quick">{$t('modelLibrary.pill.chosen')}</span
-                  >{/if}{#if unavailableTag}<span class="pill bad">{unavailableTag}</span>{/if}
+                <span class="pill labs">{$t('common.labs')}</span><span class="pill">
+                  {bundle ? photoModelLicences(rep) : rep.license_name}
+                </span>{#if isChosen}<span class="pill quick">
+                    {$t('modelLibrary.pill.chosen')}
+                  </span>{/if}{#if unavailableTag}<span class="pill bad">
+                    {unavailableTag}
+                  </span>{/if}
               </div>
             </div>
             {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
             <div class="right">
               <b>{familySizeRange(family.members)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}
-                  >{activeDl.status === 'queued'
+                >
+                  {activeDl.status === 'queued'
                     ? $t('modelLibrary.download.waiting')
-                    : $t('modelLibrary.download.downloading')}</span
-                >{:else if activeErr}<span class="error">{$t('modelLibrary.status.failed')}</span
-                >{:else if anyInstalled}<span class="ok">{$t('engine.meta.installed')}</span
-                >{:else}<span class="quant-pick-hint"
-                  >{$t('modelLibrary.status.pickQuantisation')}</span
-                >{/if}
+                    : $t('modelLibrary.download.downloading')}
+                </span>{:else if activeErr}<span class="error">
+                  {$t('modelLibrary.status.failed')}
+                </span>{:else if anyInstalled}<span class="ok">
+                  {$t('engine.meta.installed')}
+                </span>{:else}<span class="quant-pick-hint">
+                  {$t('modelLibrary.status.pickQuantisation')}
+                </span>{/if}
             </div>
           </button>
         {/if}
@@ -2227,18 +2262,22 @@
             <div class="name">{model.name}</div>
             <div class="role">{videoModelSummary(model, $t)}</div>
             <div class="pills">
-              <span class="pill labs">{$t('common.labs')}</span><span class="pill"
-                >{model.license_name}</span
-              >
+              <span class="pill labs">{$t('common.labs')}</span><span class="pill">
+                {model.license_name}
+              </span>
             </div>
           </div>
           {@render timeCellView(interpolationEstimate(model)?.cell)}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
-                class:downloading={dl.status === 'downloading'}>{downloadRowStatus(dl)}</span
-              >{:else if dlError}<span class="error">{$t('modelLibrary.status.failed')}</span
-              >{:else if model.installed}<span class="ok">{$t('engine.meta.installed')}</span
-              >{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
+                class:downloading={dl.status === 'downloading'}
+              >
+                {downloadRowStatus(dl)}
+              </span>{:else if dlError}<span class="error">
+                {$t('modelLibrary.status.failed')}
+              </span>{:else if model.installed}<span class="ok">
+                {$t('engine.meta.installed')}
+              </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
           </div>
         </button>
       {/snippet}
@@ -2257,39 +2296,41 @@
             {#if fitLines.get(model.model_id)}
               {@const line = fitLines.get(model.model_id)}
               <div class="fit row-fit" title={line?.text}>
-                <i aria-hidden="true" class:warn={line?.fit !== 'runs'}></i><span>{line?.text}</span
-                >
+                <i aria-hidden="true" class:warn={line?.fit !== 'runs'}></i><span>
+                  {line?.text}
+                </span>
               </div>
             {/if}
             <!-- Badges mark exceptions only: a license that limits use, a model that
                    will struggle here, a non-4x native scale, a strict faithful transformer, or a legacy model. -->
             {#if legacy || strictFaithful || (model.native_scale > 1 && model.native_scale !== 4) || model.model_id === quickId || model.model_id === bestId || model.support_tier === 'labs' || model.commercial_use_allowed !== true || ['heavy', 'too_heavy'].includes(fitOf(model))}
               <div class="pills">
-                {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill"
-                    >{$t('modelLibrary.pill.nativeScale', {
+                {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill">
+                    {$t('modelLibrary.pill.nativeScale', {
                       scale: fmtInt(model.native_scale),
-                    })}</span
-                  >{/if}
-                {#if strictFaithful}<span class="pill"
-                    >{$t('modelLibrary.pill.strictFaithful')}</span
-                  >{/if}
+                    })}
+                  </span>{/if}
+                {#if strictFaithful}<span class="pill">
+                    {$t('modelLibrary.pill.strictFaithful')}
+                  </span>{/if}
                 {#if legacy}<span class="pill legacy">{$t('modelLibrary.pill.legacy')}</span>{/if}
-                {#if model.model_id === quickId}<span class="pill quick"
-                    >{$t('benchmark.role.quick')}</span
-                  >{/if}
-                {#if model.model_id === bestId}<span class="pill best"
-                    >{$t('benchmark.role.best')}</span
-                  >{/if}
-                {#if model.support_tier === 'labs'}<span class="pill labs">{$t('common.labs')}</span
-                  >{/if}
-                {#if model.commercial_use_allowed !== true}<span class="pill warn"
-                    >{rightsLabel(model)}</span
-                  >{/if}
-                {#if fitOf(model) === 'heavy'}<span class="pill warn"
-                    >{$t('modelSizes.fit.heavy')}</span
-                  >{:else if fitOf(model) === 'too_heavy'}<span class="pill bad"
-                    >{$t('modelSizes.fit.tooHeavy')}</span
-                  >{/if}
+                {#if model.model_id === quickId}<span class="pill quick">
+                    {$t('benchmark.role.quick')}
+                  </span>{/if}
+                {#if model.model_id === bestId}<span class="pill best">
+                    {$t('benchmark.role.best')}
+                  </span>{/if}
+                {#if model.support_tier === 'labs'}<span class="pill labs">
+                    {$t('common.labs')}
+                  </span>{/if}
+                {#if model.commercial_use_allowed !== true}<span class="pill warn">
+                    {rightsLabel(model)}
+                  </span>{/if}
+                {#if fitOf(model) === 'heavy'}<span class="pill warn">
+                    {$t('modelSizes.fit.heavy')}
+                  </span>{:else if fitOf(model) === 'too_heavy'}<span class="pill bad">
+                    {$t('modelSizes.fit.tooHeavy')}
+                  </span>{/if}
               </div>
             {/if}
           </div>
@@ -2297,13 +2338,16 @@
           <div class="right">
             <b>{fmtBytes(model.size_bytes)}</b>{#if downloadMap.get(model.model_id)}
               {@const dl = downloadMap.get(model.model_id)}<span
-                class:downloading={dl?.status === 'downloading'}>{downloadRowStatus(dl)}</span
-              >{:else if downloadErrors[model.model_id]}<span class="error"
-                >{$t('modelLibrary.status.failed')}</span
-              >{:else if model.installed}<span class="ok">{$t('engine.meta.installed')}</span
-              >{:else if !model.automated_download_allowed}<span
-                >{$t('modelLibrary.status.yourFile')}</span
-              >{/if}
+                class:downloading={dl?.status === 'downloading'}
+              >
+                {downloadRowStatus(dl)}
+              </span>{:else if downloadErrors[model.model_id]}<span class="error">
+                {$t('modelLibrary.status.failed')}
+              </span>{:else if model.installed}<span class="ok">
+                {$t('engine.meta.installed')}
+              </span>{:else if !model.automated_download_allowed}<span>
+                {$t('modelLibrary.status.yourFile')}
+              </span>{/if}
           </div>
         </button>
       {/snippet}
@@ -2322,8 +2366,9 @@
             <div class="name">{name}</div>
             {#if role}<div class="role">{role}</div>{/if}
             <div class="pills">
-              <span class="pill soon">{$t('modelLibrary.pill.soon')}</span
-              >{#if soonLicense(model)}<span class="pill">{soonLicense(model)}</span>{/if}
+              <span class="pill soon">
+                {$t('modelLibrary.pill.soon')}
+              </span>{#if soonLicense(model)}<span class="pill">{soonLicense(model)}</span>{/if}
             </div>
           </div>
           <span aria-hidden="true"></span>
@@ -2375,38 +2420,38 @@
               </div>
               {#if (model.native_scale > 1 && model.native_scale !== 4) || model.model_id === quickId || model.model_id === bestId || ['heavy', 'too_heavy'].includes(fitFor(model, device))}
                 <div class="pills">
-                  {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill"
-                      >{$t('modelLibrary.pill.nativeScale', {
+                  {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill">
+                      {$t('modelLibrary.pill.nativeScale', {
                         scale: fmtInt(model.native_scale),
-                      })}</span
-                    >{/if}
-                  {#if model.model_id === quickId}<span class="pill quick"
-                      >{$t('benchmark.role.quick')}</span
-                    >{/if}
-                  {#if model.model_id === bestId}<span class="pill best"
-                      >{$t('benchmark.role.best')}</span
-                    >{/if}
-                  {#if fitFor(model, device) === 'heavy'}<span class="pill warn"
-                      >{$t('modelSizes.fit.heavy')}</span
-                    >{:else if fitFor(model, device) === 'too_heavy'}<span class="pill bad"
-                      >{$t('modelSizes.fit.tooHeavy')}</span
-                    >{/if}
+                      })}
+                    </span>{/if}
+                  {#if model.model_id === quickId}<span class="pill quick">
+                      {$t('benchmark.role.quick')}
+                    </span>{/if}
+                  {#if model.model_id === bestId}<span class="pill best">
+                      {$t('benchmark.role.best')}
+                    </span>{/if}
+                  {#if fitFor(model, device) === 'heavy'}<span class="pill warn">
+                      {$t('modelSizes.fit.heavy')}
+                    </span>{:else if fitFor(model, device) === 'too_heavy'}<span class="pill bad">
+                      {$t('modelSizes.fit.tooHeavy')}
+                    </span>{/if}
                 </div>
               {/if}
             </div>
             <div class="right">
-              <b>{fmtBytes(model.size_bytes)}</b>{#if model.installed}<span class="ok"
-                  >{$t('engine.meta.installed')}</span
-                >{:else}<span>{$t('engine.meta.notInstalled')}</span>{/if}
+              <b>{fmtBytes(model.size_bytes)}</b>{#if model.installed}<span class="ok">
+                  {$t('engine.meta.installed')}
+                </span>{:else}<span>{$t('engine.meta.notInstalled')}</span>{/if}
             </div>
           </label>
         {/each}
       {:else if group === 'video'}
         {#if flashVsrModels.length}
           <div class="list-head">
-            {$t('modelLibrary.listHead.flashvsr')}<span
-              >{$t('modelLibrary.listHead.flashvsrBlurb')}</span
-            >
+            {$t('modelLibrary.listHead.flashvsr')}<span>
+              {$t('modelLibrary.listHead.flashvsrBlurb')}
+            </span>
           </div>
           {#each flashVsrModels as model (model.model_id)}
             {@render videoRow(model)}
@@ -2414,9 +2459,9 @@
         {/if}
         {#if kandinskyVsrModels.length}
           <div class="list-head">
-            {$t('modelLibrary.listHead.kandinskyVsr')}<span
-              >{$t('modelLibrary.listHead.kandinskyVsrBlurb')}</span
-            >
+            {$t('modelLibrary.listHead.kandinskyVsr')}<span>
+              {$t('modelLibrary.listHead.kandinskyVsrBlurb')}
+            </span>
           </div>
           {#each kandinskyVsrModels as model (model.model_id)}
             {@render videoRow(model)}
@@ -2424,12 +2469,12 @@
         {/if}
         {#if seedVrFamilies.length}
           <div class="list-head">
-            {$t('modelLibrary.listHead.seedvr2')}<span
-              >{$t('modelLibrary.listHead.seedvr2Count', {
+            {$t('modelLibrary.listHead.seedvr2')}<span>
+              {$t('modelLibrary.listHead.seedvr2Count', {
                 count: seedVrFamilies.length,
                 formatted: fmtInt(seedVrFamilies.length),
-              })}</span
-            >
+              })}
+            </span>
           </div>
           {#each seedVrFamilies as family (family.id)}
             {@render videoFamilyRow(family)}
@@ -2437,12 +2482,12 @@
         {/if}
         {#if interpolationModels.length}
           <div class="list-head">
-            {$t('modelLibrary.listHead.frameInterpolation')}<span
-              >{$t('modelLibrary.listHead.modelCount', {
+            {$t('modelLibrary.listHead.frameInterpolation')}<span>
+              {$t('modelLibrary.listHead.modelCount', {
                 count: interpolationModels.length,
                 formatted: fmtInt(interpolationModels.length),
-              })}</span
-            >
+              })}
+            </span>
           </div>
           {#each interpolationModels as model (model.model_id)}
             {@render interpolationRow(model)}
@@ -2452,12 +2497,12 @@
       {:else if group === 'audio'}
         {#if audioModels.length}
           <div class="list-head">
-            {$t('modelLibrary.group.audio')}<span
-              >{$t('modelLibrary.listHead.modelCount', {
+            {$t('modelLibrary.group.audio')}<span>
+              {$t('modelLibrary.listHead.modelCount', {
                 count: audioModels.length,
                 formatted: fmtInt(audioModels.length),
-              })}</span
-            >
+              })}
+            </span>
           </div>
         {/if}
         {#each audioModels as model (model.model_id)}
@@ -2480,12 +2525,15 @@
             <div class="right">
               <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
-                  >{dl.status === 'queued'
+                >
+                  {dl.status === 'queued'
                     ? $t('modelLibrary.download.waiting')
-                    : $t('modelLibrary.download.downloading')}</span
-                >{:else if dlError}<span class="error">{$t('modelLibrary.status.failed')}</span
-                >{:else if model.installed}<span class="ok">{$t('engine.meta.installed')}</span
-                >{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
+                    : $t('modelLibrary.download.downloading')}
+                </span>{:else if dlError}<span class="error">
+                  {$t('modelLibrary.status.failed')}
+                </span>{:else if model.installed}<span class="ok">
+                  {$t('engine.meta.installed')}
+                </span>{:else}<span>{$t('modelLibrary.status.notDownloaded')}</span>{/if}
             </div>
           </button>
         {/each}
@@ -2527,14 +2575,14 @@
             >
               <div>
                 <div class="name">
-                  {family.label}<small class="tech"
-                    >{family.members.length > 1
+                  {family.label}<small class="tech">
+                    {family.members.length > 1
                       ? $t('modelLibrary.quantisations', {
                           count: family.members.length,
                           formatted: fmtInt(family.members.length),
                         })
-                      : rep.quantization}</small
-                  >
+                      : rep.quantization}
+                  </small>
                 </div>
                 <div class="role">
                   {editFamilySummary(family.id, $t)}
@@ -2555,26 +2603,29 @@
                         on:click|stopPropagation={() => {
                           if (heavyMember) showHeavyEdit = true;
                           selectRow(member);
-                        }}>{member.quantization}</span
+                        }}
                       >
+                        {member.quantization}
+                      </span>
                     {/each}
                   </div>
                 {/if}
                 {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
-                    {#if isChosen}<span class="pill quick">{$t('modelLibrary.pill.chosen')}</span
-                      >{/if}
-                    {#if rep.support_tier === 'labs'}<span class="pill labs"
-                        >{$t('common.labs')}</span
-                      >{/if}
-                    {#if family.addons.length > 0}<span class="pill"
-                        >{$t('modelLibrary.edit.lightningPill')}</span
-                      >{/if}
-                    {#if rep.terms_acceptance_required}<span class="pill warn"
-                        >{rep.family === 'flux-3-image-klein'
+                    {#if isChosen}<span class="pill quick">
+                        {$t('modelLibrary.pill.chosen')}
+                      </span>{/if}
+                    {#if rep.support_tier === 'labs'}<span class="pill labs">
+                        {$t('common.labs')}
+                      </span>{/if}
+                    {#if family.addons.length > 0}<span class="pill">
+                        {$t('modelLibrary.edit.lightningPill')}
+                      </span>{/if}
+                    {#if rep.terms_acceptance_required}<span class="pill warn">
+                        {rep.family === 'flux-3-image-klein'
                           ? $t('modelLibrary.edit.fluxKommunityPill')
-                          : rep.license_name}</span
-                      >{/if}
+                          : rep.license_name}
+                      </span>{/if}
                   </div>
                 {/if}
               </div>
@@ -2582,14 +2633,17 @@
               <div class="right">
                 <b>{familySizeRange(pool)}</b>{#if activeDl}<span
                     class:downloading={activeDl.status === 'downloading'}
-                    >{activeDl.status === 'queued'
+                  >
+                    {activeDl.status === 'queued'
                       ? $t('modelLibrary.download.waiting')
-                      : $t('modelLibrary.download.downloading')}</span
-                  >{:else if activeErr}<span class="error">{$t('modelLibrary.status.failed')}</span
-                  >{:else if anyInstalled}<span class="ok">{$t('engine.meta.installed')}</span
-                  >{:else if family.members.length > 1}<span class="quant-pick-hint"
-                    >{$t('modelLibrary.status.pickQuantisation')}</span
-                  >{/if}
+                      : $t('modelLibrary.download.downloading')}
+                  </span>{:else if activeErr}<span class="error">
+                    {$t('modelLibrary.status.failed')}
+                  </span>{:else if anyInstalled}<span class="ok">
+                    {$t('engine.meta.installed')}
+                  </span>{:else if family.members.length > 1}<span class="quant-pick-hint">
+                    {$t('modelLibrary.status.pickQuantisation')}
+                  </span>{/if}
               </div>
             </button>
           {/if}
@@ -2600,13 +2654,14 @@
             type="button"
             aria-expanded={showHeavyEdit}
             on:click={() => (showHeavyEdit = !showHeavyEdit)}
-            >{showHeavyEdit
+          >
+            {showHeavyEdit
               ? $t('modelLibrary.edit.hideHeavy')
               : $t('modelLibrary.edit.showHeavy', {
                   count: heavyEditFamiliesCount,
                   formatted: fmtInt(heavyEditFamiliesCount),
-                })}</button
-          >
+                })}
+          </button>
         {/if}
         {#if customEdit}
           <div class="list-head">{$t('modelLibrary.edit.yourOwnModel')}</div>
@@ -2619,9 +2674,9 @@
           >
             <div>
               <div class="name">
-                {editFamilyLabel(customEdit.family)}<small class="tech"
-                  >{$t('modelLibrary.context.custom')}</small
-                >
+                {editFamilyLabel(customEdit.family)}<small class="tech">
+                  {$t('modelLibrary.context.custom')}
+                </small>
               </div>
               <div class="role">
                 {editNeedsLine(customEdit, false)}
@@ -2634,17 +2689,17 @@
             </div>
             <div class="right">
               <b>{fmtBytes(customEdit.total_size_bytes)}</b>
-              <span class:ok={customEdit.installed} class:error={!customEdit.installed}
-                >{customEdit.installed
+              <span class:ok={customEdit.installed} class:error={!customEdit.installed}>
+                {customEdit.installed
                   ? $t('modelLibrary.edit.yourFiles')
-                  : $t('modelLibrary.edit.missingFile')}</span
-              >
+                  : $t('modelLibrary.edit.missingFile')}
+              </span>
             </div>
           </button>
         {/if}
-        <button class="list-more custom-edit-link" type="button" on:click={openCustomEdit}
-          >{$t('modelLibrary.action.useOwnEditModel')}</button
-        >
+        <button class="list-more custom-edit-link" type="button" on:click={openCustomEdit}>
+          {$t('modelLibrary.action.useOwnEditModel')}
+        </button>
         {@render soonSection(soonEdit)}
       {:else if group === 'own'}
         <div class="list-head">{$t('modelLibrary.own.label')}</div>
@@ -2653,31 +2708,31 @@
             <div class="name">{model.name}</div>
             <div class="role">{model.path}</div>
             {#if renamingPath === model.path}
-              <label
-                >{$t('modelLibrary.own.nameLabel')}
-                <input
-                  aria-label={$t('modelLibrary.own.nameLabel')}
-                  bind:value={customName}
-                /></label
-              >
+              <label>
+                {$t('modelLibrary.own.nameLabel')}
+                <input aria-label={$t('modelLibrary.own.nameLabel')} bind:value={customName} />
+              </label>
               <button
                 class="button"
                 type="button"
                 on:click={() => {
                   renameCustomModel(model.path, customName);
                   renamingPath = '';
-                }}>{$t('modelLibrary.action.saveName')}</button
+                }}
               >
-              <button class="button" type="button" on:click={() => (renamingPath = '')}
-                >{$t('statusBar.action.cancel')}</button
-              >
+                {$t('modelLibrary.action.saveName')}
+              </button>
+              <button class="button" type="button" on:click={() => (renamingPath = '')}>
+                {$t('statusBar.action.cancel')}
+              </button>
             {:else}
               {#if context.slot === 'primary'}<button
                   class="button"
                   type="button"
                   on:click={() => selectCustomModel(model.path)}
-                  >{$t('modelLibrary.action.useCustom', { name: model.name })}</button
-                >{/if}
+                >
+                  {$t('modelLibrary.action.useCustom', { name: model.name })}
+                </button>{/if}
               <button
                 class="button"
                 type="button"
@@ -2685,14 +2740,18 @@
                 on:click={() => {
                   renamingPath = model.path;
                   customName = model.name;
-                }}>{$t('recipes.action.rename')}</button
+                }}
               >
+                {$t('recipes.action.rename')}
+              </button>
               {#if ownModels.length > 1}<button
                   class="button"
                   type="button"
                   aria-pressed={selectedOwn?.path === model.path}
-                  on:click={() => (selectedOwnPath = model.path)}>{$t('common.details')}</button
-                >{/if}
+                  on:click={() => (selectedOwnPath = model.path)}
+                >
+                  {$t('common.details')}
+                </button>{/if}
             {/if}
           </div>
         {/each}
@@ -2701,11 +2760,11 @@
             {$t('modelLibrary.own.intro')}
           </p>
           <div class="own-actions">
-            <button class="button" type="button" on:click={() => void chooseCustom()}
-              >{$t('modelLibrary.action.chooseCheckpoint')}</button
-            ><button class="link-button" type="button" on:click={() => void openTutorial()}
-              >{$t('modelLibrary.action.watchTutorial')}</button
-            >
+            <button class="button" type="button" on:click={() => void chooseCustom()}>
+              {$t('modelLibrary.action.chooseCheckpoint')}
+            </button><button class="link-button" type="button" on:click={() => void openTutorial()}>
+              {$t('modelLibrary.action.watchTutorial')}
+            </button>
           </div>
           {#if tutorialNote}<p class="own-note">{tutorialNote}</p>{/if}
         </div>
@@ -2738,18 +2797,18 @@
                 </div>
                 {#if model.native_scale > 1 && model.native_scale !== 4}
                   <div class="pills">
-                    <span class="pill"
-                      >{$t('modelLibrary.pill.nativeScale', {
+                    <span class="pill">
+                      {$t('modelLibrary.pill.nativeScale', {
                         scale: fmtInt(model.native_scale),
-                      })}</span
-                    >
+                      })}
+                    </span>
                   </div>
                 {/if}
               </button>
               <div class="right">
-                <b>{fmtBytes(model.size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -2758,8 +2817,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: displayName(model) })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {:else}
             {@render catalogRow(model, false)}
@@ -2767,9 +2827,9 @@
         {/each}
         {#if strictFaithfulRows.length}
           <div class="list-head">
-            {$t('modelLibrary.pill.strictFaithful')}<span
-              >{$t('modelLibrary.strictFaithful.blurb')}</span
-            >
+            {$t('modelLibrary.pill.strictFaithful')}<span>
+              {$t('modelLibrary.strictFaithful.blurb')}
+            </span>
           </div>
           {#each strictFaithfulRows as model (model.model_id)}
             {@render catalogRow(model, false, true)}
@@ -2816,12 +2876,12 @@
           >
             <div>
               <div class="name">
-                {DEREFLECT_FAMILY.label}<small class="tech"
-                  >{$t('modelLibrary.quantisations', {
+                {DEREFLECT_FAMILY.label}<small class="tech">
+                  {$t('modelLibrary.quantisations', {
                     count: reflectionShown.length,
                     formatted: fmtInt(reflectionShown.length),
-                  })}</small
-                >
+                  })}
+                </small>
               </div>
               <div class="role">{dereflectFamilySummary($t)}</div>
               <div class="quant-strip" aria-hidden="true">
@@ -2838,31 +2898,35 @@
                     class:installed={member.installed}
                     class:dimmed={heavyRefl}
                     title={`${dereflectSizeName(member, reflectionSizes, $t)} · ${dereflectTech(member)} · ${dereflectDownload(member)}`}
-                    on:click|stopPropagation={() => selectRow(member)}>{dereflectTech(member)}</span
+                    on:click|stopPropagation={() => selectRow(member)}
                   >
+                    {dereflectTech(member)}
+                  </span>
                 {/each}
               </div>
               <div class="pills">
-                <span class="pill labs">{$t('common.labs')}</span><span class="pill"
-                  >{repRefl.license_name}</span
-                >{#if reflectionChosen}<span class="pill quick"
-                    >{$t('modelLibrary.pill.chosen')}</span
-                  >{/if}
+                <span class="pill labs">{$t('common.labs')}</span><span class="pill">
+                  {repRefl.license_name}
+                </span>{#if reflectionChosen}<span class="pill quick">
+                    {$t('modelLibrary.pill.chosen')}
+                  </span>{/if}
               </div>
             </div>
             {@render timeCellView(reflectionEstimate(repRefl)?.cell)}
             <div class="right">
               <b>{familySizeRange(reflectionShown)}</b>{#if activeReflDl}<span
                   class:downloading={activeReflDl.status === 'downloading'}
-                  >{activeReflDl.status === 'queued'
+                >
+                  {activeReflDl.status === 'queued'
                     ? $t('modelLibrary.download.waiting')
-                    : $t('modelLibrary.download.downloading')}</span
-                >{:else if activeReflErr}<span class="error"
-                  >{$t('modelLibrary.status.failed')}</span
-                >{:else if anyReflInstalled}<span class="ok">{$t('engine.meta.installed')}</span
-                >{:else}<span class="quant-pick-hint"
-                  >{$t('modelLibrary.status.pickQuantisation')}</span
-                >{/if}
+                    : $t('modelLibrary.download.downloading')}
+                </span>{:else if activeReflErr}<span class="error">
+                  {$t('modelLibrary.status.failed')}
+                </span>{:else if anyReflInstalled}<span class="ok">
+                  {$t('engine.meta.installed')}
+                </span>{:else}<span class="quant-pick-hint">
+                  {$t('modelLibrary.status.pickQuantisation')}
+                </span>{/if}
             </div>
           </button>
         {/if}
@@ -2913,9 +2977,9 @@
                 <div class="role">{videoModelSummary(model, $t)}</div>
               </button>
               <div class="right">
-                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -2924,8 +2988,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {/each}
           {#each installedVideoModels as model (model.model_id)}
@@ -2942,9 +3007,9 @@
                 </div>
               </button>
               <div class="right">
-                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -2953,8 +3018,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {/each}
           {#each installedInterpolationModels as model (model.model_id)}
@@ -2967,9 +3033,9 @@
                 <div class="role">{$t('modelExample.label.frameInterpolation')}</div>
               </button>
               <div class="right">
-                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -2978,8 +3044,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {/each}
           {#each installedAudioModels as model (model.model_id)}
@@ -2997,9 +3064,9 @@
                 </div>
               </button>
               <div class="right">
-                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -3008,8 +3075,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {/each}
           {#each installedEditModels as model (model.model_id)}
@@ -3040,9 +3108,9 @@
                 </div>
               </button>
               <div class="right">
-                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok"
-                  >{$t('engine.meta.verified')}</span
-                >
+                <b>{fmtBytes(model.total_size_bytes)}</b><span class="ok">
+                  {$t('engine.meta.verified')}
+                </span>
               </div>
               <button
                 class="link-button danger"
@@ -3051,8 +3119,9 @@
                 title={inQueue(model) ? inQueueTitle : undefined}
                 aria-label={$t('modelLibrary.action.removeAria', { name: model.name })}
                 on:click={(event) => void askRemove(model, event)}
-                >{$t('settings.general.linuxMenu.remove')}</button
               >
+                {$t('settings.general.linuxMenu.remove')}
+              </button>
             </div>
           {/each}
         {/if}
@@ -3114,9 +3183,9 @@
         <div>
           <dt>{$t('modelLibrary.kv.license')}</dt>
           <dd>
-            <button class="link-button" type="button" on:click={() => void openLicense(modelId)}
-              >{licenseName} ↗</button
-            >
+            <button class="link-button" type="button" on:click={() => void openLicense(modelId)}>
+              {licenseName} ↗
+            </button>
           </dd>
         </div>
         <div>
@@ -3129,17 +3198,18 @@
                 title={sourceUrl}
                 aria-label={$t('modelLibrary.kv.sourceAria', { author })}
                 on:click={() => void openSource(modelId)}
-                >{author}<span class="source-link">{$t('modelLibrary.kv.modelSourceSuffix')}</span
-                ></button
               >
+                {author}<span class="source-link">{$t('modelLibrary.kv.modelSourceSuffix')}</span>
+              </button>
             {:else}
               <button
                 class="link-button"
                 type="button"
                 title={sourceUrl}
                 on:click={() => void openSource(modelId)}
-                >{$t('modelLibrary.kv.modelSourceLink')}</button
               >
+                {$t('modelLibrary.kv.modelSourceLink')}
+              </button>
             {/if}
           </dd>
         </div>
@@ -3163,13 +3233,13 @@
         {#if confirmingRemoveId === model.model_id}
           <p class="recipe-question">
             <b>{$t('modelLibrary.remove.confirmTitle', { name: removeHeadingName(model) })}</b>
-            <span
-              >{warning ||
+            <span>
+              {warning ||
                 confirmNote ||
                 $t('modelLibrary.remove.confirmNote', {
                   size: fmtBytes(modelSizeBytes(model)),
-                })}</span
-            >
+                })}
+            </span>
           </p>
           <div class="pair">
             <button
@@ -3177,15 +3247,18 @@
               type="button"
               disabled={busy || removing}
               on:click={() => void confirmRemove(model)}
-              >{$t('settings.general.linuxMenu.remove')}</button
             >
+              {$t('settings.general.linuxMenu.remove')}
+            </button>
             <button
               bind:this={cancelRemoveBtn}
               class="button"
               type="button"
               disabled={busy || removing}
-              on:click={cancelRemove}>{$t('statusBar.action.cancel')}</button
+              on:click={cancelRemove}
             >
+              {$t('statusBar.action.cancel')}
+            </button>
           </div>
         {:else}
           <button
@@ -3194,8 +3267,9 @@
             disabled={busy || removing || inQueue(model)}
             title={inQueue(model) ? inQueueTitle : undefined}
             on:click={(event) => void askRemove(model, event)}
-            >{$t('modelLibrary.action.removeFromComputer')}</button
           >
+            {$t('modelLibrary.action.removeFromComputer')}
+          </button>
           {#if warning}
             <p class="inline-warning">{warning}</p>
           {/if}
@@ -3234,14 +3308,15 @@
                   {#if !ownsTrial}<span
                       title={text.title}
                       aria-describedby="trial-estimate-description"
-                      ><span aria-hidden="true"
-                        >{$t('modelLibrary.trials.inTotal', { time: visualTime })}</span
-                      ><span class="visually-hidden"
-                        >{$t('modelLibrary.trials.inTotal', { time: text.spoken })}</span
-                      ></span
-                    ><span id="trial-estimate-description" class="visually-hidden"
-                      >{text.title}</span
-                    >{/if}
+                    >
+                      <span aria-hidden="true">
+                        {$t('modelLibrary.trials.inTotal', { time: visualTime })}
+                      </span><span class="visually-hidden">
+                        {$t('modelLibrary.trials.inTotal', { time: text.spoken })}
+                      </span>
+                    </span><span id="trial-estimate-description" class="visually-hidden">
+                      {text.title}
+                    </span>{/if}
                   <ImproveEstimate
                     estimate={trialAnswer}
                     scope={trialScope}
@@ -3251,31 +3326,34 @@
                   />
                 </div>
               {:else}<p title={text.title} aria-describedby="trial-estimate-description">
-                  <span aria-hidden="true"
-                    >{$t('modelLibrary.trials.inTotal', { time: visualTime })}</span
-                  ><span class="visually-hidden"
-                    >{$t('modelLibrary.trials.inTotal', { time: text.spoken })}</span
-                  ><span id="trial-estimate-description" class="visually-hidden">{text.title}</span>
+                  <span aria-hidden="true">
+                    {$t('modelLibrary.trials.inTotal', { time: visualTime })}
+                  </span><span class="visually-hidden">
+                    {$t('modelLibrary.trials.inTotal', { time: text.spoken })}
+                  </span><span id="trial-estimate-description" class="visually-hidden">
+                    {text.title}
+                  </span>
                 </p>{/if}
             {:else}<p>{trialTime(trialEstimates, $t)}</p>{/if}
           {/if}
           <p>
-            {trialNewFilesParts.before}<span class="path-text"
-              >{trialBase?.output_directory || $t('modelLibrary.trials.outputFolderFallback')}</span
-            >{trialNewFilesParts.after}
+            {trialNewFilesParts.before}<span class="path-text">
+              {trialBase?.output_directory || $t('modelLibrary.trials.outputFolderFallback')}
+            </span>{trialNewFilesParts.after}
           </p>
           <button
             class="button"
             type="button"
             disabled={trialBusy || runningTrials || trialIds.length < 2 || trialIds.length > 4}
             on:click={() => void startTrials()}
-            >{runningTrials
+          >
+            {runningTrials
               ? $t('modelLibrary.trials.queueing')
               : $t('modelLibrary.trials.runModels', {
                   count: trialIds.length,
                   formatted: fmtInt(trialIds.length),
-                })}</button
-          >
+                })}
+          </button>
           <p>{$t('modelLibrary.trials.pick2to4')}</p>
           {#if estimateError}<InlineMessage
               tone="warning"
@@ -3449,7 +3527,8 @@
                   type="button"
                   disabled={busy || mlxBusy}
                   on:click={() => void installMlxComponent()}
-                  >{mlxBusy
+                >
+                  {mlxBusy
                     ? mlx.stage === 'installing'
                       ? $t('modelLibrary.mlx.installing')
                       : $t('modelLibrary.mlx.downloading', {
@@ -3459,8 +3538,8 @@
                         })
                     : mlx.size > 0
                       ? $t('modelLibrary.mlx.downloadWithSize', { size: fmtBytes(mlx.size) })
-                      : $t('modelLibrary.mlx.download')}</button
-                >
+                      : $t('modelLibrary.mlx.download')}
+                </button>
               </div>
             {/if}
           {:else if videoEst}
@@ -3488,8 +3567,9 @@
                     type="button"
                     title={part.url}
                     on:click={() => void openLicense(selectedVideo.model_id, part.part)}
-                    >{part.license_name} · {part.holder} ↗</button
                   >
+                    {part.license_name} · {part.holder} ↗
+                  </button>
                 </dd>
               </div>
             {/each}
@@ -3502,10 +3582,11 @@
                   title={selectedVideo.source_url}
                   aria-label={$t('modelLibrary.kv.sourceAria', { author: selectedVideo.author })}
                   on:click={() => void openSource(selectedVideo.model_id)}
-                  >{selectedVideo.author}<span class="source-link"
-                    >{$t('modelLibrary.kv.modelSourceSuffix')}</span
-                  ></button
                 >
+                  {selectedVideo.author}<span class="source-link">
+                    {$t('modelLibrary.kv.modelSourceSuffix')}
+                  </span>
+                </button>
               </dd>
             </div>
           {:else}
@@ -3562,8 +3643,9 @@
                 disabled={busy || Boolean(dl) || (Boolean(videoUnavail) && !videoTooHeavy)}
                 title={videoTooHeavy ? tooHeavyDownloadTitle : undefined}
                 on:click={() => void download(selectedVideo)}
-                >{downloadButtonLabel(dl, missingBytes)}</button
               >
+                {downloadButtonLabel(dl, missingBytes)}
+              </button>
             {/if}
             {#if selectedIsBundle && !isComingSoon(selectedVideo)}
               {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
@@ -3573,8 +3655,9 @@
                   disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
                   title={photoUnavailable[selectedVideo.model_id]?.reason}
                   on:click={() => usePhotoForJob(selectedVideo)}
-                  >{$t('modelLibrary.action.useForJob')}</button
                 >
+                  {$t('modelLibrary.action.useForJob')}
+                </button>
                 {#if tryOnPhoto && tryOnFix === 'upscale'}
                   {@const bundleTryTitle = !tryOnPhotoOpen
                     ? $t('modelLibrary.tryOn.openPhotoFirst')
@@ -3589,8 +3672,9 @@
                       Boolean(photoUnavailable[selectedVideo.model_id])}
                     title={bundleTryTitle ?? photoUnavailable[selectedVideo.model_id]?.reason}
                     on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}
-                    >{resolvedTryOnLabel}</button
                   >
+                    {resolvedTryOnLabel}
+                  </button>
                 {/if}
               {/if}
             {:else if context.slot === 'primary' && context.task === 'video' && !restoring && !isComingSoon(selectedVideo)}
@@ -3600,8 +3684,9 @@
                 disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
                 title={videoUnavailable[selectedVideo.model_id]?.reason}
                 on:click={() => useVideoForJob(selectedVideo)}
-                >{$t('modelLibrary.action.useForJob')}</button
               >
+                {$t('modelLibrary.action.useForJob')}
+              </button>
             {/if}
           </div>
           {#if selectedVideo.installed}
@@ -3702,8 +3787,9 @@
                 type="button"
                 disabled={busy || Boolean(dl)}
                 on:click={() => void download(selectedInterpolation)}
-                >{downloadButtonLabel(dl, selectedInterpolation.total_size_bytes)}</button
               >
+                {downloadButtonLabel(dl, selectedInterpolation.total_size_bytes)}
+              </button>
             </div>
           {:else}
             <div class="installed-badge">{$t('modelLibrary.installedBadge')}</div>
@@ -3771,8 +3857,9 @@
                 type="button"
                 disabled={busy || Boolean(dl)}
                 on:click={() => void download(selectedAudio)}
-                >{downloadButtonLabel(dl, selectedAudio.total_size_bytes)}</button
               >
+                {downloadButtonLabel(dl, selectedAudio.total_size_bytes)}
+              </button>
             </div>
           {:else}
             <div class="installed-badge">{$t('modelLibrary.installedBadge')}</div>
@@ -3988,22 +4075,24 @@
                     disabled={busy || removing || inQueue(familyAddon)}
                     title={inQueue(familyAddon) ? inQueueTitle : undefined}
                     on:click={(event) => void askRemove(familyAddon, event)}
-                    >{$t('modelLibrary.action.removeAddon')}</button
                   >
+                    {$t('modelLibrary.action.removeAddon')}
+                  </button>
                 {:else if addonDl}
-                  <span class="downloading"
-                    >{addonDl.status === 'queued'
+                  <span class="downloading">
+                    {addonDl.status === 'queued'
                       ? $t('modelLibrary.download.waitingEllipsis')
                       : $t('modelLibrary.download.downloadingPercent', {
                           percent: fmtInt(Math.round(addonDl.progress)),
-                        })}</span
-                  >
+                        })}
+                  </span>
                   <button
                     type="button"
                     class="link-button"
                     on:click={() => void cancelDownload(familyAddon.model_id)}
-                    >{$t('statusBar.action.cancel')}</button
                   >
+                    {$t('statusBar.action.cancel')}
+                  </button>
                 {:else}
                   <span class="addon-toggle-note">{$t('modelLibrary.edit.addonToggleNote')}</span>
                   <button
@@ -4011,10 +4100,11 @@
                     class="button compact"
                     disabled={busy}
                     on:click={() => void download(familyAddon)}
-                    >{$t('modelLibrary.action.downloadSize', {
-                      size: fmtBytes(familyAddon.total_size_bytes),
-                    })}</button
                   >
+                    {$t('modelLibrary.action.downloadSize', {
+                      size: fmtBytes(familyAddon.total_size_bytes),
+                    })}
+                  </button>
                 {/if}
               </div>
             </div>
@@ -4124,12 +4214,13 @@
                   type="button"
                   disabled={busy || !selectedEdit.installed || editCannotUse(selectedEdit)}
                   on:click={() => useEditModel(selectedEdit)}
-                  >{$t('modelLibrary.action.useForJob')}</button
                 >
+                  {$t('modelLibrary.action.useForJob')}
+                </button>
               {/if}
-              <button class="button" type="button" disabled={busy} on:click={openCustomEdit}
-                >{$t('modelLibrary.action.chooseFiles')}</button
-              >
+              <button class="button" type="button" disabled={busy} on:click={openCustomEdit}>
+                {$t('modelLibrary.action.chooseFiles')}
+              </button>
             </div>
           {:else}
             {#if selectedEdit.installed}
@@ -4140,16 +4231,16 @@
                 {@const dl = downloadMap.get(selectedEdit.model_id)}
                 {@const dlError = downloadErrors[selectedEdit.model_id]}
                 {#if selectedEdit.terms_acceptance_required}
-                  <label class="terms"
-                    ><input type="checkbox" bind:checked={termsAccepted} />
+                  <label class="terms">
+                    <input type="checkbox" bind:checked={termsAccepted} />
                     {selectedEdit.family === 'flux-3-image-klein'
                       ? $t('modelLibrary.terms.acceptEditAup', {
                           license: selectedEdit.license_name,
                         })
                       : $t('modelLibrary.terms.acceptEditGeneric', {
                           license: selectedEdit.license_name,
-                        })}</label
-                  >
+                        })}
+                  </label>
                 {/if}
                 {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedEdit)} />{/if}
                 {@const editTooHeavy = isReflection
@@ -4164,11 +4255,12 @@
                     (selectedEdit.terms_acceptance_required && !termsAccepted)}
                   title={editTooHeavy ? tooHeavyDownloadTitle : undefined}
                   on:click={() => void download(selectedEdit, termsAccepted)}
-                  >{downloadButtonLabel(
+                >
+                  {downloadButtonLabel(
                     dl,
                     selectedSizeMissingBytes(selectedEdit.model_id, selectedEdit.total_size_bytes),
-                  )}</button
-                >
+                  )}
+                </button>
               {/if}
               {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit') && !isComingSoon(selectedEdit)}
                 <button
@@ -4179,8 +4271,9 @@
                     ? $t('modelLibrary.tooHeavySentence')
                     : undefined}
                   on:click={() => useEditModel(selectedEdit)}
-                  >{$t('modelLibrary.action.useForJob')}</button
                 >
+                  {$t('modelLibrary.action.useForJob')}
+                </button>
               {/if}
             </div>
             {#if selectedEdit.installed}
@@ -4218,8 +4311,9 @@
             <h3>{displayName(selected)}</h3>
             {#if strict}<span class="pill">{$t('modelLibrary.pill.strictFaithful')}</span>{/if}
             {#if leg}<span class="pill legacy">{$t('modelLibrary.pill.legacy')}</span>{/if}
-            {#if selected.support_tier === 'labs'}<span class="pill labs">{$t('common.labs')}</span
-              >{/if}
+            {#if selected.support_tier === 'labs'}<span class="pill labs">
+                {$t('common.labs')}
+              </span>{/if}
           </div>
           <div class="role" title={roleText}>{roleText}</div>
         </div>
@@ -4238,11 +4332,9 @@
             <div>
               <dt>{$t('modelLibrary.fact.timeHere')}</dt>
               <dd title={rating.cell ? (rating.cell.title ?? rating.reference.job) : undefined}>
-                {#if rating.cell}{rating.cell.text}<small
-                    >{rating.time?.perRun
-                      ? $t('modelLibrary.fact.perPhoto')
-                      : rating.reference.job}</small
-                  >{:else}{$t('benchmark.speeds.noTimeYet')}{/if}
+                {#if rating.cell}{rating.cell.text}<small>
+                    {rating.time?.perRun ? $t('modelLibrary.fact.perPhoto') : rating.reference.job}
+                  </small>{:else}{$t('benchmark.speeds.noTimeYet')}{/if}
               </dd>
             </div>
           {/if}
@@ -4336,10 +4428,10 @@
               {@const dl = downloadMap.get(selected.model_id)}
               {@const dlError = downloadErrors[selected.model_id]}
               {#if selected.terms_acceptance_required}
-                <label class="terms"
-                  ><input type="checkbox" bind:checked={termsAccepted} />
-                  {$t('modelLibrary.terms.acceptModel')}</label
-                >
+                <label class="terms">
+                  <input type="checkbox" bind:checked={termsAccepted} />
+                  {$t('modelLibrary.terms.acceptModel')}
+                </label>
               {/if}
               {#if dlError}<InlineMessage raw={dlError} context={modelLine(selected)} />{/if}
               <button
@@ -4350,20 +4442,22 @@
                   (selected.terms_acceptance_required && !termsAccepted)}
                 title={selectedTooHeavy ? tooHeavyDownloadTitle : undefined}
                 on:click={() => void download(selected, termsAccepted)}
-                >{downloadButtonLabel(dl, selected.size_bytes)}</button
               >
+                {downloadButtonLabel(dl, selected.size_bytes)}
+              </button>
             {:else if !selected.installed && !isComingSoon(selected)}
-              <label class="terms"
-                ><input type="checkbox" bind:checked={termsAccepted} />
-                {$t('modelLibrary.terms.acceptUnresolved')}</label
-              >
+              <label class="terms">
+                <input type="checkbox" bind:checked={termsAccepted} />
+                {$t('modelLibrary.terms.acceptUnresolved')}
+              </label>
               <button
                 class="button"
                 type="button"
                 disabled={busy || !termsAccepted}
                 on:click={() => void importFile(selected, termsAccepted)}
-                >{$t('modelLibrary.action.chooseExternalCheckpoint')}</button
               >
+                {$t('modelLibrary.action.chooseExternalCheckpoint')}
+              </button>
             {/if}
             {#if fixing && !isComingSoon(selected)}
               {@const problem = fixing}
@@ -4377,7 +4471,8 @@
                       ? (line?.text ?? $t('modelLibrary.tooHeavySentence'))
                       : undefined}
                     on:click={() => rememberFix(selected, problem)}
-                    >{context.quality === 'quick' || context.quality === 'best'
+                  >
+                    {context.quality === 'quick' || context.quality === 'best'
                       ? $t('modelLibrary.action.useForFixPreset', {
                           fix: fixLabel(problem, $t),
                           preset:
@@ -4387,16 +4482,18 @@
                         })
                       : $t('modelLibrary.action.useForFix', {
                           fix: fixLabel(problem, $t),
-                        })}</button
-                  >
+                        })}
+                  </button>
                   {#if tryOnPhoto && tryOnFix}
                     <button
                       class="button"
                       type="button"
                       disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                       title={tryOnTitle}
-                      on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{resolvedTryOnLabel}</button
+                      on:click={() => tryOnPhoto?.(selected, tryOnFix)}
                     >
+                      {resolvedTryOnLabel}
+                    </button>
                   {/if}
                 {/if}
                 {#if rememberedFix}
@@ -4405,8 +4502,9 @@
                     type="button"
                     disabled={busy}
                     on:click={() => forgetFix(problem)}
-                    >{$t('modelLibrary.action.backToDefault')}</button
                   >
+                    {$t('modelLibrary.action.backToDefault')}
+                  </button>
                 {/if}
               </div>
             {:else if canUseForJob(selected) && !isComingSoon(selected)}
@@ -4418,16 +4516,20 @@
                   title={selectedTooHeavy
                     ? (line?.text ?? $t('modelLibrary.tooHeavySentence'))
                     : undefined}
-                  on:click={() => useForJob(selected)}>{$t('modelLibrary.action.useForJob')}</button
+                  on:click={() => useForJob(selected)}
                 >
+                  {$t('modelLibrary.action.useForJob')}
+                </button>
                 {#if tryOnPhoto && tryOnFix}
                   <button
                     class="button"
                     type="button"
                     disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                     title={tryOnTitle}
-                    on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{resolvedTryOnLabel}</button
+                    on:click={() => tryOnPhoto?.(selected, tryOnFix)}
                   >
+                    {resolvedTryOnLabel}
+                  </button>
                 {/if}
                 {#if canPin(selected)}
                   <button
@@ -4438,7 +4540,8 @@
                       ? (line?.text ?? $t('modelLibrary.tooHeavySentence'))
                       : undefined}
                     on:click={() => pin(selected, context.quality === 'quick' ? 'quick' : 'best')}
-                    >{$t('modelLibrary.action.makeMyPreset', {
+                  >
+                    {$t('modelLibrary.action.makeMyPreset', {
                       preset:
                         context.quality === 'quick'
                           ? $t('benchmark.role.quick')
@@ -4447,8 +4550,8 @@
                         context.content === 'illustration'
                           ? $t('modelLibrary.group.illustration')
                           : $t('recipes.media.photo'),
-                    })}</button
-                  >
+                    })}
+                  </button>
                 {/if}
               </div>
             {/if}

@@ -223,8 +223,10 @@
       event.preventDefault();
       void show();
     }
-  }}>{tone === 'warning' ? '!' : '?'}</span
-><span
+  }}
+>
+  {tone === 'warning' ? '!' : '?'}
+</span><span
   bind:this={tip}
   class="help-tip-text"
   class:above
@@ -232,7 +234,8 @@
   {id}
   hidden={!open}
   on:mouseleave={leave}
-  >{#if paragraphs.length > 1}{#each paragraphs as part, index (index)}<span class="help-tip-para"
-        >{part}</span
-      >{/each}{:else}{text}{/if}</span
 >
+  {#if paragraphs.length > 1}{#each paragraphs as part, index (index)}<span class="help-tip-para">
+        {part}
+      </span>{/each}{:else}{text}{/if}
+</span>

@@ -117,14 +117,15 @@
   <h2 id="ffmpeg-notice-title">{title}</h2>
   {#if mediaNames.length}<p class="ffmpeg-files">{mediaNames.join(', ')}</p>{/if}
   <p>
-    {#each bodyParts as part, index}{part}{#if index < bodyParts.length - 1}<code>{command}</code
-        >{/if}{/each}
+    {#each bodyParts as part, index}{part}{#if index < bodyParts.length - 1}<code>
+          {command}
+        </code>{/if}{/each}
   </p>
   <div class="ffmpeg-command">
     <code>{command}</code>
-    <button class="button compact" on:click={copyCommand}
-      >{copied ? $t('common.copied') : $t('ffmpeg.copyCommand')}</button
-    >
+    <button class="button compact" on:click={copyCommand}>
+      {copied ? $t('common.copied') : $t('ffmpeg.copyCommand')}
+    </button>
   </div>
   {#if hintNote}<p class="ffmpeg-fineprint">{hintNote}</p>{/if}
   <p class="ffmpeg-fineprint">{$t('ffmpeg.fineprint')}</p>
@@ -134,15 +135,16 @@
     <button class="button" on:click={choose}>{$t('ffmpeg.action.choose')}</button>
     <button class="button" disabled={busy} on:click={find}>{$t('ffmpeg.action.find')}</button>
     {#if isTauri()}
-      <button class="button primary" on:click={runInTerminal}
-        >{$t('ffmpeg.action.installInTerminal')}</button
-      >
+      <button class="button primary" on:click={runInTerminal}>
+        {$t('ffmpeg.action.installInTerminal')}
+      </button>
     {:else}
       <button
         class="button primary"
         on:click={() => openFfmpegDownloadPage().catch((error) => (note = String(error)))}
-        >{$t('ffmpeg.action.install')}</button
       >
+        {$t('ffmpeg.action.install')}
+      </button>
     {/if}
   </div>
 </Dialog>

@@ -152,9 +152,9 @@
 </script>
 
 <section class="control-section">
-  <button class="disclosure" on:click={() => (advanced = !advanced)}
-    ><span>Advanced</span><b aria-hidden="true"
-      ><svg
+  <button class="disclosure" on:click={() => (advanced = !advanced)}>
+    <span>Advanced</span><b aria-hidden="true">
+      <svg
         viewBox="0 0 12 12"
         width="10"
         height="10"
@@ -163,43 +163,47 @@
         stroke-width="1.5"
         stroke-linecap="round"
         stroke-linejoin="round"
-        ><path d={advanced ? 'M3 7.5 6 4.5 9 7.5' : 'M3 4.5 6 7.5 9 4.5'} /></svg
-      ></b
-    ><small>Size, steps, seed</small></button
-  >
+      >
+        <path d={advanced ? 'M3 7.5 6 4.5 9 7.5' : 'M3 4.5 6 7.5 9 4.5'} />
+      </svg>
+    </b><small>Size, steps, seed</small>
+  </button>
   {#if advanced}
     <div class="advanced-controls">
       <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="edit-size">Edit size</label><HelpTip
+        <span class="label-with-tip">
+          <label for="edit-size">Edit size</label><HelpTip
             label="Edit size"
             text="Scales the photo down to this longest edge before editing and gives the result that size, where larger sizes keep more detail and need more memory. Expert unlocks larger sizes."
-          /></span
-        ><select
+          />
+        </span><select
           id="edit-size"
           value={editMemoryPreview !== undefined ? settings.edit_max_dimension : editSizeShown}
           on:change={(event) =>
             updateSettings({ edit_max_dimension: Number(event.currentTarget.value) })}
         >
           {#if editMemoryPreview !== undefined}
-            <option value={0}
-              >Automatic{editMemoryPreview?.plan && !settings.edit_max_dimension
+            <option value={0}>
+              Automatic{editMemoryPreview?.plan && !settings.edit_max_dimension
                 ? ` · ${editMemoryPreview.plan.max_dimension} px`
-                : ''}</option
-            >
+                : ''}
+            </option>
             {#each [512, 768, 1024] as size (size)}
               <option
                 value={size}
                 disabled={size !== settings.edit_max_dimension &&
-                  !editMemoryPreview?.sizes.includes(size)}>{size} px</option
+                  !editMemoryPreview?.sizes.includes(size)}
               >
+                {size} px
+              </option>
             {/each}
           {:else}
             {#each sizeAssessments as item (item.size)}<option
                 value={item.size}
                 disabled={!expert.allowAnySize && item.size > editRecommended}
-                >{item.size} px{editSizeEnding(item)}</option
-              >{/each}
+              >
+                {item.size} px{editSizeEnding(item)}
+              </option>{/each}
           {/if}
         </select>
       </div>
@@ -286,12 +290,14 @@
                   on:click={openExpert}
                 ></button>
                 <div class="directory-text">
-                  <span class="label-with-tip"
-                    ><small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} /></span
-                  ><span
+                  <span class="label-with-tip">
+                    <small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} />
+                  </span><span
                     class="directory-path expert-summary"
-                    class:changed={expertChanges.length > 0}>{expertSummary}</span
+                    class:changed={expertChanges.length > 0}
                   >
+                    {expertSummary}
+                  </span>
                 </div>
                 <b>Change…</b>
               </div>
@@ -308,30 +314,33 @@
                 }}
               >
                 <div class="name-editor-head">
-                  <span class="label-with-tip"
-                    ><small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} /></span
-                  >
+                  <span class="label-with-tip">
+                    <small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} />
+                  </span>
                   <button
                     bind:this={expertDone}
                     id="edit-expert-done"
                     type="button"
                     class="link-button"
-                    on:click={closeExpert}>Done</button
+                    on:click={closeExpert}
                   >
+                    Done
+                  </button>
                 </div>
                 <div class="expert-grid">
                   <div class="expert-row">
-                    <span class="label-with-tip"
-                      ><span class="field-label" id="edit-text-encoder-label">Text encoder</span
-                      ><HelpTip
+                    <span class="label-with-tip">
+                      <span class="field-label" id="edit-text-encoder-label">
+                        Text encoder
+                      </span><HelpTip
                         label="Text encoder"
                         text={cpuOnly
                           ? 'Reads your prompt. Mage-Flow runs on the CPU, so the text encoder stays there.'
                           : isMac
                             ? 'Reads your prompt. Automatic keeps it on the CPU to save memory, and GPU is faster when the Mac has enough free memory.'
                             : 'Reads your prompt. Automatic puts it on the GPU when it fits and falls back to the CPU when memory is tight. CPU saves GPU memory at a slower speed.'}
-                      /></span
-                    >
+                      />
+                    </span>
                     <div
                       bind:this={textEncoderGroup}
                       id="edit-text-encoder"
@@ -354,22 +363,23 @@
                             : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_text_encoder: option.value })}
-                          >{option.label}</button
                         >
+                          {option.label}
+                        </button>
                       {/each}
                     </div>
                   </div>
                   <div class="expert-row">
-                    <span class="label-with-tip"
-                      ><span class="field-label" id="edit-vae-label">VAE</span><HelpTip
+                    <span class="label-with-tip">
+                      <span class="field-label" id="edit-vae-label">VAE</span><HelpTip
                         label="VAE"
                         text={cpuOnly
                           ? 'Encodes the photo and decodes the result. Mage-Flow runs on the CPU, so the VAE stays there.'
                           : isMac
                             ? 'Encodes the photo and decodes the result. Automatic keeps it on the CPU to save memory, and GPU is faster when enough memory is free.'
                             : 'Encodes the photo and decodes the result. Automatic uses the GPU when it fits, which helps most at large sizes, and CPU saves GPU memory.'}
-                      /></span
-                    >
+                      />
+                    </span>
                     <div
                       id="edit-vae"
                       class="seg-inline placement"
@@ -391,35 +401,37 @@
                             : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_vae: option.value })}
-                          >{option.label}</button
                         >
+                          {option.label}
+                        </button>
                       {/each}
                     </div>
                   </div>
                   {#if hasExpert && !isMac && !cpuOnly}
                     <div class="expert-row">
-                      <span class="label-with-tip"
-                        ><label for="edit-vram-limit">GPU memory</label><HelpTip
+                      <span class="label-with-tip">
+                        <label for="edit-vram-limit">GPU memory</label><HelpTip
                           label="GPU memory"
                           text="Caps how much graphics memory an edit can take, where Automatic uses what is free and keeps at least 1 GB back for the screen and other apps."
-                        /></span
-                      ><select
+                        />
+                      </span><select
                         id="edit-vram-limit"
                         value={expert.vramLimitMb}
                         on:change={(event) =>
                           updateSettings({ edit_vram_limit_mb: Number(event.currentTarget.value) })}
-                        >{#each vramOptions as option}<option value={option.value}
-                            >{option.label}</option
-                          >{/each}</select
                       >
+                        {#each vramOptions as option}<option value={option.value}>
+                            {option.label}
+                          </option>{/each}
+                      </select>
                     </div>
                   {/if}
                 </div>
                 {#if hasExpert && !isMac}
                   <div class="expert-checks">
                     <div class="check-line">
-                      <label class="check-row"
-                        ><input
+                      <label class="check-row">
+                        <input
                           id="edit-any-size"
                           type="checkbox"
                           checked={expert.allowAnySize}
@@ -431,15 +443,15 @@
                                 : { edit_allow_any_size: false },
                             );
                           }}
-                        /> Allow any edit size</label
-                      ><HelpTip
+                        /> Allow any edit size
+                      </label><HelpTip
                         label="Allow any edit size"
                         text="Unlocks Edit sizes above what LocalSR recommends for this computer, where running short of memory slows the edit down a lot or stops it with an out-of-memory error."
                       />
                     </div>
                     <div class="check-line">
-                      <label class="check-row"
-                        ><input
+                      <label class="check-row">
+                        <input
                           id="edit-over-minimum"
                           type="checkbox"
                           checked={expert.allowOverMinimum}
@@ -447,8 +459,8 @@
                             updateSettings({
                               edit_allow_over_minimum: event.currentTarget.checked,
                             })}
-                        /> Allow models larger than the GPU</label
-                      ><HelpTip
+                        /> Allow models larger than the GPU
+                      </label><HelpTip
                         label="Allow models larger than the GPU"
                         text="Unlocks edit models larger than the GPU, using the smallest edit size with the text encoder and VAE on the CPU. It may be very slow or fail with an out-of-memory error. On Windows with an NVIDIA card, the driver can borrow system memory."
                       />
@@ -468,8 +480,10 @@
                         edit_vram_limit_mb: 0,
                         edit_allow_any_size: false,
                         edit_allow_over_minimum: false,
-                      })}>Reset to automatic</button
+                      })}
                   >
+                    Reset to automatic
+                  </button>
                 </p>
               </div>
             {/if}

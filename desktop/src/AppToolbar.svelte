@@ -36,24 +36,29 @@
       tabindex={page === 'media' ? 0 : -1}
       on:keydown={compactNavKey}
       on:click={() => (page = 'media')}
-      >{$t('shell.toolbar.media')} <span>{snapshot.media.length}</span></button
     >
+      {$t('shell.toolbar.media')} <span>{snapshot.media.length}</span>
+    </button>
     <button
       type="button"
       class:active={page === 'preview'}
       aria-current={page === 'preview' ? 'page' : undefined}
       tabindex={page === 'preview' ? 0 : -1}
       on:keydown={compactNavKey}
-      on:click={() => (page = 'preview')}>{$t('shell.toolbar.viewer')}</button
+      on:click={() => (page = 'preview')}
     >
+      {$t('shell.toolbar.viewer')}
+    </button>
     <button
       type="button"
       class:active={page === 'enhance'}
       aria-current={page === 'enhance' ? 'page' : undefined}
       tabindex={page === 'enhance' ? 0 : -1}
       on:keydown={compactNavKey}
-      on:click={() => (page = 'enhance')}>{$t('shell.toolbar.enhance')}</button
+      on:click={() => (page = 'enhance')}
     >
+      {$t('shell.toolbar.enhance')}
+    </button>
   </nav>
   {#if compactLayout}
     <button
@@ -77,10 +82,11 @@
         stroke-width="1.8"
         stroke-linecap="round"
         stroke-linejoin="round"
-        ><circle cx="12" cy="12" r="3" /><path
-          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
-        /></svg
       >
+        <circle cx="12" cy="12" r="3" /><path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+        />
+      </svg>
     </button>
   {/if}
 </header>

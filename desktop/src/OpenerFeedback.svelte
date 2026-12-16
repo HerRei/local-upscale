@@ -44,9 +44,9 @@
 <span class="opener-feedback" role="status">
   <span>{parsed.message}</span>
   {#if parsed.copyTarget && parsed.copyLabel}
-    <button type="button" class="link-button" on:click={() => void copyTarget()}
-      >{copied ? $t('common.copied') : parsed.copyLabel}</button
-    >
+    <button type="button" class="link-button" on:click={() => void copyTarget()}>
+      {copied ? $t('common.copied') : parsed.copyLabel}
+    </button>
   {/if}
 </span>
 

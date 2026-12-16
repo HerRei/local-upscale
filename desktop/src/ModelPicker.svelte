@@ -130,21 +130,23 @@
       data-autofocus={option.modelId === stopId ? '' : undefined}
       on:click={() => select(option)}
     >
-      <span class="picker-dot" aria-hidden="true"
-        >{#if isChosen}<Icon name="check" size={12} />{/if}</span
-      >
+      <span class="picker-dot" aria-hidden="true">
+        {#if isChosen}<Icon name="check" size={12} />{/if}
+      </span>
       <span class="picker-body">
         <span class="picker-line">
-          <span class="picker-name"
-            >{option.name}{#if option.suffix}{' '}<span class="picker-suffix"
-                >{option.suffix.trimStart()}</span
-              >{:else if option.soon && !option.name.endsWith(` ${$t('modelPicker.suffixSoon')}`)}{' '}<span
-                class="picker-suffix">{$t('modelPicker.suffixSoon')}</span
-              >{/if}</span
-          >
-          {#each option.presets as preset (preset)}<span class="pill {preset}"
-              >{preset === 'quick' ? $t('benchmark.role.quick') : $t('benchmark.role.best')}</span
-            >{/each}
+          <span class="picker-name">
+            {option.name}{#if option.suffix}{' '}<span class="picker-suffix">
+                {option.suffix.trimStart()}
+              </span>{:else if option.soon && !option.name.endsWith(` ${$t('modelPicker.suffixSoon')}`)}{' '}<span
+                class="picker-suffix"
+              >
+                {$t('modelPicker.suffixSoon')}
+              </span>{/if}
+          </span>
+          {#each option.presets as preset (preset)}<span class="pill {preset}">
+              {preset === 'quick' ? $t('benchmark.role.quick') : $t('benchmark.role.best')}
+            </span>{/each}
         </span>
         {#if sub}<span class="picker-sub">{sub}</span>{/if}
       </span>
@@ -158,8 +160,10 @@
       class="link-button"
       {disabled}
       title={disabled ? $t('shell.enhance.lockedTitle') : undefined}
-      on:click={onAllModels}>{allModelsLabel}</button
+      on:click={onAllModels}
     >
+      {allModelsLabel}
+    </button>
   </div>
 {/if}
 

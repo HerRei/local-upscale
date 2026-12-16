@@ -169,12 +169,12 @@
 <div class="output-settings" class:locked={disabled}>
   {#if settings.task !== 'video'}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="format">Format</label><HelpTip
+      <span class="label-with-tip">
+        <label for="format">Format</label><HelpTip
           label="Format"
           text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}${imageFormats.some((choice) => choice.value === 'fits') ? " FITS writes 32-bit values for stacking and astro programs and keeps the file's header." : ''}`}
-        /></span
-      ><select
+        />
+      </span><select
         id="format"
         {disabled}
         value={savedFormat}
@@ -182,28 +182,26 @@
           updateSettings({
             output_format: event.currentTarget.value as UiSettings['output_format'],
           })}
-        >{#each imageFormats as choice}{@const noAlpha =
+      >
+        {#each imageFormats as choice}{@const noAlpha =
             transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
             formatOptionLimit(choice.value, limitEdge)}<option
             value={choice.value}
             title={choice.title}
             disabled={noAlpha || Boolean(tooSmall) || choice.disabled}
-            >{choice.label}{noAlpha
-              ? ' · no transparency'
-              : tooSmall
-                ? ` · ${tooSmall}`
-                : ''}</option
-          >{/each}</select
-      >
+          >
+            {choice.label}{noAlpha ? ' · no transparency' : tooSmall ? ` · ${tooSmall}` : ''}
+          </option>{/each}
+      </select>
     </div>
     {#if photoDepth.shown}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+        <span class="label-with-tip">
+          <span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
             label="Bit depth"
             text="Automatic keeps 16 bits when the photo has them, such as a 16-bit TIFF, a RAW or a FITS, and writes 8 bits otherwise. 16-bit files are about twice as large and hold smoother gradients for further editing."
-          /></span
-        >
+          />
+        </span>
         <div
           class="seg-inline photo-depth-switch"
           role="radiogroup"
@@ -219,20 +217,21 @@
               {disabled}
               on:keydown={radioGroupKeydown}
               on:click={() => updateSettings({ photo_bit_depth: option.value })}
-              >{option.label}</button
             >
+              {option.label}
+            </button>
           {/each}
         </div>
       </div>
     {/if}
     {#if qualityName}<div class="range-row">
         <div class="range-head">
-          <span class="label-with-tip"
-            ><label for="quality">{qualityName} quality</label><HelpTip
+          <span class="label-with-tip">
+            <label for="quality">{qualityName} quality</label><HelpTip
               label={`${qualityName} quality`}
               text="Higher numbers keep more detail and make larger files, and lower numbers compress harder. Default is 98."
-            /></span
-          ><b>{settings.jpeg_quality}</b>
+            />
+          </span><b>{settings.jpeg_quality}</b>
         </div>
         <input
           id="quality"
@@ -245,32 +244,33 @@
         />
       </div>{/if}
     <div class="check-line">
-      <label class="check-row"
-        ><input
+      <label class="check-row">
+        <input
           type="checkbox"
           {disabled}
           checked={settings.preserve_metadata}
           on:change={(event) => updateSettings({ preserve_metadata: event.currentTarget.checked })}
-        /> Preserve safe metadata and colour profile</label
-      ><HelpTip
+        /> Preserve safe metadata and colour profile
+      </label><HelpTip
         label="Metadata and colour profile"
         text="Keeps date, artist, and copyright tags plus the colour profile converted to sRGB. GPS coordinates and camera serial numbers are never copied."
       />
     </div>
   {:else}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="container">Container</label><HelpTip
+      <span class="label-with-tip">
+        <label for="container">Container</label><HelpTip
           label="Container"
           text={`MP4 is the default. MKV keeps decoded audio untouched, and MOV on a Mac holds HEVC or ProRes.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit frame per file into a folder, with WAV audio beside it.' : ''}`}
-        /></span
-      ><select
+        />
+      </span><select
         id="container"
         {disabled}
         value={settings.video_container}
         on:change={(event) =>
           chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-        >{#each containers as choice}{@const sdrOnly =
+      >
+        {#each containers as choice}{@const sdrOnly =
             (hdrOn || preservingHdr) && choice.value === 'sequence'}{@const depthBlocked =
             choice.value === 'sequence' &&
             settings.video_container !== 'sequence' &&
@@ -278,39 +278,42 @@
             value={choice.value}
             title={depthBlocked ? (depthBlock ?? undefined) : undefined}
             disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly || depthBlocked}
-            >{choice.label}{sdrOnly ? sdrOnlyNote : ''}</option
-          >{/each}</select
-      >
+          >
+            {choice.label}{sdrOnly ? sdrOnlyNote : ''}
+          </option>{/each}
+      </select>
     </div>
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="video-codec">Video format</label><HelpTip
+      <span class="label-with-tip">
+        <label for="video-codec">Video format</label><HelpTip
           label="Video format"
           text="AV1, VP9, and lossless FFV1 are built in. H.264 and HEVC come from macOS or an installed FFmpeg, and Automatic picks what this computer supports."
-        /></span
-      ><select
+        />
+      </span><select
         id="video-codec"
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}{@const sdrOnly =
+      >
+        {#each codecs as value}{@const sdrOnly =
             hdrOn && sdrOnlyFormat(value, undefined)}{@const depthBlocked =
             value === 'prores_hq' && codec !== 'prores_hq' && Boolean(depthBlock)}<option
             {value}
             title={depthBlocked ? (depthBlock ?? undefined) : undefined}
             disabled={sdrOnly || depthBlocked}
-            >{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
-          >{/each}</select
-      >
+          >
+            {codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}
+          </option>{/each}
+      </select>
     </div>
     {#if bitDepth.shown}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+        <span class="label-with-tip">
+          <span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
             label="Bit depth"
             text="10-bit keeps smoother gradients in skies and shadows for editing, and runs in full precision so it needs more time and memory. Needs AV1, VP9, FFV1, or HEVC. De-flicker, added frames, and Colour work in 8-bit and turn off."
-          /></span
-        >
+          />
+        </span>
         <div class="seg-inline" role="radiogroup" aria-labelledby="bit-depth-label">
           {#each [8, 10] as const as depth (depth)}
             {@const blocked = bitDepth.disabled?.segment === depth}
@@ -323,8 +326,10 @@
               disabled={disabled || blocked}
               title={blocked ? bitDepth.disabled?.reason : undefined}
               on:keydown={radioGroupKeydown}
-              on:click={() => updateSettings({ video_bit_depth: depth })}>{depth}-bit</button
+              on:click={() => updateSettings({ video_bit_depth: depth })}
             >
+              {depth}-bit
+            </button>
           {/each}
         </div>
       </div>
@@ -349,27 +354,27 @@
       </p>
     {/if}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><span class="field-label">External FFmpeg</span><HelpTip
+      <span class="label-with-tip">
+        <span class="field-label">External FFmpeg</span><HelpTip
           label="External FFmpeg"
           text="Free video tool you install yourself. Leave this empty unless a video will not open or an export format asks for it, since LocalSR finds an installed copy automatically."
-        /></span
-      >
+        />
+      </span>
       <div class="engine-value">
         <span class="engine-active-label" title={ffmpegDisplay}>{ffmpegDisplay}</span>
-        <button type="button" class="link-button" {disabled} on:click={onOpenFfmpegSettings}
-          >Change…</button
-        >
+        <button type="button" class="link-button" {disabled} on:click={onOpenFfmpegSettings}>
+          Change…
+        </button>
       </div>
     </div>
     {#if hasCrf}<div class="range-row">
         <div class="range-head">
-          <span class="label-with-tip"
-            ><label for="crf">Video quality · CRF</label><HelpTip
+          <span class="label-with-tip">
+            <label for="crf">Video quality · CRF</label><HelpTip
               label="Video quality"
               text="Lower numbers keep more detail and make larger files, and higher numbers make smaller files. Lossless FFV1 and ProRes ignore it. Default is 18."
-            /></span
-          ><b>{settings.video_crf}</b>
+            />
+          </span><b>{settings.video_crf}</b>
         </div>
         <input
           id="crf"
@@ -383,15 +388,15 @@
       </div>{/if}
     {#if av1GrainOffered}
       <div class="check-line">
-        <label class="check-row"
-          ><input
+        <label class="check-row">
+          <input
             type="checkbox"
             {disabled}
             checked={Boolean(settings.video_av1_film_grain)}
             on:change={(event) =>
               updateSettings({ video_av1_film_grain: event.currentTarget.checked })}
-          /> AV1 film-grain synthesis</label
-        ><HelpTip
+          /> AV1 film-grain synthesis
+        </label><HelpTip
           label="AV1 film-grain synthesis"
           text="Stores Film grain as AV1 parameters instead of encoding every grain speck, which makes medium or strong grain smaller. Your video player generates the grain at playback."
         />
@@ -399,12 +404,12 @@
     {/if}
     {#if selectedMedia?.hdr_format}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="hdr-output">Colour output</label><HelpTip
+        <span class="label-with-tip">
+          <label for="hdr-output">Colour output</label><HelpTip
             label="Colour output"
             text={colourOutputTip}
-          /></span
-        ><select
+          />
+        </span><select
           id="hdr-output"
           {disabled}
           value={usingTemporalVideo ? 'tone_map' : (settings.video_hdr_mode ?? 'tone_map')}
@@ -416,23 +421,23 @@
                 : {}),
             })}
         >
-          <option value="preserve" disabled={!hdrPreservationAvailable}
-            >Preserve {selectedMedia.hdr_format} · 10-bit HEVC · Labs{!hdrPreservationAvailable
+          <option value="preserve" disabled={!hdrPreservationAvailable}>
+            Preserve {selectedMedia.hdr_format} · 10-bit HEVC · Labs{!hdrPreservationAvailable
               ? ' · unavailable for this model'
-              : ''}</option
-          >
+              : ''}
+          </option>
           <option value="tone_map">Convert to SDR · 8-bit H.264</option>
         </select>
       </div>
     {/if}
     {#if hdrOffered}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="hdr-output">Colour output</label><HelpTip
+        <span class="label-with-tip">
+          <label for="hdr-output">Colour output</label><HelpTip
             label="Colour output"
             text="SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens in 10-bit, and shadows, mid-tones, and skin keep their brightness."
-          /></span
-        ><select
+          />
+        </span><select
           id="hdr-output"
           {disabled}
           value={hdrChoice}
@@ -447,12 +452,12 @@
       {#if hdrOn}
         <div class="range-row">
           <div class="range-head">
-            <span class="label-with-tip"
-              ><label for="hdr-strength">HDR strength</label><HelpTip
+            <span class="label-with-tip">
+              <label for="hdr-strength">HDR strength</label><HelpTip
                 label="HDR strength"
                 text="Sets how bright full white gets on an HDR screen, from about 330 nits at 0 to 1000 nits at 100."
-              /></span
-            ><b>{hdrPercent}</b>
+              />
+            </span><b>{hdrPercent}</b>
           </div>
           <input
             id="hdr-strength"

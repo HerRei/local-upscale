@@ -214,20 +214,25 @@
           on:click={() => {
             clearScopeDismissal('catalog');
             onRefreshCatalog();
-          }}>{$t('common.tryAgain')}</button
+          }}
         >
+          {$t('common.tryAgain')}
+        </button>
         <button
           type="button"
           class="button compact"
           title={catalogUnreachable.portableTitle}
           on:click={() => void openPortable(catalogUnreachable.portableUrl, 'catalog')}
-          >{$t('common.portableDownload')}</button
         >
+          {$t('common.portableDownload')}
+        </button>
         <button
           type="button"
           class="button compact"
-          on:click={() => dismissScope('catalog', catalogUnreachable)}>{$t('common.notNow')}</button
+          on:click={() => dismissScope('catalog', catalogUnreachable)}
         >
+          {$t('common.notNow')}
+        </button>
       </div>
     </div>
   {:else if engines.catalog_error && !catalogUnreachableRaw}
@@ -309,9 +314,9 @@
         <div class="engine-item-actions">
           {#if rowDownloading}
             {#if download.stage === 'downloading'}
-              <button type="button" class="button compact" on:click={onCancelDownload}
-                >{$t('statusBar.action.cancel')}</button
-              >
+              <button type="button" class="button compact" on:click={onCancelDownload}>
+                {$t('statusBar.action.cancel')}
+              </button>
             {/if}
           {:else if rowUnreachable}
             <button
@@ -321,20 +326,25 @@
               on:click={() => {
                 clearScopeDismissal(rowScope);
                 onDownload(row.backend);
-              }}>{$t('common.tryAgain')}</button
+              }}
             >
+              {$t('common.tryAgain')}
+            </button>
             <button
               type="button"
               class="button compact"
               title={rowUnreachable.portableTitle}
               on:click={() => void openPortable(rowUnreachable.portableUrl, rowScope)}
-              >{$t('common.portableDownload')}</button
             >
+              {$t('common.portableDownload')}
+            </button>
             <button
               type="button"
               class="button compact"
-              on:click={() => dismissScope(rowScope, rowUnreachable)}>{$t('common.notNow')}</button
+              on:click={() => dismissScope(rowScope, rowUnreachable)}
             >
+              {$t('common.notNow')}
+            </button>
           {:else if !row.installed}
             <button
               type="button"
@@ -343,25 +353,30 @@
               on:click={() => {
                 clearScopeDismissal(rowScope);
                 onDownload(row.backend);
-              }}>{rowError ? $t('common.tryAgain') : $t('common.download')}</button
+              }}
             >
+              {rowError ? $t('common.tryAgain') : $t('common.download')}
+            </button>
           {:else}
             {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
               <button
                 type="button"
                 class="button compact"
                 disabled={busy || processing || refreshingCatalog || !engines.configured}
-                on:click={onRefreshCatalog}>{$t('engine.action.checkAgain')}</button
+                on:click={onRefreshCatalog}
               >
+                {$t('engine.action.checkAgain')}
+              </button>
               <button
                 type="button"
                 class="button compact"
                 disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
                 on:click={() => onDownload(row.backend)}
-                >{rowError && failingAction === 'download'
-                  ? $t('common.tryAgain')
-                  : $t('common.download')}</button
               >
+                {rowError && failingAction === 'download'
+                  ? $t('common.tryAgain')
+                  : $t('common.download')}
+              </button>
             {:else if !row.active && !row.unavailable}
               <button
                 type="button"
@@ -371,10 +386,11 @@
                   row.installedEntry?.needs_reinstall
                     ? onDownload(row.backend)
                     : onUse(row.backend)}
-                >{rowError && failingAction === 'use'
-                  ? $t('common.tryAgain')
-                  : $t('engine.action.use')}</button
               >
+                {rowError && failingAction === 'use'
+                  ? $t('common.tryAgain')
+                  : $t('engine.action.use')}
+              </button>
             {/if}
             {#if !row.unavailable && row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
               {@const verifyId = row.installedEntry.id}
@@ -384,10 +400,11 @@
                 aria-label={$t('engine.action.verifyAria', { label: row.label })}
                 disabled={busy || processing}
                 on:click={() => onVerify(verifyId)}
-                >{rowError && failingAction === 'verify'
-                  ? $t('common.tryAgain')
-                  : $t('engine.action.verify')}</button
               >
+                {rowError && failingAction === 'verify'
+                  ? $t('common.tryAgain')
+                  : $t('engine.action.verify')}
+              </button>
             {/if}
             {#if row.removable && row.installedEntry}
               {@const removeId = row.installedEntry.id}
@@ -396,10 +413,11 @@
                 class="link-button danger"
                 disabled={busy || processing}
                 on:click={() => onRemove(removeId)}
-                >{rowError && failingAction === 'remove'
-                  ? $t('common.tryAgain')
-                  : $t('settings.general.linuxMenu.remove')}</button
               >
+                {rowError && failingAction === 'remove'
+                  ? $t('common.tryAgain')
+                  : $t('settings.general.linuxMenu.remove')}
+              </button>
             {/if}
           {/if}
         </div>
@@ -409,9 +427,9 @@
 
   {#if !engines.catalog.length && !refreshingCatalog && engines.configured}
     <div class="engine-refresh-row">
-      <button type="button" class="link-button" disabled={busy} on:click={onRefreshCatalog}
-        >{$t('engine.action.refreshAvailable')}</button
-      >
+      <button type="button" class="link-button" disabled={busy} on:click={onRefreshCatalog}>
+        {$t('engine.action.refreshAvailable')}
+      </button>
     </div>
   {/if}
 
@@ -432,20 +450,25 @@
           on:click={() => {
             clearScopeDismissal('dialog');
             onRefreshCatalog();
-          }}>{$t('common.tryAgain')}</button
+          }}
         >
+          {$t('common.tryAgain')}
+        </button>
         <button
           type="button"
           class="button compact"
           title={dialogUnreachable.portableTitle}
           on:click={() => void openPortable(dialogUnreachable.portableUrl, 'dialog')}
-          >{$t('common.portableDownload')}</button
         >
+          {$t('common.portableDownload')}
+        </button>
         <button
           type="button"
           class="button compact"
-          on:click={() => dismissScope('dialog', dialogUnreachable)}>{$t('common.notNow')}</button
+          on:click={() => dismissScope('dialog', dialogUnreachable)}
         >
+          {$t('common.notNow')}
+        </button>
       </div>
     </div>
   {:else if dialogError}
@@ -454,13 +477,13 @@
 
   <div class="engine-dialog-footer">
     <div class="engine-import-group">
-      <button type="button" class="button" disabled={busy || processing} on:click={onImport}
-        >{$t('engine.action.importFromFile')}</button
-      >
+      <button type="button" class="button" disabled={busy || processing} on:click={onImport}>
+        {$t('engine.action.importFromFile')}
+      </button>
       <HelpTip label={$t('engine.import.helpLabel')} text={$t('engine.import.helpTip')} />
     </div>
-    <button type="button" class="button" disabled={lockClose} on:click={handleClose}
-      >{$t('common.close')}</button
-    >
+    <button type="button" class="button" disabled={lockClose} on:click={handleClose}>
+      {$t('common.close')}
+    </button>
   </div>
 </Dialog>

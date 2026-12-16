@@ -79,8 +79,10 @@
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}
-          on:click={() => onMode(option.mode)}>{option.label}</button
+          on:click={() => onMode(option.mode)}
         >
+          {option.label}
+        </button>
       {:else}
         <button
           type="button"
@@ -91,8 +93,10 @@
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}
-          on:click={() => onMode(option.mode)}>{option.label}</button
+          on:click={() => onMode(option.mode)}
         >
+          {option.label}
+        </button>
       {/if}
     {/each}
   </div>
@@ -114,23 +118,29 @@
     class="paint-action"
     title={mac ? 'Undo · ⌘Z' : 'Undo · Ctrl+Z'}
     disabled={!canUndo}
-    on:click={onUndo}>Undo</button
+    on:click={onUndo}
   >
+    Undo
+  </button>
   <button
     type="button"
     class="paint-action"
     title="Take your paint off this photo"
     disabled={!canClear}
-    on:click={onClear}>Clear</button
+    on:click={onClear}
   >
+    Clear
+  </button>
   {#if onInvert}
     <button
       type="button"
       class="paint-action"
       title="Swap painted and unpainted"
       disabled={!canInvert}
-      on:click={onInvert}>Invert</button
+      on:click={onInvert}
     >
+      Invert
+    </button>
   {/if}
   <span class="paint-slot"><slot /></span>
   {#if onPreview}
@@ -139,8 +149,10 @@
       class="paint-action"
       disabled={Boolean(previewBlocked)}
       title={previewBlocked || 'Ends painting and shows the fill on the photo'}
-      on:click={onPreview}>Preview</button
+      on:click={onPreview}
     >
+      Preview
+    </button>
   {/if}
   <span class="paint-tail">
     <HelpTip label={name} text={tip} />
@@ -148,7 +160,9 @@
       type="button"
       class="button primary compact paint-done"
       title="Finish painting · Esc"
-      on:click={onDone}>Done</button
+      on:click={onDone}
     >
+      Done
+    </button>
   </span>
 </div>

@@ -952,8 +952,10 @@
               class="link-button"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
-              on:click={() => void run('undo', undo)}>Undo</button
+              on:click={() => void run('undo', undo)}
             >
+              Undo
+            </button>
           </div>
         {/if}
         {#if suggested && 'change' in suggested}
@@ -971,8 +973,10 @@
                 offerCost = null;
                 offerCostToken += 1;
                 dismiss?.();
-              }}>Dismiss</button
+              }}
             >
+              Dismiss
+            </button>
           </div>
           {#if showLook}
             <div class="panel-row look-row">
@@ -997,8 +1001,10 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value)}>{lookLabels[value]}</button
-                  >{/each}
+                    on:click={() => setLook(value)}
+                  >
+                    {lookLabels[value]}
+                  </button>{/each}
               </div>
             </div>
           {/if}
@@ -1010,9 +1016,9 @@
           </div>
           {#if stepRow || addedOfferRows.length > 0}
             {#if !stepRow}
-              <span class="suggestion-text"
-                >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
-              >
+              <span class="suggestion-text">
+                {suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+              </span>
             {/if}
             <ul class="recipe-draft-steps">
               {#if stepRow}
@@ -1032,16 +1038,18 @@
                       disabled={locked}
                       title={locked ? lockedTitle : undefined}
                       aria-label={`Remove ${offer.rowLabel}`}
-                      on:click={() => removeOffer(offer.step)}>Remove</button
+                      on:click={() => removeOffer(offer.step)}
                     >
+                      Remove
+                    </button>
                   </span>
                 </li>
               {/each}
             </ul>
           {:else}
-            <span class="suggestion-text"
-              >{suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}</span
-            >
+            <span class="suggestion-text">
+              {suggested.change}{strictDamageNote ? ` ${strictDamageNote}` : ''}
+            </span>
           {/if}
           {#if remainingOfferRows.length > 0}
             <div class="offers-block">
@@ -1058,8 +1066,10 @@
                       disabled={locked}
                       title={locked ? lockedTitle : undefined}
                       aria-label={`Add ${offer.rowLabel}`}
-                      on:click={() => addOffer(offer.step)}>Add</button
+                      on:click={() => addOffer(offer.step)}
                     >
+                      Add
+                    </button>
                   </li>
                 {/each}
               </ul>
@@ -1076,12 +1086,15 @@
               {#if !ownsProbe}<span
                   title={planTitle}
                   aria-describedby="suggest-estimate-description"
-                  >{#if planTime && effectiveEstimate}<span aria-hidden="true">{planCost}</span
-                    ><span class="visually-hidden"
-                      >{`${effectiveEstimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${effectiveDownloadBytes > 0 ? `, ${formatBytes(effectiveDownloadBytes)} download` : ''}`}</span
-                    >{:else}{planCost}{/if}</span
-                ><span id="suggest-estimate-description" class="visually-hidden">{planTitle}</span
-                >{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || effectiveEstimate?.improve}<ImproveEstimate
+                >
+                  {#if planTime && effectiveEstimate}<span aria-hidden="true">{planCost}</span><span
+                      class="visually-hidden"
+                    >
+                      {`${effectiveEstimate.seconds ? `adds ${planTime.spoken}` : 'no extra time'}${effectiveDownloadBytes > 0 ? `, ${formatBytes(effectiveDownloadBytes)} download` : ''}`}
+                    </span>{:else}{planCost}{/if}
+                </span><span id="suggest-estimate-description" class="visually-hidden">
+                  {planTitle}
+                </span>{/if}{#if snapshot.engine?.features.includes('speed_probe_v1') || effectiveEstimate?.improve}<ImproveEstimate
                   estimate={effectiveEstimate}
                   scope={planScope}
                   progress={snapshot.runtime.speed_probe}
@@ -1107,53 +1120,64 @@
                   : 'Shows one square of the photo with and without the custom recipe'}
                 on:click={() =>
                   plan && preview(plan, addedOffers.length > 0 ? [...addedOffers] : undefined)}
-                >Preview</button
-              >{/if}
+              >
+                Preview
+              </button>{/if}
             <button
               type="button"
               class="button compact suggestion-use"
               disabled={locked}
               title={locked ? lockedTitle : sharedUseTitle || undefined}
-              on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
+              on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}
             >
+              Use
+            </button>
           </div>
         {:else if suggested && suggested.undo}
           <div class="recipe-draft-head">
-            <span class="recipe-draft-title"
-              >{['quicker', 'more_detail', 'strict'].includes(plan?.applied?.kind ?? '')
+            <span class="recipe-draft-title">
+              {['quicker', 'more_detail', 'strict'].includes(plan?.applied?.kind ?? '')
                 ? 'In use'
-                : 'Custom recipe active'}</span
-            >
+                : 'Custom recipe active'}
+            </span>
             <div class="recipe-draft-links">
               {#if onSaveRecipe}<button
                   type="button"
                   class="link-button"
                   disabled={locked}
-                  on:click|stopPropagation={onSaveRecipe}>Save…</button
-                >{/if}
+                  on:click|stopPropagation={onSaveRecipe}
+                >
+                  Save…
+                </button>{/if}
               <button
                 type="button"
                 class="link-button muted"
                 disabled={locked}
                 title={locked ? lockedTitle : undefined}
-                on:click={() => void run('undo', undo)}>Undo</button
+                on:click={() => void run('undo', undo)}
               >
+                Undo
+              </button>
             </div>
           </div>
           <div class="recipe-draft-finding">
-            <span
-              >{plan?.applied?.kind === 'quicker'
+            <span>
+              {plan?.applied?.kind === 'quicker'
                 ? 'Quicker plan in use'
                 : plan?.applied?.kind === 'more_detail'
                   ? 'More detail in use · redraws fine detail'
-                  : view.found.text}</span
-            >{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
+                  : view.found.text}
+            </span>{#if view.found.tip}<HelpTip label="Found" text={view.found.tip} />{/if}
           </div>
         {:else}
           <div class="recipe-draft-head">
             <span class="recipe-draft-title-group">
-              <span class="recipe-draft-title">{cardFallbackTitle}</span
-              >{#if view.found.tip}<HelpTip label={cardFallbackTitle} text={view.found.tip} />{/if}
+              <span class="recipe-draft-title">
+                {cardFallbackTitle}
+              </span>{#if view.found.tip}<HelpTip
+                  label={cardFallbackTitle}
+                  text={view.found.tip}
+                />{/if}
             </span>
             {#if plan?.check !== 'checking' && !checkDownload}
               <button
@@ -1169,8 +1193,10 @@
                   offerCost = null;
                   offerCostToken += 1;
                   dismiss?.();
-                }}>Close</button
+                }}
               >
+                Close
+              </button>
             {/if}
           </div>
           {#if showLook}
@@ -1196,15 +1222,18 @@
                     disabled={locked}
                     title={locked ? lockedTitle : undefined}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setLook(value)}>{lookLabels[value]}</button
-                  >{/each}
+                    on:click={() => setLook(value)}
+                  >
+                    {lookLabels[value]}
+                  </button>{/each}
               </div>
             </div>
           {/if}
           {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
             <div class="suggestion-line" role="status">
-              <span class="suggestion-text">Checking {isVideo ? 'video' : 'photo'} for issues…</span
-              >
+              <span class="suggestion-text">
+                Checking {isVideo ? 'video' : 'photo'} for issues…
+              </span>
             </div>
           {:else if plan?.check === 'not_offered'}
             <div class="suggestion-line" role="status">
@@ -1222,8 +1251,10 @@
                     await onMakePhotoPreset?.();
                     if (targetId) pendingCheckMediaId = targetId;
                     triggerAutoRecipe(targetId);
-                  }}>{cardScopeFix.actionLabel}</button
+                  }}
                 >
+                  {cardScopeFix.actionLabel}
+                </button>
               </div>
             {/if}
           {:else if cardLooksClean}
@@ -1231,13 +1262,13 @@
               <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
             {/if}
             <div class="suggestion-line" role="status">
-              <span class="suggestion-text"
-                >{suggested && 'text' in suggested
+              <span class="suggestion-text">
+                {suggested && 'text' in suggested
                   ? suggested.text
                   : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}{strictDamageNote
                   ? ` ${strictDamageNote}`
-                  : ''}</span
-              >
+                  : ''}
+              </span>
             </div>
           {:else}
             {#if plan?.check === 'checked' && view.found.text}
@@ -1247,27 +1278,30 @@
               <div class="suggestion-line" role="status">
                 {#if view.found.text && plan?.check !== 'checked'}<span
                     class="suggestion-text"
-                    title={view.found.title}>{view.found.text}</span
-                  >{/if}
+                    title={view.found.title}
+                  >
+                    {view.found.text}
+                  </span>{/if}
                 {#if view.found.action}
                   <button
                     type="button"
                     class="link-button suggestion-action"
                     on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
-                    >{view.found.action.label}</button
                   >
+                    {view.found.action.label}
+                  </button>
                 {/if}
               </div>
             {/if}
             {#if suggested && 'text' in suggested}
               <div class="suggestion-line" role="status">
-                <span class="suggestion-text"
-                  >{plan?.state === 'matches'
+                <span class="suggestion-text">
+                  {plan?.state === 'matches'
                     ? 'Your current settings already match the recommended setup.'
                     : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}{strictDamageNote
                     ? ` ${strictDamageNote}`
-                    : ''}</span
-                >
+                    : ''}
+                </span>
               </div>
             {/if}
           {/if}
@@ -1295,8 +1329,10 @@
                         disabled={locked}
                         title={locked ? lockedTitle : undefined}
                         aria-label={`Remove ${offer.rowLabel}`}
-                        on:click={() => removeOffer(offer.step)}>Remove</button
+                        on:click={() => removeOffer(offer.step)}
                       >
+                        Remove
+                      </button>
                     </span>
                   </li>
                 {/each}
@@ -1320,8 +1356,10 @@
                         disabled={locked}
                         title={locked ? lockedTitle : undefined}
                         aria-label={`Add ${offer.rowLabel}`}
-                        on:click={() => addOffer(offer.step)}>Add</button
+                        on:click={() => addOffer(offer.step)}
                       >
+                        Add
+                      </button>
                     </li>
                   {/each}
                 </ul>
@@ -1339,8 +1377,10 @@
                   title={locked
                     ? 'Available when the job finishes.'
                     : 'Shows one square of the photo with and without the custom recipe'}
-                  on:click={() => plan && preview(plan, [...addedOffers])}>Preview</button
-                >{/if}
+                  on:click={() => plan && preview(plan, [...addedOffers])}
+                >
+                  Preview
+                </button>{/if}
               <button
                 type="button"
                 class="button compact suggestion-use"
@@ -1350,8 +1390,10 @@
                   : addedOffers.length === 0
                     ? 'Add an offer above to use it.'
                     : sharedUseTitle || undefined}
-                on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
+                on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}
               >
+                Use
+              </button>
             </div>
           {/if}
         {/if}
@@ -1378,8 +1420,10 @@
                           plan_id: quicker.plan_id,
                           change: quicker.change,
                           state: 'suggest',
-                        })}>Preview</button
-                    >{/if}
+                        })}
+                    >
+                      Preview
+                    </button>{/if}
                   <button
                     type="button"
                     class="button compact"
@@ -1395,8 +1439,10 @@
                         ]
                           .filter(Boolean)
                           .join(' ')}
-                    on:click={() => void doUse(quicker.plan_id)}>Use</button
+                    on:click={() => void doUse(quicker.plan_id)}
                   >
+                    Use
+                  </button>
                 </span>
               </div>
               {#if quickerCopy.detail}<div class="instead-detail">{quickerCopy.detail}</div>{/if}
@@ -1406,11 +1452,11 @@
             <div class="instead-item">
               <div class="instead-row">
                 <span class="instead-copy">
-                  <span title={moreDetailCopy.title || undefined}
-                    >More detail · {keepUnits(moreDetailCopy.time)}{moreDetail.download_bytes > 0
+                  <span title={moreDetailCopy.title || undefined}>
+                    More detail · {keepUnits(moreDetailCopy.time)}{moreDetail.download_bytes > 0
                       ? ` · ${formatBytes(moreDetail.download_bytes).replace(/ (\S+)$/, '\u00a0$1')}\u00a0download`
-                      : ''}</span
-                  ><span class="pill labs">Labs</span>
+                      : ''}
+                  </span><span class="pill labs">Labs</span>
                 </span>
                 <span class="instead-actions">
                   {#if canPreviewAlternative(moreDetail)}<button
@@ -1426,8 +1472,10 @@
                           plan_id: moreDetail.plan_id,
                           change: moreDetail.change,
                           state: 'suggest',
-                        })}>Preview</button
-                    >{/if}
+                        })}
+                    >
+                      Preview
+                    </button>{/if}
                   <button
                     type="button"
                     class="button compact"
@@ -1438,8 +1486,10 @@
                       ? lockedTitle
                       : [moreDetailCopy.useTitle, sharedUseTitle].filter(Boolean).join(' ') ||
                         undefined}
-                    on:click={() => void doUse(moreDetail.plan_id)}>Use</button
+                    on:click={() => void doUse(moreDetail.plan_id)}
                   >
+                    Use
+                  </button>
                 </span>
               </div>
               <div class="instead-detail" id="instead-more-detail-warning">
@@ -1455,16 +1505,16 @@
           {#if problem.where === 'check'}
             <span class="suggestion-text">{problem.message}</span>
           {:else if refused}
-            <span use:revealRefusal class="suggestion-text suggestion-refused"
-              >Not used: the photo or the settings changed.</span
-            >
+            <span use:revealRefusal class="suggestion-text suggestion-refused">
+              Not used: the photo or the settings changed.
+            </span>
           {:else}
-            <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
-            >
-            <button type="button" class="link-button" on:click={() => void problem?.retry()}
-              >Try again</button
-            >
+            <span class="suggestion-text" title={problem.message}>
+              {problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}
+            </span>
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}>
+              Try again
+            </button>
           {/if}
         </div>
       {/if}
@@ -1481,8 +1531,10 @@
             class="link-button"
             disabled={locked}
             title={locked ? lockedTitle : undefined}
-            on:click={() => void run('undo', undo)}>Undo</button
+            on:click={() => void run('undo', undo)}
           >
+            Undo
+          </button>
         </div>
       </div>
     {/if}
@@ -1494,16 +1546,17 @@
           />{/if}
       </div>
       <div class="suggestion-line" role={view.found.title ? 'status' : undefined}>
-        {#if view.found.text}<span class="suggestion-text" title={view.found.title}
-            >{view.found.text}</span
-          >{/if}
+        {#if view.found.text}<span class="suggestion-text" title={view.found.title}>
+            {view.found.text}
+          </span>{/if}
         {#if view.found.action}
           <button
             type="button"
             class="link-button suggestion-action"
             on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
-            >{view.found.action.label}</button
           >
+            {view.found.action.label}
+          </button>
         {/if}
       </div>
     </div>
@@ -1529,15 +1582,19 @@
                   title={locked
                     ? 'Available when the job finishes.'
                     : 'Shows the photo with and without the suggested fix, side by side in the preview'}
-                  on:click={() => plan && preview(plan)}>Preview</button
-                >{/if}
+                  on:click={() => plan && preview(plan)}
+                >
+                  Preview
+                </button>{/if}
               <button
                 type="button"
                 class="button compact primary"
                 disabled={locked}
                 title={locked ? lockedTitle : sharedUseTitle || undefined}
-                on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
+                on:click={() => void doUse(plan?.plan_id ?? '')}
               >
+                Use
+              </button>
             </div>
           {:else}
             <div class="suggestion-line">
@@ -1547,8 +1604,10 @@
                   class="link-button"
                   disabled={locked}
                   title={locked ? lockedTitle : undefined}
-                  on:click={() => void run('undo', undo)}>Undo</button
-                >{/if}
+                  on:click={() => void run('undo', undo)}
+                >
+                  Undo
+                </button>{/if}
             </div>
           {/if}
         </div>
@@ -1559,16 +1618,16 @@
         <div class="panel-key"></div>
         <div class="suggestion-line">
           {#if refused}
-            <span use:revealRefusal class="suggestion-text suggestion-refused"
-              >Not used: the photo or the settings changed.</span
-            >
+            <span use:revealRefusal class="suggestion-text suggestion-refused">
+              Not used: the photo or the settings changed.
+            </span>
           {:else}
-            <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
-            >
-            <button type="button" class="link-button" on:click={() => void problem?.retry()}
-              >Try again</button
-            >
+            <span class="suggestion-text" title={problem.message}>
+              {problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}
+            </span>
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}>
+              Try again
+            </button>
           {/if}
         </div>
       </div>

@@ -29,8 +29,10 @@
       class="link-button"
       aria-expanded={open}
       aria-controls="suggest-why"
-      on:click={toggle}>{open ? '▾' : '▸'} Why this plan</button
+      on:click={toggle}
     >
+      {open ? '▾' : '▸'} Why this plan
+    </button>
     {#if open}<dl id="suggest-why">
         {#each rows as row}
           <dt>{row.label}</dt>

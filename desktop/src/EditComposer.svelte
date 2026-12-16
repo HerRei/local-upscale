@@ -145,10 +145,11 @@
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
-              ><path
-                d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
-              /><path d="M12 9v4" /><path d="M12 17h.01" /></svg
             >
+              <path
+                d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
+              /><path d="M12 9v4" /><path d="M12 17h.01" />
+            </svg>
           {:else if ref.status === 'ready' && ref.preview_data_url}
             <img src={ref.preview_data_url} alt={`image ${number}, ${ref.name}`} />
           {/if}
@@ -160,7 +161,8 @@
               title="Remove"
               on:click={() => void removeOne(index, ref.id)}
               on:keydown={(event) => onRemoveKey(event, index, ref.id)}
-              ><svg
+            >
+              <svg
                 width="10"
                 height="10"
                 viewBox="0 0 24 24"
@@ -169,9 +171,11 @@
                 stroke-width="2.4"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg
-              ></button
-            >
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
           {/if}
         </li>
       {/each}
@@ -184,7 +188,8 @@
             tabindex="-1"
             title={`Add image ${references.length + 2}`}
             on:click={addReferences}
-            ><svg
+          >
+            <svg
               width="16"
               height="16"
               viewBox="0 0 24 24"
@@ -193,9 +198,11 @@
               stroke-width="2"
               stroke-linecap="round"
               stroke-linejoin="round"
-              aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-            ></button
-          >
+              aria-hidden="true"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
         </li>
       {/if}
       {#if dropCount > 0 && hasRoom}
@@ -214,8 +221,10 @@
         type="button"
         class="link-button"
         disabled={locked}
-        on:click={() => removeReferences(note.ids)}>{note.action}</button
+        on:click={() => removeReferences(note.ids)}
       >
+        {note.action}
+      </button>
     </p>
   {/if}
   {#if hasFoot}
@@ -236,8 +245,9 @@
               if (event.currentTarget.matches(':focus-visible')) showMask(true);
             }}
             on:focusout={() => showMask(false)}
-            ><span class="area-mark" aria-hidden="true"></span><span>Painted area</span></button
           >
+            <span class="area-mark" aria-hidden="true"></span><span>Painted area</span>
+          </button>
           {#if !locked}
             <button
               type="button"
@@ -246,7 +256,8 @@
               title="Clear the mask: the edit covers the whole photo again"
               disabled={!photo}
               on:click={clearMask}
-              ><svg
+            >
+              <svg
                 width="12"
                 height="12"
                 viewBox="0 0 24 24"
@@ -255,9 +266,11 @@
                 stroke-width="2.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg
-              ></button
-            >
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
           {/if}
         {:else}
           <button
@@ -268,7 +281,8 @@
             disabled={locked || paintClosed || !photo}
             title={paintClosed ? PAINT_CLOSED : maskTitle}
             on:click={paintMask}
-            ><svg
+          >
+            <svg
               width="13"
               height="13"
               viewBox="0 0 24 24"
@@ -278,11 +292,12 @@
               stroke-linecap="round"
               stroke-linejoin="round"
               aria-hidden="true"
-              ><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path
+            >
+              <path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path
                 d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"
-              /></svg
-            ><span>Paint mask…</span></button
-          >
+              />
+            </svg><span>Paint mask…</span>
+          </button>
         {/if}
       {/if}
       <span class="gap" aria-hidden="true"></span>
@@ -295,7 +310,8 @@
           title={refTitle}
           disabled={refDisabled}
           on:click={addReferences}
-          ><svg
+        >
+          <svg
             width="12"
             height="12"
             viewBox="0 0 24 24"
@@ -304,9 +320,11 @@
             stroke-width="2.2"
             stroke-linecap="round"
             stroke-linejoin="round"
-            aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-          ><span>Reference</span></button
-        >
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg><span>Reference</span>
+        </button>
       {/if}
     </div>
   {/if}

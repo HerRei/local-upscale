@@ -16,15 +16,14 @@
 <Dialog titleId="report-title" {onClose}>
   <h2 id="report-title">{$t('report.title')}</h2>
   <p>{$t('report.intro')}</p>
-  <label
-    >{$t('report.whatHappened')}<textarea maxlength="400" bind:value={reportHappened}
-    ></textarea></label
-  >
+  <label>
+    {$t('report.whatHappened')}<textarea maxlength="400" bind:value={reportHappened}></textarea>
+  </label>
   <p>
-    <label
-      ><input type="checkbox" bind:checked={reportIncludeDiagnostics} />
-      {$t('report.includeDiagnostics')}</label
-    >
+    <label>
+      <input type="checkbox" bind:checked={reportIncludeDiagnostics} />
+      {$t('report.includeDiagnostics')}
+    </label>
   </p>
   {#if reportIncludeDiagnostics}<details open={!!reviewedCrash}>
       <summary>{$t('report.previewDiagnostics')}</summary><textarea
@@ -36,7 +35,9 @@
     <button class="button" on:click={onClose}>{$t('statusBar.action.cancel')}</button><button
       class="button"
       disabled={reportLoading}
-      on:click={onOpenReport}>{$t('report.openGitHubIssue')}</button
+      on:click={onOpenReport}
     >
+      {$t('report.openGitHubIssue')}
+    </button>
   </div>
 </Dialog>

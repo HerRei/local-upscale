@@ -62,22 +62,22 @@
       <b id="welcome-title"><BrandMark size={16} />{$t('common.welcomeToLocalSR')}</b>
       <span>{$t('welcome.body')}</span>
       {#if counts}
-        <span class="count"
-          >{!checkAtLaunch
+        <span class="count">
+          {!checkAtLaunch
             ? $t('welcome.updatesOff', { menu: updatesMenu })
             : anonymousUpdateCount
               ? $t('welcome.updatesAndCountOn', { menu: updatesMenu })
-              : $t('welcome.updatesOnCountOff')}</span
-        >
+              : $t('welcome.updatesOnCountOff')}
+        </span>
       {/if}
       {#if guideError}
         <OpenerFeedback error={guideError} kind="link" />
       {/if}
     </div>
     <div class="buttons">
-      <button class="button compact" type="button" on:click={() => void openGuide()}
-        >{$t('welcome.userGuide')}</button
-      >
+      <button class="button compact" type="button" on:click={() => void openGuide()}>
+        {$t('welcome.userGuide')}
+      </button>
       <button class="button compact" type="button" on:click={close}>{$t('welcome.gotIt')}</button>
     </div>
   </section>
