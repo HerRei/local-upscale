@@ -44,7 +44,8 @@ if TYPE_CHECKING:
 
 def rgb_to_tensor(rgb: np.ndarray) -> torch.Tensor:
     """Convert an HxWx3 uint8 RGB array to a (3, H, W) float32 tensor in [0, 1]."""
-    arr = rgb.astype(np.float32) / 255.0
+    arr = rgb.astype(np.float32)
+    arr /= np.float32(255.0)
     return torch.from_numpy(arr).permute(2, 0, 1)
 
 
@@ -802,6 +803,16 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
     return _stage
 
 
+def _native_scale_sdr_rgb(chw: np.ndarray) -> np.ndarray:
+    # The tiled video engine writes into an interleaved allocation. Use that
+    # allocation directly when handing the native-size frame to the encoder.
+    if chw.ndim == 3 and chw.dtype == np.uint8 and chw.shape[0] == 3:
+        rgb = chw.transpose(1, 2, 0)
+        if rgb.flags.c_contiguous:
+            return rgb
+    return uint8_chw_to_rgb_hwc(chw)
+
+
 def _resize_and_anchor_frame(item: StreamFrame, ctx: VideoChainContext) -> StreamFrame:
     """Convert one frame's model output to target RGB, resize when requested, and anchor HDR."""
     source_rgb = item.source_rgb if item.source_rgb is not None else item.frame.rgb
@@ -839,7 +850,7 @@ def _resize_and_anchor_frame(item: StreamFrame, ctx: VideoChainContext) -> Strea
         if ctx.output_scale != ctx.native_scale:
             out_rgb = resize_rgb_chw_to_hwc(out_chw, (ctx.output_width, ctx.output_height))
         else:
-            out_rgb = uint8_chw_to_rgb_hwc(out_chw)
+            out_rgb = _native_scale_sdr_rgb(out_chw)
     return replace(item.with_pixels(out_rgb), source_rgb=None, out_chw=None)
 
 

@@ -1481,3 +1481,29 @@ def test_fix_reuses_tiles_only_when_their_halo_also_matches(monkeypatch, fixed_s
         model.checked_tile_runner = lambda: None
     reference = render()
     np.testing.assert_array_equal(reused, reference)
+
+
+def test_native_scale_sdr_frame_reuses_interleaved_model_output():
+    from localsr.core.video_chain import StreamFrame, _resize_and_anchor_frame
+    from localsr.core.video_io import TimedVideoFrame
+
+    rng = np.random.default_rng(148)
+    restored = rng.integers(0, 256, (12, 20, 3), dtype=np.uint8)
+    source = rng.integers(0, 256, (3, 5, 3), dtype=np.uint8)
+    timestamp = Fraction(1, 24)
+    item = StreamFrame(
+        frame=TimedVideoFrame(1, source, timestamp, timestamp, timestamp),
+        out_chw=restored.transpose(2, 0, 1),
+    )
+    context = SimpleNamespace(
+        skip_primary_sr=False,
+        float_frames=False,
+        output_scale=4,
+        native_scale=4,
+    )
+
+    result = _resize_and_anchor_frame(item, context)
+
+    np.testing.assert_array_equal(result.frame.rgb, restored)
+    assert result.frame.timestamp == timestamp
+    assert np.shares_memory(result.frame.rgb, restored)

@@ -55,7 +55,9 @@ class PulseBlock(nn.Module):
         self.conv2 = nn.Conv2d(dim, dim, 3, padding=1, bias=False)
 
     def forward(self, x):
-        return x + self.conv2(F.relu(self.conv1(x)))
+        if self.training or torch.jit.is_tracing() or torch.onnx.is_in_onnx_export():
+            return x + self.conv2(F.relu(self.conv1(x)))
+        return self.conv2(F.relu(self.conv1(x), inplace=True)).add_(x)
 
 
 class PULSE(nn.Module):
@@ -89,5 +91,11 @@ class PULSE(nn.Module):
 
     def forward(self, x):
         feat = self.stem(x)
-        feat = feat + self.body(feat)
-        return self.base(x) + self.head(feat)
+        if self.training or torch.jit.is_tracing() or torch.onnx.is_in_onnx_export():
+            feat = feat + self.body(feat)
+            return self.base(x) + self.head(feat)
+        feat = self.body(feat).add_(feat)
+        if self.scale == 1:
+            return self.head(feat).add_(x)
+        base = F.conv2d(F.pad(x, (2, 2, 2, 2), mode="replicate"), self.base.weight, groups=3)
+        return F.pixel_shuffle(self.head[0](feat).add_(base), self.scale)
