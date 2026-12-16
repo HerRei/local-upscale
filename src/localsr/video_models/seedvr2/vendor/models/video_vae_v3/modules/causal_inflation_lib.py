@@ -13,6 +13,7 @@
 # // limitations under the License.
 
 import math
+import os
 from contextlib import contextmanager
 from typing import List, Optional, Union
 import torch
@@ -64,6 +65,8 @@ def ignore_padding(model):
 # Decomposing 3D convolution into kT contiguous 2D convolutions is mathematically
 # equivalent and uses accelerated MPS 2D convolution kernels.
 MPS_CONV3D_AS_CONV2D = True
+# Optional benchmark override to evaluate Conv3d-as-Conv2d on CUDA/ROCm (e.g. MIOpen Conv3d).
+CONV3D_AS_CONV2D_FORCE = False
 
 
 def mps_conv3d_as_conv2d(
@@ -73,7 +76,7 @@ def mps_conv3d_as_conv2d(
     stride: tuple[int, int, int],
     padding: tuple[int, int, int],
 ) -> Tensor:
-    """Compute Conv3d on MPS as a sum of kT contiguous Conv2d calls."""
+    """Compute Conv3d as a sum of kT contiguous Conv2d calls."""
     b, cin, t_in, h_in, w_in = input.shape
     cout, _, kt, _, _ = weight.shape
     st, sh, sw = stride
@@ -165,10 +168,10 @@ class InflatedCausalConv3d(Conv3d):
                 # Fallback if direct cuDNN call fails (dev builds, edge cases)
                 pass
         
-        # Modified for LocalSR: decompose Conv3d to Conv2d on MPS (~10x faster).
+        # Modified for LocalSR: decompose Conv3d to Conv2d on MPS (~10x faster),
+        # or when explicitly requested by the ROCm/CUDA kernel benchmark.
         if (
-            MPS_CONV3D_AS_CONV2D
-            and input.device.type == "mps"
+            ((MPS_CONV3D_AS_CONV2D and input.device.type == "mps") or CONV3D_AS_CONV2D_FORCE)
             and self.groups == 1
             and self.dilation == (1, 1, 1)
             and self.padding_mode == "zeros"
@@ -415,6 +418,40 @@ def init_causal_conv3d(
             - tail / replicate: Refer to the definition of `InflatedCausalConv3d`.
     """
     return InflatedCausalConv3d(*args, inflation_mode=inflation_mode, **kwargs)
+
+
+def causal_norm_silu_wrapper(
+    norm_layer: nn.Module, nonlinearity: nn.Module, x: torch.Tensor
+) -> torch.Tensor:
+    """Fused per-frame GroupNorm + SiLU for 4D/5D VAE tensors on MPS/Triton, with fallback."""
+    if (
+        isinstance(norm_layer, nn.GroupNorm)
+        and isinstance(nonlinearity, nn.SiLU)
+        and x.ndim in (4, 5)
+        and not torch.is_grad_enabled()
+    ):
+        memory_occupy = x.numel() * x.element_size() / 1024**3
+        if memory_occupy <= get_norm_limit():
+            if x.device.type == "mps":
+                # Opt-in on MPS: isolated 5D kernel won 2.3-3.7x, but E2E SeedVR2 VAE
+                # gain (-1.24%) did not exclude zero in 5-repeat 95% CI on M1 Pro.
+                if os.getenv("LOCALSR_ENABLE_SEEDVR2_METAL_GROUP") == "1":
+                    from localsr.core.metal_kernels import metal_group_silu
+
+                    out = metal_group_silu(
+                        x, norm_layer.weight, norm_layer.bias, norm_layer.num_groups, norm_layer.eps
+                    )
+                    if out is not None:
+                        return out
+            elif x.device.type == "cuda":
+                from localsr.core.triton_kernels import triton_group_silu
+
+                out = triton_group_silu(
+                    x, norm_layer.weight, norm_layer.bias, norm_layer.num_groups, norm_layer.eps
+                )
+                if out is not None:
+                    return out
+    return nonlinearity(causal_norm_wrapper(norm_layer, x))
 
 
 def causal_norm_wrapper(norm_layer: nn.Module, x: torch.Tensor) -> torch.Tensor:

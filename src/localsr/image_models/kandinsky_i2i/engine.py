@@ -371,6 +371,9 @@ def load_flux_vae(
             assign_tensor(vae, name, tensor.to(device=device, dtype=dtype))
     assert_no_meta_tensors(vae, "FLUX.1-schnell VAE")
     vae.requires_grad_(False).eval()
+    from localsr.image_models.kandinsky_sr.engine import fuse_vae_group_norm_silu
+
+    fuse_vae_group_norm_silu(vae)
     if tiling:
         vae.enable_tiling()
     return vae

@@ -11,6 +11,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from localsr.core.triton_kernels import triton_rms_silu
+
+from .metal_norm import metal_rms_silu
+
 
 class RMSNorm2D(nn.Module):
     def __init__(self, dim: int):
@@ -24,6 +28,14 @@ class RMSNorm2D(nn.Module):
             return out.mul_(self.scale).mul_(self.gamma)
         return out * self.scale * self.gamma
 
+    def silu(self, x: torch.Tensor) -> torch.Tensor:
+        out = metal_rms_silu(x, self.gamma, self.scale)
+        if out is None and x.device.type == "cuda":
+            out = triton_rms_silu(x, self.gamma, self.scale)
+        if out is not None:
+            return out
+        return F.silu(self(x), inplace=not torch.is_grad_enabled())
+
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_dim: int, out_dim: int):
@@ -35,12 +47,10 @@ class ResidualBlock(nn.Module):
         self.conv_shortcut = nn.Conv2d(in_dim, out_dim, 1) if in_dim != out_dim else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if not torch.is_grad_enabled():
-            h = self.conv1(F.silu(self.norm1(x), inplace=True))
-            h = self.conv2(F.silu(self.norm2(h), inplace=True))
-            return h.add_(self.conv_shortcut(x))
-        h = self.conv1(F.silu(self.norm1(x)))
-        return self.conv2(F.silu(self.norm2(h))) + self.conv_shortcut(x)
+        h = self.conv1(self.norm1.silu(x))
+        h = self.conv2(self.norm2.silu(h))
+        shortcut = self.conv_shortcut(x)
+        return h + shortcut if torch.is_grad_enabled() else h.add_(shortcut)
 
 
 class SpatialAttention(nn.Module):
@@ -122,9 +132,7 @@ class Encoder(nn.Module):
         x = self.conv_in(x)
         for layer in self.down_blocks:
             x = layer(x)
-        return self.conv_out(
-            F.silu(self.norm_out(self.mid_block(x)), inplace=not torch.is_grad_enabled())
-        )
+        return self.conv_out(self.norm_out.silu(self.mid_block(x)))
 
 
 class UpBlock(nn.Module):
@@ -160,7 +168,7 @@ class Decoder(nn.Module):
         x = self.mid_block(self.conv_in(x))
         for layer in self.up_blocks:
             x = layer(x)
-        return self.conv_out(F.silu(self.norm_out(x), inplace=not torch.is_grad_enabled()))
+        return self.conv_out(self.norm_out.silu(x))
 
 
 class QwenVAE(nn.Module):
