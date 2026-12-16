@@ -23,7 +23,8 @@
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
-  import { formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import { buildNativeStrings } from './lib/i18n/nativeStrings';
   import { createThemeController } from './lib/theme';
 
   import {
@@ -4285,6 +4286,13 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    unlisteners.push(
+      activeLocale.subscribe((locale) => {
+        if (api.isTauri()) {
+          void api.setNativeStrings?.(buildNativeStrings(locale)).catch(() => {});
+        }
+      }),
+    );
     const syncWindowSize = (): void => {
       windowWidth = window.innerWidth;
       windowHeight = window.innerHeight;

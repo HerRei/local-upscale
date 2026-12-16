@@ -372,6 +372,10 @@ export const setPreference = (
     | NonNullable<UiSettings['language']>,
 ): Promise<void> => invoke('set_preference', { name, value });
 
+/** Push localized labels for native menus, tray, dialogs, and notifications to the Rust host. */
+export const setNativeStrings = (strings: Record<string, string>): Promise<void> =>
+  isTauri() ? invoke('set_native_strings', { strings }) : Promise.resolve();
+
 /** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */
 export const requestDiagnosis = (mediaId: string): Promise<void> =>
   invoke('request_diagnosis', { mediaId });

@@ -1,3 +1,5 @@
+import { translate, type MessageKey, type TranslationParams, type Translator } from './i18n';
+
 /**
  * The one place where a raw failure becomes text a person reads. Every visible error goes through
  * `plainError`: no code prefix ("Error:", "TypeError:", "network error:") ever reaches the screen,
@@ -13,6 +15,44 @@ export interface PlainError {
 
 export const UNKNOWN_FAILURE = 'LocalSR could not finish this.';
 
+const CODED_BACKEND_ERROR_KEYS: readonly MessageKey[] = [
+  'errors.host.chooseAtLeastOneMedia',
+  'errors.host.chooseCustomEditFiles',
+  'errors.host.editDeviceUnavailable',
+  'errors.host.editQuickNeedsLightning',
+  'errors.host.editRequiresGpu',
+  'errors.host.engineNotReady',
+  'errors.host.engineNotStarted',
+  'errors.host.failedJobNotFound',
+  'errors.host.fileTypeNotOpened',
+  'errors.host.imageNoCompletedOutput',
+  'errors.host.jobTypeCannotRetry',
+  'errors.host.mediaMissing',
+  'errors.host.mediaNotAvailable',
+  'errors.host.modelFolderActiveDownloads',
+  'errors.host.modelFolderActiveJob',
+  'errors.host.modelFolderQueuedJobs',
+  'errors.host.modelNotDownloading',
+  'errors.host.modelNotInstalled',
+  'errors.host.paintMarksFirst',
+  'errors.host.recipeLimitReached',
+  'errors.host.runBenchmarkBeforeExport',
+  'errors.host.selectedImageNotQueued',
+  'errors.host.singleModeOneMedia',
+  'errors.host.sourceMediaMissing',
+  'errors.host.taskMediaMismatch',
+  'errors.host.updateInstalling',
+  'errors.host.videoNoAudio',
+  'errors.host.waitWorkerReady',
+  'errors.worker.busy',
+  'errors.worker.invalidPhotoBatch',
+  'errors.worker.jobAlreadyRunning',
+  'errors.worker.previewTimeout',
+  'errors.worker.resultPictureUnavailable',
+];
+
+const CODED_BACKEND_ERROR_SET: ReadonlySet<string> = new Set(CODED_BACKEND_ERROR_KEYS);
+
 const RAW_FFMPEG_STDERR =
   /\[[\w.,/#-]+\s*@\s*0x[0-9a-f]+\]|Conversion failed!|Error (?:while )?(?:opening|initializing) (?:encoder|output stream)/i;
 
@@ -23,13 +63,38 @@ export function errorMessageText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function extractCodedParams(raw: unknown): TranslationParams | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: TranslationParams = {};
+  let hasAny = false;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'string' || typeof value === 'number') {
+      out[key] = value;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
+function parseCodedError(raw: unknown, tr: Translator): PlainError | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as { code?: unknown; params?: unknown; detail?: unknown };
+  if (typeof obj.code !== 'string' || !CODED_BACKEND_ERROR_SET.has(obj.code)) return null;
+  const params = extractCodedParams(obj.params);
+  const message = tr(obj.code as MessageKey, params);
+  const detail = typeof obj.detail === 'string' ? obj.detail.trim() : '';
+  return { message, details: detail || message };
+}
+
 function rawText(raw: unknown): string {
   if (raw == null) return '';
   if (typeof raw === 'string') return raw;
   if (raw instanceof Error) return raw.message || raw.name;
   if (typeof raw === 'object') {
-    const message = (raw as { message?: unknown }).message;
-    return typeof message === 'string' ? message : '';
+    const obj = raw as { message?: unknown; detail?: unknown };
+    if (typeof obj.message === 'string') return obj.message;
+    if (typeof obj.detail === 'string') return obj.detail;
+    return '';
   }
   return String(raw);
 }
@@ -49,24 +114,32 @@ function sentence(text: string): string {
 }
 
 /** Turn any thrown value or host message into plain text plus the raw details. */
-export function plainError(raw: unknown, fallback: string = UNKNOWN_FAILURE): PlainError {
+export function plainError(
+  raw: unknown,
+  fallback?: string,
+  tr: Translator = translate,
+): PlainError {
+  const coded = parseCodedError(raw, tr);
+  if (coded) return coded;
+
+  const resolvedFallback = fallback ?? tr('errors.plain.unknownFailure');
   const details = rawText(raw).trim();
   const text = stripPrefixes(details);
-  if (!text) return { message: fallback, details };
+  if (!text) return { message: resolvedFallback, details };
 
   const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(text);
   if (externalFfmpeg) {
     const stage = externalFfmpeg[1].toLowerCase();
     if (stage.includes('encode')) {
       return {
-        message: 'FFmpeg could not encode the video; try another codec or format.',
+        message: tr('errors.plain.ffmpegEncode'),
         details,
       };
     }
     if (stage.includes('decode')) {
-      return { message: 'FFmpeg could not read the source video.', details };
+      return { message: tr('errors.plain.ffmpegDecode'), details };
     }
-    return { message: 'FFmpeg could not finish exporting the video.', details };
+    return { message: tr('errors.plain.ffmpegExport'), details };
   }
   if (RAW_FFMPEG_STDERR.test(text)) {
     const beforeBracket = text.split(RAW_FFMPEG_STDERR)[0]?.trim() ?? '';
@@ -75,7 +148,7 @@ export function plainError(raw: unknown, fallback: string = UNKNOWN_FAILURE): Pl
       const first = cleaned.split(/\r?\n/)[0].trim();
       if (first) return { message: sentence(first), details };
     }
-    return { message: 'Could not export the video with the chosen codec or format.', details };
+    return { message: tr('errors.plain.videoExportCodec'), details };
   }
   if (/Traceback \(most recent call last\):/.test(text)) {
     const lines = text
@@ -83,11 +156,11 @@ export function plainError(raw: unknown, fallback: string = UNKNOWN_FAILURE): Pl
       .map((line) => line.trim())
       .filter(Boolean);
     const last = stripPrefixes(lines.at(-1) ?? '');
-    return { message: last || 'Could not finish the job.', details };
+    return { message: last || tr('errors.plain.jobFinish'), details };
   }
   if (/error sending request|dns error|timed out|connection refused/i.test(text)) {
     return {
-      message: 'Could not reach the download server. Check your internet connection and try again.',
+      message: tr('errors.plain.downloadUnreachable'),
       details,
     };
   }
@@ -96,7 +169,7 @@ export function plainError(raw: unknown, fallback: string = UNKNOWN_FAILURE): Pl
       .split(/\r?\n/)
       .map((line) => stripPrefixes(line))
       .find(Boolean);
-    return { message: first ?? fallback, details };
+    return { message: first ?? resolvedFallback, details };
   }
   return { message: text, details };
 }
@@ -113,36 +186,40 @@ export function jobFailureSentence(
     | 'cannot_run'
     | undefined,
   job: { name: string },
+  tr: Translator = translate,
 ): string {
   switch (code) {
     case 'memory_at_start':
-      return "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.";
+      return tr('errors.job.memoryAtStart');
     case 'source_changed':
-      return `${job.name} was changed or moved after this job was added. Add it again.`;
+      return tr('errors.job.sourceChanged', { name: job.name });
     case 'path_not_allowed':
-      return 'This file is no longer in a folder LocalSR may use. Add it again.';
+      return tr('errors.job.pathNotAllowed');
     case 'model_missing':
-      return 'The model for this job is no longer installed. Download it and add the job again.';
+      return tr('errors.job.modelMissing');
     case 'folder_not_writable':
-      return "The folder for this result can't be written to any more. Choose another folder and add the job again.";
+      return tr('errors.job.folderNotWritable');
     case 'cannot_run':
-      return 'This job cannot run. Add it to the queue again.';
+      return tr('errors.job.cannotRun');
     default:
       return '';
   }
 }
 
 /** Plain sentence for a file that failed to probe, using the host's C20 code when present (W-22 #7, #14). */
-export function probeErrorSentence(media: {
-  name: string;
-  error?: string;
-  probe_error_code?: string;
-}): string {
+export function probeErrorSentence(
+  media: {
+    name: string;
+    error?: string;
+    probe_error_code?: string;
+  },
+  tr: Translator = translate,
+): string {
   switch (media.probe_error_code) {
     case 'no_video':
-      return `${media.name} has no picture, only sound.`;
+      return tr('errors.probe.noVideo', { name: media.name });
     case 'video_as_image':
-      return `${media.name} is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.`;
+      return tr('errors.probe.videoAsImage', { name: media.name });
     default:
       return media.error || '';
   }
