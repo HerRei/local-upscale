@@ -29,10 +29,19 @@ VARIANTS = (
     "flash_diffusion",
     "tile_128",
     "tile_384",
+    "ov_05",
+    "ov_025",
+    "ov_0125",
+    "vae_untiled",
     "vae_gpu",
+    "te_vae_gpu",
     "vae_direct",
     "prefetch",
     "lora_merge",
+    "cache_easycache",
+    "cache_dbcache",
+    "cache_taylorseer",
+    "cache_spectrum",
     "threads_6",
     "threads_8",
     "threads_10",
@@ -51,6 +60,13 @@ def substitute(args, option, value):
     args[index + 1] = value
 
 
+def substitute_or_add(args, option, value):
+    if option in args:
+        substitute(args, option, value)
+    else:
+        args.extend((option, value))
+
+
 def variant_command(baseline, variant):
     args = baseline.copy()
     if variant in ("flash_auto", "flash_diffusion"):
@@ -58,12 +74,24 @@ def variant_command(baseline, variant):
         args.extend(("--flash-attn", "auto" if variant == "flash_auto" else "off,diffusion=on"))
     elif variant.startswith("tile_"):
         substitute(args, "--vae-tile-size", variant.removeprefix("tile_"))
+    elif variant in ("ov_05", "ov_025", "ov_0125"):
+        overlap = {"ov_05": "0.5", "ov_025": "0.25", "ov_0125": "0.125"}[variant]
+        substitute_or_add(args, "--vae-tile-overlap", overlap)
+    elif variant == "vae_untiled":
+        if "--vae-tiling" in args:
+            args.remove("--vae-tiling")
+        for flag in ("--vae-tile-size", "--vae-tile-overlap"):
+            if flag in args:
+                idx = args.index(flag)
+                del args[idx : idx + 2]
     elif variant == "vae_direct":
         args.extend(("--conv-direct", "auto,vae=on"))
     elif variant == "prefetch":
         args.remove("--disable-prefetch")
     elif variant == "lora_merge":
         substitute(args, "--lora-apply-mode", "immediately")
+    elif variant.startswith("cache_"):
+        args.extend(("--cache-mode", variant.removeprefix("cache_")))
     elif variant.startswith("threads_"):
         args.extend(("--threads", variant.removeprefix("threads_")))
     return args
@@ -287,15 +315,31 @@ def main():
     files, addon, storage = prepare(args, model)
     planned = with_addon(model, addon) if addon else model
     windowseat = model["family"] == "windowseat-reflection"
-    candidates = ["baseline", "flash_auto", "flash_diffusion", "tile_128", "tile_384", "vae_direct"]
+    effective_steps = args.steps or (addon or model)["default_steps"]
+    candidates = [
+        "baseline",
+        "flash_auto",
+        "flash_diffusion",
+        "tile_128",
+        "tile_384",
+        "ov_05",
+        "ov_025",
+        "ov_0125",
+        "vae_untiled",
+        "vae_direct",
+    ]
     if not runs_on_cpu(model):
         candidates.append("prefetch")
         if not windowseat:
-            candidates.append("vae_gpu")
+            candidates.extend(("vae_gpu", "te_vae_gpu"))
     else:
         candidates.extend(("threads_6", "threads_8", "threads_10"))
     if addon:
         candidates.append("lora_merge")
+    if effective_steps >= 8:
+        candidates.extend(
+            ("cache_easycache", "cache_dbcache", "cache_taylorseer", "cache_spectrum")
+        )
     variants = candidates if args.variant == "all" else [args.variant]
     if args.paired_baseline and args.variant not in ("baseline", "all"):
         variants.insert(0, "baseline")
@@ -331,7 +375,8 @@ def main():
                         planned,
                         memory,
                         args.size,
-                        vae="gpu" if variant == "vae_gpu" else "auto",
+                        text_encoder="gpu" if variant == "te_vae_gpu" else "auto",
+                        vae="gpu" if variant in ("vae_gpu", "te_vae_gpu") else "auto",
                         allow_over_minimum=args.allow_over_minimum,
                     )
                 if memory.unified and sys.platform == "darwin":

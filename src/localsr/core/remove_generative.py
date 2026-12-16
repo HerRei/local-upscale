@@ -133,6 +133,8 @@ def build_command(
         command += ["-n", NEGATIVE_PROMPT]
     if settings["guidance"] is not None:
         command += ["--guidance", f"{settings['guidance']:g}"]
+    from localsr.core.image_edit import vae_tile_overlap
+
     command += [
         *(["--offload-to-cpu"] if plan.offload else []),
         "--mmap",
@@ -140,6 +142,8 @@ def build_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--disable-image-metadata",
         "--backend",
         f"diffusion={gpu},te=cpu,vae={vae_backend}",

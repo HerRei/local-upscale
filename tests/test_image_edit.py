@@ -675,7 +675,11 @@ def test_native_command_preserves_quantization_and_model_specific_configuration(
     assert command[command.index("--max-vram") + 1] == "6.00"
     if family == "mage-flow-edit-turbo":
         assert command[command.index("--backend") + 1] == "cpu"
-        assert "--threads" not in command
+        expected_threads = image_edit.cpu_edit_threads()
+        if expected_threads is None:
+            assert "--threads" not in command
+        else:
+            assert command[command.index("--threads") + 1] == str(expected_threads)
     else:
         assert command[command.index("--backend") + 1].startswith(
             {"MPS": "diffusion=MTL0", "CUDA": "diffusion=CUDA0", "VULKAN": "diffusion=Vulkan1"}[
@@ -1661,24 +1665,31 @@ def test_plan_edit_places_parts_by_discrete_gpu_memory(model_id, gpu_gb, max_dim
 
 
 @pytest.mark.parametrize(
-    "model_id,ram_gb",
+    "model_id,ram_gb,expected",
     [
-        ("flux2_klein_4b_q4_0", 16),
-        ("flux2_klein_4b_q8_0", 16),
-        ("mage_flow_edit_turbo_q6_k", 16),
-        ("qwen_edit_2511_q2_k", 24),
-        ("qwen_edit_2511_q4_k_m", 32),
-        ("qwen_edit_2511_q8_0", 48),
+        ("flux2_klein_4b_q4_0", 16, ("gpu", "gpu", True)),
+        ("flux2_klein_4b_q8_0", 16, ("gpu", "gpu", True)),
+        ("flux3_image_klein_q4_k_m", 16, ("gpu", "gpu", True)),
+        ("mage_flow_edit_turbo_q6_k", 16, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q2_k", 24, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q4_k_m", 32, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q8_0", 48, ("cpu", "cpu", True)),
     ],
 )
-def test_plan_edit_keeps_unified_memory_on_cpu_for_every_family(model_id, ram_gb):
+def test_plan_edit_keeps_unified_memory_on_cpu_for_every_family(
+    monkeypatch, model_id, ram_gb, expected
+):
+    monkeypatch.delenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", raising=False)
     selected = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
     memory = EditMemory(ram_gb * GIB, int(ram_gb * 0.85 * GIB), unified=True)
     plan = plan_edit(selected, memory, 1024)
-    assert (plan.text_encoder, plan.vae, plan.offload) == ("cpu", "cpu", True)
+    assert (plan.text_encoder, plan.vae, plan.offload) == expected
 
 
-def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements():
+def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(monkeypatch):
+    monkeypatch.delenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", raising=False)
+    monkeypatch.setenv("LOCALSR_EDIT_CPU_THREADS", "0")
+
     def run_cmd(selected, plan, device, backend="", rocm=False, gpu_override=None):
         files = {entry["role"]: Path("/models") / entry["filename"] for entry in selected["files"]}
         return image_edit.build_edit_command(
@@ -1734,6 +1745,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -1783,6 +1796,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -1828,6 +1843,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -3256,3 +3273,160 @@ def test_apply_edit_mask_preserves_transparency_on_palette_la_and_pa_images():
 
     opaque_rgb = Image.new("RGB", (w, h), (10, 20, 30))
     assert image_edit.apply_edit_mask(opaque_rgb, edited_window, mask, box).mode == "RGB"
+
+
+def test_vae_tile_overlap_defaults_to_025_and_honors_env_override(monkeypatch, tmp_path):
+    from localsr.core import dereflect, remove_generative
+
+    flux = model("Q4_0", "flux2-klein-4b")
+    plan = plan_edit(flux, EditMemory(64 * GIB, 60 * GIB, gpu_total=16 * GIB, gpu_free=16 * GIB))
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in flux["files"]}
+
+    monkeypatch.delenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", raising=False)
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "cuda:0",
+        4,
+        42,
+        (768, 768),
+    )
+    assert cmd[cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    ws_files = {role: tmp_path / role for role in ("diffusion", "vae", "conditioning")}
+    ws_cmd = dereflect.build_tile_command(
+        tmp_path / "sd-cli", ws_files, tmp_path / "in.png", tmp_path / "out.png", plan, "MTL0"
+    )
+    assert ws_cmd[ws_cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    rem_files = {role: tmp_path / role for role in ("diffusion", "vae", "text_encoder")}
+    rem_cmd = remove_generative.build_command(
+        tmp_path / "sd-cli",
+        "flux2-klein-4b",
+        rem_files,
+        tmp_path / "in.png",
+        tmp_path / "mask.png",
+        tmp_path / "out.png",
+        (768, 768),
+        42,
+        plan,
+        "MTL0",
+    )
+    assert rem_cmd[rem_cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    monkeypatch.setenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", "0.5")
+    cmd_half = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "cuda:0",
+        4,
+        42,
+        (768, 768),
+    )
+    assert cmd_half[cmd_half.index("--vae-tile-overlap") + 1] == "0.5"
+
+
+def test_mask_window_tightens_crop_for_high_res_budget_and_preserves_unmasked_pixels(monkeypatch):
+    from PIL import Image
+
+    monkeypatch.delenv("LOCALSR_EDIT_TIGHT_MASK_WINDOW", raising=False)
+    mask = np.zeros((1536, 1536), dtype=np.float32)
+    mask[576:960, 576:960] = 1.0  # 384x384 center mask
+
+    box = image_edit.mask_window(mask, 1024)
+    assert box == (480, 480, 1056, 1056)  # 384 + 2*96 = 576x576 instead of 1024x1024
+
+    rng = np.random.default_rng(11)
+    orig_arr = rng.integers(0, 256, (1536, 1536, 3), dtype=np.uint8)
+    orig = Image.fromarray(orig_arr, mode="RGB")
+    edited_crop = Image.new("RGB", (576, 576), (12, 234, 56))
+    composed = np.asarray(image_edit.apply_edit_mask(orig, edited_crop, mask, box), dtype=np.uint8)
+    assert np.array_equal(composed[mask <= 0], orig_arr[mask <= 0])
+    assert np.all(composed[mask >= 1.0] == np.array([12, 234, 56], dtype=np.uint8))
+
+    monkeypatch.setenv("LOCALSR_EDIT_TIGHT_MASK_WINDOW", "0")
+    legacy_box = image_edit.mask_window(mask, 1024)
+    assert legacy_box is not None and (legacy_box[2] - legacy_box[0]) == 1024
+
+
+def test_unified_memory_stages_verified_2d_vae_families_on_gpu_without_raising_required_ram(
+    monkeypatch,
+):
+    mac_16 = EditMemory(16 * GIB, int(13.6 * GIB), unified=True)
+    for model_id in ("flux2_klein_4b_q4_0", "flux2_klein_4b_q8_0", "flux3_image_klein_q4_k_m"):
+        entry = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+        monkeypatch.setenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", "0")
+        cpu_plan = plan_edit(entry, mac_16, 512)
+        assert (cpu_plan.text_encoder, cpu_plan.vae, cpu_plan.offload) == ("cpu", "cpu", True)
+
+        monkeypatch.delenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", raising=False)
+        staged_plan = plan_edit(entry, mac_16, 512)
+        assert (staged_plan.text_encoder, staged_plan.vae, staged_plan.offload) == (
+            "gpu",
+            "gpu",
+            True,
+        )
+        assert staged_plan.required_ram == cpu_plan.required_ram
+
+    # Qwen 2511 (3D VAE) and Mage-Flow (cpu_only) stay on CPU on unified memory.
+    qwen = next(m for m in image_edit.edit_catalog() if m["model_id"] == "qwen_edit_2511_q2_k")
+    qwen_plan = plan_edit(qwen, EditMemory(24 * GIB, 20 * GIB, unified=True), 512)
+    assert (qwen_plan.text_encoder, qwen_plan.vae, qwen_plan.offload) == ("cpu", "cpu", True)
+
+
+def test_cpu_only_edit_pins_performance_core_threads_on_apple_silicon(monkeypatch, tmp_path):
+    from localsr.core import edit_memory
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    plan = plan_edit(mage, EditMemory(16 * GIB, 14 * GIB, unified=True))
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in mage["files"]}
+
+    monkeypatch.delenv("LOCALSR_EDIT_CPU_THREADS", raising=False)
+    monkeypatch.setattr(image_edit.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        edit_memory,
+        "_sysctl_int",
+        lambda name: 8 if name == "hw.perflevel0.physicalcpu" else 10,
+    )
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        mage,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "mps",
+        4,
+        42,
+        (512, 512),
+    )
+    assert "--threads" in cmd
+    threads_val = int(cmd[cmd.index("--threads") + 1])
+    assert 4 <= threads_val <= 8
+
+    monkeypatch.setenv("LOCALSR_EDIT_CPU_THREADS", "0")
+    cmd_off = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        mage,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "mps",
+        4,
+        42,
+        (512, 512),
+    )
+    assert "--threads" not in cmd_off

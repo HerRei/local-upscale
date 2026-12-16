@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -79,6 +80,21 @@ class EditPlan:
 
 PLACEMENT_CHOICES = ("auto", "gpu", "cpu")
 KANDINSKY_I2I_RUNTIME = "kandinsky5_i2i"
+UNIFIED_STAGED_GPU_ENV = "LOCALSR_EDIT_UNIFIED_STAGED_GPU"
+# Families whose VAE (2D AutoencoderKL) and text encoder are measured faster on Metal
+# under --offload-to-cpu staged execution without raising peak physical footprint.
+# Qwen 2511 (3D VAE) and Mage-Flow (cpu_only) remain on CPU.
+UNIFIED_STAGED_GPU_FAMILIES: frozenset[str] = frozenset({"flux2-klein-4b", "flux-3-image-klein"})
+
+
+def _unified_staged_gpu_enabled() -> bool:
+    return os.environ.get(UNIFIED_STAGED_GPU_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
 
 # Measured on RX 9060 XT 16 GB (gfx1200, torch 2.13.0+rocm7.2, 13 Dec 2026; kbench-findings.md):
 # - Phase 1 (Qwen2.5-VL-7B + CLIP-L): streamed bf16 decoder layers peak at 4.33 GiB VRAM /
@@ -376,10 +392,22 @@ def _choose_unified_placement(
     text_encoder: str,
     vae: str,
 ) -> tuple[str, str, bool, int]:
+    unified_cap = min(int(memory.total_ram * 0.60), memory.free_ram - reserve)
     if text_encoder != "gpu" and vae != "gpu":
         required = estimate_edit_memory(model, True, limit)
+        if _unified_staged_gpu_enabled() and model.get("family") in UNIFIED_STAGED_GPU_FAMILIES:
+            # With --offload-to-cpu, sd-cli executes text encoding, VAE encode, DiT, and
+            # VAE decode sequentially, freeing each phase before the next. On unified memory
+            # that avoids CPU/GPU copies and keeps peak physical footprint <= the CPU path
+            # while accelerating verified 2D-VAE + text-encoder phases 3-9x on Metal.
+            vae_place = "gpu" if vae == "auto" and vae_bytes + activations <= unified_cap else "cpu"
+            te_place = (
+                "gpu"
+                if text_encoder == "auto" and encoder_bytes + activations <= unified_cap
+                else "cpu"
+            )
+            return te_place, vae_place, True, required
         return "cpu", "cpu", True, required
-    unified_cap = min(int(memory.total_ram * 0.60), memory.free_ram - reserve)
     vae_need = diffusion_bytes + vae_bytes + activations
     if vae == "gpu" and vae_need > unified_cap:
         raise MemoryError(
