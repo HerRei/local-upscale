@@ -152,11 +152,40 @@ def _cuda_index(device: str) -> int:
     return torch.cuda.current_device() if index is None else index
 
 
-def _cuda_supports_bf16(device: str) -> bool:
+# Per-engine CUDA/ROCm non-native BF16 override (default: keep emulated BF16 where available,
+# else FP32; never FP16 because Kandinsky overflows in FP16).
+KANDINSKY_SR_CUDA_DTYPE_ENV = "LOCALSR_KANDINSKY_SR_CUDA_DTYPE"
+
+
+def _resolve_dtypes(
+    kind: str,
+    device: str,
+    precision: str,
+    quantized: bool,
+    *,
+    cuda_bf16: bool | None = None,
+) -> tuple[str, str]:
+    if kind != "cuda":
+        return _dtypes(kind, precision, quantized)
+    if precision == "fp32":
+        return ("fp32", "fp32")
+    # Kandinsky overflows to constant black in FP16 (measured on T4 sm_75, 15 Dec 2026),
+    # so CUDA/ROCm never falls back to FP16: native BF16 where available, else emulated BF16
+    # (or FP32 via env switch / when the GPU has no BF16 at all, e.g. Pascal sm_61).
+    if cuda_bf16 is not None:
+        return ("bf16", "bf16") if cuda_bf16 else ("fp32", "fp32")
     import torch
 
-    with torch.cuda.device(torch.device(device)):
-        return torch.cuda.is_bf16_supported()
+    from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+    chosen = choose_cuda_bf16_dtype(
+        device,
+        fp16_safe=False,
+        allow_emulated_bf16=True,
+        env_var=KANDINSKY_SR_CUDA_DTYPE_ENV,
+    )
+    name = "bf16" if chosen == torch.bfloat16 else "fp32"
+    return (name, name)
 
 
 def empty_device_cache(device: str) -> None:
@@ -223,11 +252,9 @@ def can_keep_resident(
     target_device = torch.device(device)
     if loaded_device != target_device:
         return False
-    compute_name, vae_name = _dtypes(kind, precision, model.quantized)
-    if kind == "cuda" and compute_name == "bf16":
-        supported = _cuda_supports_bf16(device) if cuda_bf16 is None else cuda_bf16
-        if not supported:
-            compute_name, vae_name = "fp16", "fp16"
+    compute_name, vae_name = _resolve_dtypes(
+        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+    )
     if loaded_compute_dtype is not None and loaded_compute_dtype != COMPUTE_DTYPES[compute_name]:
         return False
     if loaded_vae_dtype is not None and loaded_vae_dtype != COMPUTE_DTYPES[vae_name]:
@@ -387,11 +414,7 @@ def admit(
             f"{shown_name(model)} needs about {(model.peak_memory_bytes + 2 * GIB) / GIB:.0f} GB of "
             f"memory on the CPU; this computer has {ram / GIB:.0f} GB."
         )
-    compute, vae = _dtypes(kind, precision, model.quantized)
-    if kind == "cuda" and compute == "bf16":
-        supported = _cuda_supports_bf16(device) if cuda_bf16 is None else cuda_bf16
-        if not supported:
-            compute, vae = "fp16", "fp16"
+    compute, vae = _resolve_dtypes(kind, device, precision, model.quantized, cuda_bf16=cuda_bf16)
     return Admission(
         device=torch.device(device),
         compute_dtype=COMPUTE_DTYPES[compute],

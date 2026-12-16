@@ -335,7 +335,8 @@ def test_a_gpu_is_admitted_with_room_for_the_smallest_plan():
     bf16 = kandinsky_sr.admit(
         BF16, "cuda:0", "auto", cuda_free=4 * GIB, ram_free=16 * GIB, cuda_bf16=False
     )
-    assert bf16.compute_dtype == torch.float16
+    # Kandinsky overflows in FP16, so CUDA without BF16 falls back to FP32.
+    assert bf16.compute_dtype == torch.float32
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="about 1.9 GB of free graphics"):
         kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
@@ -357,7 +358,7 @@ def test_auto_detects_bf16_support_on_the_selected_cuda_device(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", on_device)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: selected == 0)
     older = kandinsky_sr.admit(Q8, "cuda:1", "auto", cuda_free=4 * GIB, ram_free=16 * GIB)
-    assert older.compute_dtype == torch.float16
+    assert older.compute_dtype == torch.float32
     assert selected == 0
 
 

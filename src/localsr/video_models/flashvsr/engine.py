@@ -15,7 +15,7 @@ import re
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -694,6 +694,42 @@ class _BlendAccumulator:
             tmpdir.cleanup()
 
 
+FLASHVSR_TORCH_DTYPE_ENV = "LOCALSR_FLASHVSR_TORCH_DTYPE"
+
+
+def resolve_torch_dtype(
+    device: str | Any,
+    precision: str = "bf16",
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+) -> Any:
+    """Choose PyTorch FlashVSR dtype: native BF16 where available, else FP16 on CUDA/ROCm.
+
+    FlashVSR ignores the generic Spandrel ``precision`` setting (kept in the signature for
+    caller compatibility) and picks from the GPU's native BF16 capability. Verified with
+    real weights on Kaggle Tesla T4 (sm_75): FP16 runs 4.0-4.3x faster than emulated BF16
+    at 45.76 dB (896x512) / 43.21 dB (1080p) with all-finite outputs.
+    Override with ``LOCALSR_FLASHVSR_TORCH_DTYPE`` or ``LOCALSR_CUDA_NON_NATIVE_BF16``.
+    """
+    del precision
+    import torch
+
+    mod = torch if torch_module is None else torch_module
+    dev = mod.device(device)
+    if dev.type == "cuda":
+        from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+        return choose_cuda_bf16_dtype(
+            dev,
+            fp16_safe=True,
+            env_var=FLASHVSR_TORCH_DTYPE_ENV,
+            env=env,
+            torch_module=mod,
+        )
+    return mod.bfloat16
+
+
 class FlashVSREngine:
     """One job's worth of FlashVSR v1.1 Tiny state (MLX on MPS or PyTorch on CUDA/ROCm) and tiling."""
 
@@ -705,7 +741,6 @@ class FlashVSREngine:
         device: str = "mps",
         precision: str = "bf16",
     ) -> None:
-        del precision  # FlashVSR v1.1 runs in bfloat16 on both MLX/Metal and PyTorch/ROCm.
         resolved_device, backend_kind = _resolve_device_and_backend(device)
         self.bundle_dir = Path(bundle_dir)
         self.device = resolved_device
@@ -721,6 +756,7 @@ class FlashVSREngine:
 
             from .mlx_flashvsr.pipeline import FlashVSRTinyPipeline
 
+            self.dtype: Any = "bfloat16"
             self.pipeline: Any = FlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
                 dtype="bfloat16",
@@ -735,14 +771,13 @@ class FlashVSREngine:
                 to_eval.append(self.pipeline.prompt_emb_posi)
             mx.eval(*to_eval)
         else:
-            import torch
-
             from .torch_flashvsr.pipeline import FlashVSRTinyPipeline as TorchFlashVSRTinyPipeline
 
+            self.dtype = resolve_torch_dtype(self.device, precision)
             self.pipeline = TorchFlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
                 device=self.device,
-                dtype=torch.bfloat16,
+                dtype=self.dtype,
             )
 
     def release(self) -> None:
@@ -818,7 +853,10 @@ class FlashVSREngine:
         elif backend in ("rocm", "cuda"):
             import torch
 
-            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch.bfloat16)
+            torch_dtype = getattr(self, "dtype", torch.bfloat16)
+            if not isinstance(torch_dtype, torch.dtype):
+                torch_dtype = torch.bfloat16
+            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch_dtype)
             del lq_np
         else:
             import mlx.core as mx
@@ -874,10 +912,17 @@ class FlashVSREngine:
                 mx.clear_cache()
 
         # (3, T, H, W) in [-1, 1] -> (T, H, W, 3) in [0, 255]
+        from localsr.core.cuda_precision import validate_model_output
+
         arr = np.array(np.transpose(arr, (1, 2, 3, 0)), dtype=np.float32, copy=True)
+        if not bool(np.isfinite(arr).all()):
+            raise RuntimeError(
+                "FlashVSR produced non-finite output (NaN or Inf), likely due to numerical overflow."
+            )
         arr += 1.0
         arr *= 127.5
         np.clip(arr, 0.0, 255.0, out=arr)
+        validate_model_output(arr, source=lq_tile_uint8, label="FlashVSR")
         return arr
 
     def process_frames(

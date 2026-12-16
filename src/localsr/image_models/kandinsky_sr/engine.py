@@ -620,7 +620,13 @@ class KandinskyImageSR(nn.Module):
             decoded = decoded.sample
         elif isinstance(decoded, tuple):
             decoded = decoded[0]
-        return (decoded.float().clamp(-1.0, 1.0) + 1.0) * 0.5
+        raw = decoded.float()
+        if not bool(torch.isfinite(raw).all().item()):
+            raise RuntimeError(
+                "Kandinsky ImageSR produced non-finite output (NaN or Inf), "
+                "likely due to numerical overflow."
+            )
+        return (raw.clamp(-1.0, 1.0) + 1.0) * 0.5
 
     def _vae_pass(self, work: Callable[[], torch.Tensor]) -> torch.Tensor:
         """A VAE encode or decode of a whole tile; one that runs out of memory is done again
@@ -784,6 +790,9 @@ class KandinskyImageSR(nn.Module):
                         crop, size=(tile, tile), mode="bicubic", align_corners=False
                     )
                 prediction = self.infer_tile(crop.clamp(0.0, 1.0), timestep, index)[0].cpu()
+                from localsr.core.cuda_precision import validate_model_output
+
+                validate_model_output(prediction, source=crop, label="Kandinsky ImageSR")
                 left_hr = left * factor
                 window = window_y[:, None] * windows[(column == 0, column == last_column)][None]
                 blend.add(top_hr, left_hr, prediction, window)
