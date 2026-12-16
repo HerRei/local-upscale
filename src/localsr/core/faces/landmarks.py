@@ -269,9 +269,27 @@ class FaceLandmarker:
         """The 478 mesh points (x, y, z in photo pixels) of the face in the crop the matrix
         describes, and the network's presence logit; None for a crop that is not a face."""
         cv2 = self._cv2
+        height, width = rgb.shape[:2]
+        corners = np.array(
+            [[0, 0, 1], [_MESH_SIZE, 0, 1], [_MESH_SIZE, _MESH_SIZE, 1], [0, _MESH_SIZE, 1]],
+            dtype=np.float64,
+        )
+        pts = corners @ crop_to_photo.T
+        x0 = max(0, int(math.floor(pts[:, 0].min())) - 2)
+        y0 = max(0, int(math.floor(pts[:, 1].min())) - 2)
+        x1 = min(width, int(math.ceil(pts[:, 0].max())) + 2)
+        y1 = min(height, int(math.ceil(pts[:, 1].max())) + 2)
+        if x1 > x0 and y1 > y0 and (x0 > 0 or y0 > 0 or x1 < width or y1 < height):
+            local_matrix = crop_to_photo.copy()
+            local_matrix[0, 2] -= x0
+            local_matrix[1, 2] -= y0
+            source = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+        else:
+            local_matrix = crop_to_photo
+            source = rgb
         crop = cv2.warpAffine(
-            rgb,
-            crop_to_photo,
+            source,
+            local_matrix,
             (_MESH_SIZE, _MESH_SIZE),
             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
             borderMode=cv2.BORDER_CONSTANT,

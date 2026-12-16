@@ -208,6 +208,12 @@ def gaussian(plane: np.ndarray, sigma: float) -> np.ndarray:
     taps = np.exp(-(np.arange(-radius, radius + 1, dtype=np.float32) ** 2) / (2 * sigma**2))
     taps /= taps.sum()
     out = np.asarray(plane, dtype=np.float32)
+    try:
+        import cv2
+
+        return cv2.sepFilter2D(out, cv2.CV_32F, taps, taps, borderType=cv2.BORDER_REFLECT_101)
+    except ImportError:
+        pass
     for axis in (1, 0):
         padded = np.pad(out, [(radius, radius) if a == axis else (0, 0) for a in (0, 1)], "reflect")
         length = out.shape[axis]

@@ -26,7 +26,8 @@ def torch_restorer(
             block = block.permute(0, 3, 1, 2).to(device=device, dtype=precision)
             with torch.inference_mode():
                 output = module(block)
-            if not torch.isfinite(output).all():
+            low, high = torch.aminmax(output)
+            if not bool(torch.isfinite(low) & torch.isfinite(high)):
                 raise NonFiniteOutput(
                     "Model produced NaN or Infinity. Precision might be unsupported."
                 )

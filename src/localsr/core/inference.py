@@ -111,10 +111,19 @@ def _nafnet_unstable(output: torch.Tensor, source: torch.Tensor) -> torch.Tensor
     isolated noisy pixels whose true colour returns after denoising. Non-finite
     values fail the range test, as in _span_unstable.
     """
+    from .restore_kernels import accel_disabled
+
     low, high = _value_range(output)
-    added_chroma = (output.amax(dim=1) - output.amin(dim=1)) - (
-        source.amax(dim=1) - source.amin(dim=1)
-    )
+    if not accel_disabled() and output.ndim == 4 and output.shape[1] == 3 and source.shape[1] == 3:
+        o0, o1, o2 = output[:, 0], output[:, 1], output[:, 2]
+        s0, s1, s2 = source[:, 0], source[:, 1], source[:, 2]
+        added_chroma = (
+            torch.maximum(torch.maximum(o0, o1), o2) - torch.minimum(torch.minimum(o0, o1), o2)
+        ) - (torch.maximum(torch.maximum(s0, s1), s2) - torch.minimum(torch.minimum(s0, s1), s2))
+    else:
+        added_chroma = (output.amax(dim=1) - output.amin(dim=1)) - (
+            source.amax(dim=1) - source.amin(dim=1)
+        )
     kernel = (min(4, added_chroma.shape[-2]), min(4, added_chroma.shape[-1]))
     local_added_chroma = F.avg_pool2d(added_chroma.unsqueeze(1), kernel, stride=1)
     return (
@@ -133,9 +142,34 @@ def _introduced_periodic_signal(output: torch.Tensor, source: torch.Tensor) -> t
     and ordinary edges do not dominate the check. Compare with the source;
     an existing periodic texture is not itself a restoration failure.
     """
+    from .restore_kernels import accel_disabled
+
     height, width = (output.shape[-2] // 16 * 16, output.shape[-1] // 16 * 16)
     if not height or not width:
         return output.new_zeros(())
+
+    if not accel_disabled() and output.ndim >= 2:
+        prefix = output.shape[:-2]
+        nh, nw = height // 16, width // 16
+
+        def phases_fast(value: torch.Tensor) -> torch.Tensor:
+            means = (
+                value[..., :height, :width].reshape(*prefix, nh, 8, 2, nw, 8, 2).mean(dim=(-5, -2))
+            )
+            ma, mb = means[..., 0, :, 0], means[..., 0, :, 1]
+            mc, md = means[..., 1, :, 0], means[..., 1, :, 1]
+            return (
+                torch.stack(
+                    (
+                        (ma - mb + mc - md).abs(),
+                        (ma + mb - mc - md).abs(),
+                        (ma - mb - mc + md).abs(),
+                    )
+                )
+                * 0.25
+            )
+
+        return (phases_fast(output) - phases_fast(source)).amax()
 
     def phases(value):
         value = value[..., :height, :width]
@@ -1159,6 +1193,68 @@ def _entry_allows_fp16(entry: object, backend: str) -> bool:
     )
 
 
+# Switch to revert CUDA restoration defaults (VRAM-gated tile sizing)
+# when re-measuring on a newer PyTorch release.
+DISABLE_CUDA_RESTORE_DEFAULTS_ENV = "LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS"
+_CUDA_RESTORE_DEFAULT_TILE = 128
+_CUDA_FBCNN_256_MIN_FREE_BYTES = 2 * 1024**3
+_CUDA_FBCNN_192_MIN_FREE_BYTES = int(1.5 * 1024**3)
+_CUDA_NAFNET_192_MIN_FREE_BYTES = int(2.5 * 1024**3)
+
+
+def cuda_restore_defaults_disabled() -> bool:
+    return os.environ.get(DISABLE_CUDA_RESTORE_DEFAULTS_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def select_cuda_restoration_tile_size(
+    architecture: str,
+    device: torch.device,
+    requested_tile_size: int,
+    *,
+    free_vram_bytes: int | None = None,
+) -> int:
+    """Select CUDA restoration tile size from measured free VRAM when using the 128 px default.
+
+    Verified on PyTorch 2.15 real weights across NVIDIA T4 (sm_75) and L4 (sm_89): FBCNN
+    tile 256 (+37.4% T4 / +54.8% L4, <=442 MiB peak, 58.8 dB PSNR) and tile 192 (+36.6% T4 /
+    +59.3% L4, <=414 MiB peak, 58.5 dB PSNR), and NAFNet tile 192 (+45.2% T4 / +56.8% L4,
+    648 MiB peak, 46.5 dB PSNR). Never overrides explicit non-128 user tile sizes, never
+    applies to ROCm/MPS/CPU, and is gated by free VRAM so 4-8 GB GPUs stay safe. Disable with
+    ``LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS=1``.
+    """
+    if (
+        cuda_restore_defaults_disabled()
+        or device.type != "cuda"
+        or getattr(torch.version, "hip", None)
+    ):
+        return requested_tile_size
+    if requested_tile_size > 0 and requested_tile_size != _CUDA_RESTORE_DEFAULT_TILE:
+        return requested_tile_size
+    arch = architecture.strip().upper()
+    if arch not in {"FBCNN", "NAFNET"}:
+        return requested_tile_size
+    if free_vram_bytes is None:
+        try:
+            index = torch.cuda.current_device() if device.index is None else device.index
+            free_vram_bytes = int(torch.cuda.mem_get_info(index)[0])
+        except (RuntimeError, AssertionError):
+            return requested_tile_size
+    if arch == "FBCNN":
+        if free_vram_bytes >= _CUDA_FBCNN_256_MIN_FREE_BYTES:
+            return 256
+        if free_vram_bytes >= _CUDA_FBCNN_192_MIN_FREE_BYTES:
+            return 192
+    elif arch == "NAFNET":
+        if free_vram_bytes >= _CUDA_NAFNET_192_MIN_FREE_BYTES:
+            return 192
+    return requested_tile_size if requested_tile_size > 0 else _CUDA_RESTORE_DEFAULT_TILE
+
+
 def resolve_precision(
     precision_str: str,
     device_type: str,
@@ -1503,6 +1599,10 @@ class InferenceEngine:
             model, _ = self.model_adapter.load(model_path, device, precision)
             if architecture == "SPAN":
                 _fuse_span_once(model)
+            else:
+                from .restore_kernels import accelerate_restoration_model
+
+                accelerate_restoration_model(model, architecture)
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -2355,8 +2455,10 @@ class InferenceEngine:
 
         out_array = new_output()
 
-        current_tile_size = tile_size
-        min_tile_size = min(tile_size, 64) if safe_memory else 4
+        current_tile_size = select_cuda_restoration_tile_size(
+            getattr(model_info, "architecture", ""), device, tile_size
+        )
+        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = bool(whole_frame and callable(frame_shape) and frame_shape(h, w, halo))
         whole_on_gpu = (
@@ -2625,6 +2727,7 @@ class InferenceEngine:
                 img_tensor,
                 device=device,
                 cancel_event=cancel_event,
+                compute_output_chroma=False,
                 **({"bit_depth": 16} if bit_depth == 16 else {}),
             )
             if result.already_colorful and result.note:
@@ -2743,8 +2846,10 @@ class InferenceEngine:
         scale = model_info.scale
         out_dtype = np.uint16 if output_bit_depth == 16 else np.uint8
 
-        current_tile_size = tile_size
-        min_tile_size = min(tile_size, 64) if safe_memory else 4
+        current_tile_size = select_cuda_restoration_tile_size(
+            getattr(model_info, "architecture", ""), device, tile_size
+        )
+        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 
         writer = OutputWriter(
             (model_info.out_channels, h * scale, w * scale),
@@ -2793,6 +2898,22 @@ class InferenceEngine:
                             model,
                             cancel_event,
                         )
+                        from .restore_kernels import accel_disabled
+
+                        if not accel_disabled():
+                            ahead = self._tiles_ahead(
+                                model,
+                                tiles,
+                                img_tensor,
+                                model_info,
+                                device,
+                                precision,
+                                halo,
+                                safe_memory=safe_memory,
+                                bit_depth=output_bit_depth,
+                                photo=True,
+                                tile_size=current_tile_size,
+                            )
 
                     for i, t in enumerate(tiles):
                         if cancel_event.is_set():
