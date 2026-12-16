@@ -626,6 +626,14 @@ def _interpolate_before_stage(ctx: VideoChainContext) -> VideoStreamStage:
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
         # On this thread, not the decoder's: one thread drives the GPU.
+        if ctx.synthesizer is not None and hasattr(ctx.synthesizer, "configure_for_job"):
+            ratio = (
+                max(1.0, target.output_fps(ctx.fps) / ctx.fps)
+                if ctx.fps > 0
+                else float(target.multiplier or 2)
+            )
+            expected_synthesized = max(0, round(ctx.total_frames * (1.0 - 1.0 / ratio)))
+            ctx.synthesizer.configure_for_job(expected_synthesized)
         synthesizer = (
             _SleepRecoveringSynthesizer(ctx.synthesizer, ctx)
             if ctx.synthesizer is not None
@@ -1128,6 +1136,11 @@ def _interpolate_after_stage(ctx: VideoChainContext) -> VideoStreamStage:
     target = ctx.interpolation
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        if ctx.synthesizer is not None and hasattr(ctx.synthesizer, "configure_for_job"):
+            expected_synthesized = max(
+                0, target.expected_frames(ctx.total_frames, ctx.fps) - ctx.total_frames
+            )
+            ctx.synthesizer.configure_for_job(expected_synthesized)
         synthesizer = (
             _SleepRecoveringSynthesizer(ctx.synthesizer, ctx)
             if ctx.synthesizer is not None

@@ -564,16 +564,21 @@ def test_flashvsr_sparse_attention_defaults_flex_on_sm89_with_gather_fallback(mo
 
     called: list[str] = []
     monkeypatch.setattr(ra, "_FAILED_DEFAULT_FLEX", set())
+    monkeypatch.setattr(ra, "_CUDA_BACKEND_CACHE", {})
+    monkeypatch.setattr(
+        ra, "resolve_flashvsr_attention_backend", lambda *_args, **_kwargs: ("flex", "verified")
+    )
     monkeypatch.setattr(
         ra,
         "gather_attention",
         lambda q, k, v, mask, precision="native": (called.append("gather"), torch.zeros_like(q))[1],
     )
-    monkeypatch.setattr(
-        ra,
-        "_compiled_attention",
-        lambda: (_ for _ in ()).throw(RuntimeError("flex compile failed")),
-    )
+
+    def fail_flex():
+        called.append("flex")
+        raise RuntimeError("flex compile failed")
+
+    monkeypatch.setattr(ra, "_compiled_attention", fail_flex)
     # Pretend the tensor is on CUDA sm_89 while keeping data on CPU.
     monkeypatch.setattr(
         "localsr.core.cuda_tuning.detect_cuda_device_info",
@@ -581,7 +586,9 @@ def test_flashvsr_sparse_attention_defaults_flex_on_sm89_with_gather_fallback(mo
     )
     out = ra.sparse_attention(q, k, v, mask)
     assert out.shape == q.shape
-    assert called == ["gather"]
+    assert called == ["flex", "gather"]
+    ra.sparse_attention(q, k, v, mask)
+    assert called == ["flex", "gather", "gather"]
 
 
 def test_cuda_kit_remeasure_manifests_exist_and_cover_defaults():

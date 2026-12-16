@@ -350,7 +350,7 @@ def _configure_variant(
     if variant == "compile_dit":
         assert pipe.dit is not None
         for idx, blk in enumerate(pipe.dit.blocks):
-            pipe.dit.blocks[idx] = torch.compile(blk, dynamic=True)  # type: ignore[assignment]
+            pipe.dit.blocks[idx] = torch.compile(blk, dynamic=False)  # type: ignore[assignment]
 
     if variant == "compile_tcd":
         assert pipe.TCDecoder is not None

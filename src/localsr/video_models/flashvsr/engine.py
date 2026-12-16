@@ -9,6 +9,7 @@ blending across 128 px tile overlaps.
 from __future__ import annotations
 
 import gc
+import logging
 import math
 import os
 import re
@@ -18,13 +19,18 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image
 
 from localsr.core.hardware import _mps_memory, _system_memory
 from localsr.core.output_writer import default_work_directory
+
+if TYPE_CHECKING:
+    import torch
+
+_logger = logging.getLogger(__name__)
 
 OUTPUT_SCALE = 4
 SPATIAL_MULTIPLE = 128
@@ -194,6 +200,7 @@ def _resolve_torch_runtime_config(
     if backend == "cuda":
         from localsr.core.cuda_tuning import (
             FLASHVSR_FP16_SWITCH,
+            FLASHVSR_LQ_BATCHED_SWITCH,
             cuda_tuning_disabled,
             detect_cuda_device_info,
             select_cuda_flashvsr_dtype,
@@ -201,7 +208,9 @@ def _resolve_torch_runtime_config(
         )
 
         info = detect_cuda_device_info(device)
-        default_batched_lq = select_cuda_flashvsr_lq_batched(info=info)
+        default_batched_lq = _env_toggle(
+            FLASHVSR_LQ_BATCHED_SWITCH, select_cuda_flashvsr_lq_batched(info=info)
+        )
         # An engine dtype or global precision override takes priority over the tuning switch.
         if (
             info is not None
@@ -819,8 +828,12 @@ class FlashVSREngine:
         bundle_dir: str,
         device: str = "mps",
         precision: str = "bf16",
+        *,
+        cuda_dtype: torch.dtype | None = None,
     ) -> None:
         resolved_device, backend_kind = _resolve_device_and_backend(device)
+        if cuda_dtype is not None and backend_kind != "cuda":
+            raise ValueError("The FlashVSR CUDA dtype override requires NVIDIA CUDA.")
         self.bundle_dir = Path(bundle_dir)
         self.device = resolved_device
         self._backend = backend_kind
@@ -867,6 +880,10 @@ class FlashVSREngine:
                 rocm_tcd_empty_cache,
                 gpu_io,
             ) = _resolve_torch_runtime_config(self._backend, self.device, precision)
+            if cuda_dtype is not None:
+                if cuda_dtype not in (torch.float16, torch.bfloat16):
+                    raise ValueError("FlashVSR's CUDA dtype override supports FP16 and BF16.")
+                self.dtype = cuda_dtype
             self._torch_gpu_io = gpu_io
             self.pipeline = TorchFlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
@@ -895,6 +912,11 @@ class FlashVSREngine:
                         self.pipeline.tcd_channels_last = True
                 elif hasattr(self.pipeline, "tcd_channels_last"):
                     self.pipeline.tcd_channels_last = False
+
+            if self._backend == "cuda":
+                from .torch_flashvsr.rocm_attention import active_flashvsr_attention_backend
+
+                active_flashvsr_attention_backend(torch.device(self.device), self.dtype)
 
     def release(self) -> None:
         """Free loaded model weights and clear the GPU allocator cache."""

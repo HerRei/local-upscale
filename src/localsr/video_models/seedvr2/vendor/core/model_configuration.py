@@ -964,7 +964,7 @@ def _setup_models(
         runner._dit_block_swap_config = runner._new_dit_block_swap_config
         runner._dit_attention_mode = runner._new_dit_attention_mode
         # Also store on model so config travels with the model when cached
-        if hasattr(runner, 'dit') and runner.dit:
+        if hasattr(runner, 'dit') and runner.dit is not None:
             runner.dit._config_compile = runner._new_dit_compile_args
             runner.dit._config_swap = runner._new_dit_block_swap_config
             runner.dit._config_attn = runner._new_dit_attention_mode

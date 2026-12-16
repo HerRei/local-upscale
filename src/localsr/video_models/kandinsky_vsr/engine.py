@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -530,13 +531,15 @@ class KandinskyVSREngine:
         if not frames:
             return []
         self.models.cancel_event = cancel_event
-        handle = torch.nn.modules.module.register_module_forward_pre_hook(check)
-        try:
+        hook = (
+            torch.nn.modules.module.register_module_forward_pre_hook(check)
+            if cancel_event is not None
+            else nullcontext()
+        )
+        with hook:
             return self._process(
                 frames, resolution, seed, temporal_overlap, check, progress_callback, tile_callback
             )
-        finally:
-            handle.remove()
 
     def _process(
         self, frames, resolution, seed, context_frames, check, progress_callback, tile_callback
