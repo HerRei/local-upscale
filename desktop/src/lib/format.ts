@@ -1,7 +1,9 @@
 import {
   formatBytes as formatBytesIntl,
   formatDuration as formatDurationIntl,
+  formatNumber,
 } from './i18n/format';
+import { translate, type Translator } from './i18n';
 
 export function formatBytes(bytes: number, decimals?: number, locale?: string): string {
   return formatBytesIntl(bytes, decimals, locale);
@@ -30,32 +32,82 @@ export function formatTimelineEnd(seconds: number, fractional = false): string {
   return formatVideoClock(seconds);
 }
 
+type RoughDurationParts =
+  | { kind: 'under1' }
+  | { kind: 's'; amount: number }
+  | { kind: 'min'; amount: number }
+  | { kind: 'h'; amount: number; rest: number };
+
+function roughDurationParts(seconds: number, perFrame: boolean): RoughDurationParts | null {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (perFrame && seconds < 9.95) {
+    return { kind: 's', amount: Math.max(0.1, Math.round(seconds * 10) / 10) };
+  }
+  if (seconds < 1) return { kind: 'under1' };
+  if (seconds < 9.5) return { kind: 's', amount: Math.round(seconds) };
+  if (seconds < 57.5) return { kind: 's', amount: Math.round(seconds / 5) * 5 };
+  if (seconds / 60 < 59.5) return { kind: 'min', amount: Math.max(1, Math.round(seconds / 60)) };
+  const minutes = Math.round(seconds / 600) * 10;
+  return { kind: 'h', amount: Math.floor(minutes / 60), rest: minutes % 60 };
+}
+
 /**
  * A duration as a rating says it, coarser than a countdown: whole seconds to ten, steps of
  * five to a minute, whole minutes to an hour, then hours and steps of ten minutes. `≈` leads
  * every figure; under a second is "under 1 s". `perFrame` gives one decimal under ten seconds.
  */
-export function formatRoughDuration(seconds: number, perFrame = false): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  if (perFrame && seconds < 9.95) return `≈ ${Math.max(0.1, Math.round(seconds * 10) / 10)} s`;
-  if (seconds < 1) return 'under 1 s';
-  if (seconds < 9.5) return `≈ ${Math.round(seconds)} s`;
-  if (seconds < 57.5) return `≈ ${Math.round(seconds / 5) * 5} s`;
-  if (seconds / 60 < 59.5) return `≈ ${Math.max(1, Math.round(seconds / 60))} min`;
-  const minutes = Math.round(seconds / 600) * 10;
-  const hours = Math.floor(minutes / 60);
-  return `≈ ${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+export function formatRoughDuration(
+  seconds: number,
+  perFrame = false,
+  tr: Translator = translate,
+): string {
+  const parts = roughDurationParts(seconds, perFrame);
+  if (!parts) return '';
+  if (parts.kind === 'under1') return tr('modelLibrary.duration.underOneSecondShort');
+  const fmt = (value: number) =>
+    formatNumber(value, { useGrouping: false, maximumFractionDigits: 1 });
+  if (parts.kind === 's') return `≈ ${fmt(parts.amount)} s`;
+  if (parts.kind === 'min') return `≈ ${fmt(parts.amount)} min`;
+  return `≈ ${fmt(parts.amount)} h${parts.rest ? ` ${fmt(parts.rest)} min` : ''}`;
 }
 
 /** The same duration spoken: "about 12 seconds", "about 1 minute", "about 1 hour 20 minutes". */
-export function spokenRoughDuration(seconds: number, perFrame = false): string {
-  const written = formatRoughDuration(seconds, perFrame);
-  if (!written) return '';
-  if (written === 'under 1 s') return 'under 1 second';
-  const [, amount, unit, rest] = /^≈ (\d+(?:\.\d)?) (s|min|h)(?: (\d+) min)?$/.exec(written) ?? [];
-  const plural = (count: string, one: string): string =>
-    `${count} ${one}${count === '1' ? '' : 's'}`;
-  if (unit === 's') return `about ${plural(amount, 'second')}`;
-  if (unit === 'min') return `about ${plural(amount, 'minute')}`;
-  return `about ${plural(amount, 'hour')}${rest ? ` ${plural(rest, 'minute')}` : ''}`;
+export function spokenRoughDuration(
+  seconds: number,
+  perFrame = false,
+  tr: Translator = translate,
+): string {
+  const parts = roughDurationParts(seconds, perFrame);
+  if (!parts) return '';
+  if (parts.kind === 'under1') return tr('modelLibrary.duration.underOneSecondSpoken');
+  const fmt = (value: number) =>
+    formatNumber(value, { useGrouping: false, maximumFractionDigits: 1 });
+  if (parts.kind === 's') {
+    return tr('modelLibrary.duration.aboutSeconds', {
+      count: parts.amount,
+      formatted: fmt(parts.amount),
+    });
+  }
+  if (parts.kind === 'min') {
+    return tr('modelLibrary.duration.aboutMinutes', {
+      count: parts.amount,
+      formatted: fmt(parts.amount),
+    });
+  }
+  if (parts.rest) {
+    return tr('modelLibrary.duration.aboutHoursMinutes', {
+      hours: tr('modelLibrary.duration.hoursPart', {
+        count: parts.amount,
+        formatted: fmt(parts.amount),
+      }),
+      minutes: tr('modelLibrary.duration.minutesPart', {
+        count: parts.rest,
+        formatted: fmt(parts.rest),
+      }),
+    });
+  }
+  return tr('modelLibrary.duration.aboutHours', {
+    count: parts.amount,
+    formatted: fmt(parts.amount),
+  });
 }

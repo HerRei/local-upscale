@@ -1,4 +1,5 @@
 import { available, isComingSoon } from './comingSoon';
+import { translate, type Translator } from './i18n';
 import { strengthOf, withStrength } from './fixRows';
 import { chooseFixModel, fixStageKind } from './fixStages';
 import { settingsPhotoBitDepth, type PhotoBitDepth } from './outputFormats';
@@ -38,14 +39,17 @@ import type {
 const EDIT_LINE_CHARACTERS = 48;
 
 /** The second line of an Edit recipe: `Edit · ` and the instruction on one line, cut with `…`. */
-export function editRecipeLine(recipe: Pick<Recipe, 'edit_prompt'>): string {
+export function editRecipeLine(
+  recipe: Pick<Recipe, 'edit_prompt'>,
+  tr: Translator = translate,
+): string {
   const text = (recipe.edit_prompt ?? '').replace(/\s+/g, ' ').trim();
   const characters = Array.from(text);
-  return `Edit · ${
+  const prompt =
     characters.length > EDIT_LINE_CHARACTERS
       ? `${characters.slice(0, EDIT_LINE_CHARACTERS).join('').trimEnd()}…`
-      : text
-  }`;
+      : text;
+  return tr('recipes.plan.editLine', { prompt });
 }
 
 /**

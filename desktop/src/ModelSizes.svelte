@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { formatBytes } from './lib/format';
   import { quantBlurb, type SizeLine } from './lib/families';
+  import { activeLocale, t } from './lib/i18n';
 
   /** The family's members, smallest download first. */
   export let lines: SizeLine[];
@@ -16,12 +17,13 @@
     undefined;
   export let select: (modelId: string) => void;
 
-  const FIT_TEXT: Record<string, string> = {
-    heavy: 'Heavy here',
-    over_gpu: 'Larger than this GPU',
-    too_heavy: 'Too heavy',
-    unavailable: 'Unavailable',
-  };
+  $: fitText = {
+    heavy: $t('modelSizes.fit.heavy'),
+    over_gpu: $t('modelSizes.fit.overGpu'),
+    too_heavy: $t('modelSizes.fit.tooHeavy'),
+    unavailable: $t('performance.v3.unavailable'),
+  } as Record<string, string>;
+  $: fmtBytes = (bytes: number) => formatBytes(bytes, undefined, $activeLocale);
 
   let expanded = false;
   let containerEl: HTMLDivElement | undefined;
@@ -60,21 +62,21 @@
     !isBlocked(currentLine),
   );
 
-  function transferText(line: SizeLine): string {
-    if (line.installed) return 'Installed';
+  $: transferText = (line: SizeLine): string => {
+    if (line.installed) return $t('engine.meta.installed');
     if (line.missingBytes !== undefined && line.missingBytes > 0) {
-      return `Download ${formatBytes(line.missingBytes)}`;
+      return $t('modelLibrary.action.downloadSize', { size: fmtBytes(line.missingBytes) });
     }
-    return formatBytes(line.download);
-  }
+    return fmtBytes(line.download);
+  };
 
   // The right end of a box is the blocked/fit reason when not `runs`, else the time. Computed here,
   // not in the template, so a time that arrives later redraws the box.
   $: items = lines.map((line) => {
     const blocked = isBlocked(line);
-    const fit = blocked ? line.blockedReason || FIT_TEXT[line.fit] : FIT_TEXT[line.fit];
+    const fit = blocked ? line.blockedReason || fitText[line.fit] : fitText[line.fit];
     const end = fit ? { text: fit, spoken: fit.toLowerCase() } : timeOf(line);
-    const blurb = quantBlurb(line);
+    const blurb = quantBlurb(line, $t);
     const recommended = Boolean(validRecommendedId && line.model_id === validRecommendedId);
     const userChoice = Boolean(showingUserChoice && line.model_id === current);
     const transfer = transferText(line);
@@ -83,9 +85,13 @@
       line.tag,
       transfer,
       line.need,
-      recommended ? 'Recommended for this computer' : userChoice ? 'Your choice' : '',
+      recommended
+        ? $t('modelSizes.badge.recommended')
+        : userChoice
+          ? $t('modelSizes.badge.yourChoice')
+          : '',
       end?.spoken,
-      line.model_id === current ? 'shown' : '',
+      line.model_id === current ? $t('modelSizes.aria.shown') : '',
     ]
       .filter(Boolean)
       .join(', ');
@@ -129,13 +135,14 @@
   class:compact-boxes={compactBoxes}
 >
   <div class="sizes-bar">
-    <div class="list-head sizes-head" id="sizes-heading">Sizes of this model</div>
+    <div class="list-head sizes-head" id="sizes-heading">{$t('modelSizes.heading')}</div>
     <span class="sizes-actions">
       {#if showingUserChoice && validRecommendedId}
         <button
           type="button"
           class="link-button sizes-reset"
-          on:click={() => void pickSize(validRecommendedId)}>Use recommended</button
+          on:click={() => void pickSize(validRecommendedId)}
+          >{$t('modelSizes.action.useRecommended')}</button
         >
       {/if}
       {#if lines.length > 1}
@@ -143,7 +150,10 @@
           type="button"
           class="link-button sizes-toggle"
           aria-expanded={expanded}
-          on:click={() => (expanded = !expanded)}>{expanded ? 'Fewer sizes' : 'More sizes'}</button
+          on:click={() => (expanded = !expanded)}
+          >{expanded
+            ? $t('modelSizes.action.fewerSizes')
+            : $t('modelSizes.action.moreSizes')}</button
         >
       {/if}
     </span>
@@ -172,9 +182,9 @@
             </span>
           </span>
           {#if recommended}
-            <span class="size-box-badge recommended">Recommended for this computer</span>
+            <span class="size-box-badge recommended">{$t('modelSizes.badge.recommended')}</span>
           {:else if userChoice}
-            <span class="size-box-badge choice">Your choice</span>
+            <span class="size-box-badge choice">{$t('modelSizes.badge.yourChoice')}</span>
           {/if}
           {#if blurb && active}
             <span class="size-box-blurb">{blurb}</span>
@@ -191,7 +201,9 @@
   </ul>
   {#if allBlocked}
     <p class="sizes-empty-note">
-      {alternative ? `No size fits right now. Use ${alternative}.` : 'No size fits right now.'}
+      {alternative
+        ? $t('modelSizes.emptyWithAlternative', { alternative })
+        : $t('modelSizes.empty')}
     </p>
   {/if}
 </div>

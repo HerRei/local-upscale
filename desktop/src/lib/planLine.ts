@@ -1,4 +1,5 @@
 import { lowLightName, lowLightStrength, strengthLabel, strengthOf } from './fixRows';
+import { formatNumber, translate, type Translator } from './i18n';
 import { creativityNote } from './photoBundles';
 import { activeStepStages, type PlanStage } from './plan';
 import { STEPS, type StepDefinition } from './steps';
@@ -29,11 +30,46 @@ const INTERPOLATION_BY_LABEL: Record<string, string> = {
 /** `Slow motion 2×` for added frames played at the clip's own rate; null for every other setting. */
 export function slowMotionName(
   settings: Pick<UiSettings, 'video_interpolation' | 'video_slow_motion'>,
+  tr: Translator = translate,
 ): string | null {
   if (!settings.video_slow_motion) return null;
-  if (settings.video_interpolation === 'x2') return 'Slow motion 2×';
-  if (settings.video_interpolation === 'x4') return 'Slow motion 4×';
+  if (settings.video_interpolation === 'x2') {
+    return tr('recipes.plan.slowMotionScale', {
+      scale: formatNumber(2, { useGrouping: false }),
+    });
+  }
+  if (settings.video_interpolation === 'x4') {
+    return tr('recipes.plan.slowMotionScale', {
+      scale: formatNumber(4, { useGrouping: false }),
+    });
+  }
   return null;
+}
+
+function planFixName(fix: Exclude<FixKind, 'faces'>, isVideo: boolean, tr: Translator): string {
+  switch (fix) {
+    case 'blur':
+      return tr('benchmark.role.blur');
+    case 'colour':
+      return tr('benchmark.role.colour');
+    case 'noise':
+      return tr('benchmark.role.noise');
+    case 'jpeg':
+      return isVideo ? tr('modelCatalog.step.compression') : 'JPEG';
+  }
+}
+
+function interpolationTargetName(
+  target: Exclude<InterpolationTarget, 'off'>,
+  tr: Translator,
+): string {
+  if (target === 'x2') {
+    return tr('recipes.plan.framesScale', { scale: formatNumber(2, { useGrouping: false }) });
+  }
+  if (target === 'x4') {
+    return tr('recipes.plan.framesScale', { scale: formatNumber(4, { useGrouping: false }) });
+  }
+  return INTERPOLATION_BY_TARGET[target];
 }
 
 type PlanLineSettings = Pick<
@@ -53,16 +89,13 @@ function stageStepName(
   settings: PlanLineSettings,
   isVideo: boolean,
   amounts: boolean,
-  fps?: number,
+  fps: number | undefined,
+  tr: Translator,
 ): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   if (stage.role === 'fix' || (stage.role === 'primary' && stage.fix)) {
     if (stage.fix) {
-      const name =
-        stage.fix === 'jpeg'
-          ? isVideo
-            ? 'Compression'
-            : 'JPEG'
-          : (PLAN_FIX_NAMES[stage.fix] ?? stage.label);
+      const name = planFixName(stage.fix, isVideo, tr);
       const strength = amounts
         ? strengthOf(settings.fix_stages?.find((entry) => entry.fix === stage.fix))
         : 1;
@@ -72,47 +105,51 @@ function stageStepName(
   }
   if (stage.role === 'primary' && (stage.kind === 'upscale' || stage.kind === 'video')) {
     if (stage.kind === 'video' && settings.video_target_resolution) {
-      return `Upscale to ${settings.video_target_resolution} px`;
+      return tr('recipes.plan.upscaleToPx', { px: fmtInt(settings.video_target_resolution) });
     }
     // A target size names itself: its row says the size, and the scale one photo gets.
     const targeted = settings.task === 'upscale' && Boolean(settings.target_size);
     if (stage.photoModel) {
       // Kandinsky ImageSR: its own word at the same size, and a level other than the default.
-      const note = amounts ? creativityNote(settings.primary_params) : '';
+      const note = amounts ? creativityNote(settings.primary_params, tr) : '';
       const name = targeted
         ? stage.label
         : settings.output_scale === 1
-          ? 'Enhance'
-          : `Upscale ${settings.output_scale}×`;
+          ? tr('shell.toolbar.enhance')
+          : tr('recipes.plan.upscaleScale', { scale: fmtInt(settings.output_scale) });
       return note ? `${name} (${note})` : name;
     }
-    return targeted ? stage.label : `Upscale ${settings.output_scale}×`;
+    return targeted
+      ? stage.label
+      : tr('recipes.plan.upscaleScale', { scale: fmtInt(settings.output_scale) });
   }
   if (stage.role === 'primary' && stage.kind === 'restore') {
-    return 'Fix';
+    return tr('recipes.plan.fix');
   }
-  if (stage.kind === 'edit') return 'Edit';
-  if (stage.kind === 'deflicker') return 'De-flicker';
+  if (stage.kind === 'edit') return tr('statusBar.action.edit');
+  if (stage.kind === 'deflicker') return tr('modelCatalog.step.deflicker');
   if (stage.kind === 'interpolate') {
-    const slow = slowMotionName(settings);
+    const slow = slowMotionName(settings, tr);
     if (slow) return slow;
     const target = settings.video_interpolation;
     if (target && target !== 'off' && INTERPOLATION_BY_TARGET[target]) {
-      return INTERPOLATION_BY_TARGET[target];
+      return interpolationTargetName(target, tr);
     }
+    if (stage.label === 'Interpolate 2×') return interpolationTargetName('x2', tr);
+    if (stage.label === 'Interpolate 4×') return interpolationTargetName('x4', tr);
     return INTERPOLATION_BY_LABEL[stage.label] ?? stage.label;
   }
-  if (stage.kind === 'audio_denoise') return 'Audio noise';
-  if (stage.kind === 'remove_background') return 'Background';
+  if (stage.kind === 'audio_denoise') return tr('modelCatalog.step.audioNoise');
+  if (stage.kind === 'remove_background') return tr('modelCatalog.step.background');
   if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
-  if (stage.kind === 'stabilise') return 'Stabilise';
-  if (stage.kind === 'analog_cleanup') return 'VHS clean-up';
-  if (stage.kind === 'repair') return 'Dust & scratches';
-  if (stage.kind === 'dereflect') return 'Reflections';
+  if (stage.kind === 'stabilise') return tr('modelCatalog.step.stabilise');
+  if (stage.kind === 'analog_cleanup') return tr('modelCatalog.step.analogCleanup');
+  if (stage.kind === 'repair') return tr('modelCatalog.step.repair');
+  if (stage.kind === 'dereflect') return tr('modelCatalog.step.dereflect');
   if (stage.kind === 'lowlight') {
     return amounts
       ? lowLightName(lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')))
-      : 'Low light';
+      : tr('modelCatalog.step.lowlight');
   }
   return stage.label;
 }
@@ -156,12 +193,13 @@ export function planLine(
   settings: PlanLineSettings,
   media?: Pick<MediaItem, 'kind'> & Partial<Pick<MediaItem, 'fps'>>,
   options: { amounts?: boolean } = {},
+  tr: Translator = translate,
 ): string[] {
   const isVideo = media?.kind === 'video' || settings.task === 'video';
   const amounts = options.amounts ?? true;
   return stages
     .filter((stage) => !stage.skipped_before_start)
-    .map((stage) => stageStepName(stage, settings, isVideo, amounts, media?.fps));
+    .map((stage) => stageStepName(stage, settings, isVideo, amounts, media?.fps, tr));
 }
 
 /**

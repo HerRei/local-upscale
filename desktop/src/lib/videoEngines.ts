@@ -1,4 +1,6 @@
 import { available } from './comingSoon';
+import { formatNumber, translate, type Translator } from './i18n';
+import { modelDescription, modelSummary } from './modelCopy';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -24,6 +26,13 @@ export interface VideoUnavailable {
   tag: string;
 }
 
+const videoMemoryShortages = new WeakSet<VideoUnavailable>();
+
+/** True when a video refusal is caused by a memory shortage (downloadable to move elsewhere). */
+export function isVideoTooHeavy(entry: VideoUnavailable | undefined): boolean {
+  return Boolean(entry && videoMemoryShortages.has(entry));
+}
+
 /** An engine's name in running text; one this version does not know keeps its catalog id. */
 export function videoEngineName(kind: string): string {
   return kind === 'seedvr2'
@@ -41,6 +50,14 @@ export const FRAME_BY_FRAME_TIP =
 export const SEVERAL_FRAMES_TIP =
   'Several frames at once: reads neighbouring frames together so detail stays steadier in motion. Much slower, and experimental (Labs).';
 
+export function frameByFrameTip(tr: Translator = translate): string {
+  return tr('modelLibrary.video.frameByFrameTip');
+}
+
+export function severalFramesTip(tr: Translator = translate): string {
+  return tr('modelLibrary.video.severalFramesTip');
+}
+
 /** Catalog name before the tier suffix (` — Labs`). */
 export function videoModelShortName(model: Pick<CatalogVideoModel, 'name'>): string {
   return model.name.split(' — ')[0];
@@ -48,11 +65,19 @@ export function videoModelShortName(model: Pick<CatalogVideoModel, 'name'>): str
 
 /** Short row summary: the catalog summary when set, otherwise the first sentence of the description. */
 export function videoModelSummary(
-  model: Pick<CatalogVideoModel, 'summary' | 'description'>,
+  model: Pick<CatalogVideoModel, 'summary' | 'description'> &
+    Partial<Pick<CatalogVideoModel, 'model_id'>>,
+  tr: Translator = translate,
 ): string {
-  const summary = model.summary?.trim();
+  const summary = model.model_id
+    ? modelSummary({ model_id: model.model_id, summary: model.summary }, tr)
+    : (model.summary?.trim() ?? '');
   if (summary) return summary;
-  const description = model.description.trim();
+  const description = (
+    model.model_id
+      ? modelDescription({ model_id: model.model_id, description: model.description }, tr)
+      : model.description
+  ).trim();
   const sentence = description.match(/^.+?[.!?](?=\s|$)/);
   return sentence ? sentence[0] : description;
 }
@@ -128,26 +153,56 @@ export function videoModelsForJob(
     : [];
 }
 
-const unavailable = (reason: string, tag = 'Unavailable'): VideoUnavailable => ({ reason, tag });
+const unavailable = (reason: string, tag: string, tooHeavy = false): VideoUnavailable => {
+  const entry: VideoUnavailable = { reason, tag };
+  if (tooHeavy) videoMemoryShortages.add(entry);
+  return entry;
+};
 
 /** Video-model unavailability copy kept in one place for UI gates and library rows. */
 export const VIDEO_UNAVAILABLE_COPY = {
-  notStarted: (engineName: string) => `${engineName} is unavailable until the engine has started.`,
-  notListed: (engineName: string) =>
-    `This installation supports frame-by-frame models. ${engineName} requires a compatible CUDA, ROCm or Metal engine.`,
+  notStarted: (engineName: string, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.notStarted', { engine: engineName }),
+  notListed: (engineName: string, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.notListed', { engine: engineName }),
   flashNeedsMlx: 'FlashVSR needs the MLX runtime, which this installation does not have.',
-  wrongDevice: (engineName: string) =>
-    `${engineName} cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.`,
+  wrongDevice: (engineName: string, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.wrongDevice', { engine: engineName }),
   notForAppleGpu:
     'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
   notForAppleGpuTag: 'Not on Mac',
-  needsMacMemory: (engineName: string, needed: number, installed: number) =>
-    `${engineName} needs ${needed} GB of memory. This Mac has ${installed} GB.`,
-  needsMacMemoryTag: (needed: number) => `Needs ${needed} GB memory`,
-  needsGpuMemory: (engineName: string, needed: number, installed: number) =>
-    `${engineName} needs ${needed} GB of GPU memory. This GPU has ${installed} GB.`,
-  needsGpuMemoryTag: (needed: number) => `Needs ${needed} GB GPU`,
-  unknownEngine: (engineName: string) => `This installation cannot run ${engineName}.`,
+  needsMacMemory: (
+    engineName: string,
+    needed: number,
+    installed: number,
+    tr: Translator = translate,
+  ) =>
+    tr('modelLibrary.video.unavail.needsMacMemory', {
+      engine: engineName,
+      needed: formatNumber(needed, { useGrouping: false }),
+      installed: formatNumber(installed, { useGrouping: false }),
+    }),
+  needsMacMemoryTag: (needed: number, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.needsMacTag', {
+      needed: formatNumber(needed, { useGrouping: false }),
+    }),
+  needsGpuMemory: (
+    engineName: string,
+    needed: number,
+    installed: number,
+    tr: Translator = translate,
+  ) =>
+    tr('modelLibrary.video.unavail.needsGpuMemory', {
+      engine: engineName,
+      needed: formatNumber(needed, { useGrouping: false }),
+      installed: formatNumber(installed, { useGrouping: false }),
+    }),
+  needsGpuMemoryTag: (needed: number, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.needsGpuTag', {
+      needed: formatNumber(needed, { useGrouping: false }),
+    }),
+  unknownEngine: (engineName: string, tr: Translator = translate) =>
+    tr('modelLibrary.video.unavail.unknownEngine', { engine: engineName }),
   fallbackSummary: 'Not available on this device.',
 } as const;
 
@@ -156,38 +211,42 @@ function memoryRequirementIssue(
   model: VideoModel,
   capabilities: Capabilities,
   deviceId: string,
+  tr: Translator,
 ): VideoUnavailable | undefined {
+  const defaultTag = tr('performance.v3.unavailable');
   if (deviceId === 'mps') {
     if (model.unsupported_backends?.includes('mps')) {
       return unavailable(
-        VIDEO_UNAVAILABLE_COPY.notForAppleGpu,
-        VIDEO_UNAVAILABLE_COPY.notForAppleGpuTag,
+        tr('modelLibrary.video.unavail.notForAppleGpu'),
+        tr('modelLibrary.video.unavail.notForAppleGpuTag'),
       );
     }
     const needed = model.min_unified_memory_gb;
     const installed = Math.round(capabilities.system_ram_total / GIB);
     if (needed > 0 && installed > 0 && installed < needed)
       return unavailable(
-        VIDEO_UNAVAILABLE_COPY.needsMacMemory(engineName, needed, installed),
-        VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
+        VIDEO_UNAVAILABLE_COPY.needsMacMemory(engineName, needed, installed, tr),
+        VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed, tr),
+        true,
       );
     return undefined;
   }
   if (/^cuda(?::\d+)?$/.test(deviceId)) {
     if (model.unsupported_backends?.includes('cuda')) {
-      return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName));
+      return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName, tr), defaultTag);
     }
     const needed = model.min_vram_gb;
     const cudaDevice = capabilities.devices.find((device) => device.id === deviceId);
     const installed = cudaDevice ? Math.round(cudaDevice.total_memory / GIB) : 0;
     if (needed > 0 && installed > 0 && installed < needed)
       return unavailable(
-        VIDEO_UNAVAILABLE_COPY.needsGpuMemory(engineName, needed, installed),
-        VIDEO_UNAVAILABLE_COPY.needsGpuMemoryTag(needed),
+        VIDEO_UNAVAILABLE_COPY.needsGpuMemory(engineName, needed, installed, tr),
+        VIDEO_UNAVAILABLE_COPY.needsGpuMemoryTag(needed, tr),
+        true,
       );
     return undefined;
   }
-  return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName));
+  return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice(engineName, tr), defaultTag);
 }
 
 /**
@@ -199,14 +258,16 @@ export function videoModelUnavailable(
   engine: Engine,
   capabilities: Capabilities,
   deviceId: string,
+  tr: Translator = translate,
 ): VideoUnavailable | undefined {
+  const defaultTag = tr('performance.v3.unavailable');
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
   if (model.engine_kind === 'seedvr2') {
-    if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2'));
-    return memoryRequirementIssue('SeedVR2', model, capabilities, deviceId);
+    if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('SeedVR2', tr), defaultTag);
+    return memoryRequirementIssue('SeedVR2', model, capabilities, deviceId, tr);
   }
   if (model.engine_kind === 'flashvsr') {
-    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR'));
+    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('FlashVSR', tr), defaultTag);
     const appleGpu = capabilities.devices.some((device) => device.id === 'mps');
     const isCuda = /^cuda(?::\d+)?$/.test(deviceId);
     if (!listed) {
@@ -217,35 +278,42 @@ export function videoModelUnavailable(
         const installed = Math.round(capabilities.system_ram_total / GIB);
         if (needed > 0 && installed > 0 && installed < needed)
           return unavailable(
-            VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed),
-            VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
+            VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed, tr),
+            VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed, tr),
+            true,
           );
-        return unavailable(VIDEO_UNAVAILABLE_COPY.flashNeedsMlx);
+        return unavailable(tr('modelLibrary.video.unavail.flashNeedsMlx'), defaultTag);
       }
-      return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('FlashVSR'));
+      return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('FlashVSR', tr), defaultTag);
     }
     if (deviceId === 'mps' || isCuda) {
-      return memoryRequirementIssue('FlashVSR', model, capabilities, deviceId);
+      return memoryRequirementIssue('FlashVSR', model, capabilities, deviceId, tr);
     }
     if (appleGpu) {
       const needed = model.min_unified_memory_gb;
       const installed = Math.round(capabilities.system_ram_total / GIB);
       if (needed > 0 && installed > 0 && installed < needed)
         return unavailable(
-          VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed),
-          VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed),
+          VIDEO_UNAVAILABLE_COPY.needsMacMemory('FlashVSR', needed, installed, tr),
+          VIDEO_UNAVAILABLE_COPY.needsMacMemoryTag(needed, tr),
+          true,
         );
     }
-    return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('FlashVSR'));
+    return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('FlashVSR', tr), defaultTag);
   }
   if (model.engine_kind === 'kandinsky_vsr') {
-    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Kandinsky VSR'));
-    if (!listed) return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('Kandinsky VSR'));
-    return memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId);
+    if (!engine)
+      return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Kandinsky VSR', tr), defaultTag);
+    if (!listed)
+      return unavailable(VIDEO_UNAVAILABLE_COPY.notListed('Kandinsky VSR', tr), defaultTag);
+    return memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId, tr);
   }
   return listed
     ? undefined
-    : unavailable(VIDEO_UNAVAILABLE_COPY.unknownEngine(videoEngineName(model.engine_kind)));
+    : unavailable(
+        VIDEO_UNAVAILABLE_COPY.unknownEngine(videoEngineName(model.engine_kind), tr),
+        defaultTag,
+      );
 }
 
 /**
@@ -256,6 +324,7 @@ export function videoUnavailableSummary(
   models: readonly VideoModel[],
   availability: Record<string, VideoUnavailable | undefined>,
   deviceId: string,
+  tr: Translator = translate,
 ): string {
   if (models.length === 0) return '';
   let picked: VideoModel | undefined;
@@ -274,7 +343,7 @@ export function videoUnavailableSummary(
   return (
     availability[target.model_id]?.reason ??
     availability[models[0].model_id]?.reason ??
-    VIDEO_UNAVAILABLE_COPY.fallbackSummary
+    tr('modelLibrary.video.unavail.fallbackSummary')
   );
 }
 
@@ -283,10 +352,11 @@ export function videoAvailability(
   engine: Engine,
   capabilities: Capabilities,
   deviceId: string,
+  tr: Translator = translate,
 ): Record<string, VideoUnavailable | undefined> {
   const result: Record<string, VideoUnavailable | undefined> = {};
   for (const model of models) {
-    result[model.model_id] = videoModelUnavailable(model, engine, capabilities, deviceId);
+    result[model.model_id] = videoModelUnavailable(model, engine, capabilities, deviceId, tr);
   }
   return result;
 }

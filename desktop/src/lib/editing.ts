@@ -1,4 +1,6 @@
 import { available } from './comingSoon';
+import { formatNumber, translate, type MessageKey, type Translator } from './i18n';
+import { modelVariantLabel } from './modelCopy';
 import type { Fit } from './plan';
 import type {
   CapabilityInfo,
@@ -215,17 +217,42 @@ export const EDIT_FIT_LABELS: Record<Fit, string> = {
   unknown: '',
 };
 
+const EDIT_FIT_KEYS: Partial<Record<Fit, MessageKey>> = {
+  runs: 'modelLibrary.edit.fit.runs',
+  heavy: 'modelLibrary.edit.fit.heavy',
+  too_heavy: 'modelLibrary.edit.fit.tooHeavy',
+};
+
+export function editFitLabel(fit: Fit, tr: Translator = translate): string {
+  const key = EDIT_FIT_KEYS[fit];
+  return key ? tr(key) : '';
+}
+
+const EDIT_FAMILY_SUMMARY_KEYS: Record<string, MessageKey> = {
+  'qwen-image-edit-2511': 'modelLibrary.edit.familySummary.qwen2511',
+  'qwen-image-2.1': 'modelLibrary.edit.familySummary.qwen21',
+  'flux2-klein-4b': 'modelLibrary.edit.familySummary.flux2',
+  'flux2-klein': 'modelLibrary.edit.familySummary.flux2',
+  'flux-3-image-klein': 'modelLibrary.edit.familySummary.flux3',
+  'flux3-klein': 'modelLibrary.edit.familySummary.flux3',
+  'mage-flow-edit-turbo': 'modelLibrary.edit.familySummary.mageFlow',
+  'kandinsky-5-i2i-lite': 'modelLibrary.edit.familySummary.kandinsky5',
+};
+
 /**
  * A plain name for a quantization. People choose between sizes, not GGUF
  * formats; the technical name stays in the library's details.
  */
-export function editVariantName(model: Pick<EditModel, 'quantization' | 'variant_name'>): string {
-  if (model.variant_name) return model.variant_name;
+export function editVariantName(
+  model: Pick<EditModel, 'quantization' | 'variant_name'>,
+  tr: Translator = translate,
+): string {
+  if (model.variant_name) return modelVariantLabel(model.variant_name, tr);
   const bits = Number(/^Q(\d)/i.exec(model.quantization)?.[1] ?? 0);
-  if (bits >= 8) return 'Full detail';
-  if (bits >= 5) return 'High detail';
-  if (bits === 4) return 'Balanced';
-  return bits ? 'Compact' : model.quantization;
+  if (bits >= 8) return tr('modelCatalog.variant.fullDetail');
+  if (bits >= 5) return tr('modelCatalog.variant.highDetail');
+  if (bits === 4) return tr('modelLibrary.creativity.balanced');
+  return bits ? tr('modelCatalog.variant.compact') : model.quantization;
 }
 
 export function editFamilyLabel(family: string): string {
@@ -236,7 +263,9 @@ export function editFamilyLabel(family: string): string {
   );
 }
 
-export function editFamilySummary(family: string): string {
+export function editFamilySummary(family: string, tr: Translator = translate): string {
+  const key = EDIT_FAMILY_SUMMARY_KEYS[family];
+  if (key) return tr(key);
   return (
     EDIT_FAMILIES.find((candidate) => candidate.id === family)?.summary.split(' · ')[0] ??
     CUSTOM_EDIT_FAMILIES.find((candidate) => candidate.id === family)?.summary ??
@@ -1105,17 +1134,19 @@ export function editHardwareLabel(
   device?: DeviceInfo,
   model?: Pick<EditModel, 'cpu_only'>,
   where?: 'unified' | 'system' | 'gpu',
+  tr: Translator = translate,
 ): string {
-  if (!device) return 'No Apple Silicon or CUDA/ROCm GPU was detected';
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  if (!device) return tr('modelLibrary.edit.hardware.noGpu');
   if (where === 'system') {
     const sysGb = Math.round(capabilities.system_ram_total / EDIT_GIB);
-    return `this computer has ${sysGb} GB of memory`;
+    return tr('modelLibrary.edit.hardware.systemHas', { gb: fmtInt(sysGb) });
   }
   const gb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
-  if (device.id === 'mps') return `this Mac has ${gb} GB of unified memory`;
+  if (device.id === 'mps') return tr('modelLibrary.edit.hardware.macHas', { gb: fmtInt(gb) });
   return model && editInHostMemory(model, device)
-    ? `this computer has ${gb} GB of memory`
-    : `${device.name} has ${gb} GB`;
+    ? tr('modelLibrary.edit.hardware.systemHas', { gb: fmtInt(gb) })
+    : tr('modelLibrary.edit.hardware.deviceHas', { device: device.name, gb: fmtInt(gb) });
 }
 
 /**
@@ -1147,12 +1178,15 @@ export function editNeededMemory(
 export function editRuntimeLabel(
   device?: DeviceInfo,
   model?: Pick<EditModel, 'cpu_only' | 'runtime'>,
+  tr: Translator = translate,
 ): string {
   if (model?.runtime === 'kandinsky5_i2i') {
-    return device?.id === 'mps' ? 'PyTorch (Metal)' : 'PyTorch (CUDA or ROCm)';
+    return device?.id === 'mps'
+      ? tr('modelLibrary.edit.runtime.pytorchMetal')
+      : tr('modelLibrary.edit.runtime.pytorchCudaRocm');
   }
   if (model && editRunsOnCpu(model)) return 'CPU';
-  return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
+  return device?.id === 'mps' ? 'Metal' : tr('modelLibrary.edit.runtime.cudaRocmVulkan');
 }
 
 export interface EditStartNote {
