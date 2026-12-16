@@ -9120,7 +9120,7 @@
       });
       await refresh();
     } catch (error) {
-      benchmarkError = `Benchmark could not start: ${String(error)}`;
+      benchmarkError = `Benchmark could not start: ${plainError(error).message}`;
     } finally {
       benchmarkSetup = 'idle';
     }
@@ -9194,23 +9194,25 @@
 
   async function copyBenchmark(): Promise<void> {
     if (!snapshot.latest_benchmark) return;
+    clearActionError();
     try {
       await navigator.clipboard.writeText(JSON.stringify(snapshot.latest_benchmark, null, 2));
       modalMessage =
         'Benchmark JSON copied. The result stays on this computer unless you share it.';
     } catch (error) {
-      modalMessage = `Could not copy benchmark JSON: ${String(error)}`;
+      reportError('Could not copy benchmark JSON', error);
     }
   }
 
   async function exportBenchmark(): Promise<void> {
+    clearActionError();
     try {
       if (await api.exportBenchmark()) {
         modalMessage =
           'Benchmark JSON exported. Results stay on this computer unless you share them.';
       }
     } catch (error) {
-      modalMessage = `Could not export benchmark JSON: ${String(error)}`;
+      reportError('Could not export benchmark JSON', error);
     }
   }
 

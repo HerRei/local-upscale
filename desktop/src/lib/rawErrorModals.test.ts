@@ -15,8 +15,9 @@ const AUDITED_FILES = [
   'lib/sectionPreview.ts',
 ];
 
-// Matches any `showModal(` call whose arguments contain `String(` or `errorMessageText(`.
-const RAW_SHOW_MODAL_RE = /showModal\s*\([^;]*?(?:String\(|errorMessageText\()/g;
+// Matches any `showModal(` call or `modalMessage =` assignment containing `String(` or `errorMessageText(`.
+const RAW_SHOW_MODAL_RE =
+  /(?:showModal\s*\(|modalMessage\s*=)[^;]*?(?:String\(|errorMessageText\()/g;
 
 describe('G-4 raw error modal guard', () => {
   for (const relPath of AUDITED_FILES) {

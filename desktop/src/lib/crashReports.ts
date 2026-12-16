@@ -158,7 +158,7 @@ export function createCrashReports({
         reportOpen.set(false);
       }
     } catch (error) {
-      reportMessage.set(String(error));
+      reportMessage.set(plainError(error).message);
     }
   }
 

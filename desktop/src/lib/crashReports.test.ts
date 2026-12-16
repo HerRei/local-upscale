@@ -296,7 +296,7 @@ describe('createCrashReports', () => {
 
     openBugReport.mockRejectedValueOnce(new Error('browser launch failed'));
     await controller.openReport('0.8.0-beta');
-    expect(get(controller.reportMessage)).toBe('Error: browser launch failed');
+    expect(get(controller.reportMessage)).toBe('browser launch failed');
   });
 
   it('keeps an edited Crash: title, maps macOS platform, and handles non-JSON diagnostics', async () => {
