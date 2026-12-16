@@ -632,10 +632,11 @@ def test_kandinsky_imagesr_per_job_compile_threshold_and_default_auto(tmp_path, 
     assert pipe_t4._compiled_mode is None
 
 
-def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
+def test_rife_per_job_compile_threshold_and_variable_shape_fallback(monkeypatch, tmp_path):
     """RIFE compile stays off (including under auto) and falls back cleanly on variable sizes."""
     import numpy as np
 
+    from localsr.video_models.rife import engine as rife_engine
     from localsr.video_models.rife.engine import (
         RIFE_COMPILE_MIN_FRAMES_COLD,
         RIFE_COMPILE_MIN_FRAMES_WARM,
@@ -669,9 +670,10 @@ def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
     ) == ("reduce-overhead", "forced_by_env")
 
     # Variable-size frames must fall back cleanly from static-shape compiled model to eager.
-    class _StubIFNet(nn.Module):
+    class _TestIFNet(nn.Module):
         def __init__(self):
             super().__init__()
+            self.gain = nn.Parameter(torch.ones(()))
             self.calls = 0
 
         def encode(self, x):
@@ -679,9 +681,13 @@ def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
 
         def forward(self, img0, img1, step, _scales, _f0, _f1):
             self.calls += 1
-            return img0 * (1.0 - step) + img1 * step
+            return (img0 * (1.0 - step) + img1 * step) * self.gain
 
-    eager = _StubIFNet()
+    checkpoint = tmp_path / "flownet.pkl"
+    torch.save(_TestIFNet().state_dict(), checkpoint)
+    monkeypatch.setattr(rife_engine, "IFNet", _TestIFNet)
+    synth = RifeSynthesizer(checkpoint, "cpu", expected_frames=20_000)
+    eager = synth.model
     compiled_calls = 0
 
     def fake_compiled(img0, img1, step, scales, f0, f1):
@@ -689,22 +695,9 @@ def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
         compiled_calls += 1
         return img0 * (1.0 - step) + img1 * step
 
-    synth = object.__new__(RifeSynthesizer)
-    synth.status_callback = None
-    synth.note_callback = None
-    synth.memory_relief = None
-    synth._relieve_each_pair = False
-    synth.device = torch.device("cpu")
-    synth.half = False
-    synth.model = eager
     synth._compiled_model = fake_compiled
     synth._compiled_signature = (64, 64, False, 1.0)
     synth._compile_attempted = True
-    synth._compile_disabled = False
-    synth._expected_frames = 20000
-    synth._compile_cache_root = None
-    synth._compile_env = None
-    synth._shape_fallback_logged = False
 
     frame_a = np.full((64, 64, 3), 100, dtype=np.uint8)
     frame_b = np.full((64, 64, 3), 200, dtype=np.uint8)
