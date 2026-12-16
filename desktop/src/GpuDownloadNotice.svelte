@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
+
   export let message: string;
   export let onOpenDownloadPage: () => void;
   export let onDismiss: () => void;
@@ -16,9 +18,9 @@
   </div>
   <div class="buttons">
     <button class="button primary compact" type="button" on:click={onOpenDownloadPage}
-      >Open download page</button
+      >{$t('common.openDownloadPage')}</button
     >
-    <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
+    <button class="button compact" type="button" on:click={onDismiss}>{$t('common.notNow')}</button>
   </div>
 </div>
 

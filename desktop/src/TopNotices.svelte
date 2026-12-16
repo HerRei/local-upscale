@@ -8,6 +8,7 @@
   import WelcomeNotice from './WelcomeNotice.svelte';
   import * as api from './lib/api';
   import type { EngineOffer } from './lib/engines';
+  import { t } from './lib/i18n';
   import type { AppSnapshot, FeedUnreachableError, UiSettings } from './lib/types';
 
   export let snapshot: AppSnapshot;
@@ -71,7 +72,7 @@
       <GpuDownloadNotice
         message={snapshot.gpu_download_notice}
         onOpenDownloadPage={() =>
-          attempt('Could not open the download page', () => api.openDownloadPage())}
+          attempt($t('notices.openDownloadPageFailed'), () => api.openDownloadPage())}
         onDismiss={() => void dismissGpuDownloadNotice()}
       />
     {/if}

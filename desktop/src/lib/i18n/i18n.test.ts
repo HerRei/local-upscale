@@ -6,7 +6,9 @@ import { join, resolve } from 'node:path';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MIN_LOCALE_COVERAGE,
   activeLocale,
+  catalogCoverage,
   detectSystemLocale,
   formatBytes,
   formatDate,
@@ -17,15 +19,18 @@ import {
   formatNumber,
   formatRelativeTime,
   formatTime,
+  isLocaleComplete,
   isPseudoLocaleEnabled,
   localePreference,
   pseudoLocalize,
   resetLocaleForTests,
+  selectableLocales,
   setLocalePreference,
   t,
   translate,
   translateFromCatalogs,
 } from './index';
+import type { ShippedLocale } from './detect';
 import { checkI18nCatalogs } from './catalogCheck';
 
 afterEach(() => {
@@ -34,18 +39,100 @@ afterEach(() => {
 });
 
 describe('first-launch system language detection', () => {
-  it('matches exact and regional tags in preference order and falls back to English', () => {
-    expect(detectSystemLocale(['zh-CN'])).toBe('zh-CN');
-    expect(detectSystemLocale(['zh-Hans-CN'])).toBe('zh-CN');
-    expect(detectSystemLocale(['zh-SG'])).toBe('zh-CN');
-    expect(detectSystemLocale(['zh'])).toBe('zh-CN');
-    expect(detectSystemLocale(['zh-TW', 'en-US'])).toBe('en');
-    expect(detectSystemLocale(['zh-Hant'])).toBe('en');
-    expect(detectSystemLocale(['de-CH', 'en'])).toBe('de');
-    expect(detectSystemLocale(['de-DE'])).toBe('de');
-    expect(detectSystemLocale(['fr-FR', 'de-AT'])).toBe('de');
-    expect(detectSystemLocale(['ja-JP'])).toBe('en');
-    expect(detectSystemLocale([])).toBe('en');
+  const allShipped: ReadonlySet<ShippedLocale> = new Set(['en', 'zh-CN', 'de']);
+
+  it('matches exact and regional tags in preference order when catalogs are available', () => {
+    expect(detectSystemLocale(['zh-CN'], allShipped)).toBe('zh-CN');
+    expect(detectSystemLocale(['zh-Hans-CN'], allShipped)).toBe('zh-CN');
+    expect(detectSystemLocale(['zh-SG'], allShipped)).toBe('zh-CN');
+    expect(detectSystemLocale(['zh'], allShipped)).toBe('zh-CN');
+    expect(detectSystemLocale(['zh-TW', 'en-US'], allShipped)).toBe('en');
+    expect(detectSystemLocale(['zh-Hant'], allShipped)).toBe('en');
+    expect(detectSystemLocale(['de-CH', 'en'], allShipped)).toBe('de');
+    expect(detectSystemLocale(['de-DE'], allShipped)).toBe('de');
+    expect(detectSystemLocale(['fr-FR', 'de-AT'], allShipped)).toBe('de');
+    expect(detectSystemLocale(['ja-JP'], allShipped)).toBe('en');
+    expect(detectSystemLocale([], allShipped)).toBe('en');
+  });
+
+  it('falls back to English for System default when matched catalogs are below 80% coverage', () => {
+    expect(detectSystemLocale(['de-DE'])).toBe('en');
+    expect(detectSystemLocale(['zh-CN'])).toBe('en');
+    const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+    Object.defineProperty(navigator, 'languages', {
+      configurable: true,
+      get: () => ['de-CH', 'zh-CN'],
+    });
+    try {
+      setLocalePreference('system');
+      expect(get(activeLocale)).toBe('en');
+      expect(document.documentElement.lang).toBe('en');
+    } finally {
+      if (originalLanguages) {
+        Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).languages;
+      }
+    }
+  });
+});
+
+describe('catalog coverage gating (80% threshold)', () => {
+  it('computes coverage accurately including 80% boundary, empty values, extra keys, and CLDR plurals', () => {
+    expect(MIN_LOCALE_COVERAGE).toBe(0.8);
+    const en: Record<string, string> = {};
+    for (let i = 1; i <= 10; i += 1) en[`k${i}`] = `Value ${i}`;
+
+    const de70: Record<string, string> = {
+      k1: 'W1',
+      k2: 'W2',
+      k3: 'W3',
+      k4: 'W4',
+      k5: 'W5',
+      k6: 'W6',
+      k7: 'W7',
+      k8: '   ', // blank does not count
+      extra: 'ignored', // unknown key does not count
+    };
+    const de80: Record<string, string> = { ...de70, k8: 'W8' };
+
+    expect(catalogCoverage('en', { en, de: de70 })).toBe(1);
+    expect(catalogCoverage('de', { en, de: de70 })).toBeCloseTo(0.7, 5);
+    expect(isLocaleComplete('de', { en, de: de70 })).toBe(false);
+    expect(catalogCoverage('de', { en, de: de80 })).toBeCloseTo(0.8, 5);
+    expect(isLocaleComplete('de', { en, de: de80 })).toBe(true);
+
+    // Simplified Chinese only uses _other in CLDR; translating _other covers both _one and _other.
+    const enPlural = {
+      a: 'One',
+      b: 'Two',
+      c: 'Three',
+      items_one: '{{count}} item',
+      items_other: '{{count}} items',
+    };
+    const zhFull = {
+      a: '一',
+      b: '二',
+      c: '三',
+      items_other: '{{count}} 项',
+    };
+    expect(catalogCoverage('zh-CN', { en: enPlural, 'zh-CN': zhFull })).toBe(1);
+    expect(isLocaleComplete('zh-CN', { en: enPlural, 'zh-CN': zhFull })).toBe(true);
+
+    const visible = selectableLocales({ catalogs: { en, de: de80, 'zh-CN': {} } });
+    expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
+  });
+
+  it('lists only English today while zh-CN and de are empty, and lists all when includeIncomplete is set', () => {
+    expect(catalogCoverage('en')).toBe(1);
+    expect(catalogCoverage('de')).toBe(0);
+    expect(catalogCoverage('zh-CN')).toBe(0);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en']);
+    expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
+      'en',
+      'zh-CN',
+      'de',
+    ]);
   });
 });
 

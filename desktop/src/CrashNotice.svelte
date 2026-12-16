@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
   import { modal } from './lib/modal';
 
   export let onClose: () => void;
@@ -15,13 +16,11 @@
     tabindex="-1"
     use:modal={onClose}
   >
-    <h2 id="crash-title">LocalSR quit unexpectedly last time.</h2>
-    <p>
-      A crash report is stored on this computer. Review it before choosing whether to open an issue.
-    </p>
+    <h2 id="crash-title">{$t('crashNotice.title')}</h2>
+    <p>{$t('crashNotice.body')}</p>
     <div class="modal-actions">
-      <button class="button" on:click={onDiscard}>Don't send</button>
-      <button class="button primary" on:click={onReview}>Review report…</button>
+      <button class="button" on:click={onDiscard}>{$t('crashNotice.dontSend')}</button>
+      <button class="button primary" on:click={onReview}>{$t('crashNotice.reviewReport')}</button>
     </div>
   </div>
 </div>

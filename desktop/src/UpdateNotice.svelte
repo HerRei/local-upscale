@@ -4,6 +4,7 @@
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { engineErrorActions, plainEngineError } from './lib/engines';
+  import { formatNumber, t } from './lib/i18n';
   import {
     dismissVersion,
     dismissedVersion,
@@ -25,12 +26,16 @@
   $: status = $updateState;
   $: error = $updateError;
   $: percent = status.size ? Math.min(100, Math.round((status.downloaded / status.size) * 100)) : 0;
+  $: availableSizeText = status.size
+    ? `${formatNumber(Number((status.size / 1024 ** 2).toFixed(0)), { useGrouping: false })} MB`
+    : '';
   $: downloadDetailText = downloadLine.update(
     status.stage === 'downloading',
     status.version,
     status.downloaded,
     status.size,
     performance.now() / 1000,
+    { tr: $t },
   );
   $: visible =
     status.configured &&
@@ -77,39 +82,42 @@
     </div>
     <div class="text">
       {#if status.stage === 'available' && status.managed_by_package_manager}
-        <b>LocalSR {status.version} is available</b>
-        <span>Download the new .deb and install it with apt.</span>
+        <b>{$t('update.notice.availableTitle', { version: status.version })}</b>
+        <span>{$t('update.notice.availableDeb')}</span>
       {:else if status.stage === 'available' && status.portable}
-        <b>LocalSR {status.version} is available</b>
-        <span
-          >A portable copy is updated by hand: download the new zip and move {portableFolder} into it.</span
-        >
+        <b>{$t('update.notice.availableTitle', { version: status.version })}</b>
+        <span>{$t('update.notice.availablePortable', { folder: portableFolder })}</span>
       {:else if status.stage === 'available'}
-        <b>LocalSR {status.version} is available</b>
+        <b>{$t('update.notice.availableTitle', { version: status.version })}</b>
         <span
-          >{status.size ? `${(status.size / 1024 ** 2).toFixed(0)} MB · ` : ''}Settings, recipes and
-          models are kept.</span
+          >{availableSizeText
+            ? $t('update.notice.availableDetailWithSize', { size: availableSizeText })
+            : $t('update.notice.availableDetail')}</span
         >
       {:else if status.stage === 'downloading'}
-        <b>Downloading LocalSR {status.version}…</b>
+        <b>{$t('update.notice.downloadingTitle', { version: status.version })}</b>
         {#if downloadDetailText}<span>{downloadDetailText}</span>{/if}
-        <Progress gap="var(--space-2)" value={percent / 100} label="Update download" />
+        <Progress
+          gap="var(--space-2)"
+          value={percent / 100}
+          label={$t('update.downloadProgressAria')}
+        />
       {:else if status.stage === 'installing'}
-        <b>Installing LocalSR {status.version}…</b>
-        <span>LocalSR restarts when it is done.</span>
+        <b>{$t('update.notice.installingTitle', { version: status.version })}</b>
+        <span>{$t('update.notice.installingDetail')}</span>
       {:else}
-        <b>LocalSR {status.version} is ready to install</b>
+        <b>{$t('update.notice.readyTitle', { version: status.version })}</b>
         <span
           >{status.settings_recovery
-            ? 'Settings could not be read. Open Details to recover them before updating.'
+            ? $t('update.notice.readyRecovery')
             : processing
-              ? 'It installs as soon as the current queue finishes.'
-              : 'LocalSR restarts to finish the update.'}</span
+              ? $t('update.notice.readyWaiting')
+              : $t('update.notice.readyRestart')}</span
         >
       {/if}
       {#if error}<InlineMessage
           raw={error}
-          message={engineErrorActions(error) ? plainEngineError(error) : ''}
+          message={engineErrorActions(error, $t) ? plainEngineError(error, $t) : ''}
         />{/if}
     </div>
     <div class="buttons">
@@ -121,36 +129,40 @@
             class="button primary compact"
             type="button"
             on:click={() => api.openDownloadPage().catch((error) => updateError.set(String(error)))}
-            >Download</button
+            >{$t('common.download')}</button
           >
         {:else}
-          <button class="button primary compact" type="button" on:click={start}>Update</button>
+          <button class="button primary compact" type="button" on:click={start}
+            >{$t('update.notice.updateAction')}</button
+          >
         {/if}
-        <button class="button compact" type="button" on:click={skip}>Skip this version</button>
+        <button class="button compact" type="button" on:click={skip}
+          >{$t('update.notice.skipVersion')}</button
+        >
         <button
           class="button compact"
           type="button"
           on:click={() => api.openUpdateDiscover().catch((error) => updateError.set(String(error)))}
-          >What's new</button
+          >{$t('update.notice.whatsNew')}</button
         >
         <button
           class="button compact"
           type="button"
-          aria-label="Close update notice"
+          aria-label={$t('update.notice.closeAria')}
           on:click={later}>×</button
         >
       {:else if status.stage === 'downloaded'}
         <button class="button compact" type="button" on:click={() => updateDialogOpen.set(true)}
-          >Details</button
+          >{$t('common.details')}</button
         >
         <button
           class="button primary compact"
           type="button"
           disabled={processing || status.settings_recovery}
-          on:click={start}>Restart to Update</button
+          on:click={start}>{$t('update.notice.restartToUpdate')}</button
         >
       {:else if status.stage === 'downloading'}
-        <span class="percent">{percent}%</span>
+        <span class="percent">{formatNumber(percent, { useGrouping: false })}%</span>
       {/if}
     </div>
   </div>

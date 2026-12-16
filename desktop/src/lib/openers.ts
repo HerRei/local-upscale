@@ -1,8 +1,7 @@
+import { translate, type Translator } from './i18n';
 import { plainError } from './plainError';
 import type { OpenTargetError } from './types';
 
-export const NO_FILE_MANAGER_TEXT = 'No file manager is set up on this system.';
-export const NO_BROWSER_TEXT = 'No web browser is set up on this system.';
 export const OPENER_FEEDBACK_MS = 6000;
 export const COPIED_FEEDBACK_MS = 2000;
 
@@ -12,7 +11,7 @@ export interface OpenerFeedbackState {
   noHandler: boolean;
   message: string;
   copyTarget?: string;
-  copyLabel?: 'Copy path' | 'Copy link';
+  copyLabel?: string;
 }
 
 function parseJsonObject(value: string): Record<string, unknown> | null {
@@ -48,25 +47,30 @@ export function isNoHandlerError(error: unknown): error is OpenTargetError {
 }
 
 /** Turn an opener rejection into in-place status copy and, for missing handlers, a copy target. */
-export function parseOpenerError(error: unknown, kind: OpenerKind): OpenerFeedbackState {
+export function parseOpenerError(
+  error: unknown,
+  kind: OpenerKind,
+  tr: Translator = translate,
+): OpenerFeedbackState {
   const coded = extractNoHandlerError(error);
+  const fallback = kind === 'file' ? tr('opener.noFileManager') : tr('opener.noBrowser');
   if (coded) {
     return kind === 'file'
       ? {
           noHandler: true,
-          message: NO_FILE_MANAGER_TEXT,
+          message: fallback,
           copyTarget: coded.path_or_url,
-          copyLabel: 'Copy path',
+          copyLabel: tr('opener.copyPath'),
         }
       : {
           noHandler: true,
-          message: NO_BROWSER_TEXT,
+          message: fallback,
           copyTarget: coded.path_or_url,
-          copyLabel: 'Copy link',
+          copyLabel: tr('opener.copyLink'),
         };
   }
   return {
     noHandler: false,
-    message: plainError(error, kind === 'file' ? NO_FILE_MANAGER_TEXT : NO_BROWSER_TEXT).message,
+    message: plainError(error, fallback).message,
   };
 }
