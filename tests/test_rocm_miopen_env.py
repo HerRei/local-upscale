@@ -260,7 +260,8 @@ def test_user_explicit_setting_always_wins(tmp_path, user_value):
 
 
 def test_worker_startup_sets_env_before_torch_imports(tmp_path):
-    """Verify the worker entry point configures MIOPEN_DEBUG_CONV_GEMM without importing torch."""
+    """Verify the worker entry point configures ROCm defaults without importing torch,
+    deferring gfx906 MIOPEN_DEBUG_CONV_GEMM until a model is chosen."""
     kfd = _make_kfd(tmp_path, [(0, 0, None), (1, 12345, 90006)])
     code = (
         "import json, os, sys\n"
@@ -271,10 +272,11 @@ def test_worker_startup_sets_env_before_torch_imports(tmp_path):
         "sys_plat = sys.platform\n"
         "rocm_env._DEFAULT_PLATFORM = 'linux'\n"
         "import localsr.worker.server\n"
-        "print(json.dumps({'env': os.environ.get('MIOPEN_DEBUG_CONV_GEMM'), 'torch_loaded': 'torch' in sys.modules}))\n"
+        "print(json.dumps({'env': os.environ.get('MIOPEN_DEBUG_CONV_GEMM'), 'find_mode': os.environ.get('MIOPEN_FIND_MODE'), 'torch_loaded': 'torch' in sys.modules}))\n"
     )
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONUTF8="1")
     env.pop("MIOPEN_DEBUG_CONV_GEMM", None)
+    env.pop("MIOPEN_FIND_MODE", None)
     env.pop("HIP_VISIBLE_DEVICES", None)
     env.pop("ROCR_VISIBLE_DEVICES", None)
     env.pop("CUDA_VISIBLE_DEVICES", None)
@@ -292,7 +294,8 @@ def test_worker_startup_sets_env_before_torch_imports(tmp_path):
     import json
 
     result = json.loads(payload)
-    assert result["env"] == "0"
+    assert result["env"] is None
+    assert result["find_mode"] == "FAST"
     assert result["torch_loaded"] is False
 
 

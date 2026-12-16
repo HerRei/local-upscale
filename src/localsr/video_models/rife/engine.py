@@ -87,7 +87,7 @@ class RifeSynthesizer:
         self._relieve_each_pair = False
         self.device = torch_device_for(device_str)
         configure_rocm_env_for_device(
-            self.device.type, getattr(self.device, "index", None), torch_module=torch
+            self.device.type, getattr(self.device, "index", None), torch_module=torch, model="rife"
         )
         if self.device.type == "cpu" and not device_str.startswith("cpu") and status_callback:
             status_callback("Frame interpolation runs on the CPU with this hardware choice.")

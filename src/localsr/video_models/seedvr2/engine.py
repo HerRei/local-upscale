@@ -114,6 +114,25 @@ def _select_dit(bundle_dir: Path) -> str:
     )
 
 
+def resolve_seedvr2_compute_dtype(
+    device: str | torch.device,
+    default_dtype: torch.dtype | None = None,
+    *,
+    torch_module=None,
+) -> torch.dtype:
+    """Avoid emulated BF16 for SeedVR2 on ROCm gfx906; leave every other GPU unchanged."""
+    mod = torch if torch_module is None else torch_module
+    dev = mod.device(device)
+    if dev.type == "cuda":
+        from localsr.core.rocm_env import is_rocm_gfx906
+
+        if is_rocm_gfx906(dev.type, dev.index, torch_module=mod):
+            from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+            return choose_cuda_bf16_dtype(dev, fp16_safe=True, torch_module=mod)
+    return mod.bfloat16 if default_dtype is None else default_dtype
+
+
 def _should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
     if device != "mps":
         return False
@@ -175,6 +194,11 @@ class SeedVR2Engine:
         blocks_to_swap = 0 if fp8_resident else plan.blocks_to_swap
         offload_tensors = False if fp8_resident else plan.offload_tensors
 
+        if self.device.startswith("cuda"):
+            from localsr.core.rocm_env import configure_rocm_env_for_device
+
+            dev = torch.device(self.device)
+            configure_rocm_env_for_device(dev.type, dev.index, torch_module=torch, model="seedvr2")
         self.ctx = setup_generation_context(
             dit_device=self.device,
             vae_device=self.device,
@@ -186,6 +210,11 @@ class SeedVR2Engine:
             vae_offload_device=offload_device,
             tensor_offload_device="cpu" if offload_tensors else None,
             debug=self.debug,
+        )
+        self.ctx["compute_dtype"] = resolve_seedvr2_compute_dtype(
+            self.ctx["dit_device"],
+            self.ctx["compute_dtype"],
+            torch_module=torch,
         )
         runner, cache_context = prepare_runner(
             dit_model=self.dit_model,

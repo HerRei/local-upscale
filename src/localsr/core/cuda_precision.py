@@ -94,6 +94,12 @@ def _cuda_device_context(mod: Any, dev: Any):
     return mod.cuda.device(dev)
 
 
+def _is_gfx906(mod: Any, dev: Any) -> bool:
+    return (
+        _is_hip(mod) and rocm_env.rocm_gfx_arch(dev.index, torch_module=mod) == rocm_env.GFX906_ARCH
+    )
+
+
 def _native_bf16_on_current_device(mod: Any, dev: Any) -> bool:
     if _is_hip(mod):
         arch = rocm_env.rocm_gfx_arch(dev.index, torch_module=mod)
@@ -161,7 +167,8 @@ def choose_cuda_bf16_dtype(
       - ``fp16_safe=True`` (proven safe with real weights): ``torch.float16``.
       - ``fp16_safe=False`` (overflows or unproven in FP16): never ``torch.float16``. Uses
         ``torch.float32`` by default, or emulated ``torch.bfloat16`` when
-        ``allow_emulated_bf16=True`` and the device supports BF16 emulation (falling back to
+        ``allow_emulated_bf16=True`` and the device supports BF16 emulation (never on ROCm
+        ``gfx906``, where emulated BF16 is 8-85x slower and broken, and falling back to
         ``torch.float32`` on devices with no BF16 support at all, e.g. Pascal ``sm_61``).
     - ``env_var`` (per-engine override, e.g. ``LOCALSR_FLASHVSR_TORCH_DTYPE``) and
       ``LOCALSR_CUDA_NON_NATIVE_BF16`` (global fallback switch: ``auto`` / ``emulated`` /
@@ -207,7 +214,7 @@ def choose_cuda_bf16_dtype(
 
     if fp16_safe:
         return mod.float16
-    if allow_emulated_bf16:
+    if allow_emulated_bf16 and not _is_gfx906(mod, dev):
         with _cuda_device_context(mod, dev):
             if _call_is_bf16_supported(mod, including_emulation=True):
                 return mod.bfloat16

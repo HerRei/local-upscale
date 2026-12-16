@@ -684,6 +684,11 @@ if not os.environ.get("SEEDVR2_OPTIMIZATIONS_LOGGED"):
 def _probe_bfloat16_support() -> bool:
     if not torch.cuda.is_available():
         return True
+    from localsr.core.rocm_env import is_rocm_gfx906
+
+    # Radeon VII (gfx906) emulates BF16 in software (8-85x slower); stay on FP16.
+    if is_rocm_gfx906("cuda", 0, torch_module=torch):
+        return False
     try:
         a = torch.randn(8, 8, dtype=torch.bfloat16, device='cuda:0')
         _ = torch.matmul(a, a)

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
     AUDIO_CATALOG_BY_ID,
+    CATALOG_BY_FILENAME,
     CATALOG_BY_ID,
     DEFAULT_AUDIO_MODEL_ID,
     DEFAULT_INTERPOLATION_MODEL_ID,
@@ -45,7 +47,12 @@ from localsr.core.preparation import (
     abandoned_work_running,
     bounded_preparation,
 )
-from localsr.core.rocm_env import configure_rocm_env
+from localsr.core.rocm_env import (
+    MIOPEN_GEMM_ENV,
+    configure_rocm_env,
+    model_allows_gfx906_gemm,
+    target_device_is_gfx906,
+)
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.core.triton_runtime import configure_triton_cache
 from localsr.protocol.messages import (
@@ -138,9 +145,56 @@ def _flush_cuda_cache_if_loaded() -> None:
         pass
 
 
+# Internal marker set on isolated child workers spawned when a gfx906 worker switches
+# between GEMM-allowlisted and GEMM-disabled models (MIOpen caches MIOPEN_DEBUG_CONV_GEMM
+# per process). Explicit user settings before startup always take precedence.
+_GFX906_GEMM_ISOLATED_ENV = "LOCALSR_ROCM_GEMM_ISOLATED"
+_USER_SET_MIOPEN_GEMM = MIOPEN_GEMM_ENV in os.environ and not os.environ.get(
+    _GFX906_GEMM_ISOLATED_ENV
+)
+_GFX906_MODEL_REQUESTS = frozenset(
+    {
+        "job_request",
+        "image_batch_request",
+        "video_job_request",
+        "edit_job_request",
+        "patch_request",
+        "prepare_request",
+        "benchmark_request",
+        "speed_probe_request",
+    }
+)
+_GFX906_STEP_MODEL_HINTS: dict[str, str] = {
+    "remove_background": "birefnet",
+    "faces": "localsr_faces_x1",
+    "colour": "ddcolor",
+    "lowlight": "cidnet",
+    "dereflect": "dereflect",
+    "repair": "repair",
+    "remove": "remove",
+    "text": "text",
+}
+_ISOLATED_TERMINAL_TYPES = frozenset(
+    {
+        "job_completed",
+        "video_job_completed",
+        "job_cancelled",
+        "job_failed",
+        "patch_ready",
+        "patch_cancelled",
+        "patch_failed",
+        "benchmark_completed",
+        "benchmark_cancelled",
+        "benchmark_failed",
+        "speed_probe_done",
+    }
+)
+
 # Configure ROCm AOTriton/MIOpen defaults and persistent Linux Triton/Inductor caches
-# before torch or MIOpen load.
-configure_rocm_env()
+# before torch or MIOpen load. On gfx906, MIOPEN_DEBUG_CONV_GEMM is decided per model
+# when the first GPU request arrives so allowlisted models (FlashVSR, SeedVR2, BiRefNet)
+# keep GEMM enabled without paying the 6-8.5x slowdown.
+configure_rocm_env(set_miopen_gemm=False)
 configure_triton_cache()
 
 if TYPE_CHECKING:
@@ -694,6 +748,8 @@ class WorkerServer:
         self._early_batch_announced: set[str] = set()
         # Probes that come while a job runs, and the thread that answers them (EQ E-2).
         self._probe_queue: queue.Queue | None = None
+        # Locked MIOpen GEMM mode on gfx906 ("allow" = unset, "disable" = "0", None = unlocked).
+        self._gfx906_gemm_mode: str | None = None
 
     @property
     def model_adapter(self):
@@ -1568,6 +1624,317 @@ class WorkerServer:
             self._deactivate_job(patch_id)
             self.model_adapter.release()
 
+    def _model_token_for_path(self, model_path: Any) -> str | None:
+        if not isinstance(model_path, str) or not model_path.strip():
+            return None
+        filename = os.path.basename(model_path)
+        catalog_entry = CATALOG_BY_FILENAME.get(filename)
+        if catalog_entry is not None:
+            return catalog_entry.architecture or catalog_entry.model_id
+        if os.path.isfile(model_path):
+            inspect_fn = getattr(self.model_adapter, "inspect", None)
+            if callable(inspect_fn):
+                try:
+                    info = inspect_fn(model_path)
+                except (OSError, ValueError, RuntimeError, KeyError, ImportError):
+                    return filename
+                if getattr(info, "architecture", None):
+                    return str(info.architecture)
+        return filename
+
+    def _models_from_image_data(self, item: dict[str, Any]) -> list[str]:
+        models: list[str] = []
+        stages = item.get("stages")
+        has_stage_list = isinstance(stages, list) and len(stages) > 0
+        if has_stage_list:
+            for stage in stages:
+                if not isinstance(stage, dict):
+                    continue
+                if stage.get("enabled") is False:
+                    continue
+                model_id = stage.get("model_id")
+                model_path = stage.get("model_path")
+                step_id = str(stage.get("step") or stage.get("step_id") or "").strip().lower()
+                if isinstance(model_id, str) and model_id.strip():
+                    models.append(model_id)
+                elif isinstance(model_path, str) and model_path.strip():
+                    token = self._model_token_for_path(model_path)
+                    if token:
+                        models.append(token)
+                elif step_id in _GFX906_STEP_MODEL_HINTS:
+                    models.append(_GFX906_STEP_MODEL_HINTS[step_id])
+        if not has_stage_list or item.get("model_path"):
+            token = self._model_token_for_path(item.get("model_path"))
+            if token:
+                models.append(token)
+        return models
+
+    def _gfx906_models_for_request(
+        self, req_type: str, data: dict[str, Any]
+    ) -> tuple[str | None, list[str]]:
+        if req_type == "video_job_request":
+            device = str(data.get("device") or "")
+            model_kind = str(data.get("model_kind") or "spandrel_image").strip().lower()
+            if model_kind in {"flashvsr", "seedvr2"}:
+                return device, [model_kind]
+            if model_kind != "spandrel_image":
+                return device, [model_kind]
+            models = self._models_from_image_data(data)
+            if str(data.get("interpolation") or "off") != "off":
+                models.append("rife")
+            return device, models
+        if req_type in {"job_request", "prepare_request"}:
+            return str(data.get("device") or ""), self._models_from_image_data(data)
+        if req_type == "image_batch_request":
+            jobs = data.get("jobs")
+            if not isinstance(jobs, list) or not jobs:
+                return None, []
+            first_device = str(jobs[0].get("device") or "") if isinstance(jobs[0], dict) else ""
+            models: list[str] = []
+            for job in jobs:
+                if isinstance(job, dict):
+                    models.extend(self._models_from_image_data(job))
+            return first_device, models
+        if req_type == "patch_request":
+            device = str(data.get("device") or "")
+            model_kind = str(data.get("model_kind") or "").strip().lower()
+            if model_kind in {"flashvsr", "seedvr2"}:
+                return device, [model_kind]
+            return device, self._models_from_image_data(data)
+        if req_type == "edit_job_request":
+            return str(data.get("device") or ""), [str(data.get("model_id") or "edit")]
+        if req_type == "benchmark_request":
+            device = str(data.get("device") or "")
+            models = self._models_from_image_data(data)
+            raw_models = data.get("models")
+            if isinstance(raw_models, list):
+                for entry in raw_models:
+                    if isinstance(entry, dict):
+                        token = entry.get("model_id") or self._model_token_for_path(
+                            entry.get("model_path")
+                        )
+                        if token:
+                            models.append(str(token))
+                    elif isinstance(entry, str) and entry.strip():
+                        models.append(entry)
+            return device, models
+        if req_type == "speed_probe_request":
+            items = data.get("items")
+            if not isinstance(items, list) or not items:
+                return None, []
+            first_device = str(items[0].get("device") or "") if isinstance(items[0], dict) else ""
+            models = []
+            for item in items:
+                if isinstance(item, dict):
+                    token = item.get("model_id") or self._model_token_for_path(
+                        item.get("model_path")
+                    )
+                    if token:
+                        models.append(str(token))
+            return first_device, models
+        return None, []
+
+    def _gfx906_device_for_request(self, req_type: str, data: dict[str, Any]) -> str | None:
+        if req_type == "image_batch_request":
+            jobs = data.get("jobs")
+            if isinstance(jobs, list) and jobs and isinstance(jobs[0], dict):
+                return str(jobs[0].get("device") or "")
+            return None
+        if req_type == "speed_probe_request":
+            items = data.get("items")
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                return str(items[0].get("device") or "")
+            return None
+        return str(data.get("device") or "")
+
+    def _desired_gfx906_gemm_mode(self, msg: dict[str, Any]) -> str | None:
+        if _USER_SET_MIOPEN_GEMM or os.environ.get(_GFX906_GEMM_ISOLATED_ENV) == "1":
+            return None
+        req_type = msg.get("type")
+        data = msg.get("data")
+        if req_type not in _GFX906_MODEL_REQUESTS or not isinstance(data, dict):
+            return None
+        if not target_device_is_gfx906(self._gfx906_device_for_request(str(req_type), data)):
+            return None
+        _device, models = self._gfx906_models_for_request(str(req_type), data)
+        if models and all(model_allows_gfx906_gemm(m) for m in models):
+            return "allow"
+        return "disable"
+
+    def _prepare_gfx906_gemm_for_request(self, msg: dict[str, Any]) -> bool:
+        """Align process ``MIOPEN_DEBUG_CONV_GEMM`` with the request's models on gfx906.
+
+        MIOpen caches ``MIOPEN_DEBUG_CONV_GEMM`` once per process. The first gfx906 model
+        request sets (or leaves unset) the variable before MIOpen initializes and locks this
+        worker to that mode. Subsequent requests with a different mode run in a fresh child
+        worker process spawned with the required environment. Returns True when the request
+        was handled (or skipped for an incompatible idle prepare).
+        """
+        desired = self._desired_gfx906_gemm_mode(msg)
+        if desired is None:
+            return False
+        if self._gfx906_gemm_mode is None:
+            if desired == "disable":
+                os.environ[MIOPEN_GEMM_ENV] = "0"
+            else:
+                os.environ.pop(MIOPEN_GEMM_ENV, None)
+            self._gfx906_gemm_mode = desired
+            return False
+        if self._gfx906_gemm_mode == desired:
+            return False
+        if msg.get("type") == "prepare_request":
+            return True
+        self.preparer.finish()
+        self._release_lowlight_analyses()
+        _release_adapter(self._model_adapter)
+        _release_engine_under_pressure(self._engine)
+        gc.collect()
+        _flush_cuda_cache_if_loaded()
+        self._run_isolated_gfx906_request(msg, desired)
+        return True
+
+    def _run_isolated_gfx906_request(self, msg: dict[str, Any], desired: str) -> None:
+        """Run one request in a short-lived child worker with the required gfx906 GEMM env."""
+        req_type = str(msg.get("type") or "")
+        data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+        job_id = str(data.get("job_id") or data.get("patch_id") or "")
+        expected_terminals = 1
+        if req_type == "image_batch_request" and isinstance(data.get("jobs"), list):
+            expected_terminals = max(1, len(data["jobs"]))
+            if not job_id and data["jobs"] and isinstance(data["jobs"][0], dict):
+                job_id = str(data["jobs"][0].get("job_id") or "")
+
+        cmd = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            cmd += ["-m", "localsr.worker.server"]
+        child_env = dict(os.environ)
+        child_env[_GFX906_GEMM_ISOLATED_ENV] = "1"
+        if desired == "disable":
+            child_env[MIOPEN_GEMM_ENV] = "0"
+        else:
+            child_env.pop(MIOPEN_GEMM_ENV, None)
+
+        send_message(
+            LogMessage(
+                level="info",
+                message=(
+                    f"Starting isolated gfx906 worker for {req_type} "
+                    f"(MIOPEN_DEBUG_CONV_GEMM={'0' if desired == 'disable' else 'unset'})."
+                ),
+            )
+        )
+        if job_id:
+            self._activate_job(job_id)
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=child_env,
+            bufsize=1,
+        )
+        done_event = threading.Event()
+        stderr_lines: list[str] = []
+
+        def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                stderr_lines.append(line.rstrip())
+                if len(stderr_lines) > 40:
+                    del stderr_lines[:-40]
+
+        def _watch_cancel() -> None:
+            sent_cancel = False
+            while not done_event.wait(0.05):
+                if self.shutdown_event.is_set():
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    return
+                if not sent_cancel and self.cancel_event.is_set() and job_id:
+                    sent_cancel = True
+                    try:
+                        assert proc.stdin is not None
+                        proc.stdin.write(
+                            json.dumps({"type": "cancel_request", "data": {"job_id": job_id}})
+                            + "\n"
+                        )
+                        proc.stdin.flush()
+                    except OSError:
+                        return
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        cancel_thread = threading.Thread(target=_watch_cancel, daemon=True)
+        stderr_thread.start()
+        cancel_thread.start()
+
+        terminals_seen = 0
+        request_sent = False
+        try:
+            assert proc.stdout is not None and proc.stdin is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msg_type = parsed.get("type")
+                if msg_type == "worker_ready":
+                    if not request_sent:
+                        proc.stdin.write(json.dumps(msg) + "\n")
+                        proc.stdin.flush()
+                        request_sent = True
+                    continue
+                if msg_type == "result_picture_ready":
+                    continue
+                with print_lock:
+                    sys.stdout.write(line + "\n")
+                    sys.stdout.flush()
+                if msg_type in _ISOLATED_TERMINAL_TYPES:
+                    terminals_seen += 1
+                    if terminals_seen >= expected_terminals:
+                        break
+            try:
+                proc.stdin.write(json.dumps({"type": "shutdown_request", "data": {}}) + "\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=15.0)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5.0)
+        finally:
+            done_event.set()
+            stderr_thread.join(timeout=2.0)
+            cancel_thread.join(timeout=2.0)
+            if job_id:
+                self._deactivate_job(job_id)
+
+        if terminals_seen < expected_terminals:
+            tail = " | ".join(stderr_lines[-5:]) if stderr_lines else f"exit code {proc.returncode}"
+            detail = f"Isolated gfx906 worker exited before finishing ({tail})."
+            if req_type == "patch_request" and job_id:
+                send_message(PatchFailed(patch_id=job_id, error_message=detail))
+            elif req_type == "benchmark_request" and job_id:
+                send_message(BenchmarkFailed(job_id=job_id, error_message=detail))
+            elif job_id:
+                send_message(JobFailed(job_id=job_id, error_message=detail))
+            else:
+                send_message(LogMessage(level="error", message=detail))
+
     def _restart_if_required(self) -> None:
         """After a lost device, exit as soon as the failure is reported. Freeing the sessions
         of a lost device can hang, and the desktop app restarts a worker that exits."""
@@ -1672,6 +2039,11 @@ class WorkerServer:
 
                 if req_type in JOB_REQUESTS:
                     self._release_lowlight_analyses()
+
+                if req_type in _GFX906_MODEL_REQUESTS and self._prepare_gfx906_gemm_for_request(
+                    msg
+                ):
+                    continue
 
                 if req_type == "handshake_request":
                     timing_clock_received_ns = timing_now_ns()

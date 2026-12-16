@@ -147,7 +147,8 @@ def test_shared_helper_detects_native_bf16_on_cuda_and_rocm(monkeypatch):
     assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=False) == torch.bfloat16
 
     # ROCm Radeon VII (gfx906): torch.cuda.is_bf16_supported(including_emulation=False) lies
-    # and returns True on HIP; our helper checks gcnArchName and reports False.
+    # and returns True on HIP; our helper checks gcnArchName, reports False, and refuses
+    # emulated bf16 (8-85x slower and broken on gfx906) even when allow_emulated_bf16=True.
     _patch_fake_gpu(
         monkeypatch,
         hip="7.2.0",
@@ -158,8 +159,7 @@ def test_shared_helper_detects_native_bf16_on_cuda_and_rocm(monkeypatch):
     assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=True) == torch.float16
     assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=False) == torch.float32
     assert (
-        choose_cuda_bf16_dtype("cuda:0", fp16_safe=False, allow_emulated_bf16=True)
-        == torch.bfloat16
+        choose_cuda_bf16_dtype("cuda:0", fp16_safe=False, allow_emulated_bf16=True) == torch.float32
     )
 
     # ROCm RX 9060 XT (gfx1200): native bf16.

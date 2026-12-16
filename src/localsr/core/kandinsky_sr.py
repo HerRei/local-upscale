@@ -1126,7 +1126,10 @@ def load(
     from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
 
     configure_rocm_env_for_device(
-        admission.device.type, getattr(admission.device, "index", None), torch_module=torch
+        admission.device.type,
+        getattr(admission.device, "index", None),
+        torch_module=torch,
+        model=model.model_id,
     )
 
     release_limit = getattr(engine, "release_gpu_memory_limit", None)

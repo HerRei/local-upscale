@@ -936,7 +936,9 @@ def run_two_phase_edit(
             torch_device, use_flash_attention=use_flash_attention
         )
         sdpa_use_flash = True if flash_enabled else False
-        added_rocm_env = configure_rocm_env_for_device(torch_device.type, torch_device.index)
+        added_rocm_env = configure_rocm_env_for_device(
+            torch_device.type, torch_device.index, model="kandinsky_i2i"
+        )
         arch = rocm_gfx_arch(torch_device.index, torch_module=torch)
         if flash_enabled:
             attention_kernel = f"rocm-aotriton-flash ({arch})" if arch else "rocm-aotriton-flash"

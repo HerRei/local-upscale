@@ -1374,6 +1374,16 @@ def _apply_torch_compile(model: torch.nn.Module, compile_args: Dict[str, Any],
         Compiled model, or original model if compilation fails
     """
     try:
+        if torch.cuda.is_available():
+            from localsr.core.triton_runtime import torch_compile_supported_for_device
+
+            if not torch_compile_supported_for_device("cuda", torch_module=torch):
+                debug.log(
+                    f"Skipping torch.compile for {model_type} on ROCm gfx906",
+                    category="setup",
+                    force=True,
+                )
+                return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, model_type, debug)
         
@@ -1428,6 +1438,16 @@ def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str,
         VAE model with compiled submodules
     """
     try:
+        if torch.cuda.is_available():
+            from localsr.core.triton_runtime import torch_compile_supported_for_device
+
+            if not torch_compile_supported_for_device("cuda", torch_module=torch):
+                debug.log(
+                    "Skipping torch.compile for VAE submodules on ROCm gfx906",
+                    category="setup",
+                    force=True,
+                )
+                return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, "VAE submodules", debug)
         
