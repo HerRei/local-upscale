@@ -190,7 +190,31 @@ def _resolve_torch_runtime_config(
             pass
 
     torch_dtype = resolve_torch_dtype(device, precision)
-    batched_lq = _env_toggle("LOCALSR_FLASHVSR_BATCHED_LQ", True)
+    default_batched_lq = True
+    if backend == "cuda":
+        from localsr.core.cuda_tuning import (
+            FLASHVSR_FP16_SWITCH,
+            cuda_tuning_disabled,
+            detect_cuda_device_info,
+            select_cuda_flashvsr_dtype,
+            select_cuda_flashvsr_lq_batched,
+        )
+
+        info = detect_cuda_device_info(device)
+        default_batched_lq = select_cuda_flashvsr_lq_batched(info=info)
+        # An engine dtype or global precision override takes priority over the tuning switch.
+        if (
+            info is not None
+            and info.arch_class == "turing"
+            and torch_dtype == torch.float16
+            and all(
+                os.environ.get(name, "").strip().lower() in ("", "auto")
+                for name in (FLASHVSR_TORCH_DTYPE_ENV, "LOCALSR_CUDA_NON_NATIVE_BF16")
+            )
+            and (cuda_tuning_disabled() or not _env_toggle(FLASHVSR_FP16_SWITCH, True))
+        ):
+            torch_dtype = select_cuda_flashvsr_dtype(info=info)
+    batched_lq = _env_toggle("LOCALSR_FLASHVSR_BATCHED_LQ", default_batched_lq)
     # Serial NHWC TCDecoder eliminates cuDNN NCHW<->NHWC transposes on NVIDIA CUDA (~16% of GPU
     # time on L4) with zero extra VRAM; never enabled by default on ROCm (2.25x slower on gfx1200).
     default_channels_last = (

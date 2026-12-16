@@ -779,7 +779,9 @@ def test_engine_auto_dtype_turing_fp16_and_cuda_serial_channels_last(monkeypatch
         ),
     )
 
-    # 1. NVIDIA Turing (sm_75, Tesla T4): defaults to float16 + serial channels_last + batched LQ.
+    # 1. NVIDIA Turing (sm_75, Tesla T4): defaults to float16 + serial channels_last.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (7, 5))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _dev: (14 * 1024**3, 16 * 1024**3))
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(
@@ -792,7 +794,7 @@ def test_engine_auto_dtype_turing_fp16_and_cuda_serial_channels_last(monkeypatch
     monkeypatch.delenv("LOCALSR_FLASHVSR_BATCHED_LQ", raising=False)
     eng_t4 = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
     assert captured["dtype"] == torch.float16
-    assert captured["pipe"].batched_lq_proj is True
+    assert captured["pipe"].batched_lq_proj is False
     assert captured["pipe"].tcd_channels_last is True
     assert captured["pipe"].decoder_formats == [torch.channels_last]
     eng_t4.close()
@@ -800,12 +802,16 @@ def test_engine_auto_dtype_turing_fp16_and_cuda_serial_channels_last(monkeypatch
     # Env override forces bfloat16 & disables channels_last.
     monkeypatch.setenv("LOCALSR_FLASHVSR_TORCH_DTYPE", "bfloat16")
     monkeypatch.setenv("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", "0")
+    monkeypatch.setenv("LOCALSR_FLASHVSR_BATCHED_LQ", "1")
     eng_t4_ov = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
     assert captured["dtype"] == torch.bfloat16
     assert captured["pipe"].tcd_channels_last is False
+    assert captured["pipe"].batched_lq_proj is True
     eng_t4_ov.close()
+    monkeypatch.delenv("LOCALSR_FLASHVSR_BATCHED_LQ")
 
     # 2. NVIDIA Ada (sm_89, L4): defaults to bfloat16 + serial channels_last + batched LQ.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (8, 9))
     monkeypatch.delenv("LOCALSR_FLASHVSR_TORCH_DTYPE", raising=False)
     monkeypatch.delenv("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", raising=False)
     monkeypatch.setattr(

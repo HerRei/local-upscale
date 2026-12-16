@@ -43,6 +43,21 @@ def directml_available() -> bool:
         return False
 
 
+def cuda_ep_available() -> bool:
+    """Whether ONNX Runtime with ``CUDAExecutionProvider`` and the ``onnx`` exporter are importable."""
+    from importlib.util import find_spec
+
+    if find_spec("onnx") is None:
+        return False
+    try:
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except (ImportError, OSError, RuntimeError):
+        return False
+
+
 class _ChannelLayerNorm(torch.nn.Module):
     """Express NAFNet's channel normalization as the native ONNX operation."""
 
@@ -173,6 +188,7 @@ ROUTE_CONFIGS = {
         ("fp32-accuracy-basic", {"load_config": _OPENVINO_ACCURACY}, "basic"),
     ),
     "QNNExecutionProvider": (("npu-fp16", {}, "all"),),
+    "CUDAExecutionProvider": (("default", {}, "all"),),
     "CPUExecutionProvider": (("default", {}, "all"),),
 }
 # The NPU has one precision; its compiled programs are kept in the check cache, because
@@ -268,6 +284,11 @@ def _open_ep_session(ort, graph: bytes, options, route: "OnnxRoute", provider_op
         raise RuntimeError(f"Requested ONNX provider is unavailable: {route.provider}")
     providers: list = [route.provider]
     if route.provider == "DmlExecutionProvider":
+        providers = [
+            (route.provider, {"device_id": str(route.device_index), **provider_options}),
+            "CPUExecutionProvider",
+        ]
+    elif route.provider == "CUDAExecutionProvider":
         providers = [
             (route.provider, {"device_id": str(route.device_index), **provider_options}),
             "CPUExecutionProvider",

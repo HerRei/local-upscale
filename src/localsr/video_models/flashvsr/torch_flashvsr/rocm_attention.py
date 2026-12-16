@@ -463,12 +463,14 @@ def _flex_sparse_attention(
     return torch.where(valid[..., None], out, 0)
 
 
+_FAILED_DEFAULT_FLEX: set[tuple[str, torch.dtype]] = set()
 _AUTO_BACKEND_CACHE: dict[tuple[str, str, str], str] = {}
 
 
 def reset_auto_backend_cache() -> None:
     """Clear cached per-device auto attention backend probe verdicts (used in tests)."""
     _AUTO_BACKEND_CACHE.clear()
+    _FAILED_DEFAULT_FLEX.clear()
 
 
 def _device_arch_key(device: torch.device) -> tuple[str, int, int, str]:
@@ -580,7 +582,8 @@ def sparse_attention(q, k, v, mask):
     if mask.shape != expected or mask.dtype != torch.bool or mask.device != q.device:
         raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
 
-    backend = os.environ.get("FLASHVSR_ATTENTION", "auto")
+    explicit_backend = os.environ.get("FLASHVSR_ATTENTION", "").strip()
+    backend = explicit_backend or "auto"
     if backend not in _VALID_ATTENTION_BACKENDS:
         raise ValueError(
             "FLASHVSR_ATTENTION must be one of " + ", ".join(_VALID_ATTENTION_BACKENDS)
@@ -588,6 +591,29 @@ def sparse_attention(q, k, v, mask):
     precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
     if precision not in ("native", "fp32"):
         raise ValueError("FLASHVSR_ROCM_PRECISION must be native or fp32")
+
+    if not explicit_backend and precision == "native" and not getattr(torch.version, "hip", None):
+        from localsr.core.cuda_tuning import select_cuda_flashvsr_sparse_attention
+
+        # Use the measured CUDA default with a per-device/dtype fallback on compile or run errors.
+        default_backend = select_cuda_flashvsr_sparse_attention(q.device)
+        if default_backend == "flex" or q.device.type == "cuda":
+            backend = default_backend
+            if backend == "flex":
+                key = (_device_arch_key(q.device)[0], q.dtype)
+                if key not in _FAILED_DEFAULT_FLEX:
+                    try:
+                        return _flex_sparse_attention(
+                            q, k, v, mask, dynamic=False, precision=precision
+                        )
+                    except Exception as error:  # noqa: BLE001
+                        logger.warning(
+                            "FlashVSR FlexAttention failed on %s (%s); using gather.",
+                            q.device,
+                            error,
+                        )
+                        _FAILED_DEFAULT_FLEX.add(key)
+                backend = "gather"
 
     if backend == "auto":
         backend = (
