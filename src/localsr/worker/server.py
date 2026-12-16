@@ -2954,6 +2954,8 @@ class WorkerServer:
         memory.configure(target_width, target_height, min(window, memory.latest.clip_frames))
         if model_kind == "seedvr2":
             engine_options["output_size"] = (target_width, target_height)
+            if device_str.startswith("cuda"):
+                engine_options["total_frames"] = total_frames
         scratch_dir = _video_scratch_directory(data)
 
         def build_engine():
@@ -2981,7 +2983,11 @@ class WorkerServer:
             return built
 
         engine = build_engine()
-        window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
+        engine_window = max(1, int(getattr(engine, "max_temporal_window", window)))
+        if bool(getattr(engine, "adaptive_temporal_window", False)):
+            window = engine_window
+        else:
+            window = min(window, engine_window)
         overlap = min(overlap, window - 1)
         overlap = min(overlap, max(0, int(getattr(engine, "max_temporal_overlap", overlap))))
         # An engine that blends the frames a chunk shares with the previous one (Kandinsky
@@ -2996,6 +3002,9 @@ class WorkerServer:
         def rebuild_engine() -> None:
             nonlocal engine
             saved_tail = list(getattr(engine, "_tail", ())) if engine is not None else []
+            vae_retries = 0
+            if model_kind == "seedvr2" and device_str.startswith("cuda"):
+                vae_retries = getattr(getattr(engine, "runner", None), "vae_fp32_retries", 0)
             backend_kind = getattr(engine, "_backend", None)
             if engine is not None:
                 for method_name in ("close", "release"):
@@ -3009,6 +3018,8 @@ class WorkerServer:
             engine = None
             reset_gpu_after_sleep(device_str, backend=backend_kind, model_kind=model_kind)
             engine = build_engine()
+            if vae_retries:
+                engine.runner.vae_fp32_retries = vae_retries
             if saved_tail and hasattr(engine, "_tail"):
                 engine._tail = saved_tail
 

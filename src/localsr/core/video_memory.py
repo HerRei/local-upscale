@@ -268,6 +268,8 @@ def seed_memory_plan(
     free_bytes: int = 0,
     dit_bytes: int = 0,
     output_size: tuple[int, int] | None = None,
+    total_frames: int = 0,
+    vae_fp16: bool = False,
 ) -> SeedMemoryPlan:
     if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
         return SeedMemoryPlan(False, 5, 128, 0, False)
@@ -282,22 +284,27 @@ def seed_memory_plan(
         )
 
     width, height = output_size or (1280, 720)
-    pixels = width * height
-    # L4 measured a +3.2 GIB peak with resident 3B FP8. Keep workspace for
-    # both VAE and diffusion on top of weights, including full-frame buffers.
-    activation_bytes = int((3.5 + 2 * pixels / (1280 * 720)) * GIB)
+    # Pad like the VAE. L4 residency added 3.2 GiB. T4 round 5 used 5.50 GiB
+    # reserved at 704x576 and 33 frames with phase offload. Include resident
+    # weights separately and leave space for an FP32 VAE retry and allocator slack.
+    pixels = ((width + 15) // 16 * 16) * ((height + 15) // 16 * 16)
+    area = pixels / (1280 * 720)
+    activation_bytes = int((3.5 + 2 * area) * GIB)
+    # At the T4 test size, the allocator reserve grew by 0.118 GiB per
+    # added frame. Round the allowance up to 0.132 GiB at that size.
+    per_frame_bytes = max(1, int(0.30 * area * GIB))
     keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
     spare = free_bytes - (dit_bytes if keep_resident else GIB)
-    # A 512 px tile alone requested 8.44 GIB on T4. Leave it as a bench
-    # option while its quality and allocator requirements are measured.
-    tile = 256 if spare >= activation_bytes + 3 * GIB else 128
     clip_frames = 5
-    if (
-        os.environ.get("LSR_SEEDVR2_CUDA_BATCH9") == "1"
-        and keep_resident
-        and spare >= 2 * activation_bytes
-    ):
-        clip_frames = 9
+    if total_frames > 0:
+        if keep_resident:
+            clip_frames += max(0, spare - activation_bytes) // per_frame_bytes
+        clip_frames = 1 + 4 * ((min(clip_frames, total_frames) - 1) // 4)
+
+    # T4 round 5 validated 128 px tiles. Larger tiles need spare workspace
+    # after selecting the temporal window, and must leave room for a retry.
+    batch_workspace = activation_bytes + max(0, clip_frames - 5) * per_frame_bytes
+    tile = 256 if not vae_fp16 and spare >= batch_workspace + 3 * GIB else 128
     swap = not keep_resident and (low_memory or bool(free_bytes))
     return SeedMemoryPlan(swap, clip_frames, tile, 32 if swap else 0, swap, keep_resident)
 

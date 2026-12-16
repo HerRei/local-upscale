@@ -265,3 +265,160 @@ def test_gguf_fp32_fallback_dequantizes_without_fp16_overflow():
     layer.load_quantized_weight(quantized)
     weight = layer.get_dequantized_weight_for_compute(torch.ones(1, 32, dtype=torch.float32))
     torch.testing.assert_close(weight, torch.full((1, 32), 140_000.0))
+
+
+@pytest.mark.parametrize(
+    ("free_gib", "clip_length", "expected"), [(14, 33, 33), (14, 32, 29), (3, 33, 5)]
+)
+def test_t4_window_uses_free_vram_and_valid_clip_length(free_gib, clip_length, expected):
+    plan = seed_memory_plan(
+        "cuda:0",
+        True,
+        free_bytes=free_gib * 2**30,
+        dit_bytes=2 * 2**30,
+        output_size=(704, 576),
+        total_frames=clip_length,
+        vae_fp16=True,
+    )
+    assert plan.clip_frames == expected
+    assert plan.vae_tile_size == 128
+    assert plan.keep_dit_resident == (free_gib == 14)
+    assert bool(plan.blocks_to_swap) == (free_gib == 3)
+
+
+def test_seedvr2_vae_retries_both_stages_and_warns_once(monkeypatch, capsys):
+    from omegaconf import OmegaConf
+
+    from localsr.video_models.seedvr2.vendor.core.infer import VideoDiffusionInfer
+
+    conv = torch.nn.Conv3d(1, 1, 1, bias=False)
+    conv.weight.data.fill_(400.0)
+    vae = torch.nn.Module()
+    vae.add_module("conv", conv)
+    observed = []
+
+    def forward(value, **_kwargs):
+        result = conv(value)
+        observed.append(result.dtype)
+        # At FP16, 400 * 400 overflows exactly as a real convolution could.
+        return SimpleNamespace(latent=result, sample=result)
+
+    vae.encode = forward
+    vae.decode = forward
+    config = OmegaConf.create({"vae": {"dtype": "float32", "scaling_factor": 1, "grouping": False}})
+    runner = VideoDiffusionInfer(config, Debug(enabled=False))
+    runner.vae = vae
+    runner._vae_fp16_autocast = True
+    runner._vae_device = torch.device("cuda:2")
+    autocast = torch.autocast
+    monkeypatch.setattr(torch, "autocast", lambda _device, *a, **kw: autocast("cpu", *a, **kw))
+    monkeypatch.setattr(torch.cuda, "get_rng_state", lambda _device: torch.random.get_rng_state())
+    monkeypatch.setattr(
+        torch.cuda, "set_rng_state", lambda state, _device: torch.random.set_rng_state(state)
+    )
+
+    small = torch.ones(1, 1, 1, 1)
+    large = small * 400
+    assert torch.isfinite(runner.vae_encode([small])[0]).all()
+    encoded = runner.vae_encode([large])[0]
+    decoded = runner.vae_decode([encoded.new_full(encoded.shape, 400)])[0]
+    assert (encoded == 160_000).all() and (decoded == 160_000).all()
+    assert observed == [torch.float16, torch.float16, torch.float32, torch.float16, torch.float32]
+    assert capsys.readouterr().err.count("Retrying SeedVR2 VAE in FP32") == 1
+
+
+def test_bench_combined_variant_records_each_run(monkeypatch, tmp_path):
+    import json
+    import sys
+
+    from scripts import bench_seedvr2_perf as bench
+
+    output = tmp_path / "bench.jsonl"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench_seedvr2_perf.py",
+            "--device",
+            "cuda:0",
+            "--variant",
+            "fp16_gemm_fp16_vae",
+            "--out",
+            str(output),
+        ],
+    )
+
+    def run_once(_args, variant):
+        return {"variant": variant, "seconds_total": 1.25}, []
+
+    monkeypatch.setattr(bench, "run_once", run_once)
+    assert bench.main() == 0
+    assert json.loads(output.read_text())["runs_total_s"] == [1.25]
+
+
+def test_turing_q4_engine_selects_fp16_kernels_and_fp32_dit(monkeypatch, tmp_path):
+    from localsr.core import cuda_precision
+    from localsr.video_models.seedvr2 import engine
+
+    (tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf").write_bytes(b"test")
+    device = torch.device("cuda:2")
+    monkeypatch.delenv(cuda_precision.NON_NATIVE_BF16_ENV, raising=False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda selected: (7, 5))
+
+    def native_bf16(selected, **_kwargs):
+        assert selected == device
+        return False
+
+    monkeypatch.setattr(cuda_precision, "cuda_supports_native_bf16", native_bf16)
+    monkeypatch.setattr(engine, "read_memory", lambda _device: {"device_free_memory": 14 * 2**30})
+    monkeypatch.setattr(engine, "load_text_embeddings", lambda *args: {})
+    monkeypatch.setattr(engine, "prepare_runner", lambda **kwargs: (object(), {}))
+    loaded = engine.SeedVR2Engine(
+        str(tmp_path), str(device), "fp16", total_frames=33, output_size=(704, 576)
+    )
+    assert loaded.ctx["compute_dtype"] == torch.float32
+    assert loaded.ctx["vae_fp16_autocast"] and loaded.ctx["dit_fp16_gemm"]
+    assert loaded.ctx["dit_offload_device"] is None
+    assert loaded.max_temporal_window == 33
+
+    monkeypatch.setenv("LSR_SEEDVR2_CUDA_FP16_GEMM", "0")
+    monkeypatch.setenv("LSR_SEEDVR2_CUDA_FP16_VAE", "0")
+    monkeypatch.setenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "0")
+    loaded = engine.SeedVR2Engine(
+        str(tmp_path), str(device), "fp16", total_frames=33, output_size=(704, 576)
+    )
+    assert loaded.ctx["compute_dtype"] == torch.float32
+    assert not loaded.ctx["vae_fp16_autocast"] and not loaded.ctx["dit_fp16_gemm"]
+    assert loaded.max_temporal_window == 5
+
+
+def test_fp16_linear_gemm_keeps_large_values_in_fp32(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+    matmul = SimpleNamespace(
+        allow_fp16_reduced_precision_reduction=True,
+        allow_fp16_accumulation=True,
+    )
+    monkeypatch.setattr(torch.backends.cuda, "matmul", matmul)
+    mm = torch.mm
+    calls = []
+
+    def fp32_accumulate(lhs, rhs, *, out_dtype):
+        assert lhs.dtype == rhs.dtype == torch.float16
+        assert torch.isfinite(lhs).all()
+        assert out_dtype == torch.float32
+        assert not matmul.allow_fp16_reduced_precision_reduction
+        assert not matmul.allow_fp16_accumulation
+        calls.append(True)
+        return mm(lhs.float(), rhs.float())
+
+    monkeypatch.setattr(torch, "mm", fp32_accumulate)
+    linear = torch.nn.Linear(2, 1, bias=False)
+    linear.weight.data.fill_(2)
+    model = CompatibleDiT(
+        linear, Debug(enabled=False), torch.float32, device=torch.device("cuda:0"), fp16_gemm=True
+    )
+    actual = model(torch.full((1, 2), 100_000.0))
+    torch.testing.assert_close(actual, torch.full((1, 1), 400_000.0))
+    assert actual.dtype == torch.float32 and calls == [True]
+    assert matmul.allow_fp16_reduced_precision_reduction and matmul.allow_fp16_accumulation

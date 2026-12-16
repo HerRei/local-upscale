@@ -908,6 +908,8 @@ def _configure_runner_settings(
     runner._vae_offload_device = ctx['vae_offload_device']
     runner._tensor_offload_device = ctx['tensor_offload_device']
     runner._compute_dtype = ctx['compute_dtype']
+    runner._vae_fp16_autocast = ctx.get('vae_fp16_autocast', False)
+    runner._dit_fp16_gemm = ctx.get('dit_fp16_gemm', False)
 
     runner.debug = debug
 
@@ -1128,11 +1130,12 @@ def _setup_vae_model(
 
         runner.config.vae.model = OmegaConf.merge(runner.config.vae.model, vae_config)
         
-        # Set VAE dtype from runner's compute_dtype
-        compute_dtype = getattr(runner, '_compute_dtype', torch.bfloat16)
-        vae_dtype_str = str(compute_dtype).split('.')[-1]
-        runner.config.vae.dtype = vae_dtype_str
-        runner._vae_dtype_override = compute_dtype
+        vae_dtype = (
+            torch.float32 if runner._vae_fp16_autocast
+            else getattr(runner, '_compute_dtype', torch.bfloat16)
+        )
+        runner.config.vae.dtype = str(vae_dtype).split('.')[-1]
+        runner._vae_dtype_override = vae_dtype
         
         vae_checkpoint_path = find_model_file(vae_model, base_cache_dir)
         runner = prepare_model_structure(runner, "vae", vae_checkpoint_path, 
@@ -1187,6 +1190,7 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
             compute_dtype = getattr(runner, '_compute_dtype', torch.bfloat16)
             model = CompatibleDiT(
                 model, debug, compute_dtype=compute_dtype, device=runner._dit_device,
+                fp16_gemm=getattr(runner, '_dit_fp16_gemm', False),
             )
             debug.end_timer("CompatibleDiT", "Compatibility wrapper application")
         else:

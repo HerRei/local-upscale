@@ -139,6 +139,7 @@ class SeedVR2Engine:
         low_memory: bool = True,
         model_id: str = "",
         output_size: tuple[int, int] | None = None,
+        total_frames: int = 0,
     ) -> None:
         del precision  # SeedVR2 selects a safe compute dtype for its device.
         self.bundle_dir = Path(bundle_dir)
@@ -196,6 +197,9 @@ class SeedVR2Engine:
             tensor_offload_device=None,
             debug=self.debug,
         )
+        # The real-weight FP16 GEMM quality run used the 3B Q4 checkpoint.
+        if self.ctx.get("dit_fp16_gemm"):
+            self.ctx["dit_fp16_gemm"] = "3b-q4" in self.dit_model.lower()
         dit_bytes = checkpoint.stat().st_size
         if self.ctx["compute_dtype"] == torch.float32 and checkpoint.suffix != ".gguf":
             dit_bytes *= 4 if "fp8" in checkpoint.name else 2
@@ -204,12 +208,19 @@ class SeedVR2Engine:
 
         if "fp8" in self.dit_model and os.getenv(SEEDVR2_FP8_RESIDENT_SWITCH) == "0":
             dit_bytes = 0
+        self.adaptive_temporal_window = (
+            self.device.startswith("cuda")
+            and total_frames > 0
+            and os.getenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") != "0"
+        )
         plan = seed_memory_plan(
             self.device,
             low_memory,
             free_bytes=memory.get("device_free_memory", 0),
             dit_bytes=dit_bytes,
             output_size=frame_size,
+            total_frames=total_frames,
+            vae_fp16=self.ctx.get("vae_fp16_autocast", False),
         )
         self.memory_plan = plan
         self.max_temporal_window = plan.clip_frames

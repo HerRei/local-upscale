@@ -389,6 +389,21 @@ def setup_generation_context(
         'comfyui_available': comfyui_available,
     }
     
+    if vae_device.type == 'cuda':
+        from localsr.core.cuda_precision import cuda_supports_native_bf16
+
+        ctx['vae_fp16_autocast'] = (
+            os.getenv("LSR_SEEDVR2_CUDA_FP16_VAE", "1") != "0"
+            and not cuda_supports_native_bf16(vae_device)
+        )
+    ctx['dit_fp16_gemm'] = (
+        dit_device.type == 'cuda'
+        and torch.version.hip is None
+        and ctx['compute_dtype'] == torch.float32
+        and os.getenv("LSR_SEEDVR2_CUDA_FP16_GEMM", "1") != "0"
+        and torch.cuda.get_device_capability(dit_device) == (7, 5)
+    )
+
     if debug:
         # Build device configuration summary
         offload_info = []

@@ -729,7 +729,7 @@ class CompatibleDiT(torch.nn.Module):
     - MPS Compatibility: Unified dtype conversion for Apple Silicon backends
     """
     
-    def __init__(self, dit_model, debug: 'Debug', compute_dtype: torch.dtype = torch.bfloat16, skip_conversion: bool = False, device: torch.device | None = None):
+    def __init__(self, dit_model, debug: 'Debug', compute_dtype: torch.dtype = torch.bfloat16, skip_conversion: bool = False, device: torch.device | None = None, fp16_gemm: bool = False):
         super().__init__()
         validate_dit_compute_dtype(compute_dtype)
         self.dit_model = dit_model
@@ -754,6 +754,14 @@ class CompatibleDiT(torch.nn.Module):
         is_mps = device is not None and device.type == "mps"
         if not skip_conversion and (is_mps or compute_dtype == torch.float32):
             self._force_nadit_precision(target_dtype=compute_dtype)
+
+        self.fp16_gemm = fp16_gemm
+        if fp16_gemm:
+            if compute_dtype != torch.float32 or device is None or device.type != "cuda" or torch.version.hip:
+                raise ValueError("SeedVR2 FP16 GEMM requires FP32 DiT compute on NVIDIA CUDA.")
+            from ...cuda_math import configure_fp16_linear_gemm
+
+            configure_fp16_linear_gemm(self.dit_model)
 
         # Apply RoPE stabilization for numerical stability
         self.debug.log(f"Stabilizing RoPE computations for numerical stability", category="setup")
@@ -923,6 +931,11 @@ class CompatibleDiT(torch.nn.Module):
         
         # Execute forward pass
         try:
+            if self.fp16_gemm:
+                from ...cuda_math import fp32_gemm_accumulation
+
+                with fp32_gemm_accumulation():
+                    return self.dit_model(*args, **kwargs)
             return self.dit_model(*args, **kwargs)
         except Exception as e:
             self.debug.log(f"Forward pass error: {e}", level="ERROR", category="generation", force=True)

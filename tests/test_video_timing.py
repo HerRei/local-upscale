@@ -653,3 +653,36 @@ def test_external_ffmpeg_preserves_vfr_timestamps(tmp_path, video_codec):
     assert len(inter_times) == len(source_times)
     assert all(left < right for left, right in zip(inter_times, inter_times[1:], strict=False))
     assert inter_times == pytest.approx(source_times, abs=0.001)
+
+
+def test_cuda_seedvr2_worker_uses_the_planned_temporal_window(tmp_path, monkeypatch):
+    source = make_vfr(tmp_path / "source.mp4")
+    received = []
+
+    class PlannedEngine(IdentityEngine):
+        max_temporal_window = 9
+        adaptive_temporal_window = True
+
+        def process_frames(self, frames, **kwargs):
+            received.append((len(frames), kwargs["batch_size"]))
+            return super().process_frames(frames, **kwargs)
+
+    def build(*_args, **options):
+        assert options.get("total_frames") == 10
+        return PlannedEngine()
+
+    monkeypatch.setattr("localsr.worker.server.send_message", lambda _: None)
+    WorkerServer._run_temporal_video_job(
+        SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None),
+        "cuda-plan",
+        {
+            "video_path": str(source),
+            "output_video_path": str(tmp_path / "output.mp4"),
+            "device": "cuda:0",
+            "model_kind": "seedvr2",
+            "temporal_window": 5,
+            "temporal_overlap": 0,
+        },
+        build,
+    )
+    assert received == [(9, 9), (1, 9)]

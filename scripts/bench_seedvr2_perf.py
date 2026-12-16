@@ -66,6 +66,7 @@ ALL_VARIANTS = [
     "fp32_compute",
     "fp16_gemm_fp32",
     "fp16_vae_only",
+    "fp16_gemm_fp16_vae",
     "rocm_all_safe",
 ]
 
@@ -85,6 +86,7 @@ CUDA_ONLY_VARIANTS = {
     "fp32_compute",
     "fp16_gemm_fp32",
     "fp16_vae_only",
+    "fp16_gemm_fp16_vae",
     "rocm_all_safe",
 }
 
@@ -340,6 +342,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         "text_embed_load_s": 0.0,
     }
     dit_breakdown: dict[str, float] = {}
+    vae_probe: dict[str, Any] = {}
     cleanups: list[Any] = []
 
     def _wrap_attr(obj: Any, attr: str, key: str):
@@ -369,6 +372,64 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
     _wrap_attr(generation_phases, "manage_model_device", "model_move_s")
     _wrap_attr(memory_manager, "manage_model_device", "model_move_s")
     _wrap_attr(generation_phases, "lab_color_transfer", "color_fix_s")
+
+    def _watch_vae(stage: str, part: str):
+        runner = engine_obj.runner
+        attr = f"vae_{stage}"
+        run_stage = getattr(runner, attr)
+        vae_probe[f"{stage}_calls"] = 0
+        vae_probe[f"{stage}_nonfinite"] = 0
+        vae_probe[f"{stage}_fp32_retries"] = 0
+
+        def wrapped(items):
+            first_call = stage not in vae_probe
+            first_conv = []
+            hook = None
+            if first_call:
+                root = getattr(runner.vae, part, runner.vae)
+                conv = next(
+                    (
+                        m
+                        for m in root.modules()
+                        if isinstance(m, (torch.nn.Conv3d, torch.nn.Conv2d))
+                    ),
+                    None,
+                )
+                if conv is not None:
+
+                    def record_conv(layer, inputs, output):
+                        if not first_conv:
+                            first_conv.extend(
+                                (type(layer).__name__, str(inputs[0].dtype), str(output.dtype))
+                            )
+
+                    hook = conv.register_forward_hook(record_conv)
+            before = runner.vae_fp32_retries
+            try:
+                output = run_stage(items)
+            finally:
+                if hook is not None:
+                    hook.remove()
+            vae_probe[f"{stage}_calls"] += 1
+            vae_probe[f"{stage}_fp32_retries"] += runner.vae_fp32_retries - before
+            if not all(torch.isfinite(item).all().item() for item in output):
+                vae_probe[f"{stage}_nonfinite"] += 1
+            if first_call:
+                vae_probe[stage] = {
+                    "param_dtype": str(next(runner.vae.parameters()).dtype),
+                    "input_dtype": str(items[0].dtype),
+                    "first_conv_type_in_out": first_conv,
+                    "output_dtype": str(output[0].dtype),
+                }
+            return output
+
+        setattr(runner, attr, wrapped)
+        cleanups.append((runner, attr, run_stage))
+
+    # The round-five CUDA traces capture VAE runtime dtypes and non-finite clips.
+    if device.startswith("cuda"):
+        _watch_vae("encode", "encoder")
+        _watch_vae("decode", "decoder")
 
     if profile_dit:
         from localsr.video_models.seedvr2.vendor.models.dit_3b import (
@@ -410,7 +471,7 @@ def _instrument_pipeline(engine_obj: seedvr2_engine.SeedVR2Engine, device: str, 
         _wrap_dit_fn(gguf_ops.GGUFQuantizedLinear, "forward", "dit_gguf_linear_total_s")
 
     try:
-        yield timings, dit_breakdown
+        yield timings, dit_breakdown, vae_probe
     finally:
         for obj, attr, orig in reversed(cleanups):
             setattr(obj, attr, orig)
@@ -464,29 +525,9 @@ def _run_video_io_timing(
         return decode_s, encode_s
 
 
-def _fp16_gemm_fp32(input: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None):
-    """Benchmark reduced-precision GEMM operands with FP32 accumulators and output."""
-    dim = input.shape[-1]
-    matrix = input.reshape(-1, dim)
-    # Scale only rows with values near FP16's upper range. The surrounding
-    # residual, AdaLN, activation and normalization math stays FP32.
-    scale = (
-        torch.maximum(matrix.amax(dim=1, keepdim=True), -matrix.amin(dim=1, keepdim=True))
-        .div_(32752)
-        .clamp_min_(1)
-    )
-    lhs = (matrix / scale).to(torch.float16)
-    rhs = weight.to(torch.float16).t()
-    result = torch.mm(lhs, rhs, out_dtype=torch.float32).mul_(scale)
-    if bias is not None:
-        result.add_(bias)
-    return result.reshape(*input.shape[:-1], weight.shape[0])
-
-
 @contextlib.contextmanager
 def _variant_context(variant: str, device: str):
     """Apply exactly one optimization candidate (or baseline/combined) and restore on exit."""
-    from localsr.video_models.seedvr2.vendor.core import generation_phases, model_configuration
     from localsr.video_models.seedvr2.vendor.models.dit_3b import (
         attention as dit3_attn,
     )
@@ -540,7 +581,8 @@ def _variant_context(variant: str, device: str):
         "compile_dit": False,
         "compile_vae": False,
         "fp32_compute": False,
-        "fp16_vae_only": False,
+        "fp16_vae_autocast": False,
+        "fp16_gemm": False,
     }
 
     try:
@@ -625,47 +667,20 @@ def _variant_context(variant: str, device: str):
 
             new_map[_gguf.GGMLQuantizationType.Q4_K] = compiled_q4
             _set(gguf_dequant, "dequantize_functions", new_map)
-        if variant in {"fp32_compute", "fp16_gemm_fp32"}:
+        if variant in {"fp32_compute", "fp16_gemm_fp32", "fp16_gemm_fp16_vae"}:
             overrides["fp32_compute"] = True
-        if variant == "fp16_gemm_fp32":
+        if variant in {"fp16_gemm_fp32", "fp16_gemm_fp16_vae"}:
             if (
                 not device.startswith("cuda")
                 or torch.version.hip is not None
                 or torch.cuda.get_device_capability(device) < (7, 0)
             ):
                 raise ValueError("FP16 GEMM with FP32 output needs NVIDIA Tensor Cores.")
-            matmul = torch.backends.cuda.matmul
-            reduction = "allow_fp16_reduced_precision_reduction"
-            split_k = getattr(matmul, f"{reduction}_split_k", None)
-            if split_k is None:
-                _set(matmul, reduction, False)
-            else:
-                saved[matmul, reduction] = (getattr(matmul, reduction), split_k)
-                setattr(matmul, reduction, (False, split_k))
-            if hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
-                _set(torch.backends.cuda.matmul, "allow_fp16_accumulation", False)
-            configure = model_configuration.apply_model_specific_config
-
-            def apply_gemm(model, runner, config, is_dit, debug=None):
-                if is_dit:
-                    for layer in model.modules():
-                        if isinstance(layer, (torch.nn.Linear, gguf_ops.GGUFQuantizedLinear)):
-                            use_gguf = isinstance(layer, gguf_ops.GGUFQuantizedLinear)
-
-                            def forward(x, layer=layer, use_gguf=use_gguf):
-                                weight = (
-                                    layer.dequantize_weight(x.device, torch.float16)
-                                    if use_gguf
-                                    else layer.weight
-                                )
-                                return _fp16_gemm_fp32(x, weight, layer.bias)
-
-                            layer.forward = forward
-                return configure(model, runner, config, is_dit, debug)
-
-            _set(model_configuration, "apply_model_specific_config", apply_gemm)
-        if variant == "fp16_vae_only":
-            overrides["fp16_vae_only"] = True
+            overrides["fp16_gemm"] = True
+        if variant in {"fp16_vae_only", "fp16_gemm_fp16_vae"}:
+            if not device.startswith("cuda"):
+                raise ValueError("FP16 VAE autocast requires a CUDA or ROCm device.")
+            overrides["fp16_vae_autocast"] = True
 
         # Intercept setup_generation_context / prepare_runner for engine-level knobs.
         orig_setup = seedvr2_engine.setup_generation_context
@@ -691,6 +706,9 @@ def _variant_context(variant: str, device: str):
             )
 
         def wrapped_prepare(*a, **kw):
+            if variant != "default_opt":
+                kw["ctx"]["dit_fp16_gemm"] = overrides["fp16_gemm"]
+                kw["ctx"]["vae_fp16_autocast"] = overrides["fp16_vae_autocast"]
             if overrides["keep_resident"]:
                 kw["ctx"]["vae_offload_device"] = None
             if variant != "default_opt":
@@ -724,31 +742,6 @@ def _variant_context(variant: str, device: str):
             _set(seedvr2_engine, "seed_memory_plan", wrapped_plan)
         _set(seedvr2_engine, "setup_generation_context", wrapped_setup)
         _set(seedvr2_engine, "prepare_runner", wrapped_prepare)
-
-        if overrides["fp16_vae_only"]:
-            orig_enc = generation_phases.encode_all_batches
-            orig_dec = generation_phases.decode_all_batches
-
-            def _fp16_enc(runner, *a, **kw):
-                ctx = kw["ctx"]
-                prev_dt = ctx["compute_dtype"]
-                ctx["compute_dtype"] = torch.float16
-                try:
-                    return orig_enc(runner, *a, **kw)
-                finally:
-                    ctx["compute_dtype"] = prev_dt
-
-            def _fp16_dec(runner, *a, **kw):
-                ctx = kw["ctx"]
-                prev_dt = ctx["compute_dtype"]
-                ctx["compute_dtype"] = torch.float16
-                try:
-                    return orig_dec(runner, *a, **kw)
-                finally:
-                    ctx["compute_dtype"] = prev_dt
-
-            _set(generation_phases, "encode_all_batches", _fp16_enc)
-            _set(generation_phases, "decode_all_batches", _fp16_dec)
 
         yield overrides
     finally:
@@ -811,6 +804,7 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
             debug=args.debug,
             low_memory=args.low_memory,
             model_id=model_id,
+            total_frames=args.frames,
             output_size=(
                 round(width * resolution / min(width, height)),
                 round(height * resolution / min(width, height)),
@@ -832,7 +826,11 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         peak_alloc = 0.0
         peak_resv = 0.0
 
-        with _instrument_pipeline(eng, device, args.profile_dit) as (timings, dit_breakdown):
+        with _instrument_pipeline(eng, device, args.profile_dit) as (
+            timings,
+            dit_breakdown,
+            vae_probe,
+        ):
             t_run0 = time.perf_counter()
             if args.stream_chunks:
                 # Mirror WorkerServer._run_temporal_video_job_frames streaming chunks.
@@ -937,6 +935,8 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
         "localsr_file": localsr.__file__,
         "torch_version": torch.__version__,
     }
+    if vae_probe:
+        record["vae_probe"] = vae_probe
     if dit_breakdown:
         record["dit_breakdown_s"] = {k: round(v, 4) for k, v in dit_breakdown.items()}
     return record, out_frames
@@ -1039,9 +1039,16 @@ def main() -> int:
                 rec_i, out_frames = run_once(args, variant)
                 run_recs.append(rec_i)
             rec = dict(run_recs[0])
+            if "vae_probe" in rec:
+                for suffix in ("nonfinite", "fp32_retries"):
+                    rec[f"vae_{suffix}_total"] = sum(
+                        r["vae_probe"][f"{stage}_{suffix}"]
+                        for r in run_recs
+                        for stage in ("encode", "decode")
+                    )
+            rec["repeats"] = len(run_recs)
+            rec["runs_total_s"] = [r["seconds_total"] for r in run_recs]
             if len(run_recs) > 1:
-                rec["repeats"] = len(run_recs)
-                rec["runs_total_s"] = [r["seconds_total"] for r in run_recs]
                 rec["seconds_total"] = round(
                     statistics.median(r["seconds_total"] for r in run_recs), 4
                 )
@@ -1057,7 +1064,7 @@ def main() -> int:
                 rec["peak_allocated_gib"] = max(r["peak_allocated_gib"] for r in run_recs)
                 rec["peak_reserved_gib"] = max(r["peak_reserved_gib"] for r in run_recs)
 
-            if variant == "baseline":
+            if variant == "baseline" or variant == os.environ.get("BENCH_REF_VARIANT"):
                 baseline_frames = out_frames
                 if args.baseline_npz:
                     np.savez(args.baseline_npz, **{f"f{i}": f for i, f in enumerate(out_frames)})
