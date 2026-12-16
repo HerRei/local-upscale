@@ -172,15 +172,43 @@ def test_trace_backends_load_where_the_resource_module_does_not_exist():
 
 
 def test_peak_host_rss_is_a_peak_not_the_current_size():
-    psutil = pytest.importorskip("psutil")
-    held = bytearray(96 * 1024 * 1024)
-    held[::4096] = b"x" * len(held[::4096])
-    del held
-    current = psutil.Process().memory_info().rss / (1024 * 1024)
-    peak = workload.peak_host_rss_mb()
+    pytest.importorskip("psutil")
+    # Measure in a fresh child process so prior allocations in a shared xdist worker cannot
+    # inflate the baseline or mask whether peak_host_rss_mb() tracks this allocation.
+    # An anonymous mmap unmaps immediately on close across Linux, macOS, and Windows so
+    # current RSS drops back down while the process peak stays high.
+    code = (
+        "import json, mmap, psutil\n"
+        "from scripts.trace import workload\n"
+        "before = workload.peak_host_rss_mb()\n"
+        "size = 96 * 1024 * 1024\n"
+        "buf = mmap.mmap(-1, size)\n"
+        "view = memoryview(buf)\n"
+        "view[::4096] = b'x' * len(view[::4096])\n"
+        "view.release()\n"
+        "buf.close()\n"
+        "current = psutil.Process().memory_info().rss / (1024 * 1024)\n"
+        "peak = workload.peak_host_rss_mb()\n"
+        "print(json.dumps({'before': before, 'current': current, 'peak': peak}))\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    data = json.loads(res.stdout.strip().splitlines()[-1])
+    before = data["before"]
+    current = data["current"]
+    peak = data["peak"]
+    assert before is not None
     assert peak is not None
     assert peak >= current - 0.05  # the peak is rounded to 0.1 MiB
     assert peak >= 96
+    assert peak - before >= 80, data
+    assert peak - current >= 64, data
 
 
 def test_audit_hook_blocks_pictures_and_network_in_subprocess():
