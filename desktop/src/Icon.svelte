@@ -8,7 +8,8 @@
     | 'close'
     | 'chevron-up'
     | 'chevron-down'
-    | 'alert';
+    | 'alert'
+    | 'grip';
 
   interface Props {
     name: IconName;
@@ -64,6 +65,13 @@
   {:else if name === 'alert'}
     <circle cx="12" cy="12" r="9" vector-effect="non-scaling-stroke" />
     <path d="M12 8v5M12 16h.01" vector-effect="non-scaling-stroke" />
+  {:else if name === 'grip'}
+    <circle cx="9" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="18" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="18" r="1.5" fill="currentColor" stroke="none" />
   {/if}
 </svg>
 

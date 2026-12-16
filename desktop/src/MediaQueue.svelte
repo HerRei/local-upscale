@@ -12,9 +12,10 @@
     liveQueueRow,
     plainFailureReason,
     queueRowStates,
+    waitingOrder,
     type QueueRowState,
   } from './lib/rowRun';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
   import { type OutputGroup } from './lib/compareOutputs';
@@ -60,6 +61,8 @@
     selectQueueMedia: (id: string) => Promise<void>;
     addFolder: () => Promise<void>;
     removeMedia: (id: string) => Promise<void>;
+    removeQueued?: ((jobId: string, mediaId: string) => Promise<void>) | undefined;
+    reorderQueue?: ((jobIds: string[]) => Promise<string[]>) | undefined;
     clearMedia: () => void;
   }
 
@@ -96,6 +99,8 @@
     selectQueueMedia,
     addFolder,
     removeMedia,
+    removeQueued = undefined,
+    reorderQueue = undefined,
     clearMedia,
   }: Props = $props();
 
@@ -116,9 +121,19 @@
   // The window hands over new objects whenever any of its state changes (a progress tick ten
   // times a second). These keep what did not change, so a row redraws only when its own
   // picture, job or live state did.
-  const list = $derived(items);
   const jobList = $derived(jobs);
   const batchJobIds = $derived(engineJobIds);
+  const engineIdSet = $derived(new Set(batchJobIds));
+  const hasRunningQueue = $derived(
+    Boolean(activeJobId) ||
+      jobList.some((job) => ['queued', 'starting', 'running', 'cancelling'].includes(job.status)),
+  );
+  const waitingPlaces = $derived(waitingOrder(jobList));
+  const waitingJobsOrdered = $derived(
+    jobList
+      .filter((job) => job.status === 'queued' && !engineIdSet.has(job.id))
+      .sort((a, b) => (waitingPlaces.get(a.id)?.i ?? 0) - (waitingPlaces.get(b.id)?.i ?? 0)),
+  );
   const thumbsActive = $derived(thumbnailsActive);
   const thumbRequest = $derived(requestThumbnail);
   let keptInflight: Set<string> | undefined;
@@ -147,6 +162,178 @@
     );
     return keptRows;
   });
+  const movableWaitingByMedia = $derived.by(() => {
+    const map = new Map<string, JobRecord[]>();
+    for (const job of waitingJobsOrdered) {
+      const state = rows.get(job.media_id);
+      if (state?.run.kind !== 'queued' || state.worked) continue;
+      const existing = map.get(job.media_id);
+      if (existing) existing.push(job);
+      else map.set(job.media_id, [job]);
+    }
+    return map;
+  });
+  const isWaitingRow = (mediaId: string): boolean =>
+    (movableWaitingByMedia.get(mediaId)?.length ?? 0) > 0;
+  /** Media list with waiting rows ordered to follow the host's waiting queue order (W-23). */
+  const list = $derived.by(() => {
+    const waitingSlots: number[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      if (isWaitingRow(items[index].id)) waitingSlots.push(index);
+    }
+    if (waitingSlots.length < 2) return items;
+    const rank = (mediaId: string): number => {
+      const firstJob = movableWaitingByMedia.get(mediaId)?.[0];
+      return firstJob
+        ? (waitingPlaces.get(firstJob.id)?.i ?? Number.MAX_SAFE_INTEGER)
+        : Number.MAX_SAFE_INTEGER;
+    };
+    const sorted = [...waitingSlots]
+      .map((slot) => ({ item: items[slot], slot, order: rank(items[slot].id) }))
+      .sort((a, b) => a.order - b.order || a.slot - b.slot);
+    if (sorted.every((entry, idx) => entry.slot === waitingSlots[idx])) return items;
+    const next = [...items];
+    for (let idx = 0; idx < waitingSlots.length; idx += 1) {
+      next[waitingSlots[idx]] = sorted[idx].item;
+    }
+    return next;
+  });
+  const waitingMediaOrder = $derived.by(() => {
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const job of waitingJobsOrdered) {
+      if (seen.has(job.media_id) || !isWaitingRow(job.media_id)) continue;
+      seen.add(job.media_id);
+      ordered.push(job.media_id);
+    }
+    return ordered;
+  });
+  let draggingMediaId = $state('');
+  let dropTarget = $state<{ mediaId: string; edge: 'before' | 'after' } | null>(null);
+  let reorderStatus = $state('');
+
+  function moveMediaInWaitingOrder(
+    sourceMediaId: string,
+    targetMediaId: string,
+    edge: 'before' | 'after',
+  ): string[] | null {
+    const allIds = waitingJobsOrdered.map((job) => job.id);
+    const movingIds = (movableWaitingByMedia.get(sourceMediaId) ?? []).map((job) => job.id);
+    if (!movingIds.length) return null;
+    const movingSet = new Set(movingIds);
+    const remaining = allIds.filter((id) => !movingSet.has(id));
+    const targetIds = (movableWaitingByMedia.get(targetMediaId) ?? [])
+      .map((job) => job.id)
+      .filter((id) => !movingSet.has(id));
+    if (!targetIds.length) return null;
+    const insertAt =
+      edge === 'before'
+        ? remaining.indexOf(targetIds[0])
+        : remaining.indexOf(targetIds[targetIds.length - 1]) + 1;
+    if (insertAt < 0) return null;
+    const nextIds = [...remaining.slice(0, insertAt), ...movingIds, ...remaining.slice(insertAt)];
+    if (nextIds.length === allIds.length && nextIds.every((id, idx) => id === allIds[idx])) {
+      return null;
+    }
+    return nextIds;
+  }
+
+  async function commitReorder(
+    mediaId: string,
+    nextJobIds: string[],
+    focusSelector?: string,
+  ): Promise<void> {
+    const media = items.find((item) => item.id === mediaId);
+    const ownIds = new Set((movableWaitingByMedia.get(mediaId) ?? []).map((job) => job.id));
+    const resolved = reorderQueue ? await reorderQueue(nextJobIds) : nextJobIds;
+    const order = resolved?.length ? resolved : nextJobIds;
+    const pos = order.findIndex((id) => ownIds.has(id));
+    if (media && pos >= 0) {
+      reorderStatus = `${media.name} is now ${pos + 1} of ${order.length} waiting.`;
+    }
+    if (focusSelector) {
+      focusedId = mediaId;
+      await tick();
+      listEl
+        ?.querySelector<HTMLButtonElement>(
+          `.media-row[data-media-id="${CSS.escape(mediaId)}"] ${focusSelector}`,
+        )
+        ?.focus();
+    }
+  }
+
+  function stopDragListeners(): void {
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragCancel);
+  }
+
+  function onDragMove(event: PointerEvent): void {
+    if (!draggingMediaId) return;
+    const waitingEls = drawnRows().filter((el) => isWaitingRow(el.dataset.mediaId ?? ''));
+    if (!waitingEls.length) {
+      dropTarget = null;
+      return;
+    }
+    let chosen: { mediaId: string; edge: 'before' | 'after' } | null = null;
+    const firstRect = waitingEls[0].getBoundingClientRect();
+    const lastRect = waitingEls[waitingEls.length - 1].getBoundingClientRect();
+    if (event.clientY <= firstRect.top) {
+      chosen = { mediaId: waitingEls[0].dataset.mediaId ?? '', edge: 'before' };
+    } else if (event.clientY >= lastRect.bottom) {
+      chosen = {
+        mediaId: waitingEls[waitingEls.length - 1].dataset.mediaId ?? '',
+        edge: 'after',
+      };
+    } else {
+      let bestDist = Infinity;
+      for (const el of waitingEls) {
+        const rect = el.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        const dist = Math.abs(event.clientY - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = {
+            mediaId: el.dataset.mediaId ?? '',
+            edge: event.clientY < mid ? 'before' : 'after',
+          };
+        }
+      }
+    }
+    dropTarget = chosen && chosen.mediaId ? chosen : null;
+  }
+
+  function onDragEnd(): void {
+    stopDragListeners();
+    const source = draggingMediaId;
+    const target = dropTarget;
+    draggingMediaId = '';
+    dropTarget = null;
+    if (!source || !target) return;
+    const nextIds = moveMediaInWaitingOrder(source, target.mediaId, target.edge);
+    if (nextIds) void commitReorder(source, nextIds);
+  }
+
+  function onDragCancel(): void {
+    stopDragListeners();
+    draggingMediaId = '';
+    dropTarget = null;
+  }
+
+  function startDrag(event: PointerEvent, mediaId: string): void {
+    if (event.button !== 0 || !isWaitingRow(mediaId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    listUsed();
+    draggingMediaId = mediaId;
+    dropTarget = null;
+    window.addEventListener('pointermove', onDragMove);
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onDragCancel);
+  }
+
+  onDestroy(() => stopDragListeners());
   const activeMediaId = $derived(
     activeJobId ? (jobList.find((job) => job.id === activeJobId)?.media_id ?? '') : '',
   );
@@ -414,6 +601,25 @@
     const current = list.findIndex((media) => media.id === mediaId);
     if (current < 0) return;
 
+    if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      const waitingIndex = waitingMediaOrder.indexOf(mediaId);
+      if (waitingIndex < 0) return;
+      event.preventDefault();
+      const delta = event.key === 'ArrowUp' ? -1 : 1;
+      const targetIndex = waitingIndex + delta;
+      if (targetIndex < 0 || targetIndex >= waitingMediaOrder.length) return;
+      const nextJobIds = moveMediaInWaitingOrder(
+        mediaId,
+        waitingMediaOrder[targetIndex],
+        delta < 0 ? 'before' : 'after',
+      );
+      if (nextJobIds) {
+        const focusSelector = target?.closest('.drag-grip') ? '.drag-grip' : '.media-select';
+        void commitReorder(mediaId, nextJobIds, focusSelector);
+      }
+      return;
+    }
+
     if (event.key === 'ArrowRight' && target?.closest('.media-select')) {
       const removeBtn = rowEl.querySelector<HTMLButtonElement>('.remove');
       if (removeBtn) {
@@ -529,6 +735,11 @@
       {#each drawn as media, index (media.id)}
         {@const state = rowState(media.id)}
         {@const run = state.run}
+        {@const waitingRow = isWaitingRow(media.id)}
+        {@const waitingJobId = waitingRow
+          ? movableWaitingByMedia.get(media.id)?.[0]?.id
+          : undefined}
+        {@const removeBlocked = state.worked || (inflight.has(media.id) && !waitingJobId)}
         {@const gap = gapBefore(index)}
         {@const isStop = drawnIndexes[index] === activeRowIndex}
         {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
@@ -541,8 +752,19 @@
           class:selected={media.selected}
           class:running={run.kind === 'running'}
           class:several={run.lines.length > 1}
+          class:dragging={draggingMediaId === media.id}
+          class:drop-before={dropTarget?.mediaId === media.id && dropTarget.edge === 'before'}
+          class:drop-after={dropTarget?.mediaId === media.id && dropTarget.edge === 'after'}
         >
-          <button
+          {#if waitingRow}<button
+              type="button"
+              class="drag-grip"
+              tabindex="-1"
+              aria-label={`Move ${media.name}`}
+              title="Drag to change the order (Alt+↑ and Alt+↓)"
+              onpointerdown={(event) => startDrag(event, media.id)}
+              ><Icon name="grip" size={12} /></button
+            >{/if}<button
             class="media-select"
             type="button"
             tabindex={isStop ? 0 : -1}
@@ -598,6 +820,8 @@
                   >{/each}{:else if run.text}<small
                   class="queue-state"
                   title={run.title || undefined}>{run.text}</small
+                >{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && media.probe_status !== 'failed' && !media.error}<small
+                  class="queue-state unqueued">Not in the queue</small
                 >{/if}
             </div>
           </button>
@@ -605,13 +829,21 @@
             type="button"
             class="remove"
             tabindex="-1"
-            aria-disabled={state.worked || inflight.has(media.id) ? 'true' : undefined}
-            title={state.worked || inflight.has(media.id) ? CANNOT_REMOVE : undefined}
+            aria-disabled={removeBlocked ? 'true' : undefined}
+            title={removeBlocked
+              ? CANNOT_REMOVE
+              : waitingJobId
+                ? 'Take out of the queue'
+                : undefined}
             aria-label={`Remove ${media.name}`}
-            {...state.worked || inflight.has(media.id) ? { 'aria-description': CANNOT_REMOVE } : {}}
+            {...removeBlocked ? { 'aria-description': CANNOT_REMOVE } : {}}
             onclick={(event) => {
               event.stopPropagation();
-              void removeRow(media.id, state.worked || inflight.has(media.id));
+              if (waitingJobId && removeQueued) {
+                void removeQueued(waitingJobId, media.id);
+              } else {
+                void removeRow(media.id, removeBlocked);
+              }
             }}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
@@ -649,19 +881,21 @@
       <button
         type="button"
         class="button"
-        disabled={benchmarkRunning || locked}
+        disabled={benchmarkRunning}
         onclick={() => addFiles(false)}>Add files…</button
       >
       <button
         type="button"
         class="button"
         title="Add every image in a folder as a batch"
-        disabled={benchmarkRunning || locked}
+        disabled={benchmarkRunning}
         onclick={addFolder}>Add folder…</button
       >
       <MoreMenu label="More media actions" items={mediaMoreItems} />
     </div>
-  {/if}
+  {/if}{#if reorderStatus}<span class="visually-hidden" role="status" aria-live="polite"
+      >{reorderStatus}</span
+    >{/if}
 </aside>
 
 <style>

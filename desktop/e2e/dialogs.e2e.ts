@@ -137,4 +137,49 @@ test.describe('dialog keyboard behaviour', () => {
     });
     expect(outline).toMatch(/^none /);
   });
+
+  test('folder question: keyboard, focus return', async ({ page }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      folderQuestion: {
+        folder: '/fixture/frames',
+        count: 240,
+        first: 'shot_0001.png',
+        last: 'shot_0240.png',
+      },
+    });
+    await showPane(page, 'media');
+    const addFolderBtn = page.getByRole('button', { name: 'Add folder…' });
+    await addFolderBtn.focus();
+    await page.keyboard.press('Enter');
+    const dialog = dialogOf(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: '240 numbered pictures' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'One sequence' })).toBeFocused();
+    // Tab stays inside the dialog.
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press('Tab');
+      expect(await insideDialog(page), `after Tab ${step + 1}`).toBe(true);
+    }
+    // Escape cancels and returns focus to Add folder….
+    await page.keyboard.press('Escape');
+    await expect(dialogOf(page)).toHaveCount(0);
+    await expect(addFolderBtn).toBeFocused();
+    expect(await hostCalls(page, 'add_folder_as')).toHaveLength(0);
+
+    // Re-open and press Enter to choose the primary action (One sequence).
+    await page.keyboard.press('Enter');
+    await expect(dialogOf(page)).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(dialogOf(page)).toHaveCount(0);
+    await expect(addFolderBtn).toBeFocused();
+    const calls = await hostCalls(page, 'add_folder_as');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toMatchObject({
+      folder: '/fixture/frames',
+      mode: 'sequence',
+      remember: false,
+    });
+  });
 });

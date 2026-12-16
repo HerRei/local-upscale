@@ -1331,8 +1331,10 @@ impl Database {
                 ),
                 None => (String::new(), 0.0),
             };
+            let queue_position = row.get::<_, i64>(17)?;
+            let queued_position = (status == "queued").then_some(queue_position);
             Ok((
-                row.get::<_, i64>(17)?,
+                queue_position,
                 JobRecord {
                     chained_from: row.get(16)?,
                     model_id,
@@ -1347,6 +1349,7 @@ impl Database {
                     planned_output_path,
                     error,
                     created_at: row.get(8)?,
+                    queue_position: queued_position,
                     work_key,
                     work_units,
                     elapsed_seconds: row.get(14)?,

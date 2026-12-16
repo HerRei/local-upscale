@@ -138,6 +138,28 @@ const api = vi.hoisted(() => ({
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
   addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
+  addFolder: vi.fn(
+    async (
+      _folder: string,
+      _replace?: boolean,
+    ): ReturnType<typeof import('./lib/api').addFolder> => {
+      throw 'selected path is not a directory';
+    },
+  ),
+  addFolderAs: vi.fn(
+    async (
+      _folder: string,
+      _mode: 'sequence' | 'photos',
+      _remember: boolean,
+      _replace?: boolean,
+    ): ReturnType<typeof import('./lib/api').addFolderAs> => ({
+      media_ids: [],
+      mode: 'photos',
+      results_left_out: 0,
+    }),
+  ),
+  reorderQueue: vi.fn(async (jobIds: string[]): Promise<string[]> => jobIds),
+  removeQueued: vi.fn(async (_jobId: string): Promise<void> => undefined),
   addRequestMedia: vi.fn(async (_paths: string[], _launchId?: string): Promise<string[]> => []),
   approveUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<string[]> => []),
   dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
@@ -1766,6 +1788,14 @@ beforeEach(() => {
   api.listenForFileDrops.mockResolvedValue(() => undefined);
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
+  api.addFolder.mockReset().mockRejectedValue('selected path is not a directory');
+  api.addFolderAs.mockReset().mockResolvedValue({
+    media_ids: [],
+    mode: 'photos',
+    results_left_out: 0,
+  });
+  api.reorderQueue.mockReset().mockImplementation(async (jobIds: string[]) => jobIds);
+  api.removeQueued.mockReset().mockResolvedValue(undefined);
   api.chooseOutputDirectory.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.textDetect.mockReset().mockResolvedValue({ lines: [], width: 640, height: 480 });
@@ -26130,5 +26160,164 @@ describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)',
     await mountRunning(multi);
     expect(document.querySelector('.status-copy strong')?.textContent).toContain('41%');
     expect(document.querySelector('.media-row .queue-state')?.textContent).toContain('41%');
+  });
+});
+
+describe('W-21 numbered frames folder question', () => {
+  it('a folder of numbered frames asks, and One sequence adds one item', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    api.chooseMediaFolder.mockResolvedValueOnce({
+      question: {
+        question: 'sequence',
+        count: 240,
+        first: 'shot_0001.png',
+        last: 'shot_0240.png',
+        folder: '/renders/shot',
+      },
+    } as never);
+    api.addFolderAs.mockImplementationOnce(async () => {
+      const after = structuredClone(snapshot);
+      after.media.push({
+        ...video('seq-1'),
+        name: 'shot',
+        path: '/renders/shot',
+        image_sequence: true,
+        frame_count: 240,
+      });
+      api.refreshSnapshot.mockResolvedValue(after);
+      return { media_ids: ['seq-1'], mode: 'sequence', results_left_out: 0 };
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: '240 numbered pictures' })).toBeTruthy();
+    expect(dialog.textContent).toContain('shot_0001.png');
+    expect(dialog.textContent).toContain('shot_0240.png');
+    const oneSeq = within(dialog).getByRole('button', { name: 'One sequence' });
+    expect(oneSeq.classList.contains('primary')).toBe(true);
+    expect(
+      within(dialog).getByRole('button', { name: '240 photos' }).classList.contains('primary'),
+    ).toBe(false);
+
+    await user.click(oneSeq);
+    await waitFor(() =>
+      expect(api.addFolderAs).toHaveBeenCalledWith('/renders/shot', 'sequence', false),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('below 24 frames the photos button is the primary one', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    api.chooseMediaFolder.mockResolvedValueOnce({
+      question: {
+        question: 'sequence',
+        count: 12,
+        first: 'frame_001.png',
+        last: 'frame_012.png',
+        folder: '/renders/short',
+      },
+    } as never);
+
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    const dialog = await screen.findByRole('dialog');
+    const photosBtn = within(dialog).getByRole('button', { name: '12 photos' });
+    const seqBtn = within(dialog).getByRole('button', { name: 'One sequence' });
+    expect(photosBtn.classList.contains('primary')).toBe(true);
+    expect(seqBtn.classList.contains('primary')).toBe(false);
+    expect(document.activeElement).toBe(photosBtn);
+  });
+
+  it('Do the same next time stores the answer; Cancel does not', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    const question = {
+      question: 'sequence' as const,
+      count: 48,
+      first: 'img_0001.png',
+      last: 'img_0048.png',
+      folder: '/renders/clip',
+    };
+
+    // Tick + Cancel never stores.
+    api.chooseMediaFolder.mockResolvedValueOnce({ question } as never);
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    let dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Do the same next time' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.addFolderAs).not.toHaveBeenCalled();
+    expect(api.setPreference).not.toHaveBeenCalledWith('folder_frames', expect.anything());
+
+    // Tick + answer passes remember: true to addFolderAs.
+    api.chooseMediaFolder.mockResolvedValueOnce({ question } as never);
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Do the same next time' }));
+    await user.click(within(dialog).getByRole('button', { name: '48 photos' }));
+    await waitFor(() =>
+      expect(api.addFolderAs).toHaveBeenCalledWith('/renders/clip', 'photos', true),
+    );
+  });
+});
+
+describe('W-23 queue add while running', () => {
+  it('files added during a run can be queued behind it', async () => {
+    const snapshot = readySnapshot([image('p1', true), image('p2')]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.runtime.active_job_id = 'j1';
+    snapshot.runtime.progress = 35;
+    snapshot.jobs = [
+      {
+        id: 'j1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 35,
+        output_path: '',
+        error: '',
+        created_at: 1001,
+      },
+      {
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1002,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    const afterAdd = structuredClone(snapshot);
+    afterAdd.media.push(image('p3'));
+    api.addMedia.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(afterAdd);
+      return ['p3'];
+    });
+    api.chooseMediaFiles.mockResolvedValueOnce(['/tmp/p3.png']);
+
+    await user.click(screen.getByRole('button', { name: 'Add files…' }));
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/tmp/p3.png'], false));
+    // Nothing queues without pressing the status bar button.
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+
+    const addBtn = screen.getByRole('button', { name: 'Add 1 to queue' }) as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(false);
+    await user.click(addBtn);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({
+      media_ids: ['p3'],
+      append: true,
+    });
   });
 });

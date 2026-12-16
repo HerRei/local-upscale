@@ -1729,6 +1729,7 @@ function hostScript(scenario: Scenario): void {
         output_path: '',
         error: '',
         created_at: 1794160000, // one enqueue: a batch's jobs are created together
+        queue_position: index + 1,
         ...(scenario.jobKind && index === 0
           ? {
               kind: scenario.jobKind,
@@ -3628,7 +3629,12 @@ function hostScript(scenario: Scenario): void {
               throw 'This file is already in the queue with these settings.';
             }
           }
-          const added = (pictures as string[]).map((id) => {
+          const maxPosition = snapshot.jobs.reduce(
+            (max: number, job: Json) =>
+              Math.max(max, typeof job.queue_position === 'number' ? job.queue_position : 0),
+            snapshot.jobs.length,
+          );
+          const added = (pictures as string[]).map((id, idx) => {
             const media = snapshot.media.find((item: Json) => item.id === id);
             return {
               id: `job-queued-${++appended}`,
@@ -3641,6 +3647,7 @@ function hostScript(scenario: Scenario): void {
               output_path: '',
               error: '',
               created_at: 1794160000 + appended,
+              queue_position: maxPosition + idx + 1,
               kind:
                 media?.kind === 'video'
                   ? 'video'
@@ -3769,6 +3776,14 @@ function hostScript(scenario: Scenario): void {
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
+        const base = folder.split('/').pop() ?? '';
+        const looksLikeFile =
+          folder !== scenario.folderQuestion?.folder &&
+          folder !== scenario.folderPick?.path &&
+          /\.[a-z0-9]{1,5}$/i.test(base);
+        if (looksLikeFile) {
+          throw 'selected path is not a directory';
+        }
         const mode = snapshot.settings.folder_frames ?? 'ask';
         if (scenario.folderQuestion && mode === 'ask') {
           return {
@@ -3813,7 +3828,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3857,7 +3873,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3881,8 +3898,11 @@ function hostScript(scenario: Scenario): void {
         for (const job of waiting) {
           if (!wanted.includes(String(job.id))) reordered.push(job);
         }
+        reordered.forEach((job, idx) => {
+          job.queue_position = idx + 1;
+        });
         const rest = snapshot.jobs.filter((job: Json) => job.status !== 'queued');
-        snapshot.jobs = [...rest, ...reordered];
+        snapshot.jobs = [...reordered.slice().reverse(), ...rest];
         emit('state-changed', null);
         return reordered.map((job) => String(job.id));
       }
@@ -4008,7 +4028,7 @@ function hostScript(scenario: Scenario): void {
       case 'choose_media_files':
         return [];
       case 'choose_media_folder':
-        return scenario.folderPick?.path ?? null;
+        return scenario.folderPick?.path ?? scenario.folderQuestion?.folder ?? null;
       case 'scan_media_folder': {
         const folder = scenario.folderPick;
         if (!folder) return args.withDetails ? { paths: [], results_left_out: 0 } : [];

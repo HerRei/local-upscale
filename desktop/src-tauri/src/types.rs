@@ -385,6 +385,9 @@ pub struct JobRecord {
     pub planned_output_path: Option<String>,
     pub error: String,
     pub created_at: i64,
+    /// Authoritative queue order for waiting jobs (`jobs.queue_position`, C11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<i64>,
     #[serde(default)]
     pub work_key: String,
     #[serde(default)]

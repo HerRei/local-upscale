@@ -1062,4 +1062,25 @@ describe('SettingsSheet', () => {
       ),
     ).toBeNull();
   });
+
+  it('Folders of numbered pictures has three choices', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Folders of numbered pictures') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Ask',
+      'Add as one sequence',
+      'Add as photos',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'ask',
+      'sequence',
+      'photos',
+    ]);
+    expect(select.value).toBe('ask');
+    await user.selectOptions(select, 'sequence');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'sequence');
+    await user.selectOptions(select, 'photos');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
+  });
 });

@@ -82,7 +82,8 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
-      | NonNullable<UiSettings['stopped_job_result']>,
+      | NonNullable<UiSettings['stopped_job_result']>
+      | NonNullable<UiSettings['folder_frames']>,
   ) => void;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
@@ -525,6 +526,34 @@
                 <option value="ask">Ask</option>
                 <option value="keep">Keep the finished part</option>
                 <option value="discard">Discard</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-folder-frames"
+                >Folders of numbered pictures</label
+              >
+              <p class="setting-desc" id="settings-folder-frames-desc">
+                Choose whether a folder of numbered frames is added as one image sequence or as
+                individual photos.
+              </p>
+            </div>
+            <div class="setting-control">
+              <select
+                id="settings-folder-frames"
+                aria-describedby="settings-folder-frames-desc"
+                value={settings.folder_frames ?? 'ask'}
+                on:change={(event) =>
+                  setPreference(
+                    'folder_frames',
+                    event.currentTarget.value as NonNullable<UiSettings['folder_frames']>,
+                  )}
+              >
+                <option value="ask">Ask</option>
+                <option value="sequence">Add as one sequence</option>
+                <option value="photos">Add as photos</option>
               </select>
             </div>
           </div>

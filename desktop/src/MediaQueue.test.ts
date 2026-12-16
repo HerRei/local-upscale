@@ -705,3 +705,80 @@ describe('F2 bar, lists & empties (B-2, D-5, D-6, H-2)', () => {
     expect(container.querySelector('.media-pane button.button')).toBeNull();
   });
 });
+
+describe('W-23 queue add, reorder, and remove queued', () => {
+  it('Add stays enabled while a queue runs', () => {
+    const jobs = [job(1, { status: 'running', progress: 40 }), job(2)];
+    const { container } = render(MediaQueue, { ...props(jobs, 2), locked: true });
+    const addFilesBtn = container.querySelector<HTMLButtonElement>(
+      '.media-actions button:first-child',
+    )!;
+    const addFolderBtn = container.querySelector<HTMLButtonElement>(
+      '.media-actions button:nth-child(2)',
+    )!;
+    expect(addFilesBtn.textContent?.trim()).toBe('Add files…');
+    expect(addFolderBtn.textContent?.trim()).toBe('Add folder…');
+    expect(addFilesBtn.disabled).toBe(false);
+    expect(addFolderBtn.disabled).toBe(false);
+  });
+
+  it('a waiting row moves with Alt+↓ and the host gets the new order', async () => {
+    const reorderQueue = vi.fn(async (jobIds: string[]) => jobIds);
+    const jobs = [
+      job(1, { status: 'running', progress: 40 }),
+      job(2, { id: 'j2', created_at: 1002 }),
+      job(3, { id: 'j3', created_at: 1003 }),
+    ];
+    const { container } = render(MediaQueue, {
+      ...props(jobs, 3),
+      reorderQueue,
+    } as Parameters<typeof MediaQueue>[1]);
+    const select = row(container, 2).querySelector<HTMLButtonElement>('.media-select')!;
+    select.focus();
+    await fireEvent.keyDown(select, { key: 'ArrowDown', altKey: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reorderQueue).toHaveBeenCalledWith(['j3', 'j2']);
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent?.trim()).toBe('p2.jpg is now 2 of 2 waiting.');
+  });
+
+  it('running and finished rows have no grip', () => {
+    const jobs = [
+      job(1, { status: 'completed', progress: 100, elapsed_seconds: 12 }),
+      job(2, { status: 'running', progress: 40 }),
+      job(3, { id: 'j3', created_at: 1003 }),
+      job(4, { id: 'j4', created_at: 1004 }),
+    ];
+    const { container } = render(MediaQueue, props(jobs, 5));
+    expect(row(container, 1).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 2).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 5).querySelector('.drag-grip')).toBeNull();
+    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    const grip3 = row(container, 3).querySelector<HTMLButtonElement>('.drag-grip');
+    const grip4 = row(container, 4).querySelector<HTMLButtonElement>('.drag-grip');
+    expect(grip3).not.toBeNull();
+    expect(grip4).not.toBeNull();
+    expect(grip3?.getAttribute('aria-label')).toBe('Move p3.jpg');
+    expect(grip3?.getAttribute('title')).toBe('Drag to change the order (Alt+↑ and Alt+↓)');
+  });
+
+  it('× takes a waiting row out of the queue and keeps the file', async () => {
+    const removeMedia = vi.fn(async () => undefined);
+    const removeQueued = vi.fn(async () => undefined);
+    const jobs = [
+      job(1, { status: 'running', progress: 40 }),
+      job(2, { id: 'j2', created_at: 1002 }),
+    ];
+    const { container } = render(MediaQueue, {
+      ...props(jobs, 2),
+      removeMedia,
+      removeQueued,
+    } as Parameters<typeof MediaQueue>[1]);
+    const removeBtn = row(container, 2).querySelector<HTMLButtonElement>('.remove')!;
+    expect(removeBtn.getAttribute('aria-disabled')).toBeNull();
+    expect(removeBtn.getAttribute('title')).toBe('Take out of the queue');
+    await fireEvent.click(removeBtn);
+    expect(removeQueued).toHaveBeenCalledWith('j2', 'p2');
+    expect(removeMedia).not.toHaveBeenCalled();
+  });
+});
