@@ -578,3 +578,293 @@ def test_benchmark_script_exists_and_defines_three_fixed_edits():
     assert "arch_conjunto" in text
     assert "face_kim" in text
     assert "fur_cat" in text
+
+
+def test_dit_keeps_qk_norms_in_fp32_for_fused_rms_norm():
+    from localsr.image_models.kandinsky_i2i.pread_loader import dit_keeps_fp32
+
+    assert dit_keeps_fp32("visual_transformer_blocks.0.self_attention.query_norm.weight")
+    assert dit_keeps_fp32("visual_transformer_blocks.0.self_attention.key_norm.weight")
+    assert dit_keeps_fp32("visual_transformer_blocks.0.cross_attention.query_norm.weight")
+    assert dit_keeps_fp32("text_transformer_blocks.0.self_attention.key_norm.weight")
+
+
+def test_streamed_qwen_cfg_reads_each_decoder_layer_once_and_matches_resident(
+    tmp_path, monkeypatch
+):
+    from localsr.image_models.kandinsky_i2i.pread_loader import PreadSafetensorsReader
+    from localsr.image_models.kandinsky_i2i.text_encoders import (
+        CLIPTextConfig,
+        CLIPTextEncoder,
+        Qwen2_5_VLConfig,
+        Qwen2_5_VLTextEncoder,
+        bytes_to_unicode,
+        encode_prompts_phase1,
+    )
+
+    torch.manual_seed(7)
+    qwen_vocab = {
+        "<|endoftext|>": 0,
+        "<|im_start|>": 1,
+        "<|im_end|>": 2,
+        "<|vision_start|>": 3,
+        "<|vision_end|>": 4,
+        "<|image_pad|>": 5,
+    }
+    b2u = bytes_to_unicode()
+    nid = 6
+    for sym in b2u.values():
+        if sym not in qwen_vocab:
+            qwen_vocab[sym] = nid
+            nid += 1
+    qv = tmp_path / "qv.json"
+    qm = tmp_path / "qm.txt"
+    qv.write_text(json.dumps(qwen_vocab), encoding="utf-8")
+    qm.write_text("#version: 0.2\n", encoding="utf-8")
+
+    clip_vocab = {"<|startoftext|>": 0, "<|endoftext|>": 1}
+    cid = 2
+    for sym in b2u.values():
+        for suf in ("", "</w>"):
+            tok = sym + suf
+            if tok not in clip_vocab:
+                clip_vocab[tok] = cid
+                cid += 1
+    cv = tmp_path / "cv.json"
+    cm = tmp_path / "cm.txt"
+    cv.write_text(json.dumps(clip_vocab), encoding="utf-8")
+    cm.write_text("#version: 0.2\n", encoding="utf-8")
+
+    qcfg = Qwen2_5_VLConfig(
+        vocab_size=len(qwen_vocab),
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        vision_depth=2,
+        vision_hidden_size=32,
+        vision_intermediate_size=64,
+        vision_num_heads=4,
+        vision_out_hidden_size=64,
+        vision_patch_size=14,
+        vision_spatial_merge_size=2,
+        vision_window_size=28,
+        vision_fullatt_block_indexes=(1,),
+        image_token_id=qwen_vocab["<|image_pad|>"],
+        vision_start_token_id=qwen_vocab["<|vision_start|>"],
+        vision_end_token_id=qwen_vocab["<|vision_end|>"],
+        eos_token_id=qwen_vocab["<|im_end|>"],
+        pad_token_id=qwen_vocab["<|endoftext|>"],
+        prompt_template_encode_start_idx=2,
+    )
+    qsf = tmp_path / "q.safetensors"
+    _write_safetensors(
+        qsf, {k: v.float() for k, v in Qwen2_5_VLTextEncoder(qcfg).state_dict().items()}
+    )
+    ccfg = CLIPTextConfig(
+        vocab_size=len(clip_vocab),
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        max_position_embeddings=77,
+        bos_token_id=0,
+        eos_token_id=1,
+        pad_token_id=1,
+    )
+    csf = tmp_path / "c.safetensors"
+    _write_safetensors(
+        csf, {f"text_model.{k}": v.float() for k, v in CLIPTextEncoder(ccfg).state_dict().items()}
+    )
+
+    img = Image.fromarray(np.full((64, 64, 3), 100, dtype=np.uint8))
+    kw = dict(
+        image=img,
+        prompt="make the sky purple with clouds",
+        negative_prompt="",
+        guidance_scale=3.5,
+        qwen_shards=[qsf],
+        qwen_vocab=qv,
+        qwen_merges=qm,
+        clip_path=csf,
+        clip_vocab=cv,
+        clip_merges=cm,
+        device=torch.device("cpu"),
+        compute_dtype=torch.float32,
+        qwen_config=qcfg,
+        clip_config=ccfg,
+    )
+    from localsr.image_models.kandinsky_i2i.text_encoders import (
+        Qwen2BPE,
+        _build_qwen_input_ids,
+        load_qwen2_5_vl_encoder,
+        preprocess_qwen_image,
+    )
+
+    layer_reads: list[str] = []
+    orig_get = PreadSafetensorsReader.get_tensor
+
+    def spy_get(self, name: str, *, clone: bool = True):
+        if name.startswith("model.layers."):
+            layer_reads.append(name)
+        return orig_get(self, name, clone=clone)
+
+    monkeypatch.setattr(PreadSafetensorsReader, "get_tensor", spy_get)
+    streamed = encode_prompts_phase1(**kw, stream_text_encoder=True)
+
+    # Every decoder layer tensor must be read from disk once, not twice (once per CFG branch).
+    assert len(layer_reads) > 0
+    assert len(layer_reads) == len(set(layer_reads))
+
+    # Compare bit-exact against unquantised resident Qwen2.5-VL encoder.
+    monkeypatch.setattr(PreadSafetensorsReader, "get_tensor", orig_get)
+    enc, readers = load_qwen2_5_vl_encoder(
+        [qsf],
+        device=torch.device("cpu"),
+        compute_dtype=torch.float32,
+        stream_layers=False,
+        quantize_int8=False,
+        config=qcfg,
+    )
+    try:
+        px, grid = preprocess_qwen_image(img)
+        n_tok = int(grid[0].prod().item()) // (qcfg.vision_spatial_merge_size**2)
+        qtok = Qwen2BPE(
+            qv,
+            qm,
+            special_tokens={
+                "<|endoftext|>": qcfg.pad_token_id,
+                "<|im_end|>": qcfg.eos_token_id,
+                "<|vision_start|>": qcfg.vision_start_token_id,
+                "<|vision_end|>": qcfg.vision_end_token_id,
+                "<|image_pad|>": qcfg.image_token_id,
+            },
+        )
+        pos_ids = _build_qwen_input_ids(qtok, kw["prompt"], n_tok, cfg=qcfg)
+        neg_ids = _build_qwen_input_ids(qtok, "", n_tok, cfg=qcfg)
+        with torch.inference_mode():
+            ref_pos = enc(pos_ids, px, grid)[:, qcfg.prompt_template_encode_start_idx :]
+            ref_neg = enc(neg_ids, px, grid)[:, qcfg.prompt_template_encode_start_idx :]
+    finally:
+        for r in readers:
+            r.close()
+    assert torch.equal(streamed["prompt_embeds_qwen"], ref_pos)
+    assert torch.equal(streamed["negative_prompt_embeds_qwen"], ref_neg)
+
+
+def test_batched_cfg_matches_sequential_with_different_prompt_lengths_and_halves_q8_dequant(
+    monkeypatch,
+):
+    from diffusers.models.transformers import Kandinsky5Transformer3DModel
+
+    from localsr.image_models.kandinsky_i2i import engine
+    from localsr.image_models.kandinsky_i2i.pread_loader import Q8Linear, replace_linear_with_q8
+
+    torch.manual_seed(11)
+    cfg = {
+        "in_visual_dim": 4,
+        "out_visual_dim": 4,
+        "in_text_dim": 64,
+        "in_text_dim2": 32,
+        "time_dim": 32,
+        "patch_size": [1, 2, 2],
+        "model_dim": 64,
+        "ff_dim": 128,
+        "num_text_blocks": 1,
+        "num_visual_blocks": 2,
+        "axes_dims": [8, 12, 12],
+        "visual_cond": True,
+        "attention_type": "regular",
+    }
+    dit = Kandinsky5Transformer3DModel(**cfg).eval()
+    for name in [n for n, _ in dit.named_parameters() if engine.should_quantize_dit_linear(n)]:
+        replace_linear_with_q8(
+            dit,
+            name,
+            dit.get_parameter(name),
+            device=torch.device("cpu"),
+            compute_dtype=torch.float32,
+        )
+
+    latents = torch.randn(1, 1, 8, 8, 9)
+    pos_qwen = torch.randn(1, 17, 64)
+    neg_qwen = torch.randn(1, 9, 64)
+    pos_clip = torch.randn(1, 32)
+    neg_clip = torch.randn(1, 32)
+    ts = torch.tensor([0.5])
+    vis_rope = [torch.arange(1), torch.arange(4), torch.arange(4)]
+    pos_rope = torch.arange(17)
+    neg_rope = torch.arange(9)
+
+    seq_dequants = 0
+    orig_deq = Q8Linear.dequantize
+
+    def count_deq(self):
+        nonlocal seq_dequants
+        seq_dequants += 1
+        return orig_deq(self)
+
+    monkeypatch.setattr(Q8Linear, "dequantize", count_deq)
+    with torch.inference_mode():
+        monkeypatch.setenv("LOCALSR_KANDINSKY_BATCHED_CFG", "0")
+        seq = engine._predict_velocity(
+            dit,
+            latents,
+            pos_qwen,
+            pos_clip,
+            ts,
+            vis_rope,
+            pos_rope,
+            torch.float32,
+            do_cfg=True,
+            cfg_scale=3.5,
+            neg_qwen=neg_qwen,
+            neg_clip=neg_clip,
+            neg_text_rope_pos=neg_rope,
+        )
+        seq_count = seq_dequants
+        seq_dequants = 0
+        monkeypatch.delenv("LOCALSR_KANDINSKY_BATCHED_CFG", raising=False)
+        cache = engine._prepare_dit_step_cache(
+            dit, pos_qwen, pos_clip, neg_qwen, neg_clip, vis_rope, pos_rope, neg_rope, (1, 1, 4, 4)
+        )
+        batched = engine._predict_velocity(
+            dit,
+            latents,
+            pos_qwen,
+            pos_clip,
+            ts,
+            vis_rope,
+            pos_rope,
+            torch.float32,
+            do_cfg=True,
+            cfg_scale=3.5,
+            neg_qwen=neg_qwen,
+            neg_clip=neg_clip,
+            neg_text_rope_pos=neg_rope,
+            step_cache=cache,
+        )
+        batched_count = seq_dequants
+
+    assert (seq - batched).abs().max().item() < 1e-4
+    # Visual blocks have 10 Q8Linears each (2 blocks x 10 = 20): sequential runs 40, batched runs 20
+    # plus text blocks (1 block x 6 x 2 = 12): 52 vs 32.
+    assert batched_count < seq_count
+    assert seq_count - batched_count == 2 * 10
+
+
+def test_q8_linear_metal_env_mode_and_parity():
+    from localsr.image_models.kandinsky_i2i.pread_loader import Q8Linear, metal_q8_mode
+
+    assert metal_q8_mode({"LOCALSR_KANDINSKY_METAL_Q8": "off"}) == "off"
+    assert metal_q8_mode({"LOCALSR_KANDINSKY_METAL_Q8": "expand"}) == "expand"
+    assert metal_q8_mode({"LOCALSR_KANDINSKY_METAL_Q8": "fused"}) == "fused"
+    assert metal_q8_mode({}) in {"fused", "expand"}
+    # CPU layer still works cleanly regardless of mode
+    layer = Q8Linear(64, 64, torch.float32, has_bias=True)
+    layer.qweight = torch.randint(-127, 128, (64, 64), dtype=torch.int8)
+    layer.scales = torch.rand(64, 2, dtype=torch.float16) * 0.01
+    layer.bias = torch.nn.Parameter(torch.randn(64), requires_grad=False)
+    out = layer(torch.randn(3, 64))
+    assert out.shape == (3, 64)

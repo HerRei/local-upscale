@@ -25,7 +25,15 @@ from localsr.core.edit_memory import plan_edit, read_edit_memory
 from localsr.image_models.kandinsky_i2i import engine, text_encoders
 
 ROOT = Path(__file__).resolve().parents[1]
-VARIANTS = ("baseline", "shared_vision", "patch_linear", "flash_on", "flash_off")
+VARIANTS = (
+    "baseline",
+    "shared_vision",
+    "patch_linear",
+    "flash_on",
+    "flash_off",
+    "batched_cfg_off",
+    "magcache",
+)
 
 
 def synchronize(device):
@@ -59,6 +67,32 @@ class Timing:
 def psnr(actual, expected, value_range=255.0):
     error = float(np.mean(np.square(actual.astype(np.float64) - expected)))
     return None if error == 0.0 else float(10 * np.log10(value_range**2 / error))
+
+
+def ssim_rgb(actual, expected, value_range=255.0):
+    """Lightweight global-window SSIM for RGB uint8 or float arrays (no extra dependencies)."""
+    a = actual.astype(np.float64)
+    b = expected.astype(np.float64)
+    if a.shape != b.shape or a.ndim < 2:
+        return None
+    c1 = (0.01 * value_range) ** 2
+    c2 = (0.03 * value_range) ** 2
+    # Compute 8x8 non-overlapping block SSIM averaged across channels for fast spatial sensitivity.
+    if a.ndim == 2:
+        a = a[..., None]
+        b = b[..., None]
+    h, w, ch = a.shape[:3]
+    bh, bw = max(1, h // 8), max(1, w // 8)
+    a_c = a[: bh * 8, : bw * 8, :ch].reshape(bh, 8, bw, 8, ch).transpose(0, 2, 4, 1, 3)
+    b_c = b[: bh * 8, : bw * 8, :ch].reshape(bh, 8, bw, 8, ch).transpose(0, 2, 4, 1, 3)
+    mu_a = a_c.mean(axis=(-1, -2))
+    mu_b = b_c.mean(axis=(-1, -2))
+    var_a = ((a_c - mu_a[..., None, None]) ** 2).mean(axis=(-1, -2))
+    var_b = ((b_c - mu_b[..., None, None]) ** 2).mean(axis=(-1, -2))
+    cov = ((a_c - mu_a[..., None, None]) * (b_c - mu_b[..., None, None])).mean(axis=(-1, -2))
+    num = (2.0 * mu_a * mu_b + c1) * (2.0 * cov + c2)
+    den = (mu_a**2 + mu_b**2 + c1) * (var_a + var_b + c2)
+    return float(np.mean(num / den))
 
 
 def footprint():
@@ -269,6 +303,38 @@ def real_edit(args, model, image_path, output, timing, variant):
                 )
             )
         attention = {"flash_on": True, "flash_off": False}.get(variant, plan.use_flash_attention)
+        if variant == "batched_cfg_off":
+            stack.enter_context(patch.dict(os.environ, {"LOCALSR_KANDINSKY_BATCHED_CFG": "0"}))
+        elif variant == "magcache":
+            # Opt-in MagCache trial for 28-step Kandinsky DiT: reuse previous velocity on
+            # low-change middle steps (warmup 6, tail 2, max 1 consecutive skip, rel-L1 <= 0.12).
+            orig_predict = engine._predict_velocity
+            state = {"step": 0, "prev_lat": None, "prev_vel": None, "skipped": 0, "consec": 0}
+            total_steps = args.steps or model["default_steps"]
+
+            def magcache_predict(*p_args, **p_kwargs):
+                idx = state["step"]
+                state["step"] += 1
+                lat = p_args[1] if len(p_args) > 1 else p_kwargs["latents"]
+                if (
+                    6 <= idx < total_steps - 2
+                    and state["prev_vel"] is not None
+                    and state["prev_lat"] is not None
+                    and state["consec"] < 1
+                ):
+                    denom = state["prev_lat"].float().abs().mean().clamp(min=1e-6)
+                    rel = (lat.float() - state["prev_lat"].float()).abs().mean() / denom
+                    if float(rel.item()) <= 0.12:
+                        state["skipped"] += 1
+                        state["consec"] += 1
+                        return state["prev_vel"]
+                vel = orig_predict(*p_args, **p_kwargs)
+                state["prev_lat"] = lat.detach().clone()
+                state["prev_vel"] = vel.detach().clone()
+                state["consec"] = 0
+                return vel
+
+            stack.enter_context(patch.object(engine, "_predict_velocity", magcache_predict))
         sampling_started = None
 
         def log_stage(line):
@@ -341,6 +407,8 @@ def main():
         ("baseline", "shared_vision", "patch_linear")
         if random and args.random_stage == "vision"
         else ("baseline", "flash_on", "flash_off")
+        if random
+        else ("baseline", "flash_on", "flash_off", "batched_cfg_off", "magcache")
     )
     variants = available if args.variant == "all" else (args.variant,)
     if any(variant not in available for variant in variants):
@@ -415,6 +483,9 @@ def main():
                             "output_hash": hashlib.sha256(pixels.tobytes()).hexdigest(),
                             "psnr_vs_baseline": psnr(pixels, baseline, 1.0 if random else 255.0)
                             if baseline is not None
+                            else None,
+                            "ssim_vs_baseline": ssim_rgb(pixels, baseline, 255.0)
+                            if (baseline is not None and not random)
                             else None,
                             "max_abs_vs_baseline": float(
                                 np.max(np.abs(pixels.astype(np.float64) - baseline))
