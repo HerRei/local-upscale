@@ -20,11 +20,12 @@
   import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import StepChips from './StepChips.svelte';
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
   import { radioGroupKeydown } from './lib/keyboard';
   import { isSequenceName } from './lib/outputFormats';
-  import { probeErrorAllowsRetry, probeErrorSentence } from './lib/plainError';
+  import { plainError, probeErrorAllowsRetry, probeErrorSentence } from './lib/plainError';
   import { isPlayableSequence, isSequenceProxyReady } from './lib/previewSquare';
   import { sequenceFps } from './lib/videoSection';
   import {
@@ -2893,9 +2894,12 @@
     on:pointercancel={pointerUp}
   >
     {#if selectedMedia}
-      {#if comparisonError}<div class="viewer-banner error comparison-error" role="alert">
-          <p>Comparison unavailable: {comparisonError}</p>
-        </div>{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
+      {#if comparisonError}<InlineMessage
+          class="viewer-inline-message comparison-error"
+          overlay
+          raw={comparisonError}
+          message={`Comparison unavailable: ${plainError(comparisonError).message}`}
+        />{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
           {comparisonNote}
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
@@ -3404,15 +3408,12 @@
           Playback loads when the current video is done.
         </p>
       {:else if videoComparisonError}
-        <div class="viewer-banner error video-comparison-load-error" role="alert">
-          <p>{videoComparisonError}</p>
-          <button
-            type="button"
-            class="button"
-            on:pointerdown|stopPropagation
-            on:click={() => void loadVideoComparison(videoComparisonKey)}>Try again</button
-          >
-        </div>
+        <InlineMessage
+          class="viewer-inline-message video-comparison-load-error"
+          overlay
+          raw={videoComparisonError}
+          onTryAgain={() => void loadVideoComparison(videoComparisonKey)}
+        />
       {/if}
       {#if holdMHintVisible}
         <p class="viewer-note hold-m-hint" aria-hidden="true">

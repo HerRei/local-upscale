@@ -8,7 +8,7 @@
   import BenchmarkStudio from './BenchmarkStudio.svelte';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
   import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import {
     boardVersionFor,
     buildLeaderboardSubmission,
@@ -1411,119 +1411,109 @@
 </div>
 
 {#if showUploadPrompt && summary}
-  <div class="modal-backdrop benchmark-upload-backdrop" role="presentation">
-    <div
-      class="modal benchmark-upload-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bench-upload-title"
-      aria-describedby="bench-upload-lead"
-      tabindex="-1"
-      use:modal={dontShare}
-    >
-      <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
-      <p class="setting-desc" id="bench-upload-lead">
-        {#if !submitFailure}Nothing has been sent.{' '}{/if}If you share, LocalSR sends the list
-        below to leaderboard.localsr.com, where anyone can see it.
-      </p>
+  <Dialog
+    backdropClass="benchmark-upload-backdrop"
+    dialogClass="benchmark-upload-dialog"
+    titleId="bench-upload-title"
+    describedBy="bench-upload-lead"
+    onClose={dontShare}
+  >
+    <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
+    <p class="setting-desc" id="bench-upload-lead">
+      {#if !submitFailure}Nothing has been sent.{' '}{/if}If you share, LocalSR sends the list below
+      to leaderboard.localsr.com, where anyone can see it.
+    </p>
 
-      {#if shareLoading}<p>Preparing the data to share…</p>{:else if shareError}<p role="alert">
-          Could not prepare the data to share. Close and try again.
-        </p>{/if}
-      {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
-          <div class="setting-label">What is sent</div>
-          <dl class="benchmark-share-list">
-            {#each shareLines as line (line.label)}
-              <dt>{line.label}</dt>
-              <dd>{line.value}</dd>
-            {/each}
-          </dl>
-          <div class="benchmark-payload-toggle">
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={inspectPayload}
-              on:click={() => (inspectPayload = !inspectPayload)}
-              >{inspectPayload ? '▾' : '▸'} Show the exact data</button
-            >
-            {#if inspectPayload}
-              <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-                >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
-              >
-            {/if}
-          </div>
-          {#if inspectPayload}
-            <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
-          {/if}
-        </div>
-      {/if}
-      <p class="setting-desc benchmark-share-not-sent">
-        Not sent: files, pictures, file names, models you added yourself, your name or an account.
-        Your IP address is not stored. The service stores the submission and time rounded to the
-        hour, but nothing about the sender. To request removal, describe the hardware via Privacy;
-        the app cannot remove it.
-        <button type="button" class="link-button" on:click={() => void openPrivacy()}
-          >Privacy</button
-        >
-      </p>
-      {#if linkProblem?.where === 'dialog'}
-        <p class="benchmark-upload-notice" role="status">
-          No web browser is set up on this system.
-          <button type="button" class="link-button" on:click={() => void copyLink()}
-            >{linkCopied ? 'Copied' : 'Copy link'}</button
+    {#if shareLoading}<p>Preparing the data to share…</p>{:else if shareError}<p role="alert">
+        Could not prepare the data to share. Close and try again.
+      </p>{/if}
+    {#if !shareLoading && !shareError}<div class="benchmark-share-sent">
+        <div class="setting-label">What is sent</div>
+        <dl class="benchmark-share-list">
+          {#each shareLines as line (line.label)}
+            <dt>{line.label}</dt>
+            <dd>{line.value}</dd>
+          {/each}
+        </dl>
+        <div class="benchmark-payload-toggle">
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={inspectPayload}
+            on:click={() => (inspectPayload = !inspectPayload)}
+            >{inspectPayload ? '▾' : '▸'} Show the exact data</button
           >
-        </p>
-      {/if}
-
-      {#if !summary.uploadEligible}
-        <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
-      {/if}
-      {#if submitFailure}
-        <div class="benchmark-upload-notice warn" role="alert">
-          {submitFailureText(submitFailure.code)}
-          {#if submitFailure.code === 'unreachable'}
-            <button
-              type="button"
-              class="link-button"
-              disabled={submitting}
-              on:click={() => void share()}>Try again</button
+          {#if inspectPayload}
+            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
+              >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
             >
-          {:else if submitFailure.code === 'refused' && submitFailure.detail}
-            <button
-              type="button"
-              class="link-button"
-              aria-expanded={showFailureDetails}
-              on:click={() => (showFailureDetails = !showFailureDetails)}>Details</button
-            >
-            {#if showFailureDetails}<div class="benchmark-failure-detail">
-                {submitFailure.detail}
-              </div>{/if}
           {/if}
         </div>
-      {/if}
-
-      <div class="benchmark-upload-actions">
-        <button
-          type="button"
-          class="button"
-          disabled={!summary.uploadEligible ||
-            submitting ||
-            shareLoading ||
-            shareError ||
-            !shareSpeeds ||
-            sharePreparedAt !== currentCompletedAt}
-          on:click={() => void share()}>{submitting ? 'Sharing…' : 'Share'}</button
-        >
-        <button
-          type="button"
-          class="button"
-          data-autofocus
-          disabled={submitting}
-          on:click={dontShare}>Don't share</button
-        >
+        {#if inspectPayload}
+          <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
+        {/if}
       </div>
+    {/if}
+    <p class="setting-desc benchmark-share-not-sent">
+      Not sent: files, pictures, file names, models you added yourself, your name or an account.
+      Your IP address is not stored. The service stores the submission and time rounded to the hour,
+      but nothing about the sender. To request removal, describe the hardware via Privacy; the app
+      cannot remove it.
+      <button type="button" class="link-button" on:click={() => void openPrivacy()}>Privacy</button>
+    </p>
+    {#if linkProblem?.where === 'dialog'}
+      <p class="benchmark-upload-notice" role="status">
+        No web browser is set up on this system.
+        <button type="button" class="link-button" on:click={() => void copyLink()}
+          >{linkCopied ? 'Copied' : 'Copy link'}</button
+        >
+      </p>
+    {/if}
+
+    {#if !summary.uploadEligible}
+      <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
+    {/if}
+    {#if submitFailure}
+      <div class="benchmark-upload-notice warn" role="alert">
+        {submitFailureText(submitFailure.code)}
+        {#if submitFailure.code === 'unreachable'}
+          <button
+            type="button"
+            class="link-button"
+            disabled={submitting}
+            on:click={() => void share()}>Try again</button
+          >
+        {:else if submitFailure.code === 'refused' && submitFailure.detail}
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={showFailureDetails}
+            on:click={() => (showFailureDetails = !showFailureDetails)}>Details</button
+          >
+          {#if showFailureDetails}<div class="benchmark-failure-detail">
+              {submitFailure.detail}
+            </div>{/if}
+        {/if}
+      </div>
+    {/if}
+
+    <div class="benchmark-upload-actions">
+      <button
+        type="button"
+        class="button"
+        disabled={!summary.uploadEligible ||
+          submitting ||
+          shareLoading ||
+          shareError ||
+          !shareSpeeds ||
+          sharePreparedAt !== currentCompletedAt}
+        on:click={() => void share()}>{submitting ? 'Sharing…' : 'Share'}</button
+      >
+      <button type="button" class="button" data-autofocus disabled={submitting} on:click={dontShare}
+        >Don't share</button
+      >
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>

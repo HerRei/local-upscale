@@ -8,6 +8,7 @@
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
   import ImproveEstimate from './ImproveEstimate.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import ModelCredit from './ModelCredit.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import OutputSheet from './OutputSheet.svelte';
@@ -242,6 +243,8 @@
     useEditAlternative,
     useRecommendedEdit,
     retryOnCpu,
+    retryWithSafeMemory,
+    retryAt2x,
     chooseModelFolder,
     resetModelFolder,
     chooseInAdvanced,
@@ -331,7 +334,10 @@
     selectedMemory,
     outputDimensions,
     lastFailure,
+    lastFailureRaw = '',
     acceleratorFailure,
+    safeMemoryFixOffered = false,
+    upscaleAt2xFixOffered = false,
     interpolationSupported,
     patchLink,
     suggestionPreviewing,
@@ -2916,39 +2922,31 @@
         {/if}
 
         {#if lastFailure}
-          <section
-            class="control-section failure-note"
-            role="alert"
-            aria-label="Last error"
-            tabindex="-1"
-            bind:this={failureNote}
-          >
-            <p>{lastFailure}</p>
-            {#if acceleratorFailure}
-              <button class="button" type="button" on:click={() => void retryOnCpu()}
-                >Retry on CPU</button
-              >
-            {/if}
+          <section class="control-section failure-note" tabindex="-1" bind:this={failureNote}>
+            <InlineMessage
+              ariaLabel="Last error"
+              raw={lastFailureRaw || lastFailure}
+              message={lastFailure}
+              onTryAgainWithSafeMemory={safeMemoryFixOffered && retryWithSafeMemory
+                ? () => void retryWithSafeMemory()
+                : undefined}
+              onUpscaleAt2x={upscaleAt2xFixOffered && retryAt2x
+                ? () => void retryAt2x()
+                : undefined}
+              onTryAgainOnCpu={acceleratorFailure ? () => void retryOnCpu() : undefined}
+            />
           </section>
         {/if}
         {#if snapshot.model_directory_missing}
-          <section
-            class="control-section failure-note"
-            role="alert"
-            aria-label="Model folder unavailable"
-          >
-            <p>
-              Model folder not found: {settings.model_directory}. Reconnect the drive or choose
-              another folder.
-            </p>
-            <div class="eyebrow-actions">
-              <button type="button" class="button" on:click={() => void chooseModelFolder()}
-                >Choose folder…</button
-              >
-              <button type="button" class="button" on:click={() => void resetModelFolder()}
-                >Use default folder</button
-              >
-            </div>
+          <section class="control-section failure-note">
+            <InlineMessage
+              ariaLabel="Model folder unavailable"
+              message={`Model folder not found: ${settings.model_directory}. Reconnect the drive or choose another folder.`}
+              actions={[
+                { label: 'Choose folder…', onClick: () => void chooseModelFolder() },
+                { label: 'Use default folder', onClick: () => void resetModelFolder() },
+              ]}
+            />
           </section>
         {/if}
         {#if settings.task === 'edit'}
@@ -3046,38 +3044,46 @@
           {/if}
         </div>
       {/each}{#if hasNothingToRun}
-        <p class="inline-warning" role="status">{nothingToRunReason}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={nothingToRunReason} />
       {:else if unpaintedNote}
-        <p class="inline-warning" role="status">{unpaintedNote}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={unpaintedNote} />
       {/if}{#if removeGenerativeNote}
-        <p class="inline-warning" role="status">
-          {removeGenerativeNote}{' '}<button
-            class="link-button"
-            type="button"
-            disabled={settingsLocked}
-            on:click={useRemoveMiGan}>Use MI-GAN</button
-          >
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          message={removeGenerativeNote}
+          actionLabel="Use MI-GAN"
+          onAction={useRemoveMiGan}
+          busy={settingsLocked}
+        />
       {/if}{#if multiFrameNote}
-        <p class="inline-warning" role="status">{multiFrameNote}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={multiFrameNote} />
       {/if}{#if formatWarning}
-        <p class="inline-warning" role="status">{formatWarning}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={formatWarning} />
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}
-        <p class="inline-warning" role="status">{temporalUnavailableReason}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={temporalUnavailableReason} />
       {/if}{#if photoModelReason}
-        <p class="inline-warning" role="status">{photoModelReason}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={photoModelReason} />
       {/if}{#if settings.task === 'video' && !restoring && selectedMedia?.hdr_format && !hdrPreservationAvailable}
-        <p class="inline-warning" role="status">
-          SDR output selected. This model cannot preserve HDR.
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          message="SDR output selected. This model cannot preserve HDR."
+        />
       {/if}{#if settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible}
-        <p class="inline-warning" role="status">Choose a HAT model for HDR preservation.</p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          message="Choose a HAT model for HDR preservation."
+        />
       {/if}{#if !fixPlanSupported && snapshot.engine}
-        <p class="inline-warning" role="status">
-          This engine runs one fix at a time. Update LocalSR to run several.
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          message="This engine runs one fix at a time. Update LocalSR to run several."
+        />
       {/if}{#if editNote}
-        <p class="inline-warning" role="status">
+        <InlineMessage tone="warning" class="inline-warning">
           {editNote.text}
           {#if editNote.chooseRuntime}<button
               class="link-button"
@@ -3103,19 +3109,23 @@
               >Use recommended</button
             >
           {/if}
-        </p>
+        </InlineMessage>
       {/if}{#if editMaskSofter}
-        <p class="inline-warning" role="status">
-          The mask is larger than the edit size, so the edited part comes out softer than the rest.
-          A larger Edit size keeps it sharper.
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          message="The mask is larger than the edit size, so the edited part comes out softer than the rest. A larger Edit size keeps it sharper."
+        />
       {/if}{#if planState.status === 'error'}
-        <p class="inline-warning" role="status" title={planState.message}>
-          Could not work out the plan.
-          <button class="link-button" type="button" on:click={retryPlan}>Try again</button>
-        </p>
+        <InlineMessage
+          tone="warning"
+          class="inline-warning"
+          title={planState.message}
+          message="Could not work out the plan."
+          onTryAgain={retryPlan}
+        />
       {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote}
-        <p class="inline-warning" role="status">{disabledStartReason}</p>
+        <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
           bind:open={planOpen}

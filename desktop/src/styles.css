@@ -1365,6 +1365,11 @@ select:focus-visible {
 .panel-foot .inline-warning {
   margin: 0;
 }
+.panel-foot .inline-message {
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}
 .foot-line {
   display: flex;
   align-items: center;
@@ -1682,6 +1687,23 @@ select:focus-visible {
   color: var(--secondary);
   font-size: var(--text-sm);
   line-height: 1;
+}
+.media-copy .queue-state.failed,
+.media-copy span.probe-error.row-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--danger-text);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.media-row .row-retry {
+  flex: none;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  padding: 0 var(--space-2);
 }
 .media-row.running .queue-state {
   color: var(--text);
@@ -4503,11 +4525,13 @@ select {
   display: grid;
   place-items: center;
   background: var(--modal-backdrop);
+  overscroll-behavior: contain;
 }
 .modal {
   width: min(560px, calc(100vw - 40px));
   max-height: calc(100vh - 48px);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 20px;
   border: 1px solid var(--surface-border);
   border-radius: var(--radius-surface);
@@ -5387,11 +5411,18 @@ select {
   line-height: 1.3;
   pointer-events: none;
 }
+.viewer-inline-message {
+  position: absolute;
+  z-index: 9;
+  left: 16px;
+  right: 16px;
+  bottom: max(16px, var(--notice-room, 0px));
+}
 .viewer-banner,
 .playback-preparation,
-.comparison-error,
-.video-comparison-load-error,
-.video-error {
+.comparison-error:not(.inline-message),
+.video-comparison-load-error:not(.inline-message),
+.video-error:not(.inline-message) {
   position: absolute;
   z-index: 9;
   left: 16px;
@@ -5423,9 +5454,9 @@ select {
   flex: none;
 }
 .viewer-banner.error,
-.comparison-error,
-.video-comparison-load-error,
-.video-error {
+.comparison-error:not(.inline-message),
+.video-comparison-load-error:not(.inline-message),
+.video-error:not(.inline-message) {
   border-color: var(--danger-overlay-border);
   background: var(--danger-overlay-bg);
   color: var(--danger-text-soft);
@@ -5436,12 +5467,13 @@ select {
     .comparison-note,
     .playback-note,
     .viewer-banner,
+    .viewer-inline-message,
     .playback-preparation,
     .comparison-error,
     .video-comparison-load-error,
     .video-error
   ),
-.video-comparison:has(.video-hud) :is(.viewer-banner, .video-error) {
+.video-comparison:has(.video-hud) :is(.viewer-banner, .viewer-inline-message, .video-error) {
   bottom: 58px;
 }
 

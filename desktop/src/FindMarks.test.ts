@@ -116,7 +116,9 @@ describe('FindMarks', () => {
     expect(trigger().querySelector('.visually-hidden')?.textContent).toBe(', many');
     expect(trigger().querySelector('.warn')).not.toBeNull();
     const popover = await open(user);
-    const warning = within(popover).getByText('Many marks. Check them first.');
+    const warning = within(popover).getByRole('status');
+    expect(warning.textContent?.trim()).toBe('Many marks. Check them first.');
+    expect(warning.classList.contains('inline-message')).toBe(true);
     expect(warning.classList.contains('inline-warning')).toBe(true);
   });
 
@@ -141,8 +143,10 @@ describe('FindMarks', () => {
     );
     const popover = await open(user);
     const alert = within(popover).getByRole('alert');
-    expect(alert.textContent).toBe('Marks can be changed when the queue is done.');
+    expect(alert.textContent).toContain('Marks can be changed when the queue is done.');
+    expect(alert.classList.contains('inline-message')).toBe(true);
     expect(alert.classList.contains('inline-warning')).toBe(true);
+    expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
   });
 
   it('the ? explains it', async () => {

@@ -6,7 +6,7 @@
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { engineErrorActions } from './lib/engines';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { normalizeUpdateError, updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
   /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
@@ -122,180 +122,162 @@
 </script>
 
 {#if $updateDialogOpen}
-  <div class="update-backdrop">
-    <div
-      class="update-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="update-title"
-      tabindex="-1"
-      use:modal={closePanel}
-    >
-      <h2 id="update-title">Software update</h2>
-      {#if status.managed_by_store}
+  <Dialog
+    backdropClass="update-backdrop"
+    dialogClass="update-dialog"
+    titleId="update-title"
+    onClose={closePanel}
+  >
+    <h2 id="update-title">Software update</h2>
+    {#if status.managed_by_store}
+      <p>
+        Settings, recipes and downloaded models are kept. LocalSR backs up your profile on the first
+        launch of a new version.
+      </p>
+    {:else}
+      {#if status.portable}
         <p>
-          Settings, recipes and downloaded models are kept. LocalSR backs up your profile on the
-          first launch of a new version.
+          This is a portable copy, so LocalSR does not replace it by itself. To update: download the
+          new zip, unpack it, quit LocalSR, and move the folder {portableFolder} from this folder into
+          the new one. Your settings, recipes, queue, models and engines are in {portableFolder}.
+          LocalSR backs up your profile on the first launch of the new version.
         </p>
       {:else}
-        {#if status.portable}
-          <p>
-            This is a portable copy, so LocalSR does not replace it by itself. To update: download
-            the new zip, unpack it, quit LocalSR, and move the folder {portableFolder} from this folder
-            into the new one. Your settings, recipes, queue, models and engines are in {portableFolder}.
-            LocalSR backs up your profile on the first launch of the new version.
-          </p>
-        {:else}
-          <p>
-            Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
-            installation.
-          </p>
-        {/if}
-        <label for="update-channel">Release channel</label>
-        <select
-          id="update-channel"
-          bind:value={channel}
-          on:change={() => run(api.discardUpdate)}
-          disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
-          ><option value="stable">Stable</option><option value="beta">Beta</option></select
-        >
+        <p>
+          Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
+          installation.
+        </p>
       {/if}
-      {#if status.target}<p class="detail">
-          Installed build: {status.target}{status.portable ? ' · portable copy' : ''}
-        </p>{/if}
-      <p class="detail">
-        This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not
-        own FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in
-        LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
-        third-party notices are published with each download.
-      </p>
-      <p role="status">{statusMessage}</p>
-      {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
-        <p class="notes">{status.notes}</p>{/if}
-      {#if status.stage === 'downloading'}<Progress
-          value={status.downloaded / (status.size || 1)}
-          label="Update download"
-        />
-        <p>{downloadDetailText || 'Downloading…'}</p>{/if}
-      {#if processing}<p class="notice">
-          {status.managed_by_store
-            ? 'Finish or cancel your queue before opening Microsoft Store updates.'
-            : 'Finish or cancel your queue before installation. You can check for and download an update meanwhile.'}
-        </p>{/if}
-      {#if status.settings_recovery}
-        <div class="notice">
-          <strong>Recover unreadable settings</strong>
-          <p>
-            Keep the original file as a recovery copy and start with defaults. Existing model files
-            and media are kept. Your original recipes remain in the recovery file for manual
-            recovery.
-          </p>
-          <label
-            ><input type="checkbox" bind:checked={recoveryConfirmed} /> Preserve the original and use
-            default settings</label
-          ><button
-            class="button"
-            disabled={processing || working || !recoveryConfirmed}
-            on:click={() => run(api.recoverUpdateSettings)}>Recover settings</button
-          >
-        </div>
-      {/if}
-      {#if showUnreachable && unreachable}
-        <div class="update-unreachable">
-          <div class="update-unreachable-copy" role="alert">
-            <p class="update-unreachable-head">{unreachable.headline}</p>
-            <p class="update-unreachable-detail">{unreachable.detail}</p>
-          </div>
-          {#if linkError}
-            <OpenerFeedback error={linkError} kind="link" />
-          {/if}
-          <div class="update-unreachable-actions">
-            <button
-              type="button"
-              class="button primary compact"
-              disabled={inProgress || recoveryPending}
-              on:click={retryUnreachable}>Try again</button
-            >
-            <button
-              type="button"
-              class="button compact"
-              title={unreachable.portableTitle}
-              on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
-            >
-            <button type="button" class="button compact" on:click={dismissUnreachable}
-              >Not now</button
-            >
-          </div>
-        </div>
-      {:else if error && !unreachable}<InlineMessage raw={error} />{/if}
-      <div class="update-actions">
-        {#if status.managed_by_store}<button
-            class="button primary"
-            disabled={processing || working}
-            on:click={() => run(api.openStoreUpdates)}>Open Microsoft Store updates</button
-          >
-        {:else if showUnreachable}
-          <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
-        {:else if status.stage === 'downloading'}<button
-            class="button"
-            on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
-            >Cancel download</button
-          >
-        {:else if status.stage === 'downloaded'}<button
-            class="button"
-            disabled={inProgress}
-            on:click={() => run(api.discardUpdate)}>Discard download</button
-          ><button
-            class="button primary"
-            disabled={processing || inProgress || status.settings_recovery}
-            on:click={() => run(api.installUpdate)}>Install and restart</button
-          >
-        {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
-            class="button primary"
-            on:click={() => run(api.openDownloadPage)}>Open download page</button
-          >
-        {:else if status.stage === 'available'}<button
-            class="button primary"
-            disabled={inProgress}
-            on:click={() => run(api.downloadUpdate, 'download')}
-            >Download update · {sizeText}</button
-          >
-        {:else}<button
-            class="button primary"
-            disabled={!status.configured || inProgress || recoveryPending}
-            on:click={() => run(() => api.checkUpdate(channel), 'check')}
-            >{working ? 'Checking…' : 'Check for updates'}</button
-          >{/if}
-        <button
+      <label for="update-channel">Release channel</label>
+      <select
+        id="update-channel"
+        bind:value={channel}
+        on:change={() => run(api.discardUpdate)}
+        disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
+        ><option value="stable">Stable</option><option value="beta">Beta</option></select
+      >
+    {/if}
+    {#if status.target}<p class="detail">
+        Installed build: {status.target}{status.portable ? ' · portable copy' : ''}
+      </p>{/if}
+    <p class="detail">
+      This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not own
+      FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in
+      LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
+      third-party notices are published with each download.
+    </p>
+    <p role="status">{statusMessage}</p>
+    {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
+      <p class="notes">{status.notes}</p>{/if}
+    {#if status.stage === 'downloading'}<Progress
+        value={status.downloaded / (status.size || 1)}
+        label="Update download"
+      />
+      <p>{downloadDetailText || 'Downloading…'}</p>{/if}
+    {#if processing}<p class="notice">
+        {status.managed_by_store
+          ? 'Finish or cancel your queue before opening Microsoft Store updates.'
+          : 'Finish or cancel your queue before installation. You can check for and download an update meanwhile.'}
+      </p>{/if}
+    {#if status.settings_recovery}
+      <div class="notice">
+        <strong>Recover unreadable settings</strong>
+        <p>
+          Keep the original file as a recovery copy and start with defaults. Existing model files
+          and media are kept. Your original recipes remain in the recovery file for manual recovery.
+        </p>
+        <label
+          ><input type="checkbox" bind:checked={recoveryConfirmed} /> Preserve the original and use default
+          settings</label
+        ><button
           class="button"
-          disabled={status.stage === 'installing'}
-          on:click={() => updateDialogOpen.set(false)}>Close</button
+          disabled={processing || working || !recoveryConfirmed}
+          on:click={() => run(api.recoverUpdateSettings)}>Recover settings</button
         >
       </div>
+    {/if}
+    {#if showUnreachable && unreachable}
+      <div class="update-unreachable">
+        <div class="update-unreachable-copy" role="alert">
+          <p class="update-unreachable-head">{unreachable.headline}</p>
+          <p class="update-unreachable-detail">{unreachable.detail}</p>
+        </div>
+        {#if linkError}
+          <OpenerFeedback error={linkError} kind="link" />
+        {/if}
+        <div class="update-unreachable-actions">
+          <button
+            type="button"
+            class="button primary compact"
+            disabled={inProgress || recoveryPending}
+            on:click={retryUnreachable}>Try again</button
+          >
+          <button
+            type="button"
+            class="button compact"
+            title={unreachable.portableTitle}
+            on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
+          >
+          <button type="button" class="button compact" on:click={dismissUnreachable}>Not now</button
+          >
+        </div>
+      </div>
+    {:else if error && !unreachable}<InlineMessage raw={error} />{/if}
+    <div class="update-actions">
+      {#if status.managed_by_store}<button
+          class="button primary"
+          disabled={processing || working}
+          on:click={() => run(api.openStoreUpdates)}>Open Microsoft Store updates</button
+        >
+      {:else if showUnreachable}
+        <!-- Try again, Portable download, and Not now sit in the unreachable block above. -->
+      {:else if status.stage === 'downloading'}<button
+          class="button"
+          on:click={() => api.cancelUpdate().catch((e) => updateError.set(String(e)))}
+          >Cancel download</button
+        >
+      {:else if status.stage === 'downloaded'}<button
+          class="button"
+          disabled={inProgress}
+          on:click={() => run(api.discardUpdate)}>Discard download</button
+        ><button
+          class="button primary"
+          disabled={processing || inProgress || status.settings_recovery}
+          on:click={() => run(api.installUpdate)}>Install and restart</button
+        >
+      {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
+          class="button primary"
+          on:click={() => run(api.openDownloadPage)}>Open download page</button
+        >
+      {:else if status.stage === 'available'}<button
+          class="button primary"
+          disabled={inProgress}
+          on:click={() => run(api.downloadUpdate, 'download')}>Download update · {sizeText}</button
+        >
+      {:else}<button
+          class="button primary"
+          disabled={!status.configured || inProgress || recoveryPending}
+          on:click={() => run(() => api.checkUpdate(channel), 'check')}
+          >{working ? 'Checking…' : 'Check for updates'}</button
+        >{/if}
+      <button
+        class="button"
+        disabled={status.stage === 'installing'}
+        on:click={() => updateDialogOpen.set(false)}>Close</button
+      >
     </div>
-  </div>
+  </Dialog>
 {/if}
 
 <style>
-  .update-backdrop {
-    position: fixed;
-    inset: 0;
+  :global(.modal-backdrop.update-backdrop) {
     z-index: 110;
-    background: var(--backdrop-strong);
-    display: grid;
-    place-items: center;
     padding: var(--space-7);
   }
   /* Matches the app's other dialogs (.modal in styles.css). */
-  .update-dialog {
+  :global(.modal.update-dialog) {
     width: min(560px, 100%);
     max-height: 85vh;
-    overflow: auto;
-    background: var(--dialog-bg);
-    padding: 20px;
-    border: 1px solid var(--surface-border);
-    border-radius: var(--radius-surface);
-    box-shadow: 0 24px 80px var(--shadow-modal);
     font-size: var(--text-lg);
   }
   h2 {

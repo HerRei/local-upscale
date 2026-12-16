@@ -5,6 +5,7 @@
   import Progress from './Progress.svelte';
   import { formatBytes } from './lib/format';
   import { resultActionLabels, trashName } from './lib/outputFormats';
+  import { plainError } from './lib/plainError';
   import { fileManagerName, systemPlatform } from './lib/platform';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { timeText } from './lib/timeText';
@@ -293,7 +294,13 @@
           : undefined,
       };
     }
-    const base = view.idleSummary || view.effectiveStatusDetail;
+    const isFailureLine = Boolean(
+      view.runtime.engine_retry ||
+      view.runtime.worker === 'failed' ||
+      view.effectiveStatusTitle === 'Could not finish',
+    );
+    const rawBase = view.idleSummary || view.effectiveStatusDetail;
+    const base = isFailureLine && rawBase ? plainError(rawBase).message : rawBase;
     const includeSkipped = Boolean(
       view.skippedUnreadableNote && view.effectiveStatusTitle === 'Ready' && !selectedUnreadable,
     );
@@ -311,7 +318,11 @@
     ]
       .filter(Boolean)
       .join(' · ');
-    return { text, title: fullTitle || undefined };
+    return {
+      text,
+      title: fullTitle || undefined,
+      role: isFailureLine && text ? 'alert' : undefined,
+    };
   })();
 
   // Bar action budget (B-6 / D71 / FINAL U25): at most 1 primary + 3 labelled default/danger + 1 More.

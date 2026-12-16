@@ -84,7 +84,7 @@ test('the benchmark table and model library show the same reference time', async
   const settings = await panel(page);
   const table = settings.getByRole('table', { name: 'How long models take on this computer' });
   const time = await table.getByText('≈ 10 s').textContent();
-  await settings.getByRole('button', { name: 'Done' }).click();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
   await showPane(page, 'enhance');
   await openUpscalerLibrary(page);
   await expect(

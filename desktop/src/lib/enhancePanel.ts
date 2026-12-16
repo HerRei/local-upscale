@@ -395,7 +395,10 @@ export interface EnhancePanelView {
   selectedMemory: VideoMemoryStatus | undefined;
   outputDimensions: string;
   lastFailure: string;
+  lastFailureRaw?: string;
   acceleratorFailure: boolean;
+  safeMemoryFixOffered?: boolean;
+  upscaleAt2xFixOffered?: boolean;
   interpolationSupported: boolean;
   /** What the fix popover offers for the preview patch; empty when there is none. */
   patchLink: 'photo' | 'example' | '';
@@ -516,6 +519,8 @@ export interface EnhancePanelActions {
   useEditAlternative?: () => void;
   useRecommendedEdit?: () => void;
   retryOnCpu: () => Promise<void>;
+  retryWithSafeMemory?: () => Promise<void>;
+  retryAt2x?: () => Promise<void>;
   chooseModelFolder: () => Promise<void>;
   resetModelFolder: () => Promise<void>;
   chooseInAdvanced: (patch: Partial<UiSettings>) => void;

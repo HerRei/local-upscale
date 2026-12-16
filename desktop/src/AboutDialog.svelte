@@ -1,7 +1,7 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
+  import Dialog from './Dialog.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
-  import { modal } from './lib/modal';
   import type { AppSnapshot, PortableInfo } from './lib/types';
 
   const DEFAULT_LICENCE_LINE =
@@ -33,67 +33,54 @@
       linkError = error;
     }
   }
-
-  function handleBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) onClose();
-  }
 </script>
 
-<div class="modal-backdrop" role="presentation" on:click={handleBackdrop}>
-  <div
-    class="modal about-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="about-title"
-    tabindex="-1"
-    use:modal={onClose}
-  >
-    <h2 id="about-title">About LocalSR</h2>
+<Dialog dialogClass="about-modal" titleId="about-title" closeOnScrim {onClose}>
+  <h2 id="about-title">About LocalSR</h2>
 
-    <div class="about-identity">
-      <div class="about-mark" aria-hidden="true">
-        <BrandMark size={24} />
-      </div>
-      <div class="about-copy">
-        <div class="about-version-line">
-          <strong
-            >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· Windows on ARM{/if}</strong
-          >
-          {#if armLabs}
-            <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
-          {/if}
-        </div>
-        <p class="about-tagline">Free, offline upscaling and restoring.</p>
-      </div>
+  <div class="about-identity">
+    <div class="about-mark" aria-hidden="true">
+      <BrandMark size={24} />
     </div>
-
-    <div class="about-credits">
-      <p>{licenceLine}</p>
-      {#if portableLine}
-        <p>{portableLine}</p>
-      {/if}
-    </div>
-
-    <div class="about-links">
-      <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}
-        >Licences of models and libraries</button
-      >
-      <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}
-        >Source code</button
-      >
-    </div>
-
-    {#if linkError}
-      <div class="about-link-error">
-        <OpenerFeedback error={linkError} kind="link" />
+    <div class="about-copy">
+      <div class="about-version-line">
+        <strong
+          >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· Windows on ARM{/if}</strong
+        >
+        {#if armLabs}
+          <span class="pill labs" title={LABS_BUILD_TITLE}>Labs</span>
+        {/if}
       </div>
-    {/if}
-
-    <div class="modal-actions">
-      <button type="button" class="button" data-autofocus on:click={onClose}>Close</button>
+      <p class="about-tagline">Free, offline upscaling and restoring.</p>
     </div>
   </div>
-</div>
+
+  <div class="about-credits">
+    <p>{licenceLine}</p>
+    {#if portableLine}
+      <p>{portableLine}</p>
+    {/if}
+  </div>
+
+  <div class="about-links">
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}
+      >Licences of models and libraries</button
+    >
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}
+      >Source code</button
+    >
+  </div>
+
+  {#if linkError}
+    <div class="about-link-error">
+      <OpenerFeedback error={linkError} kind="link" />
+    </div>
+  {/if}
+
+  <div class="modal-actions">
+    <button type="button" class="button" data-autofocus on:click={onClose}>Close</button>
+  </div>
+</Dialog>
 
 <style>
   .about-identity {

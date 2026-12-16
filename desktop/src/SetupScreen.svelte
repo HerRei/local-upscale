@@ -3,7 +3,7 @@
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
-  import { modal } from './lib/modal';
+  import Dialog from './Dialog.svelte';
   import { privacyCopy } from './lib/privacyCopy';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
@@ -85,196 +85,180 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal setup-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="setup-title"
-    tabindex="-1"
-    use:modal
-  >
-    <div class="setup-head">
-      <h2 id="setup-title">Welcome to LocalSR</h2>
-      <span class="setup-step" aria-label="Step {step} of 2">{step} of 2</span>
-    </div>
-    {#if step === 1}
-      <h3 bind:this={heading} tabindex="-1">Privacy</h3>
-      <p class="setup-intro">
-        Your photos and videos stay on this computer. Nothing is sent until you finish setup.
-      </p>
-      <section class="setup-section">
-        {#if showUpdateOptions}
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-check-updates"
-                  >Check for updates when LocalSR starts</label
-                ><HelpTip
-                  label="Check for updates when LocalSR starts"
-                  text={privacy.updateCheck.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-check-updates"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={checkAtLaunch}
-            />
-          </div>
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-anonymous-count"
-                  >Send an anonymous count with each update check</label
-                ><HelpTip
-                  label="Send an anonymous count with each update check"
-                  text={privacy.anonymousCount.full}
-                /></span
-              >
-            </div>
-            <input
-              id="setup-anonymous-count"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={anonymousCount}
-            />
-          </div>
-        {/if}
+<Dialog dialogClass="setup-modal" titleId="setup-title">
+  <div class="setup-head">
+    <h2 id="setup-title">Welcome to LocalSR</h2>
+    <span class="setup-step" aria-label="Step {step} of 2">{step} of 2</span>
+  </div>
+  {#if step === 1}
+    <h3 bind:this={heading} tabindex="-1">Privacy</h3>
+    <p class="setup-intro">
+      Your photos and videos stay on this computer. Nothing is sent until you finish setup.
+    </p>
+    <section class="setup-section">
+      {#if showUpdateOptions}
         <div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip"
-              ><label class="setting-label" for="setup-crash-reports">Offer to report crashes</label
-              ><HelpTip label="Offer to report crashes" text={privacy.crashReports.full} /></span
-            >
-          </div>
-          <input
-            id="setup-crash-reports"
-            class="switch"
-            type="checkbox"
-            role="switch"
-            bind:checked={crashReports}
-          />
-        </div>
-      </section>
-      <div class="setup-footer">
-        <div class="setup-note-stack">
-          <p class="setup-note">
-            You can change all of this later in Settings → {storeBuild
-              ? 'Privacy'
-              : 'Privacy & updates'}.
-            <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
-              >What LocalSR sends, and why</button
-            >
-          </p>
-          {#if privacyLinkError}
-            <OpenerFeedback error={privacyLinkError} kind="link" />
-          {/if}
-        </div>
-        <div class="setup-buttons">
-          <button type="button" class="button primary" on:click={() => go(2)}>Continue</button>
-        </div>
-      </div>
-    {:else}
-      <h3 bind:this={heading} tabindex="-1">Look and feel</h3>
-      <span id="setup-theme-label" class="visually-hidden">Theme</span>
-      <ThemePicker
-        {appearance}
-        {colourBlind}
-        labelledBy="setup-theme-label"
-        on:choose={(event) => {
-          appearance = event.detail;
-          preview();
-        }}
-      />
-      <div class="setting-row setup-appearance-toggle">
-        <label class="setting-label" for="setup-colour-blind">Colour-blind friendly colours</label
-        ><input
-          id="setup-colour-blind"
-          class="switch"
-          type="checkbox"
-          role="switch"
-          bind:checked={colourBlind}
-          on:change={preview}
-        />
-      </div>
-      <div class="setting-row">
-        <div class="setting-copy">
-          <span class="label-with-tip"
-            ><label class="setting-label" for="setup-contrast">High contrast</label><HelpTip
-              label="High contrast"
-              text="Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast."
-            /></span
-          >
-        </div>
-        <input
-          id="setup-contrast"
-          class="switch"
-          type="checkbox"
-          role="switch"
-          checked={contrast === 'high'}
-          on:change={(event) => {
-            contrast = event.currentTarget.checked ? 'high' : 'system';
-            preview();
-          }}
-        />
-      </div>
-      <section class="setup-section">
-        {#if trayName !== null}<div class="setting-row">
-            <div class="setting-copy">
-              <span class="label-with-tip"
-                ><label class="setting-label" for="setup-menu-bar"
-                  >Show LocalSR in the {trayName}</label
-                ><HelpTip label={`Show LocalSR in the ${trayName}`} text={trayTip} /></span
-              >
-            </div>
-            <input
-              id="setup-menu-bar"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              bind:checked={menuBar}
-            />
-          </div>{/if}
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="label-with-tip"
-              ><label class="setting-label" for="setup-sound"
-                >Play a sound when a file finishes</label
+              ><label class="setting-label" for="setup-check-updates"
+                >Check for updates when LocalSR starts</label
               ><HelpTip
-                label="Play a sound when a file finishes"
-                text="Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too."
+                label="Check for updates when LocalSR starts"
+                text={privacy.updateCheck.full}
               /></span
             >
           </div>
           <input
-            id="setup-sound"
+            id="setup-check-updates"
             class="switch"
             type="checkbox"
             role="switch"
-            bind:checked={sound}
+            bind:checked={checkAtLaunch}
           />
         </div>
-      </section>
-      {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
-      <div class="setup-footer">
-        <p class="setup-note">You can change all of this later in Settings.</p>
-        <div class="setup-buttons">
-          <button type="button" class="button" disabled={saving} on:click={() => go(1)}>Back</button
-          ><button type="button" class="button primary" disabled={saving} on:click={finish}
-            >{saving ? 'Saving…' : 'Done'}</button
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip"
+              ><label class="setting-label" for="setup-anonymous-count"
+                >Send an anonymous count with each update check</label
+              ><HelpTip
+                label="Send an anonymous count with each update check"
+                text={privacy.anonymousCount.full}
+              /></span
+            >
+          </div>
+          <input
+            id="setup-anonymous-count"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={anonymousCount}
+          />
+        </div>
+      {/if}
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="label-with-tip"
+            ><label class="setting-label" for="setup-crash-reports">Offer to report crashes</label
+            ><HelpTip label="Offer to report crashes" text={privacy.crashReports.full} /></span
           >
         </div>
+        <input
+          id="setup-crash-reports"
+          class="switch"
+          type="checkbox"
+          role="switch"
+          bind:checked={crashReports}
+        />
       </div>
-    {/if}
-  </div>
-</div>
+    </section>
+    <div class="setup-footer">
+      <div class="setup-note-stack">
+        <p class="setup-note">
+          You can change all of this later in Settings → {storeBuild
+            ? 'Privacy'
+            : 'Privacy & updates'}.
+          <button type="button" class="link-button" on:click={() => void openPrivacyLink()}
+            >What LocalSR sends, and why</button
+          >
+        </p>
+        {#if privacyLinkError}
+          <OpenerFeedback error={privacyLinkError} kind="link" />
+        {/if}
+      </div>
+      <div class="setup-buttons">
+        <button type="button" class="button primary" on:click={() => go(2)}>Continue</button>
+      </div>
+    </div>
+  {:else}
+    <h3 bind:this={heading} tabindex="-1">Look and feel</h3>
+    <span id="setup-theme-label" class="visually-hidden">Theme</span>
+    <ThemePicker
+      {appearance}
+      {colourBlind}
+      labelledBy="setup-theme-label"
+      on:choose={(event) => {
+        appearance = event.detail;
+        preview();
+      }}
+    />
+    <div class="setting-row setup-appearance-toggle">
+      <label class="setting-label" for="setup-colour-blind">Colour-blind friendly colours</label
+      ><input
+        id="setup-colour-blind"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        bind:checked={colourBlind}
+        on:change={preview}
+      />
+    </div>
+    <div class="setting-row">
+      <div class="setting-copy">
+        <span class="label-with-tip"
+          ><label class="setting-label" for="setup-contrast">High contrast</label><HelpTip
+            label="High contrast"
+            text="Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast."
+          /></span
+        >
+      </div>
+      <input
+        id="setup-contrast"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        checked={contrast === 'high'}
+        on:change={(event) => {
+          contrast = event.currentTarget.checked ? 'high' : 'system';
+          preview();
+        }}
+      />
+    </div>
+    <section class="setup-section">
+      {#if trayName !== null}<div class="setting-row">
+          <div class="setting-copy">
+            <span class="label-with-tip"
+              ><label class="setting-label" for="setup-menu-bar"
+                >Show LocalSR in the {trayName}</label
+              ><HelpTip label={`Show LocalSR in the ${trayName}`} text={trayTip} /></span
+            >
+          </div>
+          <input
+            id="setup-menu-bar"
+            class="switch"
+            type="checkbox"
+            role="switch"
+            bind:checked={menuBar}
+          />
+        </div>{/if}
+      <div class="setting-row">
+        <div class="setting-copy">
+          <span class="label-with-tip"
+            ><label class="setting-label" for="setup-sound">Play a sound when a file finishes</label
+            ><HelpTip
+              label="Play a sound when a file finishes"
+              text="Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too."
+            /></span
+          >
+        </div>
+        <input id="setup-sound" class="switch" type="checkbox" role="switch" bind:checked={sound} />
+      </div>
+    </section>
+    {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
+    <div class="setup-footer">
+      <p class="setup-note">You can change all of this later in Settings.</p>
+      <div class="setup-buttons">
+        <button type="button" class="button" disabled={saving} on:click={() => go(1)}>Back</button
+        ><button type="button" class="button primary" disabled={saving} on:click={finish}
+          >{saving ? 'Saving…' : 'Done'}</button
+        >
+      </div>
+    </div>
+  {/if}
+</Dialog>
 
 <style>
-  .setup-modal {
+  :global(.modal.setup-modal) {
     width: min(600px, calc(100vw - 40px));
     padding: 20px 22px;
   }

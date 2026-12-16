@@ -221,7 +221,10 @@ test('WebP 4× of a 24 MP photo in a batch of three: two run, one is skipped wit
 
   const allBtn = page.getByRole('button', { name: 'Upscale all 3' });
   await expect(allBtn).toBeEnabled();
-  await expect(allBtn).toHaveAttribute('title', new RegExp(`1 photo is skipped: ${reason.replace('.', '\\.')}`));
+  await expect(allBtn).toHaveAttribute(
+    'title',
+    new RegExp(`1 photo is skipped: ${reason.replace('.', '\\.')}`),
+  );
 
   await allBtn.click();
   await expect(page.locator('.status-bar .status-detail')).toContainText(
@@ -234,4 +237,170 @@ test('WebP 4× of a 24 MP photo in a batch of three: two run, one is skipped wit
   // The other two photos were started (not skipped).
   await expect(page.locator('.media-row').nth(0).locator('.queue-state.skipped')).toHaveCount(0);
   await expect(page.locator('.media-row').nth(1).locator('.queue-state.skipped')).toHaveCount(0);
+});
+
+test.describe('inline errors, row badges, and single-file retry fixes (G-2, G-3b, G-8, R2-7)', () => {
+  test('viewer image box is identical with and without an inline error overlay', async ({
+    page,
+  }) => {
+    const sentence =
+      'This DNG has 200 megapixels, which is more than Compare shows at full size (179).';
+    await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
+    await showPane(page, 'preview');
+
+    const stage = page.locator('.image-stage');
+    await expect(stage).toBeVisible();
+    const beforeBox = await stage.boundingBox();
+    expect(beforeBox).not.toBeNull();
+
+    await refuse(page, 'request_image_comparison', sentence);
+    await showPane(page, 'media');
+    await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+    await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
+    await showPane(page, 'preview');
+
+    const inlineErr = page.locator('.comparison-error.inline-message');
+    await expect(inlineErr).toBeVisible();
+    await expect(inlineErr).toHaveAttribute('role', 'alert');
+    await expect(inlineErr).toContainText(sentence);
+    await expect(inlineErr.getByRole('button', { name: 'Copy details' })).toBeVisible();
+
+    const afterBox = await stage.boundingBox();
+    expect(afterBox).toEqual(beforeBox);
+  });
+
+  test('Try again with Safe memory and Upscale at 2× rerun only the failed file', async ({
+    page,
+  }) => {
+    const oomScenario = {
+      ...withOutputs,
+      worker: 'ready' as const,
+      photos: 2,
+      outputs: undefined,
+      settings: {
+        ...withOutputs.settings,
+        task: 'upscale' as const,
+        output_scale: 4,
+        safe_memory: false,
+      },
+      failedJobs: [
+        {
+          media: 1,
+          id: 'job-oom-1',
+          kind: 'upscale' as const,
+          scale: 4,
+          error: 'CUDA out of memory while upscaling at 4×.',
+        },
+      ],
+    };
+
+    // 1. Safe memory fix button
+    await openApp(page, oomScenario);
+    await showPane(page, 'enhance');
+    const failureAlert = page.getByRole('alert', { name: 'Last error' });
+    await expect(failureAlert).toBeVisible();
+    const safeMemBtn = failureAlert.getByRole('button', { name: 'Try again with Safe memory' });
+    const scale2xBtn = failureAlert.getByRole('button', { name: 'Upscale at 2×' });
+    await expect(safeMemBtn).toBeVisible();
+    await expect(scale2xBtn).toBeVisible();
+
+    await safeMemBtn.click();
+    await expect.poll(async () => (await hostCalls(page, 'retry_job_with')).length).toBe(1);
+    const safeCalls = await hostCalls(page, 'retry_job_with');
+    expect(safeCalls[0].args).toEqual({
+      jobId: 'job-oom-1',
+      options: { safe_memory: true },
+    });
+    const savedAfterSafe = await hostCalls(page, 'save_settings');
+    expect(
+      savedAfterSafe.some(
+        (call) => (call.args as { settings?: { safe_memory?: boolean } }).settings?.safe_memory,
+      ),
+    ).toBe(false);
+
+    // 2. Upscale at 2× fix button
+    await openApp(page, oomScenario);
+    await showPane(page, 'enhance');
+    const failureAlert2 = page.getByRole('alert', { name: 'Last error' });
+    await failureAlert2.getByRole('button', { name: 'Upscale at 2×' }).click();
+    await expect.poll(async () => (await hostCalls(page, 'retry_job_with')).length).toBe(1);
+    const scaleCalls = await hostCalls(page, 'retry_job_with');
+    expect(scaleCalls[0].args).toEqual({
+      jobId: 'job-oom-1',
+      options: { scale: 2 },
+    });
+    const savedAfter2x = await hostCalls(page, 'save_settings');
+    expect(
+      savedAfter2x.some(
+        (call) =>
+          (call.args as { settings?: { output_scale?: number } }).settings?.output_scale === 2,
+      ),
+    ).toBe(false);
+  });
+
+  test('failed queue rows show icon + Failed badge and Try again only for the three retryable codes', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      photos: 5,
+      outputs: undefined,
+      failedJobs: [
+        {
+          media: 1,
+          id: 'job-src',
+          error: 'Source changed',
+          error_code: 'source_changed',
+        },
+        {
+          media: 2,
+          id: 'job-path',
+          error: 'Path not allowed',
+          error_code: 'path_not_allowed',
+        },
+        {
+          media: 3,
+          id: 'job-cannot',
+          error: 'Cannot run',
+          error_code: 'cannot_run',
+        },
+        {
+          media: 4,
+          id: 'job-model',
+          error: 'Model missing',
+          error_code: 'model_missing',
+        },
+        {
+          media: 5,
+          id: 'job-folder',
+          error: 'Folder not writable',
+          error_code: 'folder_not_writable',
+        },
+      ],
+    });
+    await showPane(page, 'media');
+    const rows = page.locator('.media-row');
+
+    // Every failed row has compact icon + Failed badge with full plain reason in title.
+    for (let i = 0; i < 5; i += 1) {
+      const badge = rows.nth(i).locator('.queue-state.failed');
+      await expect(badge).toHaveText('Failed');
+      await expect(badge.locator('svg')).toHaveCount(1);
+      await expect(badge).toHaveAttribute('title', /.+/);
+    }
+
+    // Three retryable codes show Try again; non-retryable codes stay plain.
+    for (const idx of [0, 1, 2]) {
+      await expect(rows.nth(idx).getByRole('button', { name: 'Try again' })).toBeVisible();
+    }
+    for (const idx of [3, 4]) {
+      await expect(rows.nth(idx).getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    }
+
+    // Clicking Try again on row 1 retries only that single job.
+    await rows.nth(0).getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(async () => (await hostCalls(page, 'retry_job')).length).toBe(1);
+    expect((await hostCalls(page, 'retry_job'))[0].args).toEqual({ jobId: 'job-src' });
+  });
 });

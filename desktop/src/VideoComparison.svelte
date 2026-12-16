@@ -6,6 +6,7 @@
   import ViewerHud from './ViewerHud.svelte';
   import SplitHandle from './SplitHandle.svelte';
   import CornerLabels from './CornerLabels.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import VideoTransport from './VideoTransport.svelte';
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
@@ -1327,10 +1328,12 @@
     />
   </div>
   {#if playbackError}
-    <div class="viewer-banner error video-error" role="alert">
-      <p>{playbackError}</p>
-      <button class="button" type="button" on:click={retryPlayback}>Try again</button>
-    </div>
+    <InlineMessage
+      class="viewer-inline-message video-error"
+      overlay
+      raw={playbackError}
+      onTryAgain={retryPlayback}
+    />
   {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
       <i aria-hidden="true"></i>{single ? 'Loading video…' : 'Loading video comparison…'}
