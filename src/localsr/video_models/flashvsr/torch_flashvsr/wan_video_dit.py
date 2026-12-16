@@ -344,6 +344,8 @@ class SelfAttention(nn.Module):
         q_w = WindowPartition3D.partition(q, win)
         k_w = WindowPartition3D.partition(k, win)
         v_w = WindowPartition3D.partition(v, win)
+        # Release unpartitioned Q/K/V before attention so peak VRAM does not double-count them.
+        del q, k, v
 
         seqlen = f // win[0]
         one_len = k_w.shape[0] // B // seqlen
@@ -407,8 +409,9 @@ class SelfAttention(nn.Module):
         cur_block_n, _cur_block_s, _ = k_w.shape
         cache_num = cur_block_n // one_len
         if cache_num > kv_len:
-            cache_k = k_w[one_len:, :, :]
-            cache_v = v_w[one_len:, :, :]
+            # Clone into compact storage: a slice view retains the entire un-truncated KV concat.
+            cache_k = k_w[one_len:, :, :].clone()
+            cache_v = v_w[one_len:, :, :].clone()
         else:
             cache_k = k_w
             cache_v = v_w

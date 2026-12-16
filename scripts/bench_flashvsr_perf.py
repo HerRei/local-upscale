@@ -50,6 +50,9 @@ from localsr.video_models.flashvsr.torch_flashvsr.lq_proj import (  # noqa: E402
 from localsr.video_models.flashvsr.torch_flashvsr.pipeline import (  # noqa: E402
     FlashVSRTinyPipeline,
 )
+from localsr.video_models.flashvsr.torch_flashvsr.rocm_attention import (  # noqa: E402
+    reset_auto_backend_cache,
+)
 from localsr.video_models.flashvsr.torch_flashvsr.tcdecoder import (  # noqa: E402
     MemBlock,
     build_tcdecoder,
@@ -66,13 +69,17 @@ VARIANTS: tuple[str, ...] = (
     "dit_ops",
     "fused_qkv",
     "attn_gather_bucket",
+    "attn_triton",
     "attn_flex",
     "attn_flex_dynamic",
+    "attn_sage_rdna4",
     "lq_batched",
     "tcd_no_empty_cache",
     "tcd_chunk1",
     "tcd_chunk2",
     "tcd_chunk4",
+    "tcd_serial_channels_last",
+    "tcd_fp16",
     "channels_last",
     "gpu_io",
     "compile_dit",
@@ -80,6 +87,8 @@ VARIANTS: tuple[str, ...] = (
     "fp16",
     "combined_bf16",
     "combined_flex_bf16",
+    "combined_cuda_best",
+    "combined_rocm_best",
     "combined_fp16",
 )
 
@@ -245,7 +254,6 @@ def _configure_variant(
         "compile_dit",
         "combined_bf16",
         "combined_flex_bf16",
-        "combined_fp16",
     ):
         assert pipe.dit is not None
         pipe.dit.set_fast_options(
@@ -255,18 +263,29 @@ def _configure_variant(
             pretranspose_cross_kv=True,
         )
 
-    if variant in ("fused_qkv", "combined_bf16", "combined_flex_bf16", "combined_fp16"):
+    if variant in ("fused_qkv", "combined_bf16", "combined_flex_bf16"):
         assert pipe.dit is not None
         pipe.dit.fuse_qkv_projections()
 
     if variant in ("attn_gather_bucket", "combined_bf16", "combined_fp16"):
         attn_backend = "gather_bucket"
+    elif variant in ("attn_triton", "combined_cuda_best", "combined_rocm_best"):
+        attn_backend = "triton"
     elif variant == "attn_flex":
         attn_backend = "flex"
     elif variant in ("attn_flex_dynamic", "combined_flex_bf16"):
         attn_backend = "flex_dynamic"
+    elif variant == "attn_sage_rdna4":
+        attn_backend = "sage_rdna4"
 
-    if variant in ("lq_batched", "combined_bf16", "combined_flex_bf16", "combined_fp16"):
+    if variant in (
+        "lq_batched",
+        "combined_bf16",
+        "combined_flex_bf16",
+        "combined_cuda_best",
+        "combined_rocm_best",
+        "combined_fp16",
+    ):
         pipe.batched_lq_proj = True
 
     if variant in (
@@ -274,10 +293,14 @@ def _configure_variant(
         "tcd_chunk1",
         "tcd_chunk2",
         "tcd_chunk4",
+        "tcd_serial_channels_last",
+        "tcd_fp16",
         "channels_last",
         "compile_tcd",
         "combined_bf16",
         "combined_flex_bf16",
+        "combined_cuda_best",
+        "combined_rocm_best",
         "combined_fp16",
     ):
         assert pipe.TCDecoder is not None
@@ -291,11 +314,20 @@ def _configure_variant(
         "compile_tcd",
         "combined_bf16",
         "combined_flex_bf16",
-        "combined_fp16",
     ):
         pipe.tcd_parallel_chunk_size = 2
     elif variant == "tcd_chunk4":
         pipe.tcd_parallel_chunk_size = 4
+
+    if variant in ("tcd_fp16", "combined_rocm_best"):
+        assert pipe.TCDecoder is not None
+        if device.type == "cuda":
+            pipe.TCDecoder.to(dtype=torch.float16)
+
+    if variant in ("tcd_serial_channels_last", "combined_cuda_best"):
+        assert pipe.TCDecoder is not None
+        pipe.TCDecoder.decoder.to(memory_format=torch.channels_last)
+        pipe.tcd_channels_last = True
 
     if variant == "channels_last":
         assert pipe.TCDecoder is not None and pipe.dit is not None
@@ -305,7 +337,14 @@ def _configure_variant(
             pipe.dit.LQ_proj_in.conv1.to(memory_format=torch.channels_last_3d)
             pipe.dit.LQ_proj_in.conv2.to(memory_format=torch.channels_last_3d)
 
-    if variant in ("gpu_io", "combined_bf16", "combined_flex_bf16", "combined_fp16"):
+    if variant in (
+        "gpu_io",
+        "combined_bf16",
+        "combined_flex_bf16",
+        "combined_cuda_best",
+        "combined_rocm_best",
+        "combined_fp16",
+    ):
         gpu_io = True
 
     if variant == "compile_dit":
@@ -682,13 +721,18 @@ def main() -> int:
                     "max_abs_diff_u8": max_diff_u8,
                 }
             except Exception as exc:  # noqa: BLE001
+                err_text = f"{type(exc).__name__}: {exc}"
+                err_l = str(exc).lower()
+                is_unavail = variant in ("attn_sage_rdna4", "attn_triton") and (
+                    "not installed" in err_l or "requires the optional" in err_l
+                )
                 rec = {
                     "variant": variant,
-                    "status": "error",
+                    "status": "unavailable" if is_unavail else "error",
                     "device": str(device),
                     "device_name": device_name,
                     "gpu_arch": gpu_arch,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": err_text,
                 }
                 if args.fail_fast:
                     line = json.dumps(rec)
@@ -702,6 +746,7 @@ def main() -> int:
                     os.environ.pop("FLASHVSR_ATTENTION", None)
                 else:
                     os.environ["FLASHVSR_ATTENTION"] = prev_attn_env
+                reset_auto_backend_cache()
                 if pipe is not None:
                     if pipe.TCDecoder is not None:
                         pipe.TCDecoder.set_rocm_cache_release(False)

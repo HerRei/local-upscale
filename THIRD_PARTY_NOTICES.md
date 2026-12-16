@@ -177,12 +177,14 @@ notice, not a replacement for their license texts.
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
   AInVFX/SeedVR2_comfyUI) are optional, checksum-pinned downloads and are not included in
   installers.
-- **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline
+- **FlashVSR video integration (Labs)**: MLX and PyTorch ports of the FlashVSR v1.1 Tiny pipeline
   (Apache-2.0, OpenImagingLab/FlashVSR, built on DiffSynth-Studio and Wan2.1, both Apache-2.0),
-  with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan) and attention code
-  adapted from MLX (MIT, copyright 2023 Apple Inc.). The license texts and the list of changes
-  are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights (Apache-2.0)
-  are an optional, checksum-pinned download and are not included in installers.
+  with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan), Metal attention code
+  adapted from MLX (MIT, copyright 2023 Apple Inc.), and Triton block-sparse attention derived
+  from OpenImagingLab/FlashVSR_Plus (`operators/flashvsr_attn`, commit
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`, Apache-2.0). The license texts and the list of
+  changes are in `src/localsr/video_models/flashvsr/NOTICE.md`. The FlashVSR v1.1 weights
+  (Apache-2.0) are an optional, checksum-pinned download and are not included in installers.
 - **VOSR 2.0** (`vosr_2`, Labs) — native generative photo upscaling.
 
   The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)

@@ -462,3 +462,360 @@ def test_mlx_tcdecoder_fp16_matches_bf16_and_parallel_and_bounds_memory():
     del tcd_bf, tcd_f16
     gc.collect()
     mx.clear_cache()
+
+
+def test_rocm_free_memory_bytes_includes_pytorch_reserved_pool_preventing_warm_tile_flip(
+    monkeypatch,
+):
+    from localsr.video_models.flashvsr import engine as flashvsr_engine
+
+    # Simulate an NVIDIA L4 (22.49 GiB usable total) right after a cold run:
+    # 4.5 GiB live weights allocated, 10.5 GiB total reserved by PyTorch's caching allocator,
+    # so driver mem_get_info reports free = total - reserved = 11.99 GiB.
+    total = int(22.49 * (2**30))
+    allocated = int(4.50 * (2**30))
+    reserved = int(10.50 * (2**30))
+    driver_free = total - reserved
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _dev="cuda:0": (driver_free, total))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _dev="cuda:0": allocated)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _dev="cuda:0": reserved)
+
+    avail = flashvsr_engine.rocm_free_memory_bytes("cuda:0")
+    assert avail == total, f"Expected full reusable VRAM ({total}), got {avail}"
+
+    # 352x288 -> 4x 1408x1152 at 33 frames (L4 competitor round case) must remain 1 single tile
+    # on warm run instead of degrading to 2+ tiles due to reserved-but-unallocated cache.
+    plan = flashvsr_engine.plan_tiles(1408, 1152, n_frames=33, backend="cuda", device="cuda:0")
+    assert len(plan.tiles) == 1
+    assert (plan.tile_width, plan.tile_height) == (1408, 1152)
+
+
+def test_torch_pipeline_releases_tcdecoder_mem_after_run_and_on_error(monkeypatch):
+    monkeypatch.setenv("FLASHVSR_ATTENTION", "gather_bucket")
+    torch.manual_seed(5)
+    cfg = {
+        "dim": 48,
+        "in_dim": 16,
+        "ffn_dim": 96,
+        "out_dim": 16,
+        "text_dim": 32,
+        "freq_dim": 16,
+        "eps": 1e-6,
+        "patch_size": (1, 2, 2),
+        "num_heads": 2,
+        "num_layers": 1,
+    }
+    dit = WanModel(**cfg).float().eval()
+    dit.LQ_proj_in = _tiny_lq_proj(out_dim=cfg["dim"], layer_num=1).float().eval()
+    tcd = build_tcdecoder(
+        new_channels=(16, 16, 8, 8),
+        device="cpu",
+        dtype=torch.float32,
+        new_latent_channels=16 + 768,
+    ).eval()
+    pipe = FlashVSRTinyPipeline(dit=dit, tcdecoder=tcd, device="cpu", torch_dtype=torch.float32)
+    pipe.init_cross_kv(context_tensor=torch.randn(1, 4, cfg["text_dim"]))
+
+    lq = torch.rand(1, 3, 25, 128, 128, dtype=torch.float32) * 2.0 - 1.0
+    out = pipe(height=128, width=128, num_frames=25, seed=0, LQ_video=lq, if_buffer=True)
+    assert out.shape == (3, 21, 128, 128)
+    assert all(m is None for m in pipe.TCDecoder.mem), "TCDecoder.mem leaked tensors after run"
+
+    # Also release TCDecoder.mem when an error interrupts decoding.
+    orig_decode = pipe.TCDecoder.decode_video
+
+    def failing_decode(*args, **kwargs):
+        orig_decode(*args, **kwargs)
+        assert any(m is not None for m in pipe.TCDecoder.mem)
+        raise RuntimeError("simulated decode failure")
+
+    monkeypatch.setattr(pipe.TCDecoder, "decode_video", failing_decode)
+    with pytest.raises(RuntimeError, match="simulated decode failure"):
+        pipe(height=128, width=128, num_frames=25, seed=0, LQ_video=lq, if_buffer=True)
+    assert all(m is None for m in pipe.TCDecoder.mem), "TCDecoder.mem leaked after decode error"
+
+
+def test_torch_self_attention_kv_cache_is_compact_clone_not_untruncated_view(monkeypatch):
+    monkeypatch.setenv("FLASHVSR_ATTENTION", "gather_bucket")
+    from localsr.video_models.flashvsr.torch_flashvsr.wan_video_dit import (
+        SelfAttention,
+        precompute_freqs_cis_3d,
+    )
+
+    torch.manual_seed(17)
+    dim, num_heads = 48, 2
+    attn = SelfAttention(dim, num_heads).float().eval()
+    f, h, w = 2, 8, 8
+    freqs_3d = precompute_freqs_cis_3d(dim // num_heads)
+    freqs = torch.cat(
+        [
+            freqs_3d[0][:f].view(f, 1, 1, -1).expand(f, h, w, -1),
+            freqs_3d[1][:h].view(1, h, 1, -1).expand(f, h, w, -1),
+            freqs_3d[2][:w].view(1, 1, w, -1).expand(f, h, w, -1),
+        ],
+        dim=-1,
+    ).reshape(f * h * w, 1, -1)
+
+    x = torch.randn(1, f * h * w, dim)
+    # Two prior temporal chunks (kv_len=2); appending 1 new chunk triggers truncation to last 2.
+    pre_k = torch.randn(2, 128, dim)
+    pre_v = torch.randn(2, 128, dim)
+    with torch.no_grad():
+        _out, cache_k, cache_v = attn(
+            x,
+            freqs,
+            f=f,
+            h=h,
+            w=w,
+            topk=4,
+            kv_len=2,
+            is_stream=True,
+            pre_cache_k=pre_k,
+            pre_cache_v=pre_v,
+            local_range=3,
+        )
+
+    assert cache_k.shape == (2, 128, dim)
+    assert cache_k.untyped_storage().nbytes() == cache_k.numel() * cache_k.element_size()
+    assert cache_v.untyped_storage().nbytes() == cache_v.numel() * cache_v.element_size()
+
+
+def test_tcdecoder_serial_channels_last_matches_nchw_and_handles_compiled_memblock():
+    from localsr.video_models.flashvsr.torch_flashvsr.tcdecoder import MemBlock
+
+    torch.manual_seed(23)
+    tcd_ref = build_tcdecoder(
+        new_channels=(16, 16, 8, 8),
+        device="cpu",
+        dtype=torch.float32,
+        new_latent_channels=16 + 768,
+    ).eval()
+    tcd_nhwc = build_tcdecoder(
+        new_channels=(16, 16, 8, 8),
+        device="cpu",
+        dtype=torch.float32,
+        new_latent_channels=16 + 768,
+    ).eval()
+    tcd_nhwc.load_state_dict(tcd_ref.state_dict(), strict=True)
+    tcd_nhwc.decoder.to(memory_format=torch.channels_last)
+
+    x = torch.randn(1, 3, 16 + 768, 8, 12, dtype=torch.float32)
+    with torch.no_grad():
+        out_ref, _ = apply_model_with_memblocks(
+            tcd_ref.decoder,
+            x,
+            parallel=False,
+            show_progress_bar=False,
+            mem=[None] * len(tcd_ref.decoder),
+            channels_last=False,
+        )
+        out_nhwc, mem_nhwc = apply_model_with_memblocks(
+            tcd_nhwc.decoder,
+            x,
+            parallel=False,
+            show_progress_bar=False,
+            mem=[None] * len(tcd_nhwc.decoder),
+            channels_last=True,
+        )
+    assert float((out_nhwc - out_ref).abs().max().item()) <= 1e-5
+    # Verify MemBlock feature memories were actually kept in channels_last format!
+    mem_tensors = [m for m in mem_nhwc if isinstance(m, torch.Tensor)]
+    assert mem_tensors and all(
+        m.is_contiguous(memory_format=torch.channels_last) for m in mem_tensors
+    )
+
+    # Wrapping MemBlock like torch.compile's OptimizedModule (_orig_mod) must not raise TypeError.
+    class _FakeCompiled(torch.nn.Module):
+        def __init__(self, orig: torch.nn.Module):
+            super().__init__()
+            self._orig_mod = orig
+
+        def forward(self, *args, **kwargs):
+            return self._orig_mod(*args, **kwargs)
+
+    for idx, layer in enumerate(tcd_ref.decoder):
+        if isinstance(layer, MemBlock):
+            tcd_ref.decoder[idx] = _FakeCompiled(layer)
+    with torch.no_grad():
+        out_comp_seq, _ = apply_model_with_memblocks(
+            tcd_ref.decoder,
+            x,
+            parallel=False,
+            show_progress_bar=False,
+            mem=[None] * len(tcd_ref.decoder),
+        )
+        out_comp_par, _ = apply_model_with_memblocks(
+            tcd_ref.decoder,
+            x,
+            parallel=False,
+            show_progress_bar=False,
+            mem=[None] * len(tcd_ref.decoder),
+            parallel_chunk_size=2,
+        )
+    assert float((out_comp_seq - out_ref).abs().max().item()) <= 1e-5
+    assert float((out_comp_par - out_ref).abs().max().item()) <= 1e-5
+
+
+def test_triton_block_mask_to_packed_and_auto_attention_probe_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.video_models.flashvsr.torch_flashvsr import triton_attention
+
+    # 1. Packed index helper matches mask exactly, including empty rows.
+    mask = torch.tensor(
+        [
+            [
+                [[True, False, True, False], [False, False, False, False]],
+                [[True, True, True, True], [False, True, False, True]],
+            ]
+        ],
+        dtype=torch.bool,
+    )
+    row_counts, col_idx = triton_attention.block_mask_to_packed(mask)
+    assert row_counts.tolist() == [[2, 0], [4, 2]]
+    assert col_idx[0, 0, :2].tolist() == [0, 2]
+    assert col_idx[1, 0, :4].tolist() == [0, 1, 2, 3]
+    assert col_idx[1, 1, :2].tolist() == [1, 3]
+
+    # 2. Auto probe catches Triton & Flex compile failures, caches verdict, and falls back safely.
+    rocm_attention.reset_auto_backend_cache()
+    try:
+        probe_attempts: list[str] = []
+
+        def failing_probe(candidate: str, _device, _dtype):
+            probe_attempts.append(candidate)
+            if candidate in ("triton", "flex_dynamic"):
+                raise RuntimeError(f"simulated {candidate} compile error")
+            return True
+
+        monkeypatch.setattr(rocm_attention, "_probe_attention_backend", failing_probe)
+        monkeypatch.setattr(triton_attention, "triton_available", lambda: True)
+        monkeypatch.setattr(torch.version, "hip", None)
+        monkeypatch.setattr(torch.version, "cuda", "13.0")
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda _dev: SimpleNamespace(major=8, minor=9, gcnArchName=None),
+        )
+
+        # Simulate a CUDA device resolution (without needing an actual CUDA GPU).
+        resolved_1 = rocm_attention.resolve_auto_attention_backend(
+            torch.device("cuda", 0), torch.bfloat16
+        )
+        assert resolved_1 == "gather_bucket"
+        assert probe_attempts == ["triton", "flex_dynamic"]
+
+        # Second call hits cache and never re-attempts failed compiles.
+        resolved_2 = rocm_attention.resolve_auto_attention_backend(
+            torch.device("cuda", 0), torch.bfloat16
+        )
+        assert resolved_2 == "gather_bucket"
+        assert probe_attempts == ["triton", "flex_dynamic"]
+
+        # gfx906 (Vega20) skips Triton/Flex immediately without probing them.
+        rocm_attention.reset_auto_backend_cache()
+        probe_attempts.clear()
+        monkeypatch.setattr(torch.version, "hip", "7.2.0")
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda _dev: SimpleNamespace(major=9, minor=0, gcnArchName="gfx906:sramecc+:xnack-"),
+        )
+        resolved_vega = rocm_attention.resolve_auto_attention_backend(
+            torch.device("cuda", 0), torch.bfloat16
+        )
+        assert resolved_vega == "gather_bucket"
+        assert probe_attempts == []
+    finally:
+        rocm_attention.reset_auto_backend_cache()
+
+
+def test_engine_auto_dtype_turing_fp16_and_cuda_serial_channels_last(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from localsr.video_models.flashvsr import engine as flashvsr_engine
+
+    captured: dict[str, object] = {}
+
+    class _FakePipe:
+        def __init__(self, dtype: torch.dtype):
+            self.torch_dtype = dtype
+            self.batched_lq_proj = False
+            self.tcd_channels_last = False
+            self.dit = SimpleNamespace(clear_cross_kv=lambda: None, LQ_proj_in=None)
+            self.rocm_release_calls: list[bool] = []
+            self.decoder_formats: list[object] = []
+            self.TCDecoder = SimpleNamespace(
+                decoder=SimpleNamespace(
+                    to=lambda **kw: self.decoder_formats.append(kw.get("memory_format"))
+                ),
+                set_rocm_cache_release=lambda v: self.rocm_release_calls.append(bool(v)),
+                clean_mem=lambda: None,
+            )
+
+    def fake_from_pretrained(cls, bundle_dir, *, device, dtype):
+        captured["dtype"] = dtype
+        pipe = _FakePipe(dtype)
+        captured["pipe"] = pipe
+        return pipe
+
+    monkeypatch.setattr(FlashVSRTinyPipeline, "from_pretrained", classmethod(fake_from_pretrained))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    # 1. NVIDIA Turing (sm_75, Tesla T4): defaults to float16 + serial channels_last + batched LQ.
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _dev: SimpleNamespace(major=7, minor=5, gcnArchName=None),
+    )
+    monkeypatch.delenv("LOCALSR_FLASHVSR_TORCH_DTYPE", raising=False)
+    monkeypatch.delenv("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", raising=False)
+    monkeypatch.delenv("LOCALSR_FLASHVSR_BATCHED_LQ", raising=False)
+    eng_t4 = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
+    assert captured["dtype"] == torch.float16
+    assert captured["pipe"].batched_lq_proj is True
+    assert captured["pipe"].tcd_channels_last is True
+    assert captured["pipe"].decoder_formats == [torch.channels_last]
+    eng_t4.close()
+
+    # Env override forces bfloat16 & disables channels_last.
+    monkeypatch.setenv("LOCALSR_FLASHVSR_TORCH_DTYPE", "bfloat16")
+    monkeypatch.setenv("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", "0")
+    eng_t4_ov = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
+    assert captured["dtype"] == torch.bfloat16
+    assert captured["pipe"].tcd_channels_last is False
+    eng_t4_ov.close()
+
+    # 2. NVIDIA Ada (sm_89, L4): defaults to bfloat16 + serial channels_last + batched LQ.
+    monkeypatch.delenv("LOCALSR_FLASHVSR_TORCH_DTYPE", raising=False)
+    monkeypatch.delenv("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", raising=False)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _dev: SimpleNamespace(major=8, minor=9, gcnArchName=None),
+    )
+    eng_l4 = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
+    assert captured["dtype"] == torch.bfloat16
+    assert captured["pipe"].batched_lq_proj is True
+    assert captured["pipe"].tcd_channels_last is True
+    eng_l4.close()
+
+    # 3. AMD ROCm gfx1200 (RX 9060 XT): bfloat16, channels_last OFF, per-MemBlock empty_cache OFF.
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _dev: SimpleNamespace(major=12, minor=0, gcnArchName="gfx1200"),
+    )
+    monkeypatch.delenv("LOCALSR_FLASHVSR_ROCM_TCD_EMPTY_CACHE", raising=False)
+    eng_rdna4 = flashvsr_engine.FlashVSREngine(str(tmp_path), device="cuda:0")
+    assert captured["dtype"] == torch.bfloat16
+    assert captured["pipe"].tcd_channels_last is False
+    assert captured["pipe"].rocm_release_calls == [False]
+    assert captured["pipe"].batched_lq_proj is True
+    eng_rdna4.close()
