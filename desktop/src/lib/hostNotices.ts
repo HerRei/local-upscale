@@ -1,5 +1,6 @@
 import { writable, type Readable } from 'svelte/store';
 import * as defaultApi from './api';
+import { translate } from './i18n';
 import type { AppSnapshot } from './types';
 
 export type HostNoticesApi = Pick<
@@ -50,7 +51,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
         settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
       });
     } catch (error) {
-      deps.showModal('Could not add to applications menu', String(error));
+      deps.showModal(translate('notices.linuxMenu.addFailed'), String(error));
     } finally {
       setBusy(false);
     }
@@ -68,7 +69,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
         settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
       });
     } catch (error) {
-      deps.showModal('Could not remove from applications menu', String(error));
+      deps.showModal(translate('notices.linuxMenu.removeFailed'), String(error));
     } finally {
       setBusy(false);
     }
@@ -84,7 +85,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
     if (api.isTauri()) {
       await api
         .dismissLinuxMenuPrompt()
-        .catch((error) => deps.showModal('Could not save settings', String(error)));
+        .catch((error) => deps.showModal(translate('notices.saveSettingsFailed'), String(error)));
     }
   }
 
@@ -100,7 +101,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
     if (api.isTauri()) {
       await api
         .dismissGpuDownloadNotice()
-        .catch((error) => deps.showModal('Could not save settings', String(error)));
+        .catch((error) => deps.showModal(translate('notices.saveSettingsFailed'), String(error)));
     }
   }
 

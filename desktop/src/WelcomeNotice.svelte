@@ -2,6 +2,7 @@
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import { openUserGuide } from './lib/api';
+  import { t } from './lib/i18n';
   import { updateState } from './lib/updates';
 
   /** Whether the anonymous update-check count is on, so the notice describes it truthfully. */
@@ -58,18 +59,15 @@
 {#if visible}
   <section class="welcome-notice" aria-labelledby="welcome-title">
     <div class="text">
-      <b id="welcome-title"><BrandMark size={16} />Welcome to LocalSR</b>
-      <span
-        >Photos and videos stay on this computer. Models download once, when a task first needs
-        them.</span
-      >
+      <b id="welcome-title"><BrandMark size={16} />{$t('common.welcomeToLocalSR')}</b>
+      <span>{$t('welcome.body')}</span>
       {#if counts}
         <span class="count"
           >{!checkAtLaunch
-            ? `LocalSR does not check for updates at launch; Check for Updates in the ${updatesMenu} menu still does.`
+            ? $t('welcome.updatesOff', { menu: updatesMenu })
             : anonymousUpdateCount
-              ? `At launch LocalSR checks for updates and sends an anonymous count: app version, platform and channel, at most once a day, with no files, names or identifiers. You can turn either off in the ${updatesMenu} menu.`
-              : 'At launch LocalSR checks for updates; the anonymous update-check count is off.'}</span
+              ? $t('welcome.updatesAndCountOn', { menu: updatesMenu })
+              : $t('welcome.updatesOnCountOff')}</span
         >
       {/if}
       {#if guideError}
@@ -78,9 +76,9 @@
     </div>
     <div class="buttons">
       <button class="button compact" type="button" on:click={() => void openGuide()}
-        >User guide</button
+        >{$t('welcome.userGuide')}</button
       >
-      <button class="button compact" type="button" on:click={close}>Got it</button>
+      <button class="button compact" type="button" on:click={close}>{$t('welcome.gotIt')}</button>
     </div>
   </section>
 {/if}

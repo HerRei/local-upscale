@@ -1,3 +1,5 @@
+import { COMPLETE_LOCALES } from './catalogs';
+
 export type ShippedLocale = 'en' | 'zh-CN' | 'de';
 
 const TRADITIONAL_CHINESE_REGIONS = new Set(['tw', 'hk', 'mo']);
@@ -34,19 +36,21 @@ export function readNavigatorLanguages(): readonly string[] {
   return navigator.language ? [navigator.language] : [];
 }
 
-/** Pick the first preferred language that has a shipped catalog, else English. */
+/** Pick the first preferred language that has an available catalog, else English. */
 export function detectSystemLanguage(
   languages: readonly string[] = readNavigatorLanguages(),
+  available: ReadonlySet<ShippedLocale> = COMPLETE_LOCALES,
 ): DetectedSystemLanguage {
   for (const tag of languages) {
     const matched = matchLanguageTag(tag);
-    if (matched) return { locale: matched, tag };
+    if (matched && available.has(matched)) return { locale: matched, tag };
   }
   return { locale: 'en', tag: undefined };
 }
 
 export function detectSystemLocale(
   languages: readonly string[] = readNavigatorLanguages(),
+  available: ReadonlySet<ShippedLocale> = COMPLETE_LOCALES,
 ): ShippedLocale {
-  return detectSystemLanguage(languages).locale;
+  return detectSystemLanguage(languages, available).locale;
 }

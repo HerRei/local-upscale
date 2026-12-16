@@ -4,6 +4,7 @@
   import * as api from './lib/api';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { engineErrorActions, plainEngineError, type EngineOffer } from './lib/engines';
+  import { formatNumber, t } from './lib/i18n';
   import type { EngineDownloadStatus } from './lib/types';
 
   export let offer: EngineOffer;
@@ -56,14 +57,14 @@
     download.downloaded,
     download.total,
     performance.now() / 1000,
-    hadPartialDownload ? { resumed: true, received: download.downloaded } : undefined,
+    hadPartialDownload ? { resumed: true, received: download.downloaded, tr: $t } : { tr: $t },
   );
   $: downloadResuming = downloadLine.resuming;
   $: rawError =
     error ||
     (download.stage === 'error' && download.backend === offer.backend ? download.error || '' : '');
-  $: unreachable = engineErrorActions(rawError);
-  $: displayError = unreachable ? '' : rawError ? plainEngineError(rawError) : '';
+  $: unreachable = engineErrorActions(rawError, $t);
+  $: displayError = unreachable ? '' : rawError ? plainEngineError(rawError, $t) : '';
   $: if (rawError !== lastRawError) {
     lastRawError = rawError;
     linkError = null;
@@ -100,9 +101,12 @@
     {#if activeDownload}
       {#if download.stage === 'downloading'}
         <span
-          >Downloading {offer.shortName} engine · {downloadResuming
-            ? 'Resuming…'
-            : `${percent}%`}</span
+          >{$t('engine.card.downloading', {
+            name: offer.shortName,
+            status: downloadResuming
+              ? $t('common.resumingEllipsis')
+              : `${formatNumber(percent, { useGrouping: false })}%`,
+          })}</span
         >
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
@@ -111,12 +115,12 @@
           class="download-progress"
           gap="var(--space-3)"
           value={download.downloaded / (download.total || 1)}
-          label={`Downloading ${offer.shortName} engine`}
+          label={$t('engine.card.downloadingAria', { name: offer.shortName })}
         />
       {:else if download.stage === 'installing'}
-        <span>Unpacking and verifying {offer.shortName} engine…</span>
+        <span>{$t('engine.card.unpacking', { name: offer.shortName })}</span>
       {:else}
-        <span>Checking {offer.shortName} engine…</span>
+        <span>{$t('engine.card.checking', { name: offer.shortName })}</span>
       {/if}
     {:else if unreachable}
       <div class="engine-unreachable-copy" role="alert">
@@ -136,30 +140,37 @@
   <div class="buttons">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <button class="button compact" type="button" on:click={onCancel}>Cancel</button>
+        <button class="button compact" type="button" on:click={onCancel}
+          >{$t('statusBar.action.cancel')}</button
+        >
       {/if}
     {:else if unreachable}
       <button
         class="button primary compact"
         type="button"
         disabled={processing}
-        on:click={handleTryAgain}>Try again</button
+        on:click={handleTryAgain}>{$t('common.tryAgain')}</button
       >
       <button
         class="button compact"
         type="button"
         title={unreachable.portableTitle}
-        on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
+        on:click={() => void openPortable(unreachable.portableUrl)}
+        >{$t('common.portableDownload')}</button
       >
-      <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
+      <button class="button compact" type="button" on:click={onDismiss}
+        >{$t('common.notNow')}</button
+      >
     {:else}
       <button
         class="button primary compact"
         type="button"
         disabled={processing}
-        on:click={onDownload}>Download</button
+        on:click={onDownload}>{$t('common.download')}</button
       >
-      <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
+      <button class="button compact" type="button" on:click={onDismiss}
+        >{$t('common.notNow')}</button
+      >
     {/if}
   </div>
 </div>

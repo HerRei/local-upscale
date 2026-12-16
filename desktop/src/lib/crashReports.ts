@@ -1,6 +1,7 @@
 import { get, writable, type Writable } from 'svelte/store';
 import * as defaultApi from './api';
 import type { StoredCrashReport } from './api';
+import { translate } from './i18n';
 import { crashTitle, redactDiagnostics, reportUrl } from './report';
 import type { AppSnapshot } from './types';
 
@@ -100,7 +101,7 @@ export function createCrashReports({
       await refreshCrashReports();
       crashNotice.set(false);
     } catch (error) {
-      showModal('Could not delete report', String(error));
+      showModal(translate('report.error.couldNotDeleteOne'), String(error));
     }
   }
 
@@ -110,7 +111,7 @@ export function createCrashReports({
       await refreshCrashReports();
       crashNotice.set(false);
     } catch (error) {
-      showModal('Could not delete reports', String(error));
+      showModal(translate('report.error.couldNotDeleteAll'), String(error));
     }
   }
 
@@ -143,7 +144,7 @@ export function createCrashReports({
       let url = reportUrl(happened, appVersion, platform, body, title, build);
       if (url.length > 7000 && body) {
         await navigator.clipboard.writeText(body);
-        body = 'Diagnostics were copied to your clipboard; paste them here.';
+        body = translate('report.diagnosticsCopied');
         reportMessage.set(body);
         url = reportUrl(happened, appVersion, platform, body, title, build);
       }

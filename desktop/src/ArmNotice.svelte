@@ -2,6 +2,7 @@
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import { cleanDeviceName } from './lib/hardwareRoutes';
+  import { t } from './lib/i18n';
   import type { AppSnapshot, CapabilityInfo } from './lib/types';
 
   const ARM_LABS_SEEN_KEY = 'localsr.arm-labs-notice.seen';
@@ -73,11 +74,15 @@
       <BrandMark size={18} />
     </div>
     <div class="text">
-      <span>LocalSR for Snapdragon PCs is a Labs build. It runs on the {chosenDevice} here.</span>
+      <span>{$t('armNotice.labsMessage', { device: chosenDevice })}</span>
     </div>
     <div class="buttons">
-      <button class="button compact" type="button" on:click={onOpenHardware}>Hardware…</button>
-      <button class="button primary compact" type="button" on:click={dismissLabs}>OK</button>
+      <button class="button compact" type="button" on:click={onOpenHardware}
+        >{$t('armNotice.hardwareButton')}</button
+      >
+      <button class="button primary compact" type="button" on:click={dismissLabs}
+        >{$t('common.ok')}</button
+      >
     </div>
   </div>
 {:else if showEmulated}
@@ -89,19 +94,18 @@
       </svg>
     </div>
     <div class="text">
-      <span
-        >This is the Intel/AMD build, running in emulation. The Snapdragon build is faster and can
-        use the NPU.</span
-      >
+      <span>{$t('armNotice.emulatedMessage')}</span>
       {#if linkError}
         <OpenerFeedback error={linkError} kind="link" />
       {/if}
     </div>
     <div class="buttons">
       <button class="button primary compact" type="button" on:click={() => void openDownload()}
-        >Open download page</button
+        >{$t('common.openDownloadPage')}</button
       >
-      <button class="button compact" type="button" on:click={dismissEmulated}>Not now</button>
+      <button class="button compact" type="button" on:click={dismissEmulated}
+        >{$t('common.notNow')}</button
+      >
     </div>
   </div>
 {/if}

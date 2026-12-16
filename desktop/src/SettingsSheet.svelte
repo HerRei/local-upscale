@@ -7,9 +7,9 @@
   import HelpTip from './HelpTip.svelte';
   import ThemePicker from './ThemePicker.svelte';
   import {
-    SHIPPED_LOCALES,
     activeLocale,
     isPseudoLocaleEnabled,
+    selectableLocales,
     setLocalePreference,
     t,
     type LocalePreference,
@@ -122,8 +122,15 @@
   $: privacy = privacyCopy(isMac ? 'LocalSR' : 'Help', $t);
   $: labsBuildTitle = $t('common.labsBuildTitle');
   const pseudoAvailable = isPseudoLocaleEnabled();
+  const languageOptions = selectableLocales({ includeIncomplete: pseudoAvailable });
   $: languageValue =
-    $activeLocale === 'pseudo' && pseudoAvailable ? 'pseudo' : (settings.language ?? 'system');
+    $activeLocale === 'pseudo' && pseudoAvailable
+      ? 'pseudo'
+      : settings.language &&
+          (settings.language === 'system' ||
+            languageOptions.some((option) => option.id === settings.language))
+        ? settings.language
+        : 'system';
 
   function onLanguageChange(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value as LocalePreference;
@@ -348,7 +355,7 @@
                 on:change={onLanguageChange}
               >
                 <option value="system">{$t('settings.general.language.system')}</option>
-                {#each SHIPPED_LOCALES as option (option.id)}
+                {#each languageOptions as option (option.id)}
                   <option value={option.id}>{option.nativeName}</option>
                 {/each}
                 {#if pseudoAvailable}
