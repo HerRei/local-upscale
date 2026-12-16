@@ -20,6 +20,7 @@ import {
   SEQUENCE_OUTPUT_FEATURE,
   isSequenceName,
   resultActionLabels,
+  trashName,
   containerPatch,
   codecPatch,
   highDepthBlockReason,
@@ -116,6 +117,12 @@ describe('image formats', () => {
     expect(imageQualityName('heic')).toBe('HEIC');
     expect(imageQualityName('png')).toBeNull();
     expect(imageQualityName('tif')).toBeNull();
+  });
+
+  it('names Trash on macOS and Linux and Recycle Bin on Windows', () => {
+    expect(trashName('macos')).toBe('Trash');
+    expect(trashName('linux')).toBe('Trash');
+    expect(trashName('windows')).toBe('Recycle Bin');
   });
 });
 

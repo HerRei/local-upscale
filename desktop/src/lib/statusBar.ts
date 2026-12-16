@@ -1,6 +1,7 @@
 import type { DownloadLine } from './downloadSummary';
 import type { etaView } from './eta-display';
 import type { PendingDownloads } from './plan';
+import type { TrashErrorState } from './trashOutputs';
 import type { Estimate, MediaItem, ModelDownloadStatus, RuntimeStatus, UiSettings } from './types';
 
 export interface StatusBarView {
@@ -43,6 +44,12 @@ export interface StatusBarView {
   skippedUnreadableNote: string;
   allBlockedNote: string;
   savedCopyNote: string;
+  trashNote?: string;
+  trashError?: TrashErrorState | null;
+  trashName?: string;
+  canTrashResult?: boolean;
+  trashingResult?: boolean;
+  trashResultDisabledReason?: string;
   hardwareNote: string;
   hardwareHint: { text: string; downloads: boolean } | null;
   queueEta: ReturnType<typeof etaView>['timing'];
@@ -114,6 +121,10 @@ export interface StatusBarActions {
   openResult: () => Promise<void>;
   saveResultAs: () => Promise<void>;
   useResultAsInput: () => Promise<void>;
+  trashResult?: () => Promise<void>;
+  retryTrashError?: () => Promise<void>;
+  revealTrashError?: () => Promise<void>;
+  showTrashErrorDetails?: () => void;
   addToQueue: (all: boolean) => Promise<void>;
   cancelSelectedImage: () => Promise<void>;
   cancelWork: () => Promise<void>;

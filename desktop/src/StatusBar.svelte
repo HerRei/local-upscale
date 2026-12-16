@@ -4,9 +4,11 @@
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
   import { formatBytes } from './lib/format';
+  import { resultActionLabels, trashName } from './lib/outputFormats';
   import { fileManagerName, systemPlatform } from './lib/platform';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { timeText } from './lib/timeText';
+  import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
   export let view: StatusBarView;
   export let actions: StatusBarActions;
@@ -88,6 +90,43 @@
     action?: { label: string; title?: string; onClick: () => void };
   };
 
+  function trashErrorLine2(err: TrashErrorState): Line2 {
+    const platform = systemPlatform();
+    const trash = view.trashName ?? trashName(platform);
+    const text = trashErrorMessage(err, trash);
+    if (err.kind === 'no_trash') {
+      return {
+        text,
+        title: text,
+        role: 'alert',
+        action: {
+          label: resultActionLabels(err.path, fileManagerName(platform)).reveal,
+          onClick: () => void actions.revealTrashError?.(),
+        },
+      };
+    }
+    if (err.kind === 'in_use') {
+      return {
+        text,
+        title: text,
+        role: 'alert',
+        action: {
+          label: 'Try again',
+          onClick: () => void actions.retryTrashError?.(),
+        },
+      };
+    }
+    return {
+      text,
+      title: text,
+      role: 'alert',
+      action: {
+        label: 'Details',
+        onClick: () => actions.showTrashErrorDetails?.(),
+      },
+    };
+  }
+
   $: line2 = ((): Line2 => {
     if (view.booting || view.startingEngine) return { text: '' };
     if (view.livePreviewWarning) {
@@ -95,6 +134,12 @@
       return { text, title: text, role: 'status' };
     }
     if (view.runtime.active_job_id) {
+      if (view.trashError?.source === 'statusbar') {
+        return trashErrorLine2(view.trashError);
+      }
+      if (view.trashNote) {
+        return { text: view.trashNote, title: view.trashNote, role: 'status' };
+      }
       if (view.savedCopyNote) {
         const text = `Saved a copy as ${view.savedCopyNote}`;
         return {
@@ -170,6 +215,12 @@
             }
           : undefined,
       };
+    }
+    if (view.trashError?.source === 'statusbar') {
+      return trashErrorLine2(view.trashError);
+    }
+    if (view.trashNote) {
+      return { text: view.trashNote, title: view.trashNote, role: 'status' };
     }
     if (view.savedCopyNote) {
       const text = `Saved a copy as ${view.savedCopyNote}`;
@@ -352,6 +403,18 @@
         title:
           'Stops the download. What is already downloaded is kept, and the next download continues from there.',
         onSelect: () => void actions.cancelAllDownloads(),
+      });
+    }
+    if (view.resultActionsVisible && view.canTrashResult) {
+      const trash = view.trashName ?? trashName(systemPlatform());
+      items.push({
+        id: 'trash-result',
+        label: `Move to ${trash}`,
+        danger: true,
+        separatorBefore: true,
+        disabled: Boolean(view.trashResultDisabledReason) || Boolean(view.trashingResult),
+        title: view.trashResultDisabledReason || `Move ${view.selectedOutputName} to the ${trash}`,
+        onSelect: () => void actions.trashResult?.(),
       });
     }
     return items;

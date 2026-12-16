@@ -9,6 +9,7 @@
     busy?: boolean;
     title?: string;
     danger?: boolean;
+    separatorBefore?: boolean;
     onSelect: () => void;
   }
 </script>
@@ -179,7 +180,10 @@
       aria-label={label}
       onkeydown={onMenuKeydown}
     >
-      {#each items as item (item.id)}
+      {#each items as item, index (item.id)}
+        {#if item.separatorBefore && index > 0}
+          <hr class="more-sep" />
+        {/if}
         <button
           type="button"
           role="menuitem"
@@ -214,5 +218,10 @@
   }
   .more-pop [role='menuitem'].danger:not(:disabled) {
     color: var(--danger-text);
+  }
+  .more-sep {
+    margin: var(--space-1) var(--space-2);
+    border: 0;
+    border-top: 1px solid var(--divider);
   }
 </style>

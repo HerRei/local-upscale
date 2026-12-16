@@ -622,3 +622,211 @@ it('a missing file manager offers Copy path', async () => {
     vi.useRealTimers();
   }
 });
+
+describe('#248 Move to Trash in OutputsList', () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform');
+  function setPlatform(value: string) {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      configurable: true,
+      get: () => value,
+    });
+  }
+  afterEach(() => {
+    if (originalPlatform) {
+      Object.defineProperty(Navigator.prototype, 'platform', originalPlatform);
+    }
+  });
+
+  it('adds a compact trash button on result rows only, never on Original, with OS-specific Trash/Recycle Bin labels', async () => {
+    setPlatform('MacIntel');
+    const trashResult = vi.fn(async () => undefined);
+    const view = render(OutputsList, {
+      ...props(['one', 'two']),
+      trashResult,
+    });
+    const list = screen.getByRole('group', { name: 'Outputs' });
+    const rows = [...list.querySelectorAll('.media-row')];
+    expect(rows).toHaveLength(3);
+    // Original row never gets a trash/remove button.
+    expect(rows[0].querySelector('.row-trash')).toBeNull();
+    const firstBtn = rows[1].querySelector<HTMLButtonElement>('.row-trash');
+    expect(firstBtn).not.toBeNull();
+    expect(firstBtn?.getAttribute('aria-label')).toBe('Move one.png to the Trash');
+    expect(firstBtn?.getAttribute('title')).toBe('Move one.png to the Trash');
+    await fireEvent.click(firstBtn!);
+    expect(trashResult).toHaveBeenCalledWith('a', expect.objectContaining({ job_id: 'one' }));
+
+    view.unmount();
+    setPlatform('Win32');
+    render(OutputsList, {
+      ...props(['one']),
+      trashResult,
+    });
+    const winBtn = screen.getByRole('button', { name: 'Move one.png to the Recycle Bin' });
+    expect(winBtn.getAttribute('title')).toBe('Move one.png to the Recycle Bin');
+  });
+
+  it('offers Remove from list for File missing rows and calls hideResult without touching disk', async () => {
+    setPlatform('MacIntel');
+    const trashResult = vi.fn(async () => undefined);
+    const hideResult = vi.fn(async () => undefined);
+    const histories = [
+      { media_id: 'a', results: [result('gone', { available: false })] },
+    ] as MediaResults[];
+    render(OutputsList, {
+      ...props([]),
+      groups: outputGroups([media], histories),
+      trashResult,
+      hideResult,
+    });
+    const btn = screen.getByRole('button', { name: 'Remove from list' });
+    expect(btn.getAttribute('title')).toBe('Remove from list');
+    await fireEvent.click(btn);
+    expect(hideResult).toHaveBeenCalledWith('a', expect.objectContaining({ job_id: 'gone' }));
+    expect(trashResult).not.toHaveBeenCalled();
+  });
+
+  it('disables the row trash button with exact reasons when in Inputs or used by a queued job', () => {
+    setPlatform('MacIntel');
+    const blockMap: Record<string, string> = {
+      inInputs: 'This file is also in Inputs. Remove it there first.',
+      inQueue: 'A job in the queue uses this file.',
+    };
+    render(OutputsList, {
+      ...props(['inInputs', 'inQueue', 'free']),
+      trashResult: vi.fn(),
+      trashBlockReason: (entry: ResultSummary) => blockMap[entry.job_id] ?? '',
+    });
+    const inInputsBtn = screen.getByRole('button', {
+      name: 'Move inInputs.png to the Trash',
+    }) as HTMLButtonElement;
+    expect(inInputsBtn.disabled).toBe(true);
+    expect(inInputsBtn.title).toBe('This file is also in Inputs. Remove it there first.');
+
+    const inQueueBtn = screen.getByRole('button', {
+      name: 'Move inQueue.png to the Trash',
+    }) as HTMLButtonElement;
+    expect(inQueueBtn.disabled).toBe(true);
+    expect(inQueueBtn.title).toBe('A job in the queue uses this file.');
+
+    const freeBtn = screen.getByRole('button', {
+      name: 'Move free.png to the Trash',
+    }) as HTMLButtonElement;
+    expect(freeBtn.disabled).toBe(false);
+  });
+
+  it('triggers row trash with Meta+Backspace on macOS and Delete on Windows/Linux, never on Original or disabled rows', async () => {
+    setPlatform('MacIntel');
+    const trashResult = vi.fn(async () => undefined);
+    const view = render(OutputsList, {
+      ...props(['one', 'blocked']),
+      trashResult,
+      trashBlockReason: (entry: ResultSummary) =>
+        entry.job_id === 'blocked' ? 'A job in the queue uses this file.' : '',
+    });
+    const origBtn = screen.getByRole('button', { name: /^Show Original\b/ });
+    await fireEvent.keyDown(origBtn, { key: 'Backspace', metaKey: true });
+    expect(trashResult).not.toHaveBeenCalled();
+
+    const blockedBtn = screen.getByRole('button', { name: /^Show blocked\b/ });
+    await fireEvent.keyDown(blockedBtn, { key: 'Backspace', metaKey: true });
+    expect(trashResult).not.toHaveBeenCalled();
+
+    const oneBtn = screen.getByRole('button', { name: /^Show one\b/ });
+    // Plain Delete does not trigger on macOS.
+    await fireEvent.keyDown(oneBtn, { key: 'Delete' });
+    expect(trashResult).not.toHaveBeenCalled();
+    await fireEvent.keyDown(oneBtn, { key: 'Backspace', metaKey: true });
+    expect(trashResult).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    trashResult.mockClear();
+    setPlatform('Linux x86_64');
+    render(OutputsList, {
+      ...props(['one']),
+      trashResult,
+    });
+    const linuxBtn = screen.getByRole('button', { name: /^Show one\b/ });
+    await fireEvent.keyDown(linuxBtn, { key: 'Delete' });
+    expect(trashResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows inline error states for no_trash, in_use, and generic failure with their action buttons', async () => {
+    setPlatform('MacIntel');
+    const revealResult = vi.fn(async () => undefined);
+    const trashResult = vi.fn(async () => undefined);
+    const onShowTrashDetails = vi.fn();
+
+    const view = render(OutputsList, {
+      ...props(['one']),
+      revealResult,
+      trashResult,
+      onShowTrashDetails,
+      trashError: {
+        jobId: 'one',
+        mediaId: 'a',
+        name: 'one.png',
+        path: '/out/one.png',
+        kind: 'no_trash' as const,
+      },
+    });
+    const noTrashAlert = screen.getByRole('alert');
+    expect(noTrashAlert.textContent).toContain(
+      'one.png was left where it is: this folder has no Trash.',
+    );
+    await fireEvent.click(within(noTrashAlert).getByRole('button', { name: 'Show in Finder' }));
+    expect(revealResult).toHaveBeenCalledWith('/out/one.png');
+
+    await view.rerender({
+      trashError: {
+        jobId: 'one',
+        mediaId: 'a',
+        name: 'one.png',
+        path: '/out/one.png',
+        kind: 'in_use' as const,
+      },
+    });
+    const inUseAlert = screen.getByRole('alert');
+    expect(inUseAlert.textContent).toContain(
+      'one.png is open in another app. Close it there and try again.',
+    );
+    await fireEvent.click(within(inUseAlert).getByRole('button', { name: 'Try again' }));
+    expect(trashResult).toHaveBeenCalledWith('a', expect.objectContaining({ job_id: 'one' }));
+
+    await view.rerender({
+      trashError: {
+        jobId: 'one',
+        mediaId: 'a',
+        name: 'one.png',
+        path: '/out/one.png',
+        kind: 'error' as const,
+        raw: 'permission denied',
+      },
+    });
+    const genericAlert = screen.getByRole('alert');
+    expect(genericAlert.textContent).toContain('LocalSR could not move one.png to the Trash.');
+    await fireEvent.click(within(genericAlert).getByRole('button', { name: 'Details' }));
+    expect(onShowTrashDetails).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: 'one', raw: 'permission denied' }),
+    );
+  });
+
+  it('replaces the foot Clear button with a More icon button offering Clear list and Move all {n} to Trash…', async () => {
+    setPlatform('MacIntel');
+    const clearOutputs = vi.fn();
+    const trashAllOutputs = vi.fn();
+    render(OutputsList, {
+      ...props(['one', 'two']),
+      clearOutputs,
+      trashAllOutputs,
+    });
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+    const more = screen.getByRole('button', { name: 'More output actions' });
+    await fireEvent.click(more);
+    const menu = screen.getByRole('menu', { name: 'More output actions' });
+    expect(within(menu).getByRole('menuitem', { name: 'Clear list' })).toBeTruthy();
+    const moveAll = within(menu).getByRole('menuitem', { name: 'Move all 2 to Trash…' });
+    await fireEvent.click(moveAll);
+    expect(trashAllOutputs).toHaveBeenCalledTimes(1);
+  });
+});
