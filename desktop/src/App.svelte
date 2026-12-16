@@ -107,6 +107,8 @@
   import CrashNotice from './CrashNotice.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
+  import FileName from './FileName.svelte';
+  import HelpTip from './HelpTip.svelte';
   import TopNotices from './TopNotices.svelte';
   import { isNoHandlerError, OPENER_FEEDBACK_MS } from './lib/openers';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -297,6 +299,7 @@
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
+    AddFolderQuestion,
     AppSnapshot,
     AutopilotChange,
     AutopilotPlan,
@@ -897,6 +900,11 @@
     jobId: string;
     fileName: string;
   } | null = null;
+  let folderQuestion: AddFolderQuestion | null = null;
+  let folderQuestionQueue: AddFolderQuestion[] = [];
+  let folderQuestionRemember = false;
+  let folderQuestionDuringRun = false;
+  let queueMutationVersion = 0;
   let stopDontAskAgain = false;
   $: if (stopPrompt && snapshot.runtime.active_job_id !== stopPrompt.jobId) {
     stopPrompt = null;
@@ -2841,7 +2849,7 @@
             startRepairDownload ? '0' : ''
           }|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
-          }|${snapshot.runtime.speed_revision ?? 0}`,
+          }|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
         }
       : null;
   $: startEstimate.want(startWanted);
@@ -2870,7 +2878,7 @@
             ...makeEditInput(estimateSelection[0].id, editModel, editingDevice.id),
             prompt: 'edit',
           },
-          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}`,
+          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
         }
       : null;
   $: editEstimate.want(editWanted);
@@ -4851,7 +4859,8 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
-      | NonNullable<UiSettings['stopped_job_result']>,
+      | NonNullable<UiSettings['stopped_job_result']>
+      | NonNullable<UiSettings['folder_frames']>,
   ): Promise<void> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
@@ -5224,16 +5233,53 @@
       await refresh();
       return;
     }
+    const duringRun = runBusy;
+    const filePaths: string[] = [];
+    const questions: AddFolderQuestion[] = [];
+    let addedFromFolders = false;
     try {
-      await api.addMedia(paths, false);
+      for (const path of paths) {
+        try {
+          const reply = await api.addFolder(path, false);
+          if ('question' in reply && reply.question === 'sequence') {
+            questions.push(reply);
+          } else if ('media_ids' in reply) {
+            addedFromFolders ||= reply.media_ids.length > 0;
+            if (reply.results_left_out) {
+              folderScanNote = `${reply.results_left_out} LocalSR results in this folder were left out.`;
+            }
+          }
+        } catch (folderError) {
+          const text = String(folderError).toLowerCase();
+          if (
+            text.includes('not a directory') ||
+            text.includes('unknown command') ||
+            text.includes('not allowed')
+          ) {
+            filePaths.push(path);
+          } else {
+            throw folderError;
+          }
+        }
+      }
+      if (filePaths.length) {
+        await api.addMedia(filePaths, false);
+      }
     } catch (error) {
       showModal('Could not add dropped files', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
-    await refresh();
-    ensureTaskMatchesSelection();
+    if (questions.length) {
+      openFolderQuestion(questions[0], duringRun, questions.slice(1));
+    }
+    if (filePaths.length || addedFromFolders) {
+      if (!duringRun && !runBusy) {
+        mainTab = 'preview';
+        page = 'preview';
+      }
+      await refresh();
+      if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+    }
   }
 
   async function addFiles(replace = false): Promise<void> {
@@ -5241,6 +5287,7 @@
       showModal('Desktop runtime required', 'Run “npm run tauri dev” to choose local media.');
       return;
     }
+    const duringRun = runBusy;
     try {
       const paths = await api.chooseMediaFiles();
       if (!paths.length) return;
@@ -5249,33 +5296,70 @@
       showModal('Could not add files', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   let folderScanNote = '';
-  async function addFolder(): Promise<void> {
-    let duringRun = runBusy;
+  function openFolderQuestion(
+    question: AddFolderQuestion,
+    duringRun: boolean,
+    rest: AddFolderQuestion[] = [],
+  ): void {
+    folderQuestion = question;
+    folderQuestionQueue = rest;
+    folderQuestionRemember = false;
+    folderQuestionDuringRun = duringRun;
+  }
+
+  function advanceFolderQuestion(): void {
+    const [next, ...rest] = folderQuestionQueue;
+    if (next) {
+      folderQuestion = next;
+      folderQuestionQueue = rest;
+      folderQuestionRemember = false;
+    } else {
+      folderQuestion = null;
+      folderQuestionQueue = [];
+      folderQuestionRemember = false;
+    }
+  }
+
+  function cancelFolderQuestion(): void {
+    advanceFolderQuestion();
+  }
+
+  function onFolderQuestionKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a')) return;
+    if (!folderQuestion) return;
+    event.preventDefault();
+    void answerFolderQuestion(folderQuestion.count >= 24 ? 'sequence' : 'photos');
+  }
+
+  async function answerFolderQuestion(mode: 'sequence' | 'photos'): Promise<void> {
+    const current = folderQuestion;
+    if (!current) return;
+    const remember = folderQuestionRemember;
+    const duringRun = folderQuestionDuringRun || runBusy;
+    advanceFolderQuestion();
     try {
-      if (!duringRun) await settleSettingsForDestination();
-      const folder = await api.chooseMediaFolder();
-      if (!folder) return;
-      folderScanNote = folder.resultsLeftOut
-        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+      const added = await api.addFolderAs(current.folder, mode, remember);
+      folderScanNote = added.results_left_out
+        ? `${added.results_left_out} LocalSR results in this folder were left out.`
         : '';
-      if (!folder.paths.length) return;
-      duringRun ||= Boolean(folder.queueRunning) || runBusy;
-      await api.addMedia(folder.paths, false);
-      duringRun ||= runBusy;
-      if (!duringRun) {
+      if (mode === 'photos' && added.media_ids.length > 0 && !duringRun && !runBusy) {
         await api.saveSettings(
           {
             ...snapshot.settings,
             batch_mode: true,
-            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
-              ? { output_directory: folder.outputDirectory }
+            ...((settings.output_location ?? 'folder') === 'folder' && added.output_directory
+              ? { output_directory: added.output_directory }
               : {}),
           },
           true,
@@ -5285,8 +5369,68 @@
       showModal('Could not add the folder', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
+    await refresh();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+  }
+
+  async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
+    try {
+      if (!duringRun) await settleSettingsForDestination();
+      const folder = await api.chooseMediaFolder();
+      if (!folder) return;
+      if (folder.question) {
+        openFolderQuestion(folder.question, duringRun || runBusy);
+        return;
+      }
+      folderScanNote = folder.resultsLeftOut
+        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+        : '';
+      if (folder.mediaIds) {
+        if (!folder.mediaIds.length) return;
+        duringRun ||= Boolean(folder.queueRunning) || runBusy;
+        if (!duringRun && folder.mode !== 'sequence') {
+          await api.saveSettings(
+            {
+              ...snapshot.settings,
+              batch_mode: true,
+              ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+                ? { output_directory: folder.outputDirectory }
+                : {}),
+            },
+            true,
+          );
+        }
+      } else {
+        if (!folder.paths?.length) return;
+        duringRun ||= Boolean(folder.queueRunning) || runBusy;
+        await api.addMedia(folder.paths, false);
+        duringRun ||= runBusy;
+        if (!duringRun) {
+          await api.saveSettings(
+            {
+              ...snapshot.settings,
+              batch_mode: true,
+              ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+                ? { output_directory: folder.outputDirectory }
+                : {}),
+            },
+            true,
+          );
+        }
+      }
+    } catch (error) {
+      showModal('Could not add the folder', errorMessageText(error));
+      return;
+    }
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
     await refresh();
     if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
@@ -7461,6 +7605,7 @@
       (modalTitle ||
         aboutOpen ||
         stopPrompt ||
+        folderQuestion ||
         $reportOpen ||
         settings.privacy_choice_made === false ||
         libraryOpen ||
@@ -7956,6 +8101,27 @@
       await refresh();
       ensureTaskMatchesSelection();
     });
+  }
+
+  async function removeQueuedJob(jobId: string, _mediaId: string): Promise<void> {
+    await attempt('Could not take the item out of the queue', async () => {
+      await api.removeQueued(jobId);
+      queueMutationVersion += 1;
+      await refresh();
+    });
+  }
+
+  async function reorderQueueJobs(jobIds: string[]): Promise<string[]> {
+    try {
+      const order = await api.reorderQueue(jobIds);
+      queueMutationVersion += 1;
+      await refresh();
+      return order;
+    } catch (error) {
+      showModal('Could not reorder the queue', errorMessageText(error));
+      await refresh();
+      return [];
+    }
   }
 
   /** Clear removes the list entries only, so it asks first and says what stays. */
@@ -8538,6 +8704,8 @@
       {addFolder}
       locked={settingsLocked}
       {removeMedia}
+      removeQueued={removeQueuedJob}
+      reorderQueue={reorderQueueJobs}
       clearMedia={askClearMedia}
     />
 
@@ -9075,6 +9243,54 @@
     onClose={closeStopModal}
     onConfirm={confirmStopModal}
   />
+{/if}
+
+{#if folderQuestion}
+  <div class="modal-backdrop" role="presentation">
+    <div
+      class="modal folder-question-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="folder-question-title"
+      tabindex="-1"
+      use:modal={cancelFolderQuestion}
+      on:keydown={onFolderQuestionKeydown}
+    >
+      <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
+      <p class="modal-message folder-question-range">
+        <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true"
+          >…</span
+        ><FileName name={folderQuestion.last} />
+      </p>
+      <div class="folder-question-remember">
+        <label class="stop-dont-ask">
+          <input type="checkbox" bind:checked={folderQuestionRemember} />
+          <span>Do the same next time</span>
+        </label>
+        <HelpTip
+          label="Folders of numbered pictures"
+          text="You can change this in Settings > General > Folders of numbered pictures."
+        />
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="button" on:click={cancelFolderQuestion}>Cancel</button>
+        <button
+          type="button"
+          class="button"
+          class:primary={folderQuestion.count < 24}
+          data-autofocus={folderQuestion.count < 24 ? '' : undefined}
+          on:click={() => void answerFolderQuestion('photos')}>{folderQuestion.count} photos</button
+        >
+        <button
+          type="button"
+          class="button"
+          class:primary={folderQuestion.count >= 24}
+          data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
+          on:click={() => void answerFolderQuestion('sequence')}>One sequence</button
+        >
+      </div>
+    </div>
+  </div>
 {/if}
 
 {#if modalTitle}

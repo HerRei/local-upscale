@@ -6,6 +6,7 @@ import { systemPlatform } from './platform';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AddFolderAdded,
+  AddFolderQuestion,
   AddFolderResponse,
   AppSnapshot,
   AutopilotPlanCost,
@@ -95,22 +96,37 @@ export async function chooseMediaFiles(): Promise<string[]> {
   return invoke<string[]>('choose_media_files');
 }
 
-export async function chooseMediaFolder(): Promise<{
-  paths: string[];
+export interface ChosenMediaFolder {
+  paths?: string[];
+  mediaIds?: string[];
+  mode?: 'sequence' | 'photos' | string;
   outputDirectory?: string;
   resultsLeftOut?: number;
   queueRunning?: boolean;
-} | null> {
+  question?: AddFolderQuestion;
+}
+
+export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
-    path: selection,
-    withDetails: true,
+  const result = await invoke<AddFolderResponse | string[] | FolderScan>('add_folder', {
+    folder: selection,
   });
-  // Older hosts answer with the original array and have the original folder behaviour.
+  // Older hosts answer with the original array or FolderScan and have the original folder behaviour.
   if (Array.isArray(result))
     return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  if ('question' in result) {
+    return { question: result };
+  }
+  if ('media_ids' in result) {
+    return {
+      mediaIds: result.media_ids,
+      mode: result.mode,
+      outputDirectory: result.output_directory,
+      resultsLeftOut: result.results_left_out,
+    };
+  }
   return {
     paths: result.paths,
     outputDirectory: result.output_directory,

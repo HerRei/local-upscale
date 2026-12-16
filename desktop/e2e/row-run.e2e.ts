@@ -146,14 +146,19 @@ test.describe('removing while a queue runs', () => {
     await expect(clear).toHaveAttribute('title', 'Cannot clear the list while a queue runs.');
   });
 
-  test('a waiting picture refuses removal from the media list', async ({ page }) => {
+  test('a waiting picture can be taken out of the queue and stays in the media list', async ({
+    page,
+  }) => {
     await openApp(page, queue);
     const waiting = page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' });
-    await expect(waiting).toHaveAttribute('aria-disabled', 'true');
-    await expect(waiting).toHaveAttribute('title', sentence);
-    await waiting.click({ force: true });
-    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await expect(waiting).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(waiting).toHaveAttribute('title', 'Take out of the queue');
+    await waiting.click();
+    await expect.poll(async () => (await hostCalls(page, 'remove_queued')).length).toBe(1);
     expect(await hostCalls(page, 'remove_media')).toEqual([]);
+    await expect(
+      page.locator('.media-row', { hasText: 'Alpine lake 5.jpg' }).locator('.queue-state'),
+    ).toHaveText('Not in the queue');
   });
 
   test('a refusal from the host shows its sentence', async ({ page }) => {

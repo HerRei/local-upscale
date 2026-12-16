@@ -399,7 +399,7 @@ for (const mode of ['folder', 'beside', 'ask'] as const) {
       settings: { ...ready.settings, output_location: mode, output_directory: '/stored' },
     });
     await page.getByRole('button', { name: 'Add folder…' }).click();
-    await expect.poll(async () => (await hostCalls(page, 'add_media')).length).toBe(1);
+    await expect.poll(async () => (await hostCalls(page, 'add_folder')).length).toBe(1);
     await expect
       .poll(async () => {
         const saves = await hostCalls(page, 'save_settings');

@@ -9,6 +9,7 @@ import {
   photoRuns,
   queueRowStates,
   rowRun,
+  waitingOrder,
 } from './rowRun';
 import type { JobRecord, JobStep, MediaItem, UiSettings } from './types';
 
@@ -431,4 +432,16 @@ it('runs paint-only work for photos with marks for an enabled step', () => {
   expect(photoRuns(photo, true, settings, false)).toBe(false);
   expect(photoRuns({ ...photo, repair_marks: 1 }, true, settings, false)).toBe(false);
   expect(photoRuns({ ...photo, remove_marks: 1 }, true, settings, false)).toBe(true);
+});
+
+describe('waitingOrder', () => {
+  it('follows queue_position over created_at when the host provides it', () => {
+    const jobs = [
+      job('j2', 'p2', { created_at: 1002, queue_position: 2 }),
+      job('j3', 'p3', { created_at: 1003, queue_position: 1 }),
+    ];
+    const order = waitingOrder(jobs);
+    expect(order.get('j3')).toEqual({ i: 1, n: 2 });
+    expect(order.get('j2')).toEqual({ i: 2, n: 2 });
+  });
 });

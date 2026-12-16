@@ -52,13 +52,19 @@ export interface RowRun {
 
 const idle: RowRun = { kind: 'idle', lines: [], progress: null, text: '', title: '' };
 
-/** The place of each waiting job among all waiting jobs, in queue order. The host lists the newest
- *  job first, so of two jobs made at the same time the one further down the list runs first. */
+/** The place of each waiting job among all waiting jobs, in queue order. Uses the host's
+ *  `queue_position` when present; otherwise falls back to creation time and reverse snapshot
+ *  order (the host lists the newest job first). */
 export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: number }> {
   const waiting = jobs
     .map((job, index) => ({ job, index }))
     .filter(({ job }) => job.status === 'queued')
-    .sort((a, b) => a.job.created_at - b.job.created_at || b.index - a.index);
+    .sort((a, b) => {
+      if (a.job.queue_position !== undefined && b.job.queue_position !== undefined) {
+        return a.job.queue_position - b.job.queue_position || b.index - a.index;
+      }
+      return a.job.created_at - b.job.created_at || b.index - a.index;
+    });
   return new Map(waiting.map(({ job }, k) => [job.id, { i: k + 1, n: waiting.length }]));
 }
 

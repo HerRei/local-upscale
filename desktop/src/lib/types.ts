@@ -486,6 +486,8 @@ export interface JobRecord {
   planned_output_path?: string;
   error: string;
   created_at: number;
+  /** Authoritative queue order for waiting jobs; missing on older hosts. */
+  queue_position?: number;
   work_key?: string;
   work_units?: number;
   elapsed_seconds?: number;

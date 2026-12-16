@@ -256,9 +256,8 @@ it('asks the host to pick and grant media, output folders, checkpoints, and expo
     outputDirectory: '/chosen/folder/LocalSR Results',
   });
   expect(invoke).toHaveBeenCalledWith('choose_media_folder');
-  expect(invoke).toHaveBeenCalledWith('scan_media_folder', {
-    path: '/chosen/folder',
-    withDetails: true,
+  expect(invoke).toHaveBeenCalledWith('add_folder', {
+    folder: '/chosen/folder',
   });
 
   invoke.mockResolvedValueOnce('/chosen/out');
@@ -579,6 +578,23 @@ it('reads detailed folder scans and asks the host for a start picker', async () 
     paths: ['/photos/a.jpg'],
     outputDirectory: undefined,
     resultsLeftOut: 2,
+  });
+  invoke.mockResolvedValueOnce('/frames');
+  invoke.mockResolvedValueOnce({
+    question: 'sequence',
+    count: 240,
+    first: 'shot_0001.png',
+    last: 'shot_0240.png',
+    folder: '/frames',
+  });
+  expect(await chooseMediaFolder()).toEqual({
+    question: {
+      question: 'sequence',
+      count: 240,
+      first: 'shot_0001.png',
+      last: 'shot_0240.png',
+      folder: '/frames',
+    },
   });
   invoke.mockResolvedValueOnce('/chosen');
   expect(await chooseOutputDirectory('/photos', true)).toBe('/chosen');
