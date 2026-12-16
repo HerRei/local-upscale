@@ -258,11 +258,18 @@ def test_the_ladder_on_each_device():
     # Nothing to stream into on the CPU: the unstreamed savers are its only smaller plan.
     cpu = lowmem.plan_ladder("cpu", quantized=True)
     assert cpu == list(lowmem.CPU_LADDER) and not any(plan.stream_blocks for plan, _ in cpu)
-    # Apple GPUs stream a Q8 bundle from the mapped file (BF16 has no mapped loader) and skip
-    # the small plan, which needed no less there.
+    # Apple GPUs stream a Q8 bundle from the mapped file (BF16 has no mapped loader) and step
+    # down through decode-only banding (vaedec128), 64-row banding (small), and proactive
+    # 512 px VAE tiling + staged VAE (tiled) for 8 GB Macs.
     mps = lowmem.plan_ladder("mps", quantized=True)
-    assert [activations for _, activations in mps] == ["resident", "whole_vae", "savers"]
-    assert [plan.mapped for plan, _ in mps] == [False, True, True]
+    assert [activations for _, activations in mps] == [
+        "resident",
+        "whole_vae",
+        "vaedec128",
+        "small",
+        "tiled",
+    ]
+    assert [plan.mapped for plan, _ in mps] == [False, True, True, True, True]
     assert not any(plan.mapped for plan, _ in lowmem.plan_ladder("mps", quantized=False))
 
 
@@ -273,19 +280,38 @@ def test_apple_gpu_needs_are_the_measured_caps_and_shrink(quantized):
         lowmem.plan_need_bytes(p, a, quantized=quantized, device_kind="mps") for p, a in ladder
     ]
     assert needs == sorted(needs, reverse=True)
-    if quantized:  # the smallest clean caps of bench.md
+    if quantized:  # the measured M1 Pro caps across the 16 GB and 8 GB Mac tiers
         mib = 2**20
         assert needs[0] == 9737 * mib
         assert needs[1] == 6 * GIB
         assert needs[2] == int(4.5 * GIB)
+        assert needs[3] == 4 * GIB
+        assert needs[4] == int(3.5 * GIB)
 
 
 def test_choose_plan_on_an_apple_gpu_uses_its_own_needs():
     plan, need = lowmem.choose_plan(int(9.6 * GIB), quantized=True, device_kind="mps")
     assert plan is not None and plan.is_resident and need == 9737 * 2**20
     plan, _ = lowmem.choose_plan(int(4.6 * GIB), quantized=True, device_kind="mps")
-    assert plan == lowmem.LowMemoryPlan(True, 1024, 128, True, mapped=True)
-    assert lowmem.choose_plan(4 * GIB, quantized=True, device_kind="mps")[0] is None
+    assert plan == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_decode_band_rows=128,
+    )
+    plan, _ = lowmem.choose_plan(4 * GIB, quantized=True, device_kind="mps")
+    assert plan == lowmem.LowMemoryPlan(True, 512, 64, True, mapped=True)
+    plan, _ = lowmem.choose_plan(int(3.6 * GIB), quantized=True, device_kind="mps")
+    assert plan == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_tile=512,
+        stage_vae=True,
+    )
+    assert lowmem.choose_plan(3 * GIB, quantized=True, device_kind="mps")[0] is None
     assert lowmem.choose_plan(7 * GIB, quantized=True, device_kind="cpu")[0] is None
     plan, _ = lowmem.choose_plan(8 * GIB, quantized=True, device_kind="cpu")
     assert plan == lowmem.LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True)

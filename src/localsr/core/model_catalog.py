@@ -1136,7 +1136,8 @@ MODEL_CATALOG = (
         description=(
             "Brightens photos taken in too little light, for the Low light fix. It looks at a "
             "reduced copy of the whole photo and carries brightness and colour back to full "
-            "size. Needs about 7.8 GB of graphics memory; on a Mac, 16 GB of memory or more."
+            "size. Needs 6 GB of graphics memory on CUDA or ROCm (lighter analysis under "
+            "8 GB); on a Mac, 16 GB of memory or more."
         ),
         size_bytes=7_920_332,
         sha256="2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894",
@@ -1849,6 +1850,8 @@ class CatalogVideoModel:
     availability: ModelAvailability = ModelAvailability.AVAILABLE
     # Unpublished training losses default to texture.
     detail: ModelDetail = ModelDetail.TEXTURE
+    # Backends this checkpoint cannot run on (e.g. ("mps",) for FP8 weights on Apple GPUs).
+    unsupported_backends: tuple[str, ...] = ()
 
     @property
     def total_size_bytes(self) -> int:
@@ -1973,12 +1976,13 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="ByteDance Seed · numz",
         source_url="https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
-        min_unified_memory_gb=24,
+        min_unified_memory_gb=0,
         min_vram_gb=12,
         temporal_window=9,
         temporal_overlap=2,
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
+        unsupported_backends=("mps",),
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_q4",
@@ -1988,7 +1992,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         summary="Video restoration over several frames",
         description=(
             "Experimental 3B Q4 video restoration for powerful hardware. Supports "
-            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download "
             "and needs the least memory of the three, and gave the same result as Full "
             "detail in our tests. Video jobs can still take hours or days, and working "
             "memory depends on output size, clip length and offloading. SDR output only."
@@ -2031,8 +2035,8 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         name="SeedVR2-7B Q4 — Labs",
         description=(
             "Experimental 7B Q4 video restoration for powerful hardware. Supports "
-            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model in a "
-            "4.8 GB download, and needs more system memory than the 3B Q4. Video jobs can "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model, "
+            "with a larger download and higher system memory use than 3B Q4. Video jobs can "
             "take hours or days, and working memory depends on output size, clip length "
             "and offloading. SDR output only."
         ),
@@ -2066,7 +2070,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         description=(
             "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
-            "the 7B model, the same 4.8 GB download and memory need as 7B Q4. Video jobs "
+            "the 7B model, with the same download size and memory need as 7B Q4. Video jobs "
             "can take hours or days, and working memory depends on output size, clip "
             "length and offloading. SDR output only."
         ),
@@ -2813,6 +2817,21 @@ class ModelStore:
             if not self.is_bundle_file_installed(model, file):
                 return False
         return True
+
+    def bundle_missing_bytes(self, model: CatalogVideoModel) -> int:
+        """Bytes still missing on disk for ``model``, counting each destination file once."""
+        if model.availability == ModelAvailability.COMING_SOON or not model.files:
+            return 0
+        seen: set[Path] = set()
+        missing = 0
+        for file in model.files:
+            dest = self.bundle_file_path(model, file)
+            if dest in seen:
+                continue
+            seen.add(dest)
+            if not self.is_bundle_file_installed(model, file):
+                missing += file.size_bytes
+        return missing
 
     def _verified_file(self, path: Path, expected_size: int, expected_sha256: str) -> bool:
         """Verify installed model bytes, caching only while filesystem metadata is unchanged."""

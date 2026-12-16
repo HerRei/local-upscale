@@ -83,6 +83,8 @@
   export let models: readonly CatalogModel[] = [];
   /** Models being downloaded now (a model in it is not counted as missing). */
   export let downloadMap: Map<string, ModelDownloadStatus> = new Map();
+  /** Step detector entries (`catalog.step_downloads`) so Faces matches the Start button total. */
+  export let stepDownloads: readonly CatalogModel[] | undefined = undefined;
   /** The device a job runs on: Faces is not offered where its model is too heavy. */
   export let activeDevice: DeviceInfo | undefined = undefined;
 
@@ -99,9 +101,19 @@
   $: facesMissing = Boolean(
     facesModel && !facesModel.installed && !downloadMap.has(facesModel.model_id),
   );
-  // What a tick still downloads before Start (the plan's size); the detector comes with the first job.
-  $: facesBytes = facesMissing && facesModel ? facesModel.size_bytes : 0;
-  $: facesDetector = faceDetectors().reduce((total, file) => total + file.size_bytes, 0);
+  // What a tick still downloads before Start (the model and its detector, summed like pendingDownloads).
+  $: facesDetectors = faceDetectors();
+  $: facesDetectorMissing =
+    facesModel && stepDownloads !== undefined
+      ? facesDetectors.reduce((total, file) => {
+          const entry = stepDownloads.find((item) => item.model_id === file.id);
+          const ready = Boolean(entry?.installed) || downloadMap.has(file.id);
+          return total + (ready ? 0 : file.size_bytes);
+        }, 0)
+      : facesMissing
+        ? facesDetectors.reduce((total, file) => total + file.size_bytes, 0)
+        : 0;
+  $: facesBytes = (facesMissing && facesModel ? facesModel.size_bytes : 0) + facesDetectorMissing;
   $: rows = finishRows(mediaKind, features, storedIds, facesModel ? [FACES_STEP] : []).filter(
     (row) => BUILT.includes(row.id),
   );
@@ -144,14 +156,12 @@
   function titleOf(row: FinishRow, why: string, ticked: boolean): string {
     if (why) return why;
     if (row.id === FACES_STEP && ticked && facesBytes > 0) {
-      const detector =
-        facesDetector > 0 ? `, then ${(facesDetector / 1e6).toFixed(1)} MB at the first job` : '';
-      return `${row.title.replace(/\.$/, '')} · ${formatBytes(facesBytes)} download${detector}`;
+      return `${row.title.replace(/\.$/, '')} · ${formatBytes(facesBytes)} download`;
     }
     return row.title;
   }
 
-  /** The value button: the amount, and for Faces ` · 69 MB` while its files are still to download. */
+  /** The value button: the amount, and for Faces ` · 72 MB` while its files are still to download. */
   function valueOf(row: FinishRow, entry: StepStageSelection | undefined): string {
     const value = finishValue(row, entry);
     return row.id === FACES_STEP && facesBytes > 0

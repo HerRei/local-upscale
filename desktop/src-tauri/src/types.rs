@@ -183,6 +183,9 @@ pub struct CatalogVideoModel {
     pub expected_size_bytes: Option<u64>,
     #[serde(default)]
     pub total_size_bytes: u64,
+    /// Bytes still missing on disk for this bundle (excluding shared family files already present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_size_bytes: Option<u64>,
     #[serde(default)]
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +214,9 @@ pub struct CatalogVideoModel {
     /// The licence of each part of a bundle whose parts have different ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<ComponentLicense>,
+    /// Backends this checkpoint cannot run on (e.g. `["mps"]` for FP8 on Apple GPUs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_backends: Vec<String>,
 }
 
 impl CatalogVideoModel {
@@ -385,6 +391,9 @@ pub struct JobRecord {
     pub planned_output_path: Option<String>,
     pub error: String,
     pub created_at: i64,
+    /// Authoritative queue order for waiting jobs (`jobs.queue_position`, C11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<i64>,
     #[serde(default)]
     pub work_key: String,
     #[serde(default)]
@@ -422,6 +431,8 @@ pub struct DeviceInfo {
     #[serde(rename = "type")]
     pub device_type: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<String>,
     pub total_memory: u64,
     pub free_memory: u64,
     pub supports_fp16: bool,
@@ -945,7 +956,7 @@ fn default_true() -> bool {
 }
 
 fn default_edit_dimension() -> u32 {
-    crate::steps::registry().param_default_u32("edit", "max_dimension")
+    0
 }
 
 fn default_edit_steps() -> u32 {

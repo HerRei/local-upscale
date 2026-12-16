@@ -561,6 +561,11 @@ cases(
       { canStartAll: true, settings: { task: 'edit', edit_seed: 17 } },
       'Edits 2 photos one after another, each with this instruction and seed 17.',
     ],
+    [
+      'adds painted photo count to batch edit title when some photos have edit paint',
+      { canStartAll: true, settings: { task: 'edit', edit_seed: 17 }, editPaintedCount: 1 },
+      'Edits 2 photos one after another, each with this instruction and seed 17. 1 of them have a painted area and change only there.',
+    ],
     ['omits the title for an ordinary ready batch', { canStartAll: true }, ''],
     ['explains an already occupied queue', { queueableMedia: [] }, busyTwo],
     ['has no title when there is nothing to explain', {}, ''],
@@ -574,14 +579,14 @@ cases(
   [
     ['uses the number of images', {}, 'upscale all 2'],
     [
-      'uses start and the singular video noun',
-      { startVerb: 'start video', queueableMedia: media(1), settings: { task: 'video' } },
-      'start all 1 video',
+      'uses upscale for video with one clip',
+      { startVerb: 'upscale', queueableMedia: media(1), settings: { task: 'video' } },
+      'upscale all 1',
     ],
     [
-      'uses the plural video noun',
-      { startVerb: 'start video', settings: { task: 'video' } },
-      'start all 2 videos',
+      'uses upscale for video with several clips',
+      { startVerb: 'upscale', settings: { task: 'video' } },
+      'upscale all 2',
     ],
   ],
 );
@@ -639,9 +644,9 @@ cases(
       'The processing engine could not start.',
     ],
     [
-      'waits for a worker that is starting',
+      'allows starting while the worker is silently starting',
       { snapshot: runtime({ worker: 'starting' }) },
-      'The processing engine is not ready yet.',
+      '',
     ],
     [
       'asks for a task when none was chosen',

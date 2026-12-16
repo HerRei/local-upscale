@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { dusty, noisyClip, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
@@ -298,24 +298,25 @@ test.describe('Find marks: stepping with N', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await page.locator('.fix-value[data-paints="repair"]').click();
-    await page.getByRole('button', { name: /^Find…/ }).click();
+    const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+    await bar.getByRole('button', { name: /^(Find…|\d+ marks?)/ }).click();
     await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-    await expect(page.getByRole('button', { name: /^312 found/ })).toBeVisible();
+    await expect(bar.getByRole('button', { name: /^315 marks/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('.paint-bar .pop')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /^312 found/ })).toHaveAttribute(
+    await expect(bar.getByRole('button', { name: /^315 marks/ })).toHaveAttribute(
       'title',
       'Looks for dust and scratches by itself · N shows the next one',
     );
   }
 
-  test('N goes to the first mark at 1:1, then on; Shift+N goes back', async ({ page }) => {
+  test('N rings the first mark and moves to it, then on; Shift+N goes back', async ({ page }) => {
     await found(page);
     const fitted = await transform(page);
     await page.keyboard.press('n');
     const first = await transform(page);
     expect(first).not.toBe(fitted);
-    await expect(page.getByRole('button', { name: '1:1' })).toHaveClass(/active/);
+    await expect(page.locator('.current-mark-ring')).toHaveCount(1);
     await page.keyboard.press('n');
     const second = await transform(page);
     expect(second).not.toBe(first);
@@ -328,7 +329,10 @@ test.describe('Find marks: stepping with N', () => {
 
   test('N does nothing with the popover open, and does not end painting', async ({ page }) => {
     await found(page);
-    await page.getByRole('button', { name: /^312 found/ }).click();
+    await page
+      .getByRole('toolbar', { name: 'Dust & scratches' })
+      .getByRole('button', { name: /^315 marks/ })
+      .click();
     const before = await transform(page);
     await page.keyboard.press('n');
     expect(await transform(page)).toBe(before);
@@ -377,5 +381,111 @@ test.describe('section preview keys', () => {
     // Off, the keys do nothing.
     await page.keyboard.press('i');
     await expect(bar).toHaveCount(0);
+  });
+});
+
+test.describe('list keyboard navigation (B-2)', () => {
+  test('MediaQueue, OutputsList, and ModelLibrary lists each take one Tab stop and navigate with ArrowUp, ArrowDown, Home, End', async ({
+    page,
+  }) => {
+    await openApp(page, { ...withOutputs, photos: 4 });
+    // 1. MediaQueue Inputs list: single tabindex=0 stop, ArrowDown/ArrowUp/Home/End move selection.
+    const mediaSelects = page.locator('.media-list .media-select');
+    await expect(mediaSelects).toHaveCount(4);
+    const mediaTabbable = await mediaSelects.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(mediaTabbable).toBe(1);
+    await mediaSelects.first().focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.media-list .media-row').nth(1)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(page.locator('.media-list .media-row').nth(3)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(3)).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(page.locator('.media-list .media-row').nth(0)).toHaveClass(/selected/);
+    await expect(mediaSelects.nth(0)).toBeFocused();
+
+    // 2. OutputsList: single row Tab stop, ArrowDown/End/Home move focus.
+    await tabsNamed(page, 'Media')
+      .getByRole('tab', { name: /^Outputs/ })
+      .click();
+    const outSelects = page.locator('.outputs-list .media-select');
+    expect(await outSelects.count()).toBeGreaterThanOrEqual(2);
+    const outTabbable = await outSelects.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(outTabbable).toBe(1);
+    await outSelects.first().focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(outSelects.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(outSelects.last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(outSelects.first()).toBeFocused();
+
+    // 3. ModelLibrary list: single row Tab stop, ArrowDown/End/Home move selection and focus.
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await expect(library).toBeVisible();
+    const libRows = library.locator('section.list button.row');
+    expect(await libRows.count()).toBeGreaterThanOrEqual(3);
+    const libTabbable = await libRows.evaluateAll(
+      (els) => els.filter((el) => (el as HTMLElement).tabIndex === 0).length,
+    );
+    expect(libTabbable).toBe(1);
+    const firstTabbable = library.locator('section.list button.row[tabindex="0"]');
+    await firstTabbable.focus();
+    await page.keyboard.press('Home');
+    await expect(libRows.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(libRows.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(libRows.last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(libRows.first()).toBeFocused();
+  });
+});
+
+test.describe('Enhance panel Undo/Redo (W-09)', () => {
+  test('Ctrl+Z unticks a fix that was just ticked, and leaves a text field alone', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+
+    const noise = page
+      .getByRole('group', { name: 'Clean up' })
+      .getByRole('checkbox', { name: 'Noise', exact: true });
+    await expect(noise).not.toBeChecked();
+    await noise.check();
+    await expect(noise).toBeChecked();
+
+    // Open a text field (Save current as recipe), type into it, and press Ctrl+Z there:
+    // the panel fix must stay ticked because the text field owns its own Undo.
+    await page.getByRole('button', { name: 'Recipes' }).click();
+    await page.getByRole('button', { name: 'Save current as recipe…' }).click();
+    const nameInput = page.locator('.enhance-pane .recipe-input input');
+    await expect(nameInput).toBeVisible();
+    await nameInput.click();
+    await page.keyboard.type('Night sky');
+    await page.keyboard.press('Control+z');
+    await expect(noise).toBeChecked();
+    await page.keyboard.press('Escape');
+    // Close the Recipes popover before testing panel Undo.
+    await page.keyboard.press('Escape');
+
+    // Outside text fields, Ctrl+Z unticks Noise and announces Undone: Noise.
+    await noise.focus();
+    await page.keyboard.press('Control+z');
+    await expect(noise).not.toBeChecked();
+    await expect(page.locator('.status-bar [role="status"]')).toContainText('Undone: Noise');
+
+    // Ctrl+Shift+Z re-ticks Noise and announces Redone: Noise.
+    await page.keyboard.press('Control+Shift+Z');
+    await expect(noise).toBeChecked();
+    await expect(page.locator('.status-bar [role="status"]')).toContainText('Redone: Noise');
   });
 });

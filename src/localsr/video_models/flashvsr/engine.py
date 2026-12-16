@@ -15,7 +15,7 @@ import re
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -139,17 +139,96 @@ def mps_recommended_working_set_bytes() -> int:
 
 
 def rocm_free_memory_bytes(device: str = "cuda") -> int:
-    """Return available ROCm VRAM in bytes from mem_get_info (free + own allocated, <= total)."""
+    """Return available CUDA/ROCm VRAM in bytes (free + PyTorch's own reserved pool, <= total).
+
+    ``torch.cuda.mem_get_info`` reports driver-level free VRAM, which already excludes PyTorch's
+    caching-allocator reserved segments. Including ``memory_reserved`` (not only ``memory_allocated``)
+    prevents warm runs from losing reusable cached segments and degrading to more, slower tiles.
+    """
     import torch
 
     free, total = torch.cuda.mem_get_info(device)
-    allocated = 0
+    own_vram = 0
     try:
         if torch.cuda.is_available():
             allocated = int(torch.cuda.memory_allocated(device))
+            reserved = int(torch.cuda.memory_reserved(device))
+            own_vram = max(allocated, reserved)
     except (RuntimeError, AttributeError):
-        allocated = 0
-    return min(int(total), int(free) + allocated)
+        own_vram = 0
+    return min(int(total), int(free) + own_vram)
+
+
+def _env_toggle(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip() or raw.strip().lower() == "auto":
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be 0/1/auto, got {raw!r}")
+
+
+def _resolve_torch_runtime_config(
+    backend: str, device: str, precision: str
+) -> tuple[Any, bool, bool, bool, bool]:
+    """Select verified per-architecture PyTorch defaults (every switch overridable via env).
+
+    Returns ``(torch_dtype, batched_lq, tcd_channels_last, rocm_tcd_empty_cache, gpu_io)``.
+    """
+    import torch
+
+    cuda_avail = torch.cuda.is_available()
+    gcn_arch = ""
+    if cuda_avail:
+        try:
+            props = torch.cuda.get_device_properties(device)
+            gcn_arch = str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0]
+        except Exception:  # noqa: BLE001
+            pass
+
+    torch_dtype = resolve_torch_dtype(device, precision)
+    default_batched_lq = True
+    if backend == "cuda":
+        from localsr.core.cuda_tuning import (
+            FLASHVSR_FP16_SWITCH,
+            cuda_tuning_disabled,
+            detect_cuda_device_info,
+            select_cuda_flashvsr_dtype,
+            select_cuda_flashvsr_lq_batched,
+        )
+
+        info = detect_cuda_device_info(device)
+        default_batched_lq = select_cuda_flashvsr_lq_batched(info=info)
+        # An engine dtype or global precision override takes priority over the tuning switch.
+        if (
+            info is not None
+            and info.arch_class == "turing"
+            and torch_dtype == torch.float16
+            and all(
+                os.environ.get(name, "").strip().lower() in ("", "auto")
+                for name in (FLASHVSR_TORCH_DTYPE_ENV, "LOCALSR_CUDA_NON_NATIVE_BF16")
+            )
+            and (cuda_tuning_disabled() or not _env_toggle(FLASHVSR_FP16_SWITCH, True))
+        ):
+            torch_dtype = select_cuda_flashvsr_dtype(info=info)
+    batched_lq = _env_toggle("LOCALSR_FLASHVSR_BATCHED_LQ", default_batched_lq)
+    # Serial NHWC TCDecoder eliminates cuDNN NCHW<->NHWC transposes on NVIDIA CUDA (~16% of GPU
+    # time on L4) with zero extra VRAM; never enabled by default on ROCm (2.25x slower on gfx1200).
+    default_channels_last = (
+        backend == "cuda" and cuda_avail and torch_dtype in (torch.bfloat16, torch.float16)
+    )
+    tcd_channels_last = _env_toggle("LOCALSR_FLASHVSR_TCD_CHANNELS_LAST", default_channels_last)
+    # On RDNA3/4 (gfx11*/gfx12*), per-MemBlock torch.cuda.empty_cache() costs ~11% TCDecoder time
+    # with zero peak-VRAM reduction; keep enabled on legacy gfx906 / unknown ROCm unless overridden.
+    default_rocm_empty_cache = backend == "rocm" and not gcn_arch.startswith(("gfx12", "gfx11"))
+    rocm_tcd_empty_cache = _env_toggle(
+        "LOCALSR_FLASHVSR_ROCM_TCD_EMPTY_CACHE", default_rocm_empty_cache
+    )
+    gpu_io = _env_toggle("LOCALSR_FLASHVSR_GPU_IO", True)
+    return torch_dtype, batched_lq, tcd_channels_last, rocm_tcd_empty_cache, gpu_io
 
 
 def _has_rocm() -> bool:
@@ -694,6 +773,42 @@ class _BlendAccumulator:
             tmpdir.cleanup()
 
 
+FLASHVSR_TORCH_DTYPE_ENV = "LOCALSR_FLASHVSR_TORCH_DTYPE"
+
+
+def resolve_torch_dtype(
+    device: str | Any,
+    precision: str = "bf16",
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+) -> Any:
+    """Choose PyTorch FlashVSR dtype: native BF16 where available, else FP16 on CUDA/ROCm.
+
+    FlashVSR ignores the generic Spandrel ``precision`` setting (kept in the signature for
+    caller compatibility) and picks from the GPU's native BF16 capability. Verified with
+    real weights on Kaggle Tesla T4 (sm_75): FP16 runs 4.0-4.3x faster than emulated BF16
+    at 45.76 dB (896x512) / 43.21 dB (1080p) with all-finite outputs.
+    Override with ``LOCALSR_FLASHVSR_TORCH_DTYPE`` or ``LOCALSR_CUDA_NON_NATIVE_BF16``.
+    """
+    del precision
+    import torch
+
+    mod = torch if torch_module is None else torch_module
+    dev = mod.device(device)
+    if dev.type == "cuda":
+        from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+        return choose_cuda_bf16_dtype(
+            dev,
+            fp16_safe=True,
+            env_var=FLASHVSR_TORCH_DTYPE_ENV,
+            env=env,
+            torch_module=mod,
+        )
+    return mod.bfloat16
+
+
 class FlashVSREngine:
     """One job's worth of FlashVSR v1.1 Tiny state (MLX on MPS or PyTorch on CUDA/ROCm) and tiling."""
 
@@ -705,7 +820,6 @@ class FlashVSREngine:
         device: str = "mps",
         precision: str = "bf16",
     ) -> None:
-        del precision  # FlashVSR v1.1 runs in bfloat16 on both MLX/Metal and PyTorch/ROCm.
         resolved_device, backend_kind = _resolve_device_and_backend(device)
         self.bundle_dir = Path(bundle_dir)
         self.device = resolved_device
@@ -721,9 +835,16 @@ class FlashVSREngine:
 
             from .mlx_flashvsr.pipeline import FlashVSRTinyPipeline
 
+            mlx_dtype_name = os.environ.get("LOCALSR_FLASHVSR_MLX_DTYPE", "bfloat16")
+            if mlx_dtype_name not in ("bfloat16", "float16"):
+                raise ValueError(
+                    f"LOCALSR_FLASHVSR_MLX_DTYPE must be 'bfloat16' or 'float16', got {mlx_dtype_name!r}"
+                )
+            self.dtype: Any = mlx_dtype_name
+            self._mlx_dtype = getattr(mx, mlx_dtype_name)
             self.pipeline: Any = FlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
-                dtype="bfloat16",
+                dtype=mlx_dtype_name,
             )
             # Materialize every weight and precomputed tensor on the constructing
             # thread so WorkerServer's bounded_preparation helper thread never
@@ -739,11 +860,41 @@ class FlashVSREngine:
 
             from .torch_flashvsr.pipeline import FlashVSRTinyPipeline as TorchFlashVSRTinyPipeline
 
+            (
+                self.dtype,
+                batched_lq,
+                tcd_channels_last,
+                rocm_tcd_empty_cache,
+                gpu_io,
+            ) = _resolve_torch_runtime_config(self._backend, self.device, precision)
+            self._torch_gpu_io = gpu_io
             self.pipeline = TorchFlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
                 device=self.device,
-                dtype=torch.bfloat16,
+                dtype=self.dtype,
             )
+            if hasattr(self.pipeline, "batched_lq_proj"):
+                self.pipeline.batched_lq_proj = batched_lq
+            tcdecoder = getattr(self.pipeline, "TCDecoder", None)
+            if tcdecoder is not None:
+                if self._backend == "rocm" and hasattr(tcdecoder, "set_rocm_cache_release"):
+                    tcdecoder.set_rocm_cache_release(rocm_tcd_empty_cache)
+                tcd_dtype_env = os.environ.get("LOCALSR_FLASHVSR_TCD_DTYPE", "same").strip().lower()
+                if tcd_dtype_env in ("float16", "bfloat16"):
+                    target_tcd_dtype = getattr(torch, tcd_dtype_env)
+                    if hasattr(tcdecoder, "to"):
+                        tcdecoder.to(dtype=target_tcd_dtype)
+                elif tcd_dtype_env != "same":
+                    raise ValueError(
+                        "LOCALSR_FLASHVSR_TCD_DTYPE must be 'same', 'float16', or 'bfloat16', "
+                        f"got {tcd_dtype_env!r}"
+                    )
+                if tcd_channels_last and hasattr(tcdecoder, "decoder"):
+                    tcdecoder.decoder.to(memory_format=torch.channels_last)
+                    if hasattr(self.pipeline, "tcd_channels_last"):
+                        self.pipeline.tcd_channels_last = True
+                elif hasattr(self.pipeline, "tcd_channels_last"):
+                    self.pipeline.tcd_channels_last = False
 
     def release(self) -> None:
         """Free loaded model weights and clear the GPU allocator cache."""
@@ -796,6 +947,8 @@ class FlashVSREngine:
         step_callback: Callable[[int, int], None],
     ) -> np.ndarray:
         """Run FlashVSRTinyPipeline on one (n_in, tile_h, tile_w, 3) uint8 tile."""
+        from localsr.core.cuda_precision import validate_model_output
+
         if n_pad > n_in:
             pad_tail = np.repeat(lq_tile_uint8[-1:], n_pad - n_in, axis=0)
             tile_frames = np.concatenate([lq_tile_uint8, pad_tail], axis=0)
@@ -803,32 +956,64 @@ class FlashVSREngine:
         else:
             tile_frames = lq_tile_uint8
 
-        # (T, H, W, 3) uint8 -> (1, 3, T, H, W) float32 in [-1, 1]
-        lq_np = np.transpose(tile_frames, (3, 0, 1, 2)).astype(np.float32)
-        del tile_frames
-        lq_np /= 127.5
-        lq_np -= 1.0
-        lq_np = lq_np[None, ...]
         topk_ratio = 2.0 * 768.0 * 1280.0 / float(tile.height * tile.width)
         backend = getattr(self, "_backend", "mps")
+        use_gpu_io = backend in ("rocm", "cuda") and getattr(self, "_torch_gpu_io", False)
+        single_tile_u8 = bool(getattr(self, "_single_tile_u8", False))
 
         prev_cache_limit: int | None = None
         if getattr(self, "_numpy_stub_arrays", False):
-            lq_arr: Any = lq_np
+            # (T, H, W, 3) uint8 -> (1, 3, T, H, W) float32 in [-1, 1]
+            lq_np = np.transpose(tile_frames, (3, 0, 1, 2)).astype(np.float32)
+            del tile_frames
+            lq_np /= 127.5
+            lq_np -= 1.0
+            lq_arr: Any = lq_np[None, ...]
         elif backend in ("rocm", "cuda"):
             import torch
 
-            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch.bfloat16)
-            del lq_np
+            torch_dtype = getattr(self, "dtype", torch.bfloat16)
+            if not isinstance(torch_dtype, torch.dtype):
+                torch_dtype = torch.bfloat16
+            if use_gpu_io:
+                u8_t = torch.from_numpy(np.ascontiguousarray(tile_frames)).to(
+                    device=self.device, non_blocking=torch.cuda.is_available()
+                )
+                del tile_frames
+                lq_arr = (
+                    u8_t.permute(3, 0, 1, 2)
+                    .unsqueeze(0)
+                    .float()
+                    .div_(127.5)
+                    .sub_(1.0)
+                    .to(dtype=torch_dtype)
+                    .contiguous()
+                )
+                del u8_t
+            else:
+                lq_np = np.transpose(tile_frames, (3, 0, 1, 2)).astype(np.float32)
+                del tile_frames
+                lq_np /= 127.5
+                lq_np -= 1.0
+                lq_np = lq_np[None, ...]
+                lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch_dtype)
+                del lq_np
         else:
             import mlx.core as mx
 
+            # (T, H, W, 3) uint8 -> (1, 3, T, H, W) float32 in [-1, 1]
+            lq_np = np.transpose(tile_frames, (3, 0, 1, 2)).astype(np.float32)
+            del tile_frames
+            lq_np /= 127.5
+            lq_np -= 1.0
+            lq_np = lq_np[None, ...]
             # MLX defaults its buffer cache limit to ~95% of RAM (~60 GiB on a 64 GiB Mac),
             # keeping freed stage buffers pinned alongside subsequent stages unless bounded.
             prev_cache_limit = mx.set_cache_limit(MPS_CACHE_LIMIT_BYTES)
             if prev_cache_limit < MPS_CACHE_LIMIT_BYTES:
                 mx.set_cache_limit(prev_cache_limit)
-            lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mx.bfloat16)
+            mlx_dtype = getattr(self, "_mlx_dtype", mx.bfloat16)
+            lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mlx_dtype)
             mx.eval(lq_arr)
             del lq_np
 
@@ -854,10 +1039,32 @@ class FlashVSREngine:
                 import torch
 
                 sliced = out_tensor[:, :n_in, :, :]
-                arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
+                if use_gpu_io:
+                    if not bool(torch.isfinite(sliced).all().item()):
+                        raise RuntimeError(
+                            "FlashVSR produced non-finite output (NaN or Inf), likely due to numerical overflow."
+                        )
+                    res_hwc = (
+                        sliced.detach()
+                        .permute(1, 2, 3, 0)
+                        .float()
+                        .add_(1.0)
+                        .mul_(127.5)
+                        .clamp_(0.0, 255.0)
+                    )
+                    if single_tile_u8:
+                        arr = res_hwc.round_().to(torch.uint8).cpu().numpy()
+                    else:
+                        arr = res_hwc.cpu().numpy()
+                    del res_hwc
+                else:
+                    arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
                 del out_tensor, sliced, lq_arr
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
+                if use_gpu_io:
+                    validate_model_output(arr, source=lq_tile_uint8, label="FlashVSR")
+                    return arr
             else:
                 import mlx.core as mx
 
@@ -875,9 +1082,14 @@ class FlashVSREngine:
 
         # (3, T, H, W) in [-1, 1] -> (T, H, W, 3) in [0, 255]
         arr = np.array(np.transpose(arr, (1, 2, 3, 0)), dtype=np.float32, copy=True)
+        if not bool(np.isfinite(arr).all()):
+            raise RuntimeError(
+                "FlashVSR produced non-finite output (NaN or Inf), likely due to numerical overflow."
+            )
         arr += 1.0
         arr *= 127.5
         np.clip(arr, 0.0, 255.0, out=arr)
+        validate_model_output(arr, source=lq_tile_uint8, label="FlashVSR")
         return arr
 
     def process_frames(
@@ -941,10 +1153,17 @@ class FlashVSREngine:
 
             lq_tile = upscale_and_pad_tile(frames, out_w, out_h, tile, resample=resample)
             check_cancelled()
-            tile_out = self._run_tile(lq_tile, n_in, n_pad, tile, seed, single_step)
+            self._single_tile_u8 = True
+            try:
+                tile_out = self._run_tile(lq_tile, n_in, n_pad, tile, seed, single_step)
+            finally:
+                self._single_tile_u8 = False
             del lq_tile
             check_cancelled()
-            cropped = np.rint(tile_out[:, :out_h, :out_w, :]).astype(np.uint8)
+            if tile_out.dtype == np.uint8:
+                cropped = tile_out[:, :out_h, :out_w, :]
+            else:
+                cropped = np.rint(tile_out[:, :out_h, :out_w, :]).astype(np.uint8)
             del tile_out
             if tile_callback is not None:
                 tile_callback("enhancing", "completed", 1, 1, 0, 0, out_w, out_h, out_w, out_h)

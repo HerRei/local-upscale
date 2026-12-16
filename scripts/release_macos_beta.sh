@@ -54,7 +54,18 @@ HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
 step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
 # The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
-test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml uv.lock LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
+python - <<'PYTHON'
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
+
+lock = tomllib.loads(Path("uv.lock").read_text())
+for package in lock["package"]:
+    name = package["name"]
+    if name in {"torch", "torchvision"} and version(name) != package["version"]:
+        raise SystemExit(f"{name} {version(name)} is installed, uv.lock requires {package['version']}")
+PYTHON
 thin_snapshots
 if [[ "${LOCALSR_PLATFORM_SIGNING:-0}" == "1" ]]; then
   require_free_gb 48 "macOS release and platform signing"

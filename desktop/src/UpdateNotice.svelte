@@ -3,6 +3,7 @@
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
+  import { engineErrorActions, plainEngineError } from './lib/engines';
   import {
     dismissVersion,
     dismissedVersion,
@@ -106,7 +107,10 @@
               : 'LocalSR restarts to finish the update.'}</span
         >
       {/if}
-      {#if error}<InlineMessage raw={error} />{/if}
+      {#if error}<InlineMessage
+          raw={error}
+          message={engineErrorActions(error) ? plainEngineError(error) : ''}
+        />{/if}
     </div>
     <div class="buttons">
       {#if status.stage === 'available'}

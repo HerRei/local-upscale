@@ -52,20 +52,36 @@ export interface RowRun {
 
 const idle: RowRun = { kind: 'idle', lines: [], progress: null, text: '', title: '' };
 
-/** The place of each waiting job among all waiting jobs, in queue order. The host lists the newest
- *  job first, so of two jobs made at the same time the one further down the list runs first. */
+/** The place of each waiting job among all waiting jobs, in queue order. Uses the host's
+ *  `queue_position` when present; otherwise falls back to creation time and reverse snapshot
+ *  order (the host lists the newest job first). */
 export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: number }> {
   const waiting = jobs
     .map((job, index) => ({ job, index }))
     .filter(({ job }) => job.status === 'queued')
-    .sort((a, b) => a.job.created_at - b.job.created_at || b.index - a.index);
+    .sort((a, b) => {
+      if (a.job.queue_position !== undefined && b.job.queue_position !== undefined) {
+        return a.job.queue_position - b.job.queue_position || b.index - a.index;
+      }
+      return a.job.created_at - b.job.created_at || b.index - a.index;
+    });
   return new Map(waiting.map(({ job }, k) => [job.id, { i: k + 1, n: waiting.length }]));
 }
 
-/** What a job is called inside a row: `Edit "label"` always for an edit; an upscale or a restore
- *  only when its file has another job, so a plain queue reads as it always did. */
+/** Host failure text for a chained upscale skipped because its edit failed (C10 / W-13). */
+export const CHAINED_EDIT_FAILED = 'Not started: the edit failed.';
+
+/** Short row label for a chained upscale job (`Upscale 2× · after the edit`). */
+export function chainedUpscaleLabel(job: JobRecord): string {
+  return `${job.label || 'Upscale'} · after the edit`;
+}
+
+/** What a job is called inside a row: `Edit "label"` always for an edit; a chained upscale always
+ *  names its edit; an upscale or a restore only when its file has another job, so a plain queue
+ *  reads as it always did. */
 function kindMarker(job: JobRecord, several: boolean): string {
   if (job.kind === 'edit') return job.label ? `Edit "${job.label}"` : 'Edit';
+  if (job.chained_from) return chainedUpscaleLabel(job);
   if (!several) return '';
   if (job.kind === 'restore') return job.label || 'Restore';
   if (job.kind === 'upscale') return job.label || 'Upscale';
@@ -92,6 +108,10 @@ export interface ActiveJobLive {
   steps?: readonly JobStep[];
   /** Settings used to format the active step name in the row tooltip. */
   stepNameSettings?: StepNameSettings;
+  /** Whether progress numbers (%) may be shown (>= 1 s elapsed). Defaults to true. */
+  showProgressNumbers?: boolean;
+  /** Job IDs whose `Saving…` threshold (300 ms from write start) has elapsed. */
+  savingJobIds?: ReadonlySet<string>;
 }
 
 function activeStepIndex(steps: readonly JobStep[]): number {
@@ -102,6 +122,22 @@ function activeStepIndex(steps: readonly JobStep[]): number {
     if (state === 'done' || state === 'skipped') return index;
   }
   return -1;
+}
+
+/** Whether the current run involves more than one job (single job keeps % in the bar only). */
+function isMultiJobRun(jobs: JobRecord[], activeJobId: string): boolean {
+  const inflight = jobs.filter((job) => INFLIGHT.includes(job.status));
+  if (inflight.length > 1) return true;
+  const active = inflight.find((job) => job.id === activeJobId) ?? inflight[0];
+  if (!active || !Number.isFinite(active.created_at)) return false;
+  return jobs.some(
+    (job) =>
+      job.id !== active.id &&
+      job.media_id !== active.media_id &&
+      (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') &&
+      Number.isFinite(job.created_at) &&
+      Math.abs(job.created_at - active.created_at) <= SAME_RUN_MS,
+  );
 }
 
 /** The state of one picture's row in the Inputs list, from the snapshot's jobs and live active state. */
@@ -123,6 +159,7 @@ export function rowRun(
           INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
       ),
     live,
+    isMultiJobRun(jobs, activeJobId),
   );
 }
 
@@ -133,6 +170,7 @@ function rowRunFor(
   order: Map<string, { i: number; n: number }>,
   hasRecentWork: (createdAt: number) => boolean,
   live?: ActiveJobLive,
+  showRowPercent = true,
 ): RowRun {
   const inflight = own.filter((job) => INFLIGHT.includes(job.status));
   if (inflight.length) {
@@ -157,7 +195,11 @@ function rowRunFor(
       return {
         text: marker ? `${head} · ${marker}` : head,
         title: [
-          job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+          job.kind === 'edit'
+            ? `${head} · Edit: ${job.label ?? ''}`
+            : job.chained_from
+              ? `${head} · ${chainedUpscaleLabel(job)}`
+              : baseTitle,
           job.estimate ? timeText(job.estimate, { form: 'line' }).title : '',
         ]
           .filter(Boolean)
@@ -185,6 +227,10 @@ function rowRunFor(
     const stepIndex = steps.length >= 2 ? activeStepIndex(steps) : -1;
     const liveTitle = stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
     const title = liveTitle || baseTitle;
+    const jobSaving =
+      live?.savingJobIds !== undefined ? live.savingJobIds.has(running.id) : undefined;
+    if (jobSaving === true)
+      return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
     if (running.status === 'cancelling')
       return withLines({ kind: 'running', progress: null, text: 'Stopping…', title });
     const rawProgress = isActive && live?.progress !== undefined ? live.progress : running.progress;
@@ -192,28 +238,32 @@ function rowRunFor(
       (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
       rawProgress > 0;
     const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
-    if (progress !== null && isSaving(progress))
+    if (jobSaving === undefined && progress !== null && isSaving(progress))
       return withLines({ kind: 'running', progress: 100, text: 'Saving…', title });
+    const allowPercent = showRowPercent && (live?.showProgressNumbers ?? true);
+    const pctText = allowPercent && progress !== null ? `${Math.round(progress)}%` : '';
     if (stepIndex >= 0) {
       const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
       return withLines({
         kind: 'running',
         progress,
-        text: progress === null ? prefix : `${prefix} · ${Math.round(progress)}%`,
+        text: pctText ? `${prefix} · ${pctText}` : prefix,
         title,
       });
     }
     if (running.kind === 'edit') {
       const words = running.label ? `"${running.label}"` : '';
-      const text = ['Edit', progress === null ? '' : `${Math.round(progress)}%`, words]
-        .filter(Boolean)
-        .join(' · ');
+      const text = ['Edit', pctText, words].filter(Boolean).join(' · ');
+      return withLines({ kind: 'running', progress, text, title });
+    }
+    if (running.chained_from) {
+      const text = [chainedUpscaleLabel(running), pctText].filter(Boolean).join(' · ');
       return withLines({ kind: 'running', progress, text, title });
     }
     return withLines({
       kind: 'running',
       progress,
-      text: progress === null ? 'Running' : `Running · ${Math.round(progress)}%`,
+      text: pctText ? `Running · ${pctText}` : 'Running',
       title,
     });
   }
@@ -246,6 +296,7 @@ export interface QueueRowState {
   run: RowRun;
   worked: boolean;
   failed: JobRecord | undefined;
+  chainedFailed?: JobRecord | undefined;
   interrupted: JobRecord | undefined;
   cancelled: JobRecord | undefined;
 }
@@ -254,6 +305,7 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   run: idle,
   worked: false,
   failed: undefined,
+  chainedFailed: undefined,
   interrupted: undefined,
   cancelled: undefined,
 };
@@ -308,17 +360,30 @@ export function queueRowStates(
     );
   };
   const rows = new Map<string, QueueRowState>();
+  const multiJob = isMultiJobRun(jobs, activeJobId);
   for (const [id, own] of groups) {
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
+    let failed = latest?.status === 'failed' ? latest : undefined;
+    let chainedFailed: JobRecord | undefined;
+    if (failed?.chained_from) {
+      const parent = own.find((job) => job.id === failed!.chained_from && job.status === 'failed');
+      if (parent) {
+        chainedFailed = failed;
+        failed = parent;
+      }
+    } else if (failed) {
+      chainedFailed = own.find((job) => job.chained_from === failed!.id && job.status === 'failed');
+    }
     rows.set(id, {
-      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live),
+      run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live, multiJob),
       worked: own.some(
         (job) =>
           ['starting', 'running', 'cancelling'].includes(job.status) ||
           (engineIds.has(job.id) && INFLIGHT.includes(job.status)),
       ),
-      failed: latest?.status === 'failed' ? latest : undefined,
+      failed,
+      chainedFailed,
       interrupted: latest?.status === 'interrupted' ? latest : undefined,
       cancelled: latest?.status === 'cancelled' ? latest : undefined,
     });
@@ -370,6 +435,7 @@ export function keepSameRows(
       before &&
       before.worked === row.worked &&
       before.failed === row.failed &&
+      before.chainedFailed === row.chainedFailed &&
       before.interrupted === row.interrupted &&
       before.cancelled === row.cancelled &&
       sameRun(before.run, row.run)

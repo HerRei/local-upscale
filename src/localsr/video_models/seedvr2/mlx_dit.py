@@ -23,7 +23,7 @@ import mlx.nn as mx_nn
 import numpy as np
 import torch
 
-from localsr.core.video_memory import GiB, seed_mps_peak_estimate
+from localsr.core.video_memory import GIB, seed_mps_peak_estimate
 
 from .vendor.models.dit_3b.nadit import NaDiTOutput
 from .vendor.models.dit_3b.window import get_window_op as get_window_op_3b
@@ -741,8 +741,8 @@ def should_use_mlx_dit(
 
     file_bytes = checkpoint_path.stat().st_size
     weight_bytes = file_bytes * (2 if "fp8" in checkpoint_path.name.lower() else 1)
-    peak = seed_mps_peak_estimate(output_size, mlx=True) + max(0, weight_bytes - 2 * GiB)
-    return psutil.virtual_memory().available >= peak + GiB
+    peak = seed_mps_peak_estimate(output_size, mlx=True) + max(0, weight_bytes - 2 * GIB)
+    return psutil.virtual_memory().available >= peak + GIB
 
 
 def is_mlx_dit_compatible(torch_dit: torch.nn.Module) -> bool:

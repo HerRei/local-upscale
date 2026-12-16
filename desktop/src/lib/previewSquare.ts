@@ -24,7 +24,12 @@ import type {
 } from './types';
 
 export type PatchSlot = 'a' | 'b';
-export type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
+export type SuggestionPick = {
+  planId: string;
+  mediaId: string;
+  change: AutopilotChange;
+  offers?: string[];
+};
 export type StepDraft = { step: string; params: Record<string, unknown> };
 export type PatchWanted = {
   mediaId: string;
@@ -34,6 +39,7 @@ export type PatchWanted = {
   input: StartBatchInput;
   replace?: PatchReplace;
   alternative?: string;
+  alternativeOffers?: string[];
   repairRev?: number;
   removeRev?: number;
   /** A slider is moving: only the stages up to and including this many are mixed again. */
@@ -267,7 +273,7 @@ export function patchSyncPlanFor(input: {
   const pickKey = input.patchBPick
     ? `replace:${input.patchBPick.fix}|${input.patchBPick.model_id}`
     : input.suggestionPick
-      ? `alt:${input.suggestionPick.planId}`
+      ? `alt:${input.suggestionPick.planId}${input.suggestionPick.offers?.length ? `:${input.suggestionPick.offers.join(',')}` : ''}`
       : '';
   const renewed = Boolean(pickKey) && pickKey !== input.seenPick;
   const bInstalled = input.suggestionPick
@@ -314,7 +320,12 @@ export function patchSyncPlanFor(input: {
           input: input.patchInput,
           ...(input.patchBPick
             ? { replace: input.patchBPick }
-            : { alternative: input.suggestionPick!.planId }),
+            : {
+                alternative: input.suggestionPick!.planId,
+                ...(input.suggestionPick!.offers?.length
+                  ? { alternativeOffers: input.suggestionPick!.offers }
+                  : {}),
+              }),
           repairRev: input.patchMedia.repair_rev ?? 0,
           removeRev: input.patchMedia.remove_rev ?? 0,
           stageLimit: input.patchStageLimit,
@@ -534,15 +545,33 @@ export function squareDisabledReasonFor(input: {
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.patchSequence
-        ? 'Not available for an image sequence.'
+        ? 'Available when the playback copy is ready.'
         : input.patchPlan.length === 0 && !input.suggestionPick
           ? 'Tick a tool or choose a larger size first.'
           : '';
 }
 
-// A section is chosen in the player, and a folder of frames does not play (yet).
+/** Playable image sequence: at least 2 frames (under 2 shows as a photo with no copy). */
+export function isPlayableSequence(
+  media: Pick<MediaItem, 'kind' | 'image_sequence' | 'frame_count'> | undefined,
+): boolean {
+  return Boolean(media?.kind === 'video' && media.image_sequence && (media.frame_count ?? 0) >= 2);
+}
+
+/** True when a playable image sequence already has a ready playback copy URL. */
+export function isSequenceProxyReady(
+  media: Pick<MediaItem, 'kind' | 'image_sequence' | 'frame_count' | 'proxy'> | undefined,
+): boolean {
+  return Boolean(isPlayableSequence(media) && media?.proxy?.state === 'ready' && media.proxy.url);
+}
+
+// A section is chosen in the player; an image sequence waits until its playback copy is ready.
 export function isSectionSequence(selectedMedia: MediaItem | undefined): boolean {
-  return Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
+  return Boolean(
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.image_sequence &&
+    !isSequenceProxyReady(selectedMedia),
+  );
 }
 
 export function isSectionDisabled(input: {
@@ -576,7 +605,7 @@ export function sectionDisabledReasonFor(input: {
     : input.previewMediaReason
       ? input.previewMediaReason
       : input.sectionSequence
-        ? 'Not available for an image sequence.'
+        ? 'Available when the playback copy is ready.'
         : !input.previewVideoReady
           ? 'Available once video playback loads.'
           : input.hasNothingToRun
@@ -633,7 +662,7 @@ export function footPreviewTitleFor(input: {
             : input.previewMediaReason
               ? input.previewMediaReason
               : input.patchSequence
-                ? 'Not available for an image sequence.'
+                ? 'Available when the playback copy is ready.'
                 : 'Choose a larger size or tick a tool first.'
           : input.selectedMediaKind === 'video'
             ? 'Drag or place one square on this video frame to preview the final output (P)'
@@ -759,6 +788,9 @@ export class PreviewSquare {
         input: request.input,
         replace: request.replace ?? null,
         alternative: request.alternative ?? null,
+        ...(request.alternativeOffers?.length
+          ? { alternativeOffers: request.alternativeOffers }
+          : {}),
         stageLimit: request.stageLimit ?? null,
         force: forced,
       })

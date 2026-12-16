@@ -21,7 +21,7 @@ import torch
 from PIL import Image
 
 from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
-from localsr.core.video_memory import GiB, read_memory, seed_memory_plan, seed_mps_peak_estimate
+from localsr.core.video_memory import GIB, read_memory, seed_memory_plan, seed_mps_peak_estimate
 
 # The vendored optimisation module prints a status report to stdout when it is
 # first imported, unless this flag is set. The worker's stdout carries protocol
@@ -143,9 +143,19 @@ class SeedVR2Engine:
         del precision  # SeedVR2 selects a safe compute dtype for its device.
         self.bundle_dir = Path(bundle_dir)
         self.device = "mps" if device.startswith("mps") else device
+        if self.device == "cpu":
+            raise ValueError(
+                "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
+                "Frame by frame works on this computer."
+            )
         self.debug = Debug(enabled=debug)
         if model_id:
             model = VIDEO_CATALOG_BY_ID[model_id]
+            if self.device in model.unsupported_backends:
+                raise ValueError(
+                    "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                )
             self.dit_model = next(file.filename for file in model.files if file.role == "dit")
             if not (self.bundle_dir / self.dit_model).is_file():
                 raise FileNotFoundError(
@@ -153,6 +163,11 @@ class SeedVR2Engine:
                 )
         else:
             self.dit_model = _select_dit(self.bundle_dir)
+        if self.device == "mps" and "fp8" in self.dit_model.lower():
+            raise ValueError(
+                "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
+                "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+            )
         checkpoint = self.bundle_dir / self.dit_model
         frame_size = output_size or (1280, 720)
         memory = read_memory(self.device) if self.device != "cpu" else {}
@@ -161,12 +176,12 @@ class SeedVR2Engine:
             # chosen by the job, including dense expansion of fp8 weights.
             checkpoint_bytes = checkpoint.stat().st_size
             expansion = 2 if "fp8" in checkpoint.name else 1
-            extra_weights = max(0, expansion * checkpoint_bytes - 2 * GiB)
-            required = seed_mps_peak_estimate(frame_size, mlx=False) + extra_weights + GiB
+            extra_weights = max(0, expansion * checkpoint_bytes - 2 * GIB)
+            required = seed_mps_peak_estimate(frame_size, mlx=False) + extra_weights + GIB
             available_ram = memory.get("system_ram_available")
             if available_ram is not None and available_ram < required:
                 raise RuntimeError(
-                    f"SeedVR2 needs about {required / GiB:.1f} GiB of available unified memory "
+                    f"SeedVR2 needs about {required / GIB:.1f} GiB of available unified memory "
                     "for this checkpoint and output size. Choose a smaller output or model."
                 )
 
@@ -185,6 +200,10 @@ class SeedVR2Engine:
         if self.ctx["compute_dtype"] == torch.float32 and checkpoint.suffix != ".gguf":
             dit_bytes *= 4 if "fp8" in checkpoint.name else 2
 
+        from localsr.core.cuda_tuning import SEEDVR2_FP8_RESIDENT_SWITCH
+
+        if "fp8" in self.dit_model and os.getenv(SEEDVR2_FP8_RESIDENT_SWITCH) == "0":
+            dit_bytes = 0
         plan = seed_memory_plan(
             self.device,
             low_memory,
@@ -195,7 +214,11 @@ class SeedVR2Engine:
         self.memory_plan = plan
         self.max_temporal_window = plan.clip_frames
         if plan.keep_dit_resident:
+            from localsr.core.cuda_tuning import select_cuda_seedvr2_resident
+
             self.ctx["dit_offload_device"] = None
+            if select_cuda_seedvr2_resident(model_id or self.dit_model, self.device):
+                self.ctx["vae_offload_device"] = None
         if plan.offload_tensors:
             self.ctx["tensor_offload_device"] = torch.device("cpu")
         vae_tile = plan.vae_tile_size

@@ -124,29 +124,25 @@ def test_vae_uses_full_tiles_at_the_far_edge(stage):
 
 
 @pytest.mark.parametrize(
-    "major,hip,arch,expected",
-    [
-        (6, None, "", torch.float32),
-        (7, None, "", torch.float32),
-        (8, None, "", torch.bfloat16),
-        (9, "7.0", "gfx906:sramecc+:xnack-", torch.float32),
-        (12, "7.0", "gfx1200", torch.bfloat16),
-    ],
+    "native_bf16,expected",
+    [(False, torch.float32), (True, torch.bfloat16)],
 )
 def test_dit_compute_dtype_uses_the_selected_cuda_or_rocm_device(
-    monkeypatch, major, hip, arch, expected
+    monkeypatch, native_bf16, expected
 ):
+    from localsr.core import cuda_precision
     from localsr.video_models.seedvr2.vendor.optimization.compatibility import seedvr2_compute_dtype
 
     device = torch.device("cuda:2")
-    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.delenv(cuda_precision.NON_NATIVE_BF16_ENV, raising=False)
 
-    def properties(selected):
+    def supports_bf16(selected, **_kwargs):
         assert selected == device
-        return SimpleNamespace(major=major, gcnArchName=arch)
+        return native_bf16
 
-    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+    monkeypatch.setattr(cuda_precision, "cuda_supports_native_bf16", supports_bf16)
     assert seedvr2_compute_dtype(device) == expected
+    assert seedvr2_compute_dtype(torch.device("mps")) == torch.bfloat16
 
 
 def test_mps_tile_completion_waits_for_work_with_previews_off(monkeypatch):

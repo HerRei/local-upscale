@@ -361,4 +361,24 @@ describe('createEngineManager', () => {
     expect(get(manager.engineError).message).toBe('Corrupt manifest');
     expect(get(manager.engineActionBusy)).toBe(false);
   });
+
+  it('keeps C23 unreachable host and portable_url details and clears them on clearEngineError', async () => {
+    const { manager, api } = createHarness();
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com', 'github.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    vi.mocked(api.installEngine).mockRejectedValueOnce(coded);
+    await manager.downloadEngine('cuda');
+    expect(get(manager.engineError)).toEqual({
+      message:
+        'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+      backend: 'cuda',
+      action: 'download',
+      unreachable: coded,
+    });
+    manager.clearEngineError();
+    expect(get(manager.engineError)).toEqual({ message: '', backend: '', action: '' });
+  });
 });

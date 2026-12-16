@@ -1,13 +1,32 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import EmptyState from './EmptyState.svelte';
   import FileName from './FileName.svelte';
+  import Icon from './Icon.svelte';
+  import InlineMessage from './InlineMessage.svelte';
+  import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
-  import { imageFormatLabel, isSequenceName } from './lib/outputFormats';
+  import { OPENER_FEEDBACK_MS } from './lib/openers';
+  import {
+    imageFormatLabel,
+    isSequenceName,
+    resultActionLabels,
+    trashName,
+  } from './lib/outputFormats';
+  import { fileManagerName, systemPlatform } from './lib/platform';
+  import {
+    isTrashShortcut,
+    outputDisplayName,
+    trashErrorMessage,
+    type TrashErrorState,
+  } from './lib/trashOutputs';
   import { unfinishedLabel } from './lib/unfinished';
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { needThumbnail } from './lib/needThumbnail';
+  import { skippedFixLines } from './lib/results';
   import type { ComparePick, MediaItem, ResultSummary } from './lib/types';
   export let groups: OutputGroup[];
   export let thumbnailsActive = false;
@@ -22,8 +41,76 @@
   export let openCompare: () => void;
   export let compareActive: boolean;
   export let error = '';
+  export let revealResult: ((path: string) => Promise<void>) | undefined = undefined;
+  export let revealTrashFolder: ((path: string) => Promise<void>) | undefined = undefined;
+  export let openResult: ((path: string) => Promise<void>) | undefined = undefined;
+  export let trashResult:
+    ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined = undefined;
+  export let hideResult:
+    ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined = undefined;
+  export let trashAllOutputs: (() => void) | undefined = undefined;
+  export let trashBlockReason: ((result: ResultSummary) => string) | undefined = undefined;
+  export let trashError: TrashErrorState | null = null;
+  export let onShowTrashDetails: ((error: TrashErrorState) => void) | undefined = undefined;
+  export let queueRunning = false;
+  export let trashingAll = false;
+  export let trashingJobIds: ReadonlySet<string> = new Set();
+  /** External opener failure (e.g. from the status bar's Reveal/Open) shown on the matching card. */
+  export let openerError: { jobId?: string; path?: string; error: unknown } | null = null;
   /** Inputs the user closed; kept by the parent so the choice outlives a visit to the Inputs tab. */
   export let folded = new Set<string>();
+
+  const platform = systemPlatform();
+  const trashWord = trashName(platform);
+  const revealLabel = resultActionLabels('', fileManagerName(platform)).reveal;
+  let inlineDetailsJobId = '';
+
+  let rowOpenerFeedback: { jobId: string; error: unknown } | null = null;
+  let rowOpenerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearRowOpenerFeedback(): void {
+    if (rowOpenerTimer) clearTimeout(rowOpenerTimer);
+    rowOpenerTimer = undefined;
+    rowOpenerFeedback = null;
+  }
+
+  function scheduleRowOpenerClear(): void {
+    if (rowOpenerTimer) clearTimeout(rowOpenerTimer);
+    rowOpenerTimer = setTimeout(clearRowOpenerFeedback, OPENER_FEEDBACK_MS);
+  }
+
+  async function runRowOpener(
+    jobId: string,
+    path: string,
+    action: (target: string) => Promise<void>,
+  ): Promise<void> {
+    try {
+      await action(path);
+      if (rowOpenerFeedback?.jobId === jobId) clearRowOpenerFeedback();
+    } catch (caught) {
+      rowOpenerFeedback = { jobId, error: caught };
+      scheduleRowOpenerClear();
+    }
+  }
+
+  function cardOpenerError(
+    result: ResultSummary | null,
+    local: { jobId: string; error: unknown } | null,
+    external: { jobId?: string; path?: string; error: unknown } | null,
+  ): unknown {
+    if (!result) return null;
+    if (local?.jobId === result.job_id) return local.error;
+    if (
+      external &&
+      ((external.jobId && external.jobId === result.job_id) ||
+        (external.path && external.path === result.output_path))
+    ) {
+      return external.error;
+    }
+    return null;
+  }
+
+  onDestroy(clearRowOpenerFeedback);
   function fold(id: string): void {
     folded = new Set(folded);
     if (folded.has(id)) folded.delete(id);
@@ -130,17 +217,200 @@
           : 'Pick for Compare';
   $: media = groups.map((group) => group.media);
   $: kindBlock = (pick: ComparePick) => pickKindBlock(picks, pick, media);
-  /** Space on a focused row picks it; Enter and a click show it. */
-  function rowKey(event: KeyboardEvent, pick: ComparePick, unavailable: boolean): void {
+  $: movableCount = groups.reduce(
+    (count, group) =>
+      count +
+      group.outputs.filter(
+        (entry) => entry.result.available !== false && !(trashBlockReason?.(entry.result) ?? ''),
+      ).length,
+    0,
+  );
+  $: outputMoreItems = ((): MoreMenuItem[] => [
+    {
+      id: 'clear-outputs',
+      label: 'Clear list',
+      disabled: queueRunning,
+      title: queueRunning ? 'Cannot clear the list while a queue runs.' : undefined,
+      onSelect: clearOutputs,
+    },
+    {
+      id: 'trash-all-outputs',
+      label:
+        movableCount > 0
+          ? `Move all ${movableCount} to ${trashWord}…`
+          : `Move all to ${trashWord}…`,
+      danger: true,
+      separatorBefore: true,
+      disabled: queueRunning || movableCount === 0 || trashingAll,
+      title: queueRunning
+        ? 'Cannot move outputs while a queue runs.'
+        : movableCount === 0
+          ? `No listed outputs can be moved to the ${trashWord}.`
+          : undefined,
+      onSelect: () => trashAllOutputs?.(),
+    },
+  ])();
+
+  async function triggerRowTrash(mediaId: string, result: ResultSummary): Promise<void> {
+    const isMissing = result.available === false;
+    if (!isMissing && (trashBlockReason?.(result) ?? '')) return;
+    if (trashingJobIds.has(result.job_id)) return;
+    const hadFocus = Boolean(
+      listEl &&
+      document.activeElement instanceof HTMLElement &&
+      listEl.contains(document.activeElement),
+    );
+    const beforeSelects = hadFocus
+      ? [...listEl!.querySelectorAll<HTMLButtonElement>('.media-select')]
+      : [];
+    const focusedSelect = hadFocus
+      ? (document.activeElement as HTMLElement)
+          .closest('.media-row')
+          ?.querySelector<HTMLButtonElement>('.media-select')
+      : null;
+    const beforeIndex = focusedSelect ? beforeSelects.indexOf(focusedSelect) : -1;
+    if (isMissing) {
+      await hideResult?.(mediaId, result);
+    } else {
+      await trashResult?.(mediaId, result);
+    }
+    if (!hadFocus || beforeIndex < 0) return;
+    await tick();
+    if (!listEl) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const afterSelects = [...listEl.querySelectorAll<HTMLButtonElement>('.media-select')];
+    const target = afterSelects[Math.min(beforeIndex, afterSelects.length - 1)];
+    if (target) {
+      activeKey = target.dataset.pickKey ?? '';
+      target.focus();
+    }
+  }
+
+  /** Space on a focused row picks it; Enter and a click show it; ⌘⌫ / Delete moves a result to Trash. */
+  function rowKey(
+    event: KeyboardEvent,
+    pick: ComparePick,
+    unavailable: boolean,
+    mediaId: string,
+    result: ResultSummary | null,
+  ): void {
+    if (result && isTrashShortcut(event, platform)) {
+      event.preventDefault();
+      void triggerRowTrash(mediaId, result);
+      return;
+    }
     if (event.key !== ' ') return;
     event.preventDefault();
     if (!unavailable && !kindBlock(pick) && (slot(pick) || picks.length < MAX_SLOTS))
       togglePick(pick);
   }
+
+  function rowControlKey(
+    event: KeyboardEvent,
+    mediaId: string,
+    result: ResultSummary | null,
+  ): void {
+    if (result && isTrashShortcut(event, platform)) {
+      event.preventDefault();
+      void triggerRowTrash(mediaId, result);
+    }
+  }
+
+  let activeKey = '';
+  $: allOutputKeys = groups.flatMap((group) =>
+    folded.has(group.media.id)
+      ? []
+      : [pickKey(group.original), ...group.outputs.map((entry) => pickKey(entry.pick))],
+  );
+  $: stopKey =
+    (activeKey && allOutputKeys.includes(activeKey) ? activeKey : '') ||
+    (shown && allOutputKeys.includes(pickKey(shown)) ? pickKey(shown) : '') ||
+    allOutputKeys[0] ||
+    '';
+
+  function outputsKeydown(event: KeyboardEvent): void {
+    used();
+    if (!listEl) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const isSelect = target.classList.contains('media-select');
+    const isTrash = target.classList.contains('row-trash');
+    const isPickBox = target.classList.contains('pick-box');
+    const isToggle = target.classList.contains('group-toggle');
+    if (!isSelect && !isTrash && !isPickBox && !isToggle) return;
+
+    if (event.key === 'ArrowRight' && isSelect) {
+      const rowEl = target.closest('.media-row');
+      const next =
+        rowEl?.querySelector<HTMLButtonElement>('.row-trash:not(:disabled)') ??
+        rowEl?.querySelector<HTMLButtonElement>('.pick-box:not(:disabled)');
+      if (next) {
+        event.preventDefault();
+        next.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowRight' && isTrash) {
+      const box = target
+        .closest('.media-row')
+        ?.querySelector<HTMLButtonElement>('.pick-box:not(:disabled)');
+      if (box) {
+        event.preventDefault();
+        box.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && isPickBox) {
+      const rowEl = target.closest('.media-row');
+      const prev =
+        rowEl?.querySelector<HTMLButtonElement>('.row-trash:not(:disabled)') ??
+        rowEl?.querySelector<HTMLButtonElement>('.media-select');
+      if (prev) {
+        event.preventDefault();
+        prev.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && isTrash) {
+      const select = target
+        .closest('.media-row')
+        ?.querySelector<HTMLButtonElement>('.media-select');
+      if (select) {
+        event.preventDefault();
+        select.focus();
+      }
+      return;
+    }
+
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const selects = [...listEl.querySelectorAll<HTMLButtonElement>('.media-select')];
+    if (!selects.length) return;
+    event.preventDefault();
+    const currentBtn =
+      target.closest('.media-row')?.querySelector<HTMLButtonElement>('.media-select') ?? null;
+    const current = currentBtn ? selects.indexOf(currentBtn) : -1;
+    let next = 0;
+    if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = selects.length - 1;
+    else if (current < 0) next = event.key === 'ArrowUp' ? selects.length - 1 : 0;
+    else
+      next = Math.max(
+        0,
+        Math.min(selects.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)),
+      );
+    const nextBtn = selects[next];
+    if (!nextBtn) return;
+    activeKey = nextBtn.dataset.pickKey ?? '';
+    nextBtn.scrollIntoView?.({ block: 'nearest' });
+    nextBtn.focus();
+  }
 </script>
 
-{#if error}<div class="empty-card" role="alert">Could not load outputs: {error}</div>
-{:else if groups.length === 0}<p class="outputs-empty">Results appear here as they finish.</p>
+{#if error}<EmptyState title="Could not load outputs" line={error} tone="error" />
+{:else if groups.length === 0}<EmptyState
+    title="No results yet"
+    line="Results appear here as they finish."
+  />
 {:else}
   <!-- The list only notes that the user is working in it; every action is on a button. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -152,7 +422,7 @@
     on:wheel|passive={used}
     on:touchstart|passive={used}
     on:pointerdown={used}
-    on:keydown={used}
+    on:keydown={outputsKeydown}
   >
     {#each groups as group (group.media.id)}
       <div class="group-head" data-group={group.media.id}>
@@ -169,19 +439,30 @@
       </div>
       {#if !folded.has(group.media.id)}
         {#each [{ pick: group.original, result: null }, ...group.outputs] as entry (pickKey(entry.pick))}
+          {@const key = pickKey(entry.pick)}
+          {@const isStop = key === stopKey}
           {@const n = slot(entry.pick)}
           <!-- Rows read like the Inputs list; a click shows the result, the box at the end picks it. -->
-          <div
-            class="media-row"
-            class:selected={shown !== null && pickKey(shown) === pickKey(entry.pick)}
-          >
+          <div class="media-row" class:selected={shown !== null && pickKey(shown) === key}>
             <button
               class="media-select"
               type="button"
+              tabindex={isStop ? 0 : -1}
+              data-pick-key={key}
               title={rowTip(entry.result)}
-              on:click={() => showResult(entry.pick)}
+              on:focus={() => (activeKey = key)}
+              on:click={() => {
+                activeKey = key;
+                showResult(entry.pick);
+              }}
               on:keydown={(event) =>
-                rowKey(event, entry.pick, !n && entry.result?.available === false)}
+                rowKey(
+                  event,
+                  entry.pick,
+                  !n && entry.result?.available === false,
+                  group.media.id,
+                  entry.result,
+                )}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
             >
               <span class="visually-hidden">Show </span>
@@ -198,7 +479,10 @@
                     src={group.media.preview_data_url}
                     alt=""
                     on:error={() => requestThumbnail?.(group.media)}
-                  />{:else}<span>{group.media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
+                  />{:else}<Icon
+                    name={group.media.kind === 'video' ? 'video' : 'image'}
+                    size={16}
+                  />{/if}
               </div>
               <div class="media-copy">
                 <strong>{entry.result?.model_label || 'Original'}</strong>
@@ -207,24 +491,131 @@
                     ? detail(entry.result, group.media)
                     : `${group.media.width} × ${group.media.height}`}</span
                 >
+                {#each skippedFixLines(entry.result) as line}
+                  <span class="status-note">{line}</span>
+                {/each}
               </div>
               <span class="visually-hidden">, {group.media.name}</span>
             </button>
+            {#if entry.result && (revealResult || openResult || cardOpenerError(entry.result, rowOpenerFeedback, openerError))}
+              {@const cardErr = cardOpenerError(entry.result, rowOpenerFeedback, openerError)}
+              {#if cardErr}
+                <div class="row-opener-status">
+                  <OpenerFeedback
+                    error={cardErr}
+                    kind="file"
+                    onCopied={() => {
+                      if (rowOpenerFeedback?.jobId === entry.result?.job_id) {
+                        scheduleRowOpenerClear();
+                      }
+                    }}
+                  />
+                </div>
+              {:else if entry.result.available !== false}
+                <div class="row-opener-actions">
+                  {#if revealResult}
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() =>
+                        void runRowOpener(
+                          entry.result.job_id,
+                          entry.result.output_path,
+                          revealResult,
+                        )}>Reveal</button
+                    >
+                  {/if}
+                  {#if openResult}
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() =>
+                        void runRowOpener(
+                          entry.result.job_id,
+                          entry.result.output_path,
+                          openResult,
+                        )}>Open</button
+                    >
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+            {#if entry.result}
+              {@const isMissing = entry.result.available === false}
+              {@const blockReason = isMissing ? '' : (trashBlockReason?.(entry.result) ?? '')}
+              {@const trashLabel = isMissing
+                ? 'Remove from list'
+                : `Move ${outputDisplayName(entry.result)} to the ${trashWord}`}
+              <span class="row-trash-wrap">
+                <button
+                  class="icon-button row-trash"
+                  type="button"
+                  tabindex="-1"
+                  aria-label={trashLabel}
+                  title={blockReason || trashLabel}
+                  disabled={Boolean(blockReason) || trashingJobIds.has(entry.result.job_id)}
+                  on:focus={() => (activeKey = key)}
+                  on:keydown={(event) => rowControlKey(event, group.media.id, entry.result)}
+                  on:click={(event) => {
+                    event.stopPropagation();
+                    void triggerRowTrash(group.media.id, entry.result);
+                  }}
+                >
+                  <Icon name={isMissing ? 'close' : 'trash'} size={12} />
+                </button>
+              </span>
+            {/if}
             <button
               class="pick-box"
               class:on={n > 0}
               type="button"
               role="checkbox"
+              tabindex={isStop ? 0 : -1}
               aria-checked={n > 0}
               aria-label={`${entry.result?.model_label ?? 'Original'}, ${group.media.name}`}
               title={kindBlock(entry.pick) ||
                 pickTip(n, picks.length, entry.result?.available === false)}
               disabled={Boolean(kindBlock(entry.pick)) ||
                 (!n && (picks.length >= MAX_SLOTS || entry.result?.available === false))}
-              on:click={() => togglePick(entry.pick)}
+              on:focus={() => (activeKey = key)}
+              on:keydown={(event) => rowControlKey(event, group.media.id, entry.result)}
+              on:click={() => {
+                activeKey = key;
+                togglePick(entry.pick);
+              }}
               >{#if n}<b class="slot-number">{n}</b>{/if}</button
             >
           </div>
+          {#if entry.result && trashError && trashError.jobId === entry.result.job_id && trashError.source !== 'statusbar'}
+            {@const revealTarget = revealTrashFolder ?? revealResult}
+            <div class="row-trash-error">
+              <InlineMessage
+                message={trashErrorMessage(trashError, trashWord)}
+                raw={trashError.kind === 'error' ? trashError.raw : ''}
+                actionLabel={trashError.kind === 'no_trash' && revealTarget ? revealLabel : ''}
+                onAction={trashError.kind === 'no_trash' && revealTarget
+                  ? () =>
+                      void runRowOpener(entry.result.job_id, entry.result.output_path, revealTarget)
+                  : undefined}
+                onTryAgain={trashError.kind === 'in_use'
+                  ? () => void triggerRowTrash(group.media.id, entry.result)
+                  : undefined}
+                onDetails={trashError.kind === 'error'
+                  ? () => {
+                      if (onShowTrashDetails) {
+                        onShowTrashDetails(trashError);
+                      } else {
+                        inlineDetailsJobId =
+                          inlineDetailsJobId === entry.result.job_id ? '' : entry.result.job_id;
+                      }
+                    }
+                  : undefined}
+              />
+              {#if trashError.kind === 'error' && !onShowTrashDetails && inlineDetailsJobId === entry.result.job_id && trashError.raw}
+                <pre class="row-trash-details">{String(trashError.raw)}</pre>
+              {/if}
+            </div>
+          {/if}
         {/each}
       {/if}
     {/each}
@@ -232,7 +623,7 @@
   <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
     {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}
         >Compare these {picks.length}</button
-      >{/if}<button class="button" on:click={clearOutputs}>Clear</button>
+      >{/if}<MoreMenu label="More output actions" items={outputMoreItems} />
     {#if picks.length}<span
         >{picks.length} of 4 chosen ·
         <button class="link-button" on:click={clearPicks}>Unpick all</button></span
@@ -295,14 +686,72 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .outputs-empty {
-    margin: 0;
-    padding: var(--space-6) var(--space-5);
-    color: var(--secondary);
-    font-size: var(--text-md);
-  }
   .media-select {
     cursor: pointer;
+  }
+  .media-copy .status-note {
+    color: var(--text);
+    font-size: var(--text-sm);
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .row-opener-actions,
+  .row-opener-status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex: none;
+  }
+  /* Compact 24 × 24 icon button drawn over the end of the row beside the pick box so no text reflows (R9). */
+  .row-trash-wrap {
+    position: absolute;
+    right: calc(10px + 24px + var(--space-2));
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 1;
+    display: inline-flex;
+    opacity: 0;
+  }
+  .media-row:hover .row-trash-wrap,
+  .media-row:focus-within .row-trash-wrap,
+  .media-row.selected .row-trash-wrap {
+    opacity: 1;
+  }
+  .row-trash {
+    width: var(--control-h-compact);
+    height: var(--control-h-compact);
+    background: var(--panel);
+    cursor: pointer;
+  }
+  .media-row:hover .row-trash {
+    background: var(--row-hover);
+  }
+  .media-row.selected .row-trash {
+    background: var(--row-selected);
+  }
+  .row-trash:hover:not(:disabled) {
+    background: var(--danger-hover-bg);
+    color: var(--text);
+  }
+  .row-trash-error {
+    margin: var(--space-1) 0 var(--space-2);
+  }
+  .row-trash-error :global(.inline-message) {
+    flex-wrap: wrap;
+    font-size: var(--text-sm);
+    gap: var(--space-2);
+  }
+  .row-trash-details {
+    margin: var(--space-1) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--recess);
+    color: var(--secondary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: var(--text-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   /* The box at the row's end: empty until picked, then the slot number, like a checkbox. */
   .pick-box {
@@ -328,10 +777,14 @@
     opacity: 0.45;
     cursor: default;
   }
-  /* With Compare offered it takes the free width and Clear only its own; the count line spans
-     both columns. Labels stay on one line. */
-  .compare-bar.comparing {
+  /* Keep Compare in column 1 when offered and the More icon button flush right in column 2,
+     matching MediaQueue's foot. The count line spans both columns. */
+  .compare-bar {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .compare-bar :global(.more-menu) {
+    grid-column: 2;
+    justify-self: end;
   }
   .compare-bar .button {
     white-space: nowrap;

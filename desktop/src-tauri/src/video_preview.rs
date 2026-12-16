@@ -954,7 +954,7 @@ fn run_conversion_with_pid(
                     Err(AppError::Worker("Playback conversion failed".into()))
                 }
             }
-            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(error) => {
                 tree.terminate();
                 let _ = child.kill();
@@ -1144,7 +1144,7 @@ mod tests {
                 work.path(),
                 Arc::new(AtomicBool::new(false)),
                 |_| {},
-                Duration::from_millis(1500),
+                Duration::from_millis(300),
                 1 << 30,
             );
             let helper: u32 = fs::read_to_string(&pid_file)

@@ -48,7 +48,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(library.getByText('Generative · Labs')).toBeVisible();
     await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
@@ -108,9 +108,9 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     await size(page, 'Same size').click();
     await expect(plan(page)).toHaveAttribute('title', 'Enhance');
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeEnabled();
     await expect(creativityGroup(page)).toBeVisible();
-    await page.getByRole('button', { name: 'Restore selected' }).click();
+    await page.getByRole('button', { name: 'Restore' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const input = (
       (await hostCalls(page, 'start_jobs'))[0].args as {
@@ -153,7 +153,7 @@ test.describe('Kandinsky ImageSR', () => {
     const library = await openLibrary(page);
     await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
@@ -223,7 +223,8 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(familyRow).toHaveCount(1);
     await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB GPU');
     await familyRow.click();
-    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    await library.getByRole('button', { name: 'More sizes' }).click();
+    const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toContainText('graphics card 4 GB+ · Mac 16 GB+');
     await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
@@ -243,7 +244,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(page.locator('.inline-warning')).toHaveText(
       'Kandinsky ImageSR 2.0 BF16 needs 16 GB of GPU memory. This GPU has 12 GB.',
     );
-    await expect(page.getByRole('button', { name: 'Upscale selected' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
     for (const stop of ['Faithful', 'Balanced', 'Creative'] as const) {
       await expect(creativityStop(page, stop)).toBeDisabled();
     }

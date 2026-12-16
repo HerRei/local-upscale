@@ -122,7 +122,7 @@ test.describe('Inputs and Outputs tabs', () => {
 
   test('both tabs have an empty state', async ({ page }) => {
     await openApp(page, empty);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
@@ -346,27 +346,30 @@ test.describe('Clear', () => {
   test('asks first, Cancel and Escape keep the list, Clear empties it', async ({ page }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
-    const clear = page.getByRole('button', { name: 'Clear', exact: true });
+    const openClear = async () => {
+      await page.getByRole('button', { name: 'More media actions' }).click();
+      await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
+    };
     const dialog = page.getByRole('dialog');
-    await clear.click();
+    await openClear();
     await expect(dialog).toContainText('Clear all 2 items from the list?');
     await expect(dialog).toContainText('not deleted');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
-    await clear.click();
+    await openClear();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
     await page.getByText('Alpine lake 2.jpg').first().waitFor();
-    await clear.click();
+    await openClear();
     await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await hostCalls(page, 'clear_media')).length).toBe(1);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
   });
 
-  test('Unpick all drops the picks without asking, Clear empties the Outputs list after asking', async ({
+  test('Unpick all drops the picks without asking, Clear list empties the Outputs list after asking', async ({
     page,
   }) => {
     await openApp(page, withOutputs);
@@ -378,13 +381,15 @@ test.describe('Clear', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText(/of 4 chosen/)).toHaveCount(0);
     expect(await hostCalls(page, 'clear_results')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.getByRole('button', { name: 'More output actions' }).click();
+    await page.getByRole('menuitem', { name: 'Clear list', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Clear all 4 outputs from the list?');
     await expect(dialog).toContainText('The files stay in their folders');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     expect(await hostCalls(page, 'clear_results')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.getByRole('button', { name: 'More output actions' }).click();
+    await page.getByRole('menuitem', { name: 'Clear list', exact: true }).click();
     await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect.poll(async () => (await hostCalls(page, 'clear_results')).length).toBe(1);
   });
@@ -500,7 +505,8 @@ test.describe('the WindowSeat sizes', () => {
     await expect(familyRow).toBeVisible();
     await expect(familyRow).toContainText('Installed');
     await familyRow.click();
-    const quants = library.getByRole('list', { name: 'Quantisations' });
+    const quants = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     const sizes = ['Small', 'Medium', 'Large'].map((name) =>
       quants.getByRole('button', { name: new RegExp(`^${name}, Q\\d`) }),
     );
@@ -636,8 +642,9 @@ test.describe('Model library examples', () => {
     await openApp(page, ready);
     const library = await openLibrary(page, /^Video/);
     await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
       .click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
@@ -748,30 +755,31 @@ test.describe('Model library times and sizes', () => {
     );
   });
 
-  test('Tab goes from the switch to About this picture, the two size lines, then the license link', async ({
+  test('Tab goes from the switch to About this picture, the size controls, then the license link', async ({
     page,
   }) => {
     await openApp(page, { ...ready, relativeTime: {} });
     const library = await openLibrary(page, /^Upscale photos/);
     await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     const group = library.getByRole('radiogroup', { name: 'Example picture' });
     await group.getByRole('radio', { name: 'Small' }).focus();
     const order: string[] = [];
-    for (let step = 0; step < 4; step += 1) {
+    for (let step = 0; step < 8; step += 1) {
       await page.keyboard.press('Tab');
-      order.push(
-        await page.evaluate(() => {
-          const element = document.activeElement as HTMLElement;
-          return element.getAttribute('aria-label') ?? element.textContent ?? '';
-        }),
-      );
+      const label = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        return element.getAttribute('aria-label') ?? element.textContent ?? '';
+      });
+      order.push(label);
+      if (label === 'Apache-2.0 ↗') break;
     }
-    expect(order).toEqual([
-      'About this picture',
-      'Small, HAT-S ×4, 81 MB, shown',
-      'Large, HAT-L ×4 ImageNet, 166 MB',
-      'Apache-2.0 ↗',
-    ]);
+    expect(order[0]).toBe('About this picture');
+    expect(order[order.length - 1]).toBe('Apache-2.0 ↗');
+    const sizeLabels = order.filter((label) => /^(Small|Large), HAT-/.test(label));
+    expect(sizeLabels).toHaveLength(2);
+    expect(sizeLabels[0]).toMatch(/^Small, HAT-S ×4, (?:Download )?81 MB, .*shown$/);
+    expect(sizeLabels[1]).toMatch(/^Large, HAT-L ×4 ImageNet, (?:Download )?166 MB/);
     // Enter selects the other size.
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Enter');
@@ -912,5 +920,47 @@ test.describe('Coming soon models', () => {
       await Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
     });
     await expect(page).toHaveScreenshot('library-coming-soon.png');
+  });
+});
+
+test.describe('Library wording W-03', () => {
+  test('shows PolyForm Shield commercial-use note, Faces finder size, and enables too-heavy download', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      installed: [...(ready.installed ?? []), 'localsr_faces_x1'],
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    await library.getByRole('button', { name: /^LocalSR Faces/ }).click();
+
+    const detail = library.getByLabel('Model details');
+    await expect(detail.getByText('69 MB + 3.8 MB face finder')).toBeVisible();
+    await expect(
+      detail.getByText('Allowed, except in a product that competes with LocalSR'),
+    ).toBeVisible();
+    await detail.getByRole('button', { name: 'About Commercial use' }).click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
+      'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.',
+    );
+    await page.keyboard.press('Escape');
+    expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+    // Too-heavy model size: Download stays enabled with explanatory title, Use stays disabled.
+    await openApp(page, { ...ready, memoryGb: 1 });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const heavyLibrary = page.getByRole('dialog', { name: 'Model library' });
+    await heavyLibrary.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
+    const heavyDetail = heavyLibrary.getByLabel('Model details');
+    const dlBtn = heavyDetail.getByRole('button', { name: 'Download 166 MB', exact: true });
+    await expect(dlBtn).toBeEnabled();
+    await expect(dlBtn).toHaveAttribute(
+      'title',
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    await expect(heavyDetail.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
   });
 });

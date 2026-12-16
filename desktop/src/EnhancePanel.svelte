@@ -29,6 +29,7 @@
   import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
   import { bundlePickerOptions, editModelPickerOptions, pickerOptions } from './lib/modelPicker';
+  import { editHint } from './lib/editKind';
   import {
     EDIT_FIT_LABELS,
     editExpert,
@@ -92,6 +93,7 @@
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
+    photoModelPlanNote,
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
@@ -132,7 +134,15 @@
     takesTuning,
     videoModelShortName,
     videoModelsForJob,
+    videoUnavailableSummary,
   } from './lib/videoEngines';
+  import {
+    dropOwnSettingsTitle,
+    isMixedMedia,
+    scopeHelpText,
+    scopeLabel,
+    showScopeSwitch,
+  } from './lib/ownSettings';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
 
   export let view: EnhancePanelView;
@@ -140,6 +150,11 @@
   export let editPrompt: string;
   let promptField: HTMLTextAreaElement | undefined;
   let examplesOpen = false;
+  $: scopeSwitchShown = showScopeSwitch(settings.task, snapshot.media, selectedMedia);
+  $: scopeLabels = scopeLabel(selectedMedia?.kind, isMixedMedia(snapshot.media));
+  $: hasOwnSettings = Boolean(selectedMedia?.own_settings);
+  $: scopeTip = scopeHelpText(scopeLabels);
+  $: dropOwnTitle = hasOwnSettings ? dropOwnSettingsTitle(scopeLabels) : undefined;
   $: promptExamples = examplesFor(editModel?.family, hasEditRefs && editRefModelLimit > 0);
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
@@ -179,6 +194,7 @@
 
   const {
     setTask,
+    setMediaScope,
     updateSettings,
     openRecipeEditor,
     openRecipesLibrary,
@@ -222,6 +238,9 @@
     runDownload,
     retryPlan,
     chooseEditRuntime,
+    checkEditMemory,
+    useEditAlternative,
+    useRecommendedEdit,
     retryOnCpu,
     chooseModelFolder,
     resetModelFolder,
@@ -234,6 +253,7 @@
     cancelCheckDownload,
     useSuggestion,
     undoSuggestion,
+    suggestionCost,
     previewSuggestion,
     dismissSuggestion,
     loadSpeeds,
@@ -265,6 +285,10 @@
     editingDevice,
     editSupported,
     editBlockReason,
+    editPlanNote,
+    editAlternativeText,
+    editPreviews,
+    editMemoryPreview,
     preservingHdr,
     hdrPreservationAvailable,
     hdrModelCompatible,
@@ -298,6 +322,7 @@
     removeGenerativeNote = '',
     chosenPhotoModel,
     photoModelReason,
+    photoPlans = {},
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -320,6 +345,8 @@
     editMaskPainting,
     editMaskBounds,
     editSeveral,
+    editBatchCount,
+    editPaintedCount,
     editReferences,
     editDropCount,
     editDropping,
@@ -526,23 +553,26 @@
     editExpertState,
     editSpeed === 'lightning' ? editAddon : undefined,
   );
-  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
-  $: editSysState = editModel
-    ? editSystemMemoryState(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSizeShown,
-        editExpertState,
-        editSpeed === 'lightning' ? editAddon : undefined,
-        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
-      )
-    : undefined;
+  $: editSizeShown =
+    editMemoryPreview?.plan?.max_dimension ??
+    editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
+  $: editSysState =
+    editModel && editMemoryPreview === undefined
+      ? editSystemMemoryState(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSizeShown,
+          editExpertState,
+          editSpeed === 'lightning' ? editAddon : undefined,
+          runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+        )
+      : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
   $: editNote =
     settings.task === 'edit'
       ? editStartNote({
-          blockReason: editBlockReason,
+          blockReason: editBlockReason || editPlanNote || '',
           canChooseRuntime: !editRuntime && Boolean(editingDevice) && editSupported,
           model: editModel,
           capabilities: snapshot.capabilities,
@@ -550,7 +580,42 @@
           expert: editExpertState,
           overMinimum: editOverMinimum,
           sizeShown: editSizeShown,
+          recommendedSize: editRecommended,
           sysState: editSysState,
+        })
+      : null;
+  let debouncedEditPrompt = editPrompt;
+  let lastEditPrompt = editPrompt;
+  let editPromptTimer: ReturnType<typeof setTimeout> | undefined;
+  $: if (editPrompt !== lastEditPrompt) {
+    lastEditPrompt = editPrompt;
+    clearTimeout(editPromptTimer);
+    const nextPrompt = editPrompt;
+    editPromptTimer = setTimeout(() => {
+      debouncedEditPrompt = nextPrompt;
+      editPromptTimer = undefined;
+    }, 600);
+  }
+  onDestroy(() => {
+    clearTimeout(editPromptTimer);
+  });
+  $: editKindHint =
+    settings.task === 'edit'
+      ? editHint({
+          enabled: Boolean(settings.suggestions),
+          instruction: debouncedEditPrompt,
+          kinds: snapshot.edit.edit_kinds,
+          models: snapshot.edit.models,
+          currentModel: editModel,
+          capabilities: snapshot.capabilities,
+          device: editingDevice,
+          quickFor: (candidate) =>
+            editRunsQuick(
+              settings,
+              candidate,
+              snapshot.edit.addons,
+              snapshot.engine?.features ?? [],
+            ),
         })
       : null;
   $: facts = mediaFacts(selectedMedia);
@@ -664,7 +729,7 @@
     if (stage.kind === 'restore') return 'Fix';
     if (stage.kind === 'edit') return 'Edit';
     if (stage.kind === 'interpolate') return 'Frames';
-    if (stage.kind === 'audio_denoise') return 'Clean audio';
+    if (stage.kind === 'audio_denoise') return 'Audio noise';
     return stage.label;
   }
 
@@ -761,6 +826,8 @@
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: thenUpscale = Boolean(settings.then_upscale);
+  $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
   $: canSave =
     Boolean(settings.task) &&
     (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
@@ -863,9 +930,19 @@
     upscalerListed && settings.task === 'video'
       ? videoModelsForJob(snapshot.catalog, 'video', videoTask, true)
       : [];
+  $: photoAvailabilityOptions = (bundle: { model_id: string }) => ({
+    plan: photoPlans[bundle.model_id],
+    liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+  });
   $: availablePhotoBundles = photoBundleList.filter(
     (bundle) =>
-      !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+      !photoModelUnavailable(
+        bundle,
+        snapshot.engine,
+        snapshot.capabilities,
+        settings.device_id,
+        photoAvailabilityOptions(bundle),
+      ),
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   $: presetKind = (
@@ -875,6 +952,7 @@
     availablePhotoBundles,
     presetKind,
     presetDevice,
+    snapshot.capabilities.system_ram_total,
   );
   $: creativeUnavailableReason =
     photoBundleList.length > 0 && !preferredPhotoBundle
@@ -883,6 +961,7 @@
           snapshot.engine,
           snapshot.capabilities,
           settings.device_id,
+          photoAvailabilityOptions(photoBundleList[0]),
         )?.reason ?? 'Not available on this device.')
       : '';
   $: availableVideoBundles = videoBundleList.filter((model) => !videoAvailable[model.model_id]);
@@ -890,10 +969,11 @@
     availableVideoBundles,
     presetKind,
     presetDevice,
+    snapshot.capabilities.system_ram_total,
   );
   $: videoAiUnavailableReason =
     videoBundleList.length > 0 && !preferredVideoBundle
-      ? (videoAvailable[videoBundleList[0].model_id]?.reason ?? 'Not available on this device.')
+      ? videoUnavailableSummary(videoBundleList, videoAvailable, settings.device_id)
       : '';
   $: methodOffered =
     settings.task === 'video' ? videoBundleList.length > 0 : photoBundleList.length > 0;
@@ -941,7 +1021,13 @@
       if (
         !bundle ||
         isComingSoon(bundle) ||
-        photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id)
+        photoModelUnavailable(
+          bundle,
+          snapshot.engine,
+          snapshot.capabilities,
+          settings.device_id,
+          photoAvailabilityOptions(bundle),
+        )
       ) {
         return;
       }
@@ -975,13 +1061,17 @@
       settings.content,
     )?.model_id;
   }
+  let editPickerOpen = false;
+  $: if (editPickerOpen && checkEditMemory) checkEditMemory();
   function chooseEditModel(modelId: string): void {
     if (settingsLocked) return;
     const model = snapshot.edit.models.find((candidate) => candidate.model_id === modelId);
     if (
       !model ||
       isComingSoon(model) ||
-      editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy'
+      (editPreviews
+        ? !editPreviews.some((entry) => entry.model_id === modelId && entry.plan)
+        : editFitFor(model, snapshot.capabilities, editingDevice) === 'too_heavy')
     ) {
       return;
     }
@@ -1033,7 +1123,13 @@
       )
     : chosenPhotoModel
       ? bundlePickerOptions(photoBundleListWithSoon, chosenPhotoModel.model_id, (bundle) =>
-          photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+          photoModelUnavailable(
+            bundle,
+            snapshot.engine,
+            snapshot.capabilities,
+            settings.device_id,
+            photoAvailabilityOptions(bundle),
+          ),
         )
       : pickerOptions({
           models: upscalerModelsWithSoon.filter(
@@ -1062,14 +1158,13 @@
       : available(upscalerModels).length;
   $: editPickerOptions = editModelPickerOptions(
     snapshot.edit.models,
-    settings.edit_model_id === '__custom__'
-      ? '__custom__'
-      : (editModel?.model_id ?? settings.edit_model_id ?? ''),
+    settings.edit_model_id === '__custom__' ? '__custom__' : (editModel?.model_id ?? ''),
     snapshot.capabilities,
     editingDevice,
     settings.edit_model_id === '__custom__' && snapshot.edit.custom_model
       ? { id: '__custom__', name: snapshot.edit.custom_model.name, line: 'Your own file' }
       : undefined,
+    editPreviews,
   );
   $: editModelCount = available(snapshot.edit.models).length;
   $: upscalerTitle = upscalerPick
@@ -1128,7 +1223,7 @@
           : upscaleStageDownload
             ? ''
             : `${formatBytes(chosenPhotoModel.total_size_bytes)} download`,
-        photoModelReason,
+        photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id]),
       ]
         .filter(Boolean)
         .join(' · ');
@@ -1378,6 +1473,36 @@
             >
           </div>
         </div>
+        {#if scopeSwitchShown}
+          <div class="panel-row scope-row">
+            <div class="panel-key">
+              <span class="panel-label" id="scope-label">Applies to</span><HelpTip
+                label="Applies to"
+                text={scopeTip}
+              />
+            </div>
+            <div class="seg-inline scope-switch" role="radiogroup" aria-labelledby="scope-label">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!hasOwnSettings}
+                tabindex={!hasOwnSettings ? 0 : -1}
+                class:active={!hasOwnSettings}
+                title={dropOwnTitle}
+                on:keydown={radioGroupKeydown}
+                on:click={() => setMediaScope?.('all')}>{scopeLabels.all}</button
+              ><button
+                type="button"
+                role="radio"
+                aria-checked={hasOwnSettings}
+                tabindex={hasOwnSettings ? 0 : -1}
+                class:active={hasOwnSettings}
+                on:keydown={radioGroupKeydown}
+                on:click={() => setMediaScope?.('one')}>{scopeLabels.one}</button
+              >
+            </div>
+          </div>
+        {/if}
         {#if settings.task}
           <div
             class="recipe-bar"
@@ -1560,6 +1685,7 @@
               {downloadFailures}
               use={useSuggestion}
               undo={undoSuggestion}
+              {suggestionCost}
               previewOffered={patchLink === 'photo'}
               previewing={suggestionPreviewing}
               preview={previewSuggestion}
@@ -1624,6 +1750,8 @@
               limit={editRefModelLimit}
               photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
               several={Boolean(editSeveral)}
+              batchCount={editBatchCount ?? 0}
+              paintedCount={editPaintedCount ?? 0}
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
@@ -1692,6 +1820,47 @@
                 />
               </div>
             {/if}
+            <div class="panel-row edit-after-row">
+              <div class="panel-key">
+                <span class="panel-label">After</span><HelpTip
+                  label="After"
+                  text="Each edited photo is upscaled straight after its edit, with the settings of the Upscale & restore task and the size chosen here. The edit itself is saved too."
+                />
+              </div>
+              <div class="edit-after-control">
+                <label
+                  class="fix-check edit-after-check"
+                  class:disabled={settingsLocked}
+                  title={settingsLocked ? lockReason : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={thenUpscale}
+                    disabled={settingsLocked}
+                    on:change={(event) =>
+                      updateSettings({
+                        then_upscale: event.currentTarget.checked,
+                        then_scale: thenScale,
+                      })}
+                  /><span>Upscale the result</span>
+                </label>
+                <select
+                  class="edit-after-scale"
+                  aria-label="Upscale size after edit"
+                  value={String(thenScale)}
+                  disabled={settingsLocked}
+                  title={settingsLocked ? lockReason : undefined}
+                  on:change={(event) =>
+                    updateSettings({
+                      then_scale: Number(event.currentTarget.value),
+                    })}
+                >
+                  <option value="2">2×</option>
+                  <option value="3">3×</option>
+                  <option value="4">4×</option>
+                </select>
+              </div>
+            </div>
           </section>
         {/if}
 
@@ -2438,6 +2607,7 @@
                   {textFacts}
                   {paintText}
                   models={snapshot.catalog.models}
+                  stepDownloads={snapshot.catalog.step_downloads ?? []}
                   {downloadMap}
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
@@ -2587,6 +2757,7 @@
                   {textFacts}
                   {paintText}
                   models={snapshot.catalog.models}
+                  stepDownloads={snapshot.catalog.step_downloads ?? []}
                   {downloadMap}
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
@@ -2618,7 +2789,9 @@
             >
               {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
-                  ? editFamilyLabel(stage.editModel.family)
+                  ? stage.editModel.cpu_only && editPreviews
+                    ? 'Mage-Flow · CPU · slower'
+                    : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(
                         (model) => model.path === settings.custom_model_path,
@@ -2645,6 +2818,7 @@
                     <div class="upscale-model-control">
                       <Popover
                         label="Edit model options"
+                        bind:open={editPickerOpen}
                         width={308}
                         triggerClass="fix-value edit-model-trigger"
                         triggerLabel={`Edit model, ${name}`}
@@ -2710,7 +2884,25 @@
                               title={settings.custom_model_path}
                             />{:else}Safetensors is strongly recommended.{/if}</span
                         >{:else}{meta}{/if}
-                    </p>{/if}
+                    </p>{/if}{#if editKindHint && stage.editModel}
+                    <div class="plan-extra edit-kind-hint">
+                      <span class="edit-kind-hint-copy">
+                        <span>{editKindHint.familyName} suits this better</span><HelpTip
+                          label={editKindHint.familyName}
+                          text={editKindHint.tip}
+                        />
+                      </span>
+                      <button
+                        type="button"
+                        class="link-button"
+                        disabled={settingsLocked}
+                        title={settingsLocked ? lockedTitle : undefined}
+                        on:click={() =>
+                          editKindHint && chooseEditModel(editKindHint.model.model_id)}
+                        >{editKindHint.actionLabel}</button
+                      >
+                    </div>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -2756,7 +2948,14 @@
         {#if settings.task === 'edit'}
           <AdvancedSettings
             {settings}
-            {editModel}
+            editModel={editModel ??
+              (editMemoryPreview?.model_id
+                ? snapshot.edit.models.find(
+                    (model) => model.model_id === editMemoryPreview?.model_id,
+                  )
+                : undefined)}
+            {editMemoryPreview}
+            {editingDevice}
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
@@ -2880,6 +3079,24 @@
               disabled={settingsLocked}
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
+          {#if editAlternativeText && useEditAlternative && !editMemoryPreview?.smaller_size}
+            <button class="link-button" type="button" on:click={useEditAlternative}
+              >{editAlternativeText}</button
+            >
+          {:else if editMemoryPreview?.smaller_size && useEditAlternative}
+            <button class="link-button" type="button" on:click={useEditAlternative}
+              >Use {editMemoryPreview.smaller_size} px</button
+            >
+          {/if}
+          {#if editBlockReason && editPreviews && checkEditMemory && !editBlockReason.startsWith('Checking') && !runBusy}
+            <button class="link-button" type="button" on:click={checkEditMemory}>Check again</button
+            >
+          {/if}
+          {#if editBlockReason && editPreviews && settings.edit_model_id && useRecommendedEdit}
+            <button class="link-button" type="button" on:click={useRecommendedEdit}
+              >Use recommended</button
+            >
+          {/if}
         </p>
       {/if}{#if editMaskSofter}
         <p class="inline-warning" role="status">
@@ -3104,6 +3321,43 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .edit-after-row {
+    grid-template-columns: 68px minmax(0, 1fr);
+    margin-top: var(--space-3);
+  }
+  .edit-after-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .edit-after-check {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 0;
+    gap: var(--space-3);
+    color: var(--text);
+    font-size: var(--text-md);
+  }
+  .edit-after-check input[type='checkbox'] {
+    margin: 0;
+  }
+  .edit-after-check input[type='checkbox']:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .edit-after-check input[type='checkbox']:checked::before {
+    background: var(--on-accent);
+  }
+  .edit-after-scale {
+    width: auto;
+    flex: none;
+    min-height: calc(26px * var(--ui-scale));
+    padding: 0 var(--space-7) 0 var(--space-4);
+    font-size: var(--text-md);
+    font-variant-numeric: tabular-nums;
+  }
   :global(.edit-prompts-btn) {
     display: inline-flex;
     align-items: center;
@@ -3316,6 +3570,28 @@
   .edit-model-row .plan-note {
     padding-left: var(--space-3);
     grid-column: 2 / -1;
+  }
+  .edit-model-row .edit-kind-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-left: var(--space-3);
+    margin-top: var(--space-1);
+    grid-column: 2 / -1;
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .edit-kind-hint-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .edit-kind-hint .link-button {
+    flex: none;
+    white-space: nowrap;
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);

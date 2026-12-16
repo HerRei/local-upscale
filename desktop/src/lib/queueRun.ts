@@ -1,4 +1,4 @@
-import type { JobRecord } from './types';
+import type { JobRecord, MediaItem } from './types';
 
 const INFLIGHT = ['queued', 'starting', 'running', 'cancelling'];
 
@@ -103,4 +103,17 @@ export function addLabels(
 ): { pair: boolean; rest?: string } {
   if (files <= 1 || n === 0 || (n === 1 && openIsNew)) return { pair: false };
   return { pair: true, rest: n === files ? `Add all ${n}` : `Add ${n} to queue` };
+}
+
+/** Items in `media` that have no waiting or running job in the active queue (W-23). */
+export function unqueued(media: readonly MediaItem[], jobs: readonly JobRecord[]): MediaItem[] {
+  const since = queueRunSince([...jobs], null);
+  if (since === null) return [...media];
+  const covered = new Set<string>();
+  for (const job of jobs) {
+    if (INFLIGHT.includes(job.status) || job.created_at >= since) {
+      covered.add(job.media_id);
+    }
+  }
+  return media.filter((item) => !covered.has(item.id));
 }

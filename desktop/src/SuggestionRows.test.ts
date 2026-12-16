@@ -1009,4 +1009,87 @@ describe('Suggestions in YOUR PHOTO', () => {
       }
     });
   });
+
+  describe('W-11 Also possible offers', () => {
+    it('Add moves an offer into the suggestion and Use sends it', async () => {
+      const user = userEvent.setup();
+      const suggestionCost = vi.fn().mockResolvedValue({
+        added_cost: 95,
+        download_bytes: 600_000_000,
+        estimate: {
+          seconds: 210,
+          low: 190,
+          high: 230,
+          source: 'job',
+          measured_at: null,
+          parts: [],
+        },
+      });
+      const start = props(
+        plan({
+          ...found,
+          estimate: {
+            seconds: 180,
+            low: 160,
+            high: 200,
+            source: 'job',
+            measured_at: null,
+            parts: [],
+          },
+          download_bytes: 464_000_000,
+          offers: [
+            { step: 'colour', code: 'monochrome', args: {} },
+            { step: 'repair', code: 'marks_found', args: { count: 14 } },
+          ],
+        }),
+      );
+      start.snapshot.engine = {
+        ...start.snapshot.engine!,
+        features: [...(start.snapshot.engine?.features ?? []), 'image_repair'],
+      };
+      const view = render(SuggestionRows, { ...start, card: true, suggestionCost });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      expect(await screen.findByText('Also possible')).toBeTruthy();
+      expect(screen.getByText('Colour · black-and-white photo')).toBeTruthy();
+      expect(screen.getByText('Dust & scratches · 14 marks')).toBeTruthy();
+
+      await user.click(screen.getByRole('button', { name: 'Add Colour' }));
+      expect(screen.queryByText('Colour · black-and-white photo')).toBeNull();
+      expect(screen.getByText('+ Colour')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Remove Colour' })).toBeTruthy();
+      await waitFor(() => expect(suggestionCost).toHaveBeenCalledWith('p1', ['colour']));
+
+      await user.click(screen.getByRole('button', { name: 'Use' }));
+      await waitFor(() => expect(start.use).toHaveBeenCalledWith('p1', ['colour']));
+    });
+
+    it('a clean photo with an offer can still be used after Add', async () => {
+      const user = userEvent.setup();
+      const start = props(
+        plan({
+          check: 'checked',
+          state: 'none',
+          findings: [],
+          reason: { code: 'no_confident_finding', args: {} },
+          offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+        }),
+      );
+      const view = render(SuggestionRows, { ...start, card: true });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      expect(await screen.findByText('Looks clean')).toBeTruthy();
+      expect(screen.getByText('Also possible')).toBeTruthy();
+      const useBtn = screen.getByRole('button', { name: 'Use' }) as HTMLButtonElement;
+      expect(useBtn.disabled).toBe(true);
+
+      await user.click(screen.getByRole('button', { name: 'Add Colour' }));
+      expect(useBtn.disabled).toBe(false);
+
+      await user.click(useBtn);
+      await waitFor(() => expect(start.use).toHaveBeenCalledWith('p1', ['colour']));
+    });
+  });
 });

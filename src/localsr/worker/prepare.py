@@ -35,6 +35,7 @@ LIGHT_REQUESTS = frozenset(
         "capabilities_request",
         "media_probe_request",
         "model_speeds_request",
+        "photo_plan_request",
         "preview_request",
         "scan_check_request",
         "cancel_request",
@@ -227,6 +228,15 @@ class ModelPreparer:
             started = time.monotonic()
             try:
                 self._load(data, stop)
+                dev = str(data.get("device", ""))
+                if not stop.is_set() and dev.startswith("cuda"):
+                    from localsr.core.triton_runtime import (
+                        triton_kernels_opted_in,
+                        warmup_triton_kernels,
+                    )
+
+                    if triton_kernels_opted_in():
+                        warmup_triton_kernels(dev, stop_event=stop)
             except InterruptedError:
                 pass  # stopped during a step that ends early; said below
             except Exception as error:  # noqa: BLE001 - the job reports a real failure itself

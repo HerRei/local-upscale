@@ -2759,6 +2759,13 @@ fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
 }
 
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    if envelope.message_type == "edit_memory_preview" {
+        let request = string(&envelope.data, "request_id");
+        if let Some(sender) = lock(&state.edit_previews)?.remove(&request) {
+            let _ = sender.send(envelope.data.clone());
+        }
+        return Ok(());
+    }
     if track_saving(state, envelope)? {
         return Ok(());
     }
@@ -3308,7 +3315,9 @@ pub(crate) fn apply_job_envelope(
             crate::sequence_proxy::apply_message(state, envelope)?;
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
+        "photo_plan" => state.photo_plan.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
+        "plan_preview_info" => {}
         "dust_found" | "dust_find_failed" => state
             .found_marks
             .deliver(data, envelope.message_type == "dust_find_failed")?,
@@ -4187,6 +4196,9 @@ pub(crate) fn apply_job_envelope(
         "job_failed" => {
             let id = string(data, "job_id");
             let error = string(data, "error_message");
+            if data["edit_plan_changed"] == true {
+                set_queue_paused_locked(state, true);
+            }
             lock(&state.database)?.finish_job(&id, "failed", "", &error)?;
             let stale = {
                 let mut runtime = lock(&state.runtime)?;
@@ -5008,6 +5020,7 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     }
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    state.photo_plan.clear_all();
     crate::speed_probe::engine_exited(state);
     if let Ok(mut stages) = state.worker.timed_stages.lock() {
         stages.clear();
@@ -5221,7 +5234,7 @@ fn plan_step_name(
                 label => label,
             },
         },
-        "audio_denoise" => "Clean audio",
+        "audio_denoise" => "Audio noise",
         "face_restore" => "Faces",
         _ => stage.label,
     }
@@ -5695,16 +5708,26 @@ fn first_run_device_for(capabilities: &CapabilityInfo) -> Option<String> {
     first_run_device(&capabilities.devices)
 }
 
-/// The device a new installation starts on. DirectML adapters are ranked by
+/// The device a new installation starts on. DirectML and OpenVINO GPU adapters are ranked by
 /// dedicated memory, preferring discrete cards over integrated graphics.
 fn first_run_device(devices: &[DeviceInfo]) -> Option<String> {
     devices
         .iter()
-        .find(|device| device.id == "mps" || device.id == "cuda" || device.id.starts_with("cuda:"))
+        .find(|device| {
+            device.id == "mps"
+                || device.id == "cuda"
+                || device.id.starts_with("cuda:")
+                || device.id == "xpu"
+                || device.id.starts_with("xpu:")
+        })
         .or_else(|| {
             devices
                 .iter()
-                .filter(|device| device.id.starts_with("directml:"))
+                .filter(|device| {
+                    device.device_type != "npu"
+                        && (device.id.starts_with("directml:")
+                            || device.id.starts_with("openvino:"))
+                })
                 .max_by_key(|device| (!device.is_integrated, device.total_memory))
         })
         .map(|device| device.id.clone())

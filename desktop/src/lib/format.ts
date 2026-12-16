@@ -1,8 +1,9 @@
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, decimals?: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const index = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes) / 3)));
-  return `${(bytes / 1000 ** index).toFixed(index >= 3 ? 1 : 0)} ${units[index]}`;
+  const places = decimals ?? (index >= 3 ? 1 : 0);
+  return `${(bytes / 1000 ** index).toFixed(places)} ${units[index]}`;
 }
 
 export function formatDuration(seconds: number): string {
@@ -26,6 +27,13 @@ export function formatVideoClock(seconds: number): string {
     return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** Timeline end label: rounds to the nearest second so e.g. 11.6 s reads 0:12 (W-22 #10). */
+export function formatTimelineEnd(seconds: number, fractional = false): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  if (fractional) return `${seconds.toFixed(2)} s`;
+  return formatVideoClock(seconds);
 }
 
 /**

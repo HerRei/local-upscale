@@ -370,6 +370,7 @@ fn estimates_detectors_zero_extra_alignment_and_non_photo_probe_guard() {
         id: "cpu".into(),
         device_type: "cpu".into(),
         name: "CPU".into(),
+        chip: None,
         total_memory: 16 << 30,
         free_memory: 8 << 30,
         supports_fp16: false,

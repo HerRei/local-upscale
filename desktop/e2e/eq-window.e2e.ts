@@ -230,7 +230,7 @@ for (const appearance of ['light', 'dark'] as const) {
     await look(page, `save-to-folder-${appearance}`);
     await select.selectOption('ask');
     await page.locator('.foot-output').click();
-    const start = bar(page).getByRole('button', { name: 'Upscale selected…' });
+    const start = bar(page).getByRole('button', { name: 'Upscale…' });
     await start.click();
     await expect
       .poll(async () => (await hostCalls(page, 'choose_output_directory')).length)
@@ -399,7 +399,7 @@ for (const mode of ['folder', 'beside', 'ask'] as const) {
       settings: { ...ready.settings, output_location: mode, output_directory: '/stored' },
     });
     await page.getByRole('button', { name: 'Add folder…' }).click();
-    await expect.poll(async () => (await hostCalls(page, 'add_media')).length).toBe(1);
+    await expect.poll(async () => (await hostCalls(page, 'add_folder')).length).toBe(1);
     await expect
       .poll(async () => {
         const saves = await hostCalls(page, 'save_settings');

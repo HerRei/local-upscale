@@ -250,6 +250,7 @@ fn the_engine_install_survives_a_failure_or_a_crash_at_every_step() {
             "{steps:?}"
         );
         let installed_at = steps.iter().position(|s| *s == "install-rename").unwrap();
+        let _skip_sync = fault::skip_os_sync();
         for (index, step) in steps.iter().enumerate() {
             for mode in [Mode::Fail, Mode::Crash] {
                 let why = format!("{step} #{index} {mode:?} had_engine={had_engine}");

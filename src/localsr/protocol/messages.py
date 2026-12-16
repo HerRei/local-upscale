@@ -151,6 +151,7 @@ class EditJobRequest:
     edit_vram_limit_mb: int = 0
     edit_allow_any_size: bool = False
     edit_allow_over_minimum: bool = False
+    edit_exact_size: bool | None = None
     # "lightning" applies the family's 4-step LoRA at lightning_lora_path, a file the host
     # resolves from the installed catalog item when it sends the job.
     speed: str = "full"
@@ -164,6 +165,8 @@ class EditJobRequest:
         # An optional field left at None is left out: the schema takes its absence, and
         # lightning_lora_path is never null.
         data = {key: value for key, value in asdict(self).items() if value is not None}
+        if not self.edit_exact_size:
+            data.pop("edit_exact_size", None)
         return json.dumps({"type": "edit_job_request", "data": data})
 
 
@@ -695,9 +698,13 @@ class JobFailed:
     restart_required: bool = False
     # The job failed for lack of disk space: the app stops the rest of the queue.
     disk_full: bool = False
+    edit_plan_changed: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.edit_plan_changed:
+            data.pop("edit_plan_changed")
+        return json.dumps({"type": "job_failed", "data": data})
 
 
 @dataclass
@@ -931,6 +938,17 @@ class ModelSpeedsRequest:
 
 
 @dataclass
+class EditMemoryPreview:
+    request_id: str
+    device: str
+    results: list[dict]
+    busy: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "edit_memory_preview", "data": asdict(self)})
+
+
+@dataclass
 class ModelSpeeds:
     """The speed table's entries for one request, one per catalog model: `unit` is
     "megapixel" or "run"; `seconds` is per unit; `updated` is a Unix time."""
@@ -940,6 +958,39 @@ class ModelSpeeds:
 
     def to_json(self) -> str:
         return json.dumps({"type": "model_speeds", "data": asdict(self)})
+
+
+@dataclass
+class PhotoPlanRequest:
+    """Asks the worker's photo bundle planners for a weight-free memory admission preview
+    (engine feature photo_plan_preview)."""
+
+    request_id: int
+    device: str
+    precision: str
+    output_width: int | None = None
+    output_height: int | None = None
+
+    def to_json(self) -> str:
+        payload = asdict(self)
+        if payload["output_width"] is None:
+            del payload["output_width"]
+        if payload["output_height"] is None:
+            del payload["output_height"]
+        return json.dumps({"type": "photo_plan_request", "data": payload})
+
+
+@dataclass
+class PhotoPlan:
+    """Weight-free photo bundle admission preview for one device and live memory reading."""
+
+    request_id: int
+    device: str
+    busy: bool
+    models: list[dict[str, object]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "photo_plan", "data": asdict(self)})
 
 
 @dataclass
@@ -1409,3 +1460,17 @@ class DiagnosisCancelled:
 
     def to_json(self) -> str:
         return json.dumps({"type": "diagnosis_cancelled", "data": asdict(self)})
+
+
+@dataclass
+class PlanPreviewInfo:
+    """Weight-free candidate admission and preset preview using current memory readings."""
+
+    request_id: int
+    device_id: str
+    candidates: list[dict[str, object]]
+    recommended_quick_id: str | None = None
+    recommended_best_id: str | None = None
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "plan_preview_info", "data": asdict(self)})

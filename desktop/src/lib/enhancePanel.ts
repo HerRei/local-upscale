@@ -37,6 +37,7 @@ import type {
   FixStageSelection,
   MediaItem,
   ModelDownloadStatus,
+  PhotoPlanEntry,
   Quality,
   Recipe,
   SettingsSection,
@@ -264,17 +265,27 @@ function savesFitsAsTiff(
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
 export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
+export const AUDIO_CLEANED_NOTE = 'Audio is cleaned and saved as AAC.';
+
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
   options: Parameters<typeof outputSummary>[1] = {},
 ): string {
   const summary = outputSummary(settings, options);
-  if (settings.output_location === 'beside')
-    return options.besideFolder
+  const audioCleaned =
+    settings.task === 'video' &&
+    Boolean(settings.video_clean_audio) &&
+    !options.audioDisabled &&
+    !options.slowMotion;
+  const audioNote = audioCleaned ? AUDIO_CLEANED_NOTE : '';
+  if (settings.output_location === 'beside') {
+    const base = options.besideFolder
       ? `Saved next to the original, in ${options.besideFolder}`
       : 'Saved next to each original';
-  if (settings.task === 'video') return summary;
+    return [base, audioNote].filter(Boolean).join(' · ');
+  }
+  if (settings.task === 'video') return [summary, audioNote].filter(Boolean).join(' · ');
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
   if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
@@ -330,6 +341,10 @@ export interface EnhancePanelView {
   editingDevice: DeviceInfo | undefined;
   editSupported: boolean;
   editBlockReason: string;
+  editPlanNote?: string;
+  editAlternativeText?: string;
+  editPreviews?: import('./editing').EditMemoryPreview[];
+  editMemoryPreview?: import('./editing').EditMemoryPreview | null;
   preservingHdr: boolean;
   hdrPreservationAvailable: boolean;
   hdrModelCompatible: boolean;
@@ -369,6 +384,8 @@ export interface EnhancePanelView {
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;
+  /** Weight-free worker memory plans for photo bundles on the selected device. */
+  photoPlans?: Record<string, PhotoPlanEntry>;
   fixPlanSupported: boolean;
   downloads: PendingDownloads;
   flashVideo: boolean;
@@ -401,6 +418,8 @@ export interface EnhancePanelView {
   editMaskPainting?: boolean;
   editMaskBounds?: PaintBounds | null;
   editSeveral?: boolean;
+  editBatchCount?: number;
+  editPaintedCount?: number;
   editReferences?: readonly EditReference[];
   editDropCount?: number;
   editDropping?: boolean;
@@ -423,6 +442,8 @@ export interface EnhancePanelActions {
     nextVideoTask?: 'upscale' | 'denoise',
     enlarge?: { scale: number; modelId: string },
   ) => void;
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  setMediaScope?: (scope: 'all' | 'one') => void;
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
@@ -489,6 +510,9 @@ export interface EnhancePanelActions {
   ) => Promise<void>;
   retryPlan: () => void;
   chooseEditRuntime: () => Promise<void>;
+  checkEditMemory?: () => void;
+  useEditAlternative?: () => void;
+  useRecommendedEdit?: () => void;
   retryOnCpu: () => Promise<void>;
   chooseModelFolder: () => Promise<void>;
   resetModelFolder: () => Promise<void>;
@@ -501,9 +525,13 @@ export interface EnhancePanelActions {
   checkPhoto: (mediaId: string) => Promise<void>;
   /** Stops the download of the check's model. */
   cancelCheckDownload: (modelId: string) => Promise<void>;
-  useSuggestion: (planId: string) => Promise<void>;
+  useSuggestion: (planId: string, offers?: string[]) => Promise<void>;
   undoSuggestion: () => Promise<void>;
-  previewSuggestion: (plan: AutopilotPlan) => void;
+  suggestionCost?: (
+    planId: string,
+    offers: string[],
+  ) => Promise<import('./types').AutopilotPlanCost>;
+  previewSuggestion: (plan: AutopilotPlan, offers?: string[]) => void;
   /** The card's Dismiss: also ends a plan comparison on the photo. */
   dismissSuggestion?: () => void;
   /** This computer's measured speeds, for the time a suggestion adds. */

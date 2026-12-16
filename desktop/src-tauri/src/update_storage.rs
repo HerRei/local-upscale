@@ -133,7 +133,7 @@ pub fn smoke(executable: &Path, timeout: Duration) -> AppResult<()> {
                 "The new version's startup check timed out".into(),
             ));
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -148,7 +148,7 @@ pub fn copy_new(source: &Path, destination: &Path) -> AppResult<()> {
         .open(destination)?;
     let result = std::io::copy(&mut input, &mut output)
         .and_then(|_| output.set_permissions(fs::metadata(source)?.permissions()))
-        .and_then(|_| output.sync_all());
+        .and_then(|_| sync_open_file(&output));
     if let Err(error) = result {
         drop(output);
         let _ = fs::remove_file(destination);
@@ -214,6 +214,21 @@ thread_local! {
     static FAIL_SYNC_AFTER_RENAME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+fn sync_open_file(file: &fs::File) -> std::io::Result<()> {
+    if fault::os_sync_skipped() {
+        Ok(())
+    } else {
+        file.sync_all()
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn sync_open_file(file: &fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
 pub(crate) fn sync_dir(directory: &Path) -> AppResult<()> {
     #[cfg(test)]
     fault::note_sync(directory);
@@ -230,7 +245,10 @@ pub(crate) fn sync_dir(directory: &Path) -> AppResult<()> {
         Ok(())
     })?;
     #[cfg(unix)]
-    fs::File::open(directory)?.sync_all()?;
+    {
+        let dir = fs::File::open(directory)?;
+        sync_open_file(&dir)?;
+    }
     #[cfg(not(unix))]
     let _ = directory;
     Ok(())
@@ -241,7 +259,7 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     fault::note_sync(path);
     match fs::OpenOptions::new().write(true).open(path) {
-        Ok(file) => file.sync_all(),
+        Ok(file) => sync_open_file(&file),
         Err(open_err) => {
             // On Unix, read-only file descriptors can still be fsync'd. On Windows,
             // FlushFileBuffers requires write access, so skip only when the file is
@@ -258,7 +276,8 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
             #[cfg(not(windows))]
             {
                 let _ = open_err;
-                fs::File::open(path)?.sync_all()
+                let file = fs::File::open(path)?;
+                sync_open_file(&file)
             }
         }
     }
@@ -267,6 +286,19 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
 /// One swap per folder at a time, across processes and sessions: an advisory lock on
 /// the folder itself, released when the returned handle drops.
 pub(crate) fn lock_folder(directory: &Path) -> AppResult<fs::File> {
+    #[cfg(test)]
+    #[cfg(unix)]
+    let attempts = if fault::is_immediate_lock_check() {
+        1
+    } else {
+        200
+    };
+    #[cfg(not(all(test, unix)))]
+    let attempts = 1;
+    lock_folder_attempts(directory, attempts)
+}
+
+fn lock_folder_attempts(directory: &Path, attempts: usize) -> AppResult<fs::File> {
     #[cfg(unix)]
     {
         use fs2::FileExt;
@@ -274,10 +306,6 @@ pub(crate) fn lock_folder(directory: &Path) -> AppResult<fs::File> {
         // In tests another thread may have forked a child while this folder was locked
         // before; the child holds the descriptor, and with it the lock, until its exec a
         // moment later. Wait that out instead of reporting a rival installer.
-        #[cfg(test)]
-        let attempts = 200;
-        #[cfg(not(test))]
-        let attempts = 1;
         for attempt in 1..=attempts {
             match folder.try_lock_exclusive() {
                 Ok(()) => return Ok(folder),
@@ -293,7 +321,7 @@ pub(crate) fn lock_folder(directory: &Path) -> AppResult<fs::File> {
     }
     #[cfg(not(unix))]
     {
-        let _ = directory;
+        let _ = (directory, attempts);
         Err(AppError::Validation(
             "Replacing the running executable is supported only on Linux".into(),
         ))
@@ -314,7 +342,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
             .create_new(true)
             .open(&temporary)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync_open_file(&file)?;
         fault("atomic-rename")?;
         fs::rename(&temporary, path)?;
         fault("atomic-sync")?;
@@ -407,7 +435,8 @@ pub fn replace_executable(
         fault("stage")?;
         stage(&record.staged)?;
         fs::set_permissions(&record.staged, fs::metadata(current)?.permissions())?;
-        fs::File::open(&record.staged)?.sync_all()?;
+        let staged_file = fs::File::open(&record.staged)?;
+        sync_open_file(&staged_file)?;
         fault("backup")?;
         if link_backup(current, &record.backup).is_err() {
             copy_new(current, &record.backup)?;
@@ -494,7 +523,7 @@ pub fn recover_swap(journal: &Path) -> AppResult<Option<PathBuf>> {
             }
             // A crash while writing the journal leaves a temporary file; the lock tells
             // that apart from a swap that is writing it now.
-            if let Ok(_lock) = lock_folder(journal_parent) {
+            if let Ok(_lock) = lock_folder_attempts(journal_parent, 1) {
                 if fs::symlink_metadata(journal).is_err() {
                     remove_stale_temporaries(journal);
                 }

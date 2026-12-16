@@ -8,6 +8,7 @@ import type {
   CatalogVideoModel,
   DeviceInfo,
   UiSettings,
+  VideoPlanPreview,
 } from './types';
 import { videoModelShortName } from './videoEngines';
 
@@ -19,8 +20,12 @@ export type HardwareTier = 'cpu' | 'npu' | 'igpu_small' | 'igpu_large' | 'dgpu';
 
 const GIB = 1024 ** 3;
 
-export function deviceMemoryGb(device?: DeviceInfo): number {
-  if (!device || !device.total_memory) return 0;
+export function deviceMemoryGb(device?: DeviceInfo, systemRamTotal?: number): number {
+  if (!device) return 0;
+  if (device.type.toLowerCase() === 'mps' && systemRamTotal && systemRamTotal > 0) {
+    return systemRamTotal / GIB;
+  }
+  if (!device.total_memory) return 0;
   return device.total_memory / GIB;
 }
 
@@ -28,17 +33,20 @@ export function deviceMemoryGb(device?: DeviceInfo): number {
  * Classify the active device into a preset tier:
  * - `cpu`: CPU fallback (keeps Best fast on PULSE-M instead of multi-minute models)
  * - `npu`: Dedicated NPU / Neural Engine target
- * - `igpu_small`: Integrated GPU / Apple Silicon with < 15 GiB shared memory
- * - `igpu_large`: Integrated GPU / Apple Silicon with >= 15 GiB shared memory (e.g. M1 Pro 16 GB+)
+ * - `igpu_small`: Integrated GPU / Apple Silicon with < 15 GiB installed/shared memory
+ * - `igpu_large`: Integrated GPU / Apple Silicon with >= 15 GiB installed/shared memory (e.g. M1 Pro 16 GB+)
  * - `dgpu`: Discrete GPU (CUDA, ROCm, XPU, discrete DirectML)
  *
  * Returns `null` when no device info is supplied so device-agnostic callers and
  * tests keep default catalog ordering.
  */
-export function classifyHardware(device?: DeviceInfo): HardwareTier | null {
+export function classifyHardware(
+  device?: DeviceInfo,
+  systemRamTotal?: number,
+): HardwareTier | null {
   if (!device) return null;
   const kind = device.type.toLowerCase();
-  const memGb = deviceMemoryGb(device);
+  const memGb = deviceMemoryGb(device, systemRamTotal);
   if (kind === 'cpu') return 'cpu';
   if (kind === 'npu') return 'npu';
   if (kind === 'mps' || device.is_integrated) {
@@ -46,6 +54,55 @@ export function classifyHardware(device?: DeviceInfo): HardwareTier | null {
     return 'igpu_large';
   }
   return 'dgpu';
+}
+
+// Default NPU architectures mirroring NPU_ARCHITECTURES in onnx_runtime.py and neuralEngine.ts.
+const DEFAULT_NPU_ARCHITECTURES = new Set([
+  'SPAN',
+  'PULSE',
+  'ESRGAN',
+  'RealESRGAN',
+  'FBCNN',
+  'NAFNet',
+]);
+
+function matchesNpuArchitecture(
+  architecture: string | undefined,
+  supported?: readonly string[],
+): boolean {
+  if (!architecture) return false;
+  if (supported && supported.length > 0) {
+    if (supported.includes(architecture)) return true;
+    if (architecture === 'RealESRGAN' && supported.includes('ESRGAN')) return true;
+    if (architecture === 'ESRGAN' && supported.includes('RealESRGAN')) return true;
+    return false;
+  }
+  return DEFAULT_NPU_ARCHITECTURES.has(architecture);
+}
+
+/** SPEC §9 label combining a model name with its actual execution unit and optional slower flag. */
+export function modelExecutionTag(modelName: string, unit: string, slower = false): string {
+  const parts = [modelName, unit, slower ? 'slower' : ''].filter(Boolean);
+  return parts.join(' · ');
+}
+
+/** SPEC §9 plain-English routing summary for a mixed-unit job (e.g. "Upscale runs on the NPU. Colour runs on the CPU."). */
+export function mixedJobRoutingSummary(entries: readonly { step: string; unit: string }[]): string {
+  return entries
+    .filter((entry) => entry.step && entry.unit)
+    .map((entry) => {
+      const unitPhrase =
+        entry.unit === 'NPU' || entry.unit === 'CPU' || entry.unit === 'GPU'
+          ? `the ${entry.unit}`
+          : entry.unit;
+      return `${entry.step} runs on ${unitPhrase}.`;
+    })
+    .join(' ');
+}
+
+/** SPEC §9 notice shown when an NPU hardware check fails and a step falls back to the CPU. */
+export function npuFallbackNotice(step: string): string {
+  return `Using the CPU for ${step}. The NPU couldn’t run this model.`;
 }
 
 // Architectures the engine routes to the CPU on DirectML/OpenVINO/QNN (inference.py).
@@ -164,6 +221,10 @@ export function planHardwareDetails(
     if (tag === 'CPU' && device?.type.toLowerCase() === 'npu') {
       return { tag, title: 'Runs on the CPU: the NPU does not take this model.' };
     }
+    if (tag === 'CPU' && device && device.type.toLowerCase() !== 'cpu') {
+      const step = stepsByUnit.get('CPU')?.[0] || 'This step';
+      return { tag, title: `${step} runs on the CPU.` };
+    }
     return {
       tag,
       title: device ? `${device.name} (${device.type.toUpperCase()})` : tag,
@@ -193,6 +254,7 @@ export function rankUpscalersForHardware(
   models: CatalogModel[],
   quality: 'quick' | 'best',
   device?: DeviceInfo,
+  npuArchitectures?: readonly string[],
 ): CatalogModel[] {
   const usable = available(models);
   const tier = classifyHardware(device);
@@ -206,7 +268,21 @@ export function rankUpscalersForHardware(
             !model.vram_estimate_mb || model.vram_estimate_mb * 1024 * 1024 <= device.total_memory,
         )
       : usable;
-  const pool = withinMemory.length > 0 ? withinMemory : usable;
+  let pool = withinMemory.length > 0 ? withinMemory : usable;
+
+  // SPEC §9: On a selected NPU, rank native architectures first (Quick by speed, Best by quality).
+  // Only fall back to the CPU-capped pool when no native candidate exists.
+  let npuCpuFallback = false;
+  if (tier === 'npu' && pool.length > 0) {
+    const native = pool.filter((model) =>
+      matchesNpuArchitecture(model.architecture, npuArchitectures),
+    );
+    if (native.length > 0) {
+      pool = native;
+    } else {
+      npuCpuFallback = true;
+    }
+  }
 
   if (quality === 'quick') {
     // Strong discrete GPUs (>= 6 GiB VRAM) can run PULSE-M at near-instant speed
@@ -234,10 +310,10 @@ export function rankUpscalersForHardware(
     );
   }
 
-  // Best preset: the best model that fits in memory. Only a CPU without any accelerator caps
-  // it to fast/medium checkpoints (e.g. Photo M), where the top models take minutes per photo.
+  // Best preset: the best model that fits in memory. A CPU (or an NPU falling back to the CPU
+  // because no native architecture passed) caps Best to fast/medium checkpoints.
   let bestPool = pool;
-  if (tier === 'cpu') {
+  if (tier === 'cpu' || (tier === 'npu' && npuCpuFallback)) {
     const responsive = pool.filter((model) => model.speed_factor >= 0.8);
     if (responsive.length > 0) bestPool = responsive;
   }
@@ -253,13 +329,14 @@ export function rankUpscalersForHardware(
 /**
  * Hardware-aware ranking for 1× restoration (fix) models.
  * Quick always picks the fastest 1× fix; Best picks the highest quality that
- * runs cleanly on the active hardware (avoiding heavy multi-minute CPU fixes
- * when a fast alternative exists).
+ * runs cleanly on the active hardware (preferring native NPU models on NPU, and
+ * avoiding heavy multi-minute CPU fixes when a fast alternative exists).
  */
 export function rankFixesForHardware(
   models: CatalogModel[],
   quality: 'quick' | 'best',
   device?: DeviceInfo,
+  npuArchitectures?: readonly string[],
 ): CatalogModel[] {
   const usable = available(models);
   const tier = classifyHardware(device);
@@ -270,7 +347,19 @@ export function rankFixesForHardware(
             !model.vram_estimate_mb || model.vram_estimate_mb * 1024 * 1024 <= device.total_memory,
         )
       : usable;
-  const pool = withinMemory.length > 0 ? withinMemory : usable;
+  let pool = withinMemory.length > 0 ? withinMemory : usable;
+
+  let npuCpuFallback = false;
+  if (tier === 'npu' && pool.length > 0) {
+    const native = pool.filter((model) =>
+      matchesNpuArchitecture(model.architecture, npuArchitectures),
+    );
+    if (native.length > 0) {
+      pool = native;
+    } else {
+      npuCpuFallback = true;
+    }
+  }
 
   if (quality === 'quick') {
     return [...pool].sort(
@@ -284,7 +373,7 @@ export function rankFixesForHardware(
   }
 
   let bestPool = pool;
-  if (tier === 'cpu') {
+  if (tier === 'cpu' || (tier === 'npu' && npuCpuFallback)) {
     const cpuSafe = pool.filter((model) => model.memory_factor <= 1.3);
     if (cpuSafe.length > 0) bestPool = cpuSafe;
   }
@@ -298,23 +387,25 @@ export function rankFixesForHardware(
 }
 
 /**
- * Pick the Kandinsky ImageSR bundle matching the active Quick/Best preset and
- * hardware memory budget.
- * - Quick always uses the compact Q8 variant.
- * - Best upgrades to BF16 only on high-memory GPUs (>= 22 GiB VRAM or >= 30 GiB unified RAM).
+ * Pick the photo Redraw bundle matching the active Quick/Best preset and
+ * hardware memory budget (SPEC §7):
+ * - Quick always prefers the compact Q8 variant.
+ * - Best upgrades to BF16 only on >= 22 GiB discrete GPUs or >= 48 GiB unified Macs.
+ * - Where only VOSR passes, picks it automatically.
  */
 export function choosePhotoBundleForPreset(
   availableBundles: CatalogVideoModel[],
   quality: 'quick' | 'best',
   device?: DeviceInfo,
+  systemRamTotal?: number,
 ): CatalogVideoModel | undefined {
   const bundles = available(availableBundles);
   if (!bundles.length) return undefined;
-  const tier = classifyHardware(device);
-  const memGb = deviceMemoryGb(device);
+  const tier = classifyHardware(device, systemRamTotal);
+  const memGb = deviceMemoryGb(device, systemRamTotal);
   const preferBf16 =
     quality === 'best' &&
-    ((tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 30));
+    ((tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 48));
 
   if (preferBf16) {
     const bf16 = bundles.find((bundle) => /bf16/i.test(bundle.model_id));
@@ -325,40 +416,62 @@ export function choosePhotoBundleForPreset(
   return bundles.find((bundle) => bundle.installed) ?? bundles[0];
 }
 
+function isSeedvr2SevenB(modelId: string): boolean {
+  return /7b/i.test(modelId);
+}
+
 /**
- * Pick the Video AI temporal bundle matching Quick/Best and device memory.
- * - Quick picks FlashVSR v1.1 (fastest temporal engine), falling back to smallest SeedVR2.
- * - Best picks SeedVR2 sized for the device's memory, falling back to FlashVSR.
+ * Pick the Video AI temporal bundle matching Quick/Best, installed memory, and the worker's
+ * weight-free planner preview (SPEC §1, §7, defaults table):
+ * - Quick: FlashVSR -> SeedVR2-3B Q4 -> Kandinsky VSR -> remaining compatible 3B.
+ * - Best: Full on >= 22 GB cards or >= 48 GB Macs; FP8 on 14-<22 GB cards (never Mac); Q4 below.
+ * - SeedVR2-7B Q4 and Sharp Q4 are manual Labs variants only and are never picked by a preset.
  */
 export function chooseVideoBundleForPreset(
   availableBundles: CatalogVideoModel[],
   quality: 'quick' | 'best',
   device?: DeviceInfo,
+  systemRamTotal?: number,
+  previews?: Readonly<Record<string, VideoPlanPreview>>,
 ): CatalogVideoModel | undefined {
-  const bundles = available(availableBundles);
+  const backend = device?.type.toLowerCase();
+  const bundles = available(availableBundles).filter((bundle) => {
+    if (backend && bundle.unsupported_backends?.includes(backend)) return false;
+    if (backend === 'mps' && /fp8/i.test(bundle.model_id)) return false;
+    if (isSeedvr2SevenB(bundle.model_id)) return false;
+    const preview = previews?.[bundle.model_id];
+    if (preview && (!preview.admitted || !preview.preset_eligible)) return false;
+    return true;
+  });
   if (!bundles.length) return undefined;
   const flash = bundles.find((bundle) => bundle.engine_kind === 'flashvsr');
+  const kvsr = bundles.find((bundle) => bundle.engine_kind === 'kandinsky_vsr');
   if (quality === 'quick') {
     return (
       flash ??
       bundles.find((bundle) => bundle.model_id === 'seedvr2_3b_q4') ??
-      bundles.find((bundle) => bundle.installed) ??
+      kvsr ??
+      bundles.find((bundle) => bundle.engine_kind === 'seedvr2') ??
       bundles[0]
     );
   }
 
-  const tier = classifyHardware(device);
-  const memGb = deviceMemoryGb(device);
-  const seedOrder =
-    (tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 30)
-      ? ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_q4']
-      : (tier === 'dgpu' && memGb >= 14) || (tier === 'igpu_large' && memGb >= 16)
-        ? ['seedvr2_3b_fp8', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_q4', 'seedvr2_3b']
-        : ['seedvr2_3b_q4', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_fp8', 'seedvr2_3b'];
+  const tier = classifyHardware(device, systemRamTotal);
+  const memGb = deviceMemoryGb(device, systemRamTotal);
+  const isAppleGpu = backend === 'mps';
+  const seedOrder = isAppleGpu
+    ? tier === 'igpu_large' && memGb >= 48
+      ? ['seedvr2_3b', 'seedvr2_3b_q4']
+      : ['seedvr2_3b_q4', 'seedvr2_3b']
+    : tier === 'dgpu' && memGb >= 22
+      ? ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']
+      : tier === 'dgpu' && memGb >= 14
+        ? ['seedvr2_3b_fp8', 'seedvr2_3b_q4', 'seedvr2_3b']
+        : ['seedvr2_3b_q4', 'seedvr2_3b_fp8', 'seedvr2_3b'];
 
   for (const id of seedOrder) {
     const match = bundles.find((bundle) => bundle.model_id === id);
     if (match) return match;
   }
-  return bundles.find((bundle) => bundle.engine_kind === 'seedvr2') ?? flash ?? bundles[0];
+  return flash ?? kvsr ?? bundles.find((bundle) => bundle.engine_kind === 'seedvr2') ?? bundles[0];
 }

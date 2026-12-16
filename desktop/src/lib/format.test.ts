@@ -60,3 +60,18 @@ describe('formatRoughDuration', () => {
     expect(spokenRoughDuration(1.4, true)).toBe('about 1.4 seconds');
   });
 });
+
+describe('W-22 #10: timeline end duration', () => {
+  it('11.6 s reads 0:12 on the timeline', async () => {
+    const mod = (await import('./format')) as Record<string, unknown>;
+    const formatTimelineEnd = mod.formatTimelineEnd as (
+      seconds: number,
+      fractional?: boolean,
+    ) => string;
+    expect(typeof formatTimelineEnd).toBe('function');
+    expect(formatTimelineEnd(11.6)).toBe('0:12');
+    expect(formatTimelineEnd(11.4)).toBe('0:11');
+    expect(formatTimelineEnd(59.6)).toBe('1:00');
+    expect(formatTimelineEnd(0.45, true)).toBe('0.45 s');
+  });
+});

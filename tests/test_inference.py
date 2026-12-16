@@ -770,14 +770,19 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
     from localsr.core.inference import load_fp16_gate, resolve_precision
 
     table = load_fp16_gate()
-    assert set(table) == {"mps-apple"}  # no ROCm or CUDA entry without a real gate run
+    assert set(table) == {"mps-apple"}  # no ROCm or CUDA entry without a torch-2.15 win
     for arch, fp16 in APPLE_DECISIONS.items():
         expected = (torch.float16, True) if fp16 else (torch.float32, False)
         assert resolve_precision("auto", "mps", arch, True) == expected, arch
         assert resolve_precision("auto", "mps", arch, False) == (torch.float32, False), arch
-    # No other backend gets anything from the Apple entries.
+    # No other backend gets anything from the Apple entries, and FBCNN stays FP32 on CUDA.
     for device in ("cuda", "xpu", "cpu"):
         assert resolve_precision("auto", device, "SPAN", True) == (torch.float32, False)
+    for backend in ("cuda-sm75", "cuda-sm89"):
+        assert resolve_precision("auto", "cuda", "FBCNN", True, backend=backend) == (
+            torch.float32,
+            False,
+        )
 
 
 def _entry(**overrides):

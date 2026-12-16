@@ -1,8 +1,11 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
+  import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import Progress from './Progress.svelte';
   import { tabFromKey } from './lib/keyboard';
   import {
     CANNOT_REMOVE,
+    CHAINED_EDIT_FAILED,
     EMPTY_QUEUE_ROW,
     followAllowed,
     interruptedReason,
@@ -10,15 +13,17 @@
     liveQueueRow,
     plainFailureReason,
     queueRowStates,
+    waitingOrder,
     type QueueRowState,
   } from './lib/rowRun';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
   import { type OutputGroup } from './lib/compareOutputs';
-  import type { ComparePick } from './lib/types';
+  import type { TrashErrorState } from './lib/trashOutputs';
+  import type { ComparePick, ResultSummary } from './lib/types';
   import { formatDuration } from './lib/format';
-  import { jobFailureSentence } from './lib/plainError';
+  import { jobFailureSentence, probeErrorSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
   import { needThumbnail } from './lib/needThumbnail';
   import type { JobRecord, JobStep, MediaItem } from './lib/types';
@@ -31,11 +36,21 @@
     togglePick: (pick: ComparePick) => void;
     clearPicks: () => void;
     clearOutputs: () => void;
+    trashResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    hideResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    trashAllOutputs?: (() => void) | undefined;
+    trashBlockReason?: ((result: ResultSummary) => string) | undefined;
+    trashError?: TrashErrorState | null;
+    onShowTrashDetails?: ((error: TrashErrorState) => void) | undefined;
+    revealOutput?: ((path: string) => Promise<void>) | undefined;
+    trashingAllOutputs?: boolean;
+    trashingJobIds?: ReadonlySet<string>;
     shown?: ComparePick | null;
     showResult: (pick: ComparePick) => void;
     openCompare: () => void;
     compareActive: boolean;
     historyError?: string;
+    openerError?: { jobId?: string; path?: string; error: unknown } | null;
     items: MediaItem[];
     jobs: JobRecord[];
     activeJobId: string;
@@ -43,6 +58,9 @@
     activeProgress?: number | undefined;
     activeJobSteps?: readonly JobStep[];
     stepNameSettings?: StepNameSettings | undefined;
+    showJobProgress?: boolean;
+    showProgressNumbers?: boolean;
+    savingJobIds?: ReadonlySet<string> | undefined;
     /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
     engineJobIds?: string[];
     compactHidden?: boolean;
@@ -55,6 +73,8 @@
     selectQueueMedia: (id: string) => Promise<void>;
     addFolder: () => Promise<void>;
     removeMedia: (id: string) => Promise<void>;
+    removeQueued?: ((jobId: string, mediaId: string) => Promise<void>) | undefined;
+    reorderQueue?: ((jobIds: string[]) => Promise<string[]>) | undefined;
     clearMedia: () => void;
   }
 
@@ -66,17 +86,30 @@
     togglePick,
     clearPicks,
     clearOutputs,
+    trashResult = undefined,
+    hideResult = undefined,
+    trashAllOutputs = undefined,
+    trashBlockReason = undefined,
+    trashError = null,
+    onShowTrashDetails = undefined,
+    revealOutput = undefined,
+    trashingAllOutputs = false,
+    trashingJobIds = new Set<string>(),
     shown = null,
     showResult,
     openCompare,
     compareActive,
     historyError = '',
+    openerError = null,
     items,
     jobs,
     activeJobId,
     activeProgress = undefined,
     activeJobSteps = [],
     stepNameSettings = undefined,
+    showJobProgress = true,
+    showProgressNumbers = true,
+    savingJobIds = undefined,
     engineJobIds = [],
     compactHidden = false,
     scopeWarning,
@@ -88,6 +121,8 @@
     selectQueueMedia,
     addFolder,
     removeMedia,
+    removeQueued = undefined,
+    reorderQueue = undefined,
     clearMedia,
   }: Props = $props();
 
@@ -108,9 +143,19 @@
   // The window hands over new objects whenever any of its state changes (a progress tick ten
   // times a second). These keep what did not change, so a row redraws only when its own
   // picture, job or live state did.
-  const list = $derived(items);
   const jobList = $derived(jobs);
   const batchJobIds = $derived(engineJobIds);
+  const engineIdSet = $derived(new Set(batchJobIds));
+  const hasRunningQueue = $derived(
+    Boolean(activeJobId) ||
+      jobList.some((job) => ['queued', 'starting', 'running', 'cancelling'].includes(job.status)),
+  );
+  const waitingPlaces = $derived(waitingOrder(jobList));
+  const waitingJobsOrdered = $derived(
+    jobList
+      .filter((job) => job.status === 'queued' && !engineIdSet.has(job.id))
+      .sort((a, b) => (waitingPlaces.get(a.id)?.i ?? 0) - (waitingPlaces.get(b.id)?.i ?? 0)),
+  );
   const thumbsActive = $derived(thumbnailsActive);
   const thumbRequest = $derived(requestThumbnail);
   let keptInflight: Set<string> | undefined;
@@ -128,9 +173,189 @@
   let keptRows: Map<string, QueueRowState> | undefined;
   /** Every row without the active job's live state, each kept while it reads the same. */
   const rows = $derived.by(() => {
-    keptRows = keepSameRows(keptRows, queueRowStates(jobList, activeJobId, batchJobIds));
+    keptRows = keepSameRows(
+      keptRows,
+      queueRowStates(
+        jobList,
+        activeJobId,
+        batchJobIds,
+        savingJobIds ? { savingJobIds } : undefined,
+      ),
+    );
     return keptRows;
   });
+  const movableWaitingByMedia = $derived.by(() => {
+    const map = new Map<string, JobRecord[]>();
+    for (const job of waitingJobsOrdered) {
+      const state = rows.get(job.media_id);
+      if (state?.run.kind !== 'queued' || state.worked) continue;
+      const existing = map.get(job.media_id);
+      if (existing) existing.push(job);
+      else map.set(job.media_id, [job]);
+    }
+    return map;
+  });
+  const isWaitingRow = (mediaId: string): boolean =>
+    (movableWaitingByMedia.get(mediaId)?.length ?? 0) > 0;
+  /** Media list with waiting rows ordered to follow the host's waiting queue order (W-23). */
+  const list = $derived.by(() => {
+    const waitingSlots: number[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      if (isWaitingRow(items[index].id)) waitingSlots.push(index);
+    }
+    if (waitingSlots.length < 2) return items;
+    const rank = (mediaId: string): number => {
+      const firstJob = movableWaitingByMedia.get(mediaId)?.[0];
+      return firstJob
+        ? (waitingPlaces.get(firstJob.id)?.i ?? Number.MAX_SAFE_INTEGER)
+        : Number.MAX_SAFE_INTEGER;
+    };
+    const sorted = [...waitingSlots]
+      .map((slot) => ({ item: items[slot], slot, order: rank(items[slot].id) }))
+      .sort((a, b) => a.order - b.order || a.slot - b.slot);
+    if (sorted.every((entry, idx) => entry.slot === waitingSlots[idx])) return items;
+    const next = [...items];
+    for (let idx = 0; idx < waitingSlots.length; idx += 1) {
+      next[waitingSlots[idx]] = sorted[idx].item;
+    }
+    return next;
+  });
+  const waitingMediaOrder = $derived.by(() => {
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const job of waitingJobsOrdered) {
+      if (seen.has(job.media_id) || !isWaitingRow(job.media_id)) continue;
+      seen.add(job.media_id);
+      ordered.push(job.media_id);
+    }
+    return ordered;
+  });
+  let draggingMediaId = $state('');
+  let dropTarget = $state<{ mediaId: string; edge: 'before' | 'after' } | null>(null);
+  let reorderStatus = $state('');
+
+  function moveMediaInWaitingOrder(
+    sourceMediaId: string,
+    targetMediaId: string,
+    edge: 'before' | 'after',
+  ): string[] | null {
+    const allIds = waitingJobsOrdered.map((job) => job.id);
+    const movingIds = (movableWaitingByMedia.get(sourceMediaId) ?? []).map((job) => job.id);
+    if (!movingIds.length) return null;
+    const movingSet = new Set(movingIds);
+    const remaining = allIds.filter((id) => !movingSet.has(id));
+    const targetIds = (movableWaitingByMedia.get(targetMediaId) ?? [])
+      .map((job) => job.id)
+      .filter((id) => !movingSet.has(id));
+    if (!targetIds.length) return null;
+    const insertAt =
+      edge === 'before'
+        ? remaining.indexOf(targetIds[0])
+        : remaining.indexOf(targetIds[targetIds.length - 1]) + 1;
+    if (insertAt < 0) return null;
+    const nextIds = [...remaining.slice(0, insertAt), ...movingIds, ...remaining.slice(insertAt)];
+    if (nextIds.length === allIds.length && nextIds.every((id, idx) => id === allIds[idx])) {
+      return null;
+    }
+    return nextIds;
+  }
+
+  async function commitReorder(
+    mediaId: string,
+    nextJobIds: string[],
+    focusSelector?: string,
+  ): Promise<void> {
+    const media = items.find((item) => item.id === mediaId);
+    const ownIds = new Set((movableWaitingByMedia.get(mediaId) ?? []).map((job) => job.id));
+    const resolved = reorderQueue ? await reorderQueue(nextJobIds) : nextJobIds;
+    const order = resolved?.length ? resolved : nextJobIds;
+    const pos = order.findIndex((id) => ownIds.has(id));
+    if (media && pos >= 0) {
+      reorderStatus = `${media.name} is now ${pos + 1} of ${order.length} waiting.`;
+    }
+    if (focusSelector) {
+      focusedId = mediaId;
+      await tick();
+      listEl
+        ?.querySelector<HTMLButtonElement>(
+          `.media-row[data-media-id="${CSS.escape(mediaId)}"] ${focusSelector}`,
+        )
+        ?.focus();
+    }
+  }
+
+  function stopDragListeners(): void {
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragCancel);
+  }
+
+  function onDragMove(event: PointerEvent): void {
+    if (!draggingMediaId) return;
+    const waitingEls = drawnRows().filter((el) => isWaitingRow(el.dataset.mediaId ?? ''));
+    if (!waitingEls.length) {
+      dropTarget = null;
+      return;
+    }
+    let chosen: { mediaId: string; edge: 'before' | 'after' } | null = null;
+    const firstRect = waitingEls[0].getBoundingClientRect();
+    const lastRect = waitingEls[waitingEls.length - 1].getBoundingClientRect();
+    if (event.clientY <= firstRect.top) {
+      chosen = { mediaId: waitingEls[0].dataset.mediaId ?? '', edge: 'before' };
+    } else if (event.clientY >= lastRect.bottom) {
+      chosen = {
+        mediaId: waitingEls[waitingEls.length - 1].dataset.mediaId ?? '',
+        edge: 'after',
+      };
+    } else {
+      let bestDist = Infinity;
+      for (const el of waitingEls) {
+        const rect = el.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        const dist = Math.abs(event.clientY - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = {
+            mediaId: el.dataset.mediaId ?? '',
+            edge: event.clientY < mid ? 'before' : 'after',
+          };
+        }
+      }
+    }
+    dropTarget = chosen && chosen.mediaId ? chosen : null;
+  }
+
+  function onDragEnd(): void {
+    stopDragListeners();
+    const source = draggingMediaId;
+    const target = dropTarget;
+    draggingMediaId = '';
+    dropTarget = null;
+    if (!source || !target) return;
+    const nextIds = moveMediaInWaitingOrder(source, target.mediaId, target.edge);
+    if (nextIds) void commitReorder(source, nextIds);
+  }
+
+  function onDragCancel(): void {
+    stopDragListeners();
+    draggingMediaId = '';
+    dropTarget = null;
+  }
+
+  function startDrag(event: PointerEvent, mediaId: string): void {
+    if (event.button !== 0 || !isWaitingRow(mediaId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    listUsed();
+    draggingMediaId = mediaId;
+    dropTarget = null;
+    window.addEventListener('pointermove', onDragMove);
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onDragCancel);
+  }
+
+  onDestroy(() => stopDragListeners());
   const activeMediaId = $derived(
     activeJobId ? (jobList.find((job) => job.id === activeJobId)?.media_id ?? '') : '',
   );
@@ -140,6 +365,8 @@
       progress: activeProgress,
       steps: activeJobSteps,
       stepNameSettings,
+      showProgressNumbers,
+      savingJobIds,
     })?.state,
   );
   const rowState = (id: string): QueueRowState =>
@@ -220,6 +447,12 @@
     return low;
   }
   const focusedIndex = $derived(focusedId ? list.findIndex((media) => media.id === focusedId) : -1);
+  /** The one row index in the Tab order: the focused row, else the selected row, else the first. */
+  const activeRowIndex = $derived.by(() => {
+    if (focusedIndex >= 0) return focusedIndex;
+    const selected = list.findIndex((media) => media.selected);
+    return selected >= 0 ? selected : 0;
+  });
   /** The list's height; before it has one, the window's stands in for it. */
   const shownHeight = $derived(
     viewHeight || (typeof window === 'undefined' ? 0 : window.innerHeight),
@@ -235,7 +468,7 @@
   const drawnIndexes = $derived.by(() => {
     const first = rowAt(shownTop - DRAWN_BEYOND_PX);
     const last = Math.min(list.length, rowAt(shownTop + shownHeight + DRAWN_BEYOND_PX) + 1);
-    const wanted = new Set([0, list.length - 1]);
+    const wanted = new Set([0, list.length - 1, activeRowIndex]);
     if (focusedIndex >= 0) {
       for (const index of [focusedIndex - 1, focusedIndex, focusedIndex + 1]) wanted.add(index);
     }
@@ -355,6 +588,11 @@
     await revealRow(list.findIndex((media) => media.id === id));
   }
 
+  /** Switches the Media pane to the Outputs tab (e.g. from Compare's empty state). */
+  export function showOutputs(): void {
+    tab = 'outputs';
+  }
+
   /** A picture that starts running scrolls into view; focus and selection stay where they are. */
   async function followWork(now: Set<string>): Promise<void> {
     const started = [...now].filter((id) => !runningIds.has(id));
@@ -375,6 +613,84 @@
     const index = row ? drawnRows().indexOf(row as HTMLElement) : -1;
     focusedId = event.type === 'focusin' && index >= 0 ? (drawn[index]?.id ?? '') : '';
   }
+  async function listKeydown(event: KeyboardEvent): Promise<void> {
+    listUsed();
+    if (!list.length) return;
+    const target = event.target as HTMLElement | null;
+    const rowEl = target?.closest?.('.media-row') as HTMLElement | null;
+    if (!rowEl) return;
+    const mediaId = rowEl.dataset.mediaId ?? '';
+    const current = list.findIndex((media) => media.id === mediaId);
+    if (current < 0) return;
+
+    if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      const waitingIndex = waitingMediaOrder.indexOf(mediaId);
+      if (waitingIndex < 0) return;
+      event.preventDefault();
+      const delta = event.key === 'ArrowUp' ? -1 : 1;
+      const targetIndex = waitingIndex + delta;
+      if (targetIndex < 0 || targetIndex >= waitingMediaOrder.length) return;
+      const nextJobIds = moveMediaInWaitingOrder(
+        mediaId,
+        waitingMediaOrder[targetIndex],
+        delta < 0 ? 'before' : 'after',
+      );
+      if (nextJobIds) {
+        const focusSelector = target?.closest('.drag-grip') ? '.drag-grip' : '.media-select';
+        void commitReorder(mediaId, nextJobIds, focusSelector);
+      }
+      return;
+    }
+
+    if (event.key === 'ArrowRight' && target?.closest('.media-select')) {
+      const removeBtn = rowEl.querySelector<HTMLButtonElement>('.remove');
+      if (removeBtn) {
+        event.preventDefault();
+        removeBtn.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && target?.closest('.remove')) {
+      const selectBtn = rowEl.querySelector<HTMLButtonElement>('.media-select');
+      if (selectBtn) {
+        event.preventDefault();
+        selectBtn.focus();
+      }
+      return;
+    }
+
+    let next = -1;
+    if (event.key === 'ArrowDown') next = Math.min(list.length - 1, current + 1);
+    else if (event.key === 'ArrowUp') next = Math.max(0, current - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = list.length - 1;
+    if (next < 0) return;
+
+    event.preventDefault();
+    const targetMedia = list[next];
+    if (!targetMedia) return;
+    focusedId = targetMedia.id;
+    await revealRow(next);
+    await tick();
+    listEl
+      ?.querySelector<HTMLButtonElement>(
+        `.media-row[data-media-id="${CSS.escape(targetMedia.id)}"] .media-select`,
+      )
+      ?.focus();
+    if (next !== current || !targetMedia.selected) {
+      void selectQueueMedia(targetMedia.id);
+    }
+  }
+
+  const mediaMoreItems = $derived<MoreMenuItem[]>([
+    {
+      id: 'clear',
+      label: 'Clear',
+      disabled: Boolean(activeJobId),
+      title: activeJobId ? 'Cannot clear the list while a queue runs.' : undefined,
+      onSelect: clearMedia,
+    },
+  ]);
 </script>
 
 <aside class="media-pane pane" aria-label="Media" class:compact-hidden={compactHidden}>
@@ -404,24 +720,6 @@
         >Outputs{#if outputCount}{' '}<span class="tab-count">{outputCount}</span>{/if}</button
       >
     </div>
-    {#if list.length && tab === 'inputs'}<button
-        class="icon-button add-media"
-        title="Add Media…"
-        aria-label="Add Media…"
-        disabled={locked || benchmarkRunning}
-        onclick={() => addFiles(false)}
-        ><svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg
-        ></button
-      >{/if}
   </div>
 
   {#if tab === 'outputs'}
@@ -433,35 +731,26 @@
       {togglePick}
       {clearPicks}
       {clearOutputs}
+      {trashResult}
+      {hideResult}
+      {trashAllOutputs}
+      {trashBlockReason}
+      {trashError}
+      {onShowTrashDetails}
+      revealTrashFolder={revealOutput}
+      queueRunning={Boolean(activeJobId)}
+      trashingAll={trashingAllOutputs}
+      {trashingJobIds}
       {shown}
       {showResult}
       {openCompare}
       {compareActive}
       error={historyError}
+      {openerError}
       bind:folded={foldedOutputs}
     />
   {:else if list.length === 0}
-    <div class="empty-card">
-      <div class="empty-plus" aria-hidden="true">
-        <svg
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg
-        >
-      </div>
-      <strong>Add media to begin</strong>
-      <p>Images, camera RAW, or video clips. A folder becomes a batch.</p>
-      <div class="empty-actions">
-        <button class="button" disabled={benchmarkRunning} onclick={() => addFiles(false)}
-          >Add files…</button
-        >
-        <button class="button" disabled={benchmarkRunning} onclick={addFolder}>Add folder…</button>
-      </div>
-    </div>
+    <p class="media-empty">No files yet</p>
   {:else}
     {#if list.length === 1 && scopeWarning}
       <p class="mode-scope warning">{scopeHint}</p>
@@ -472,27 +761,48 @@
       role="list"
       bind:this={listEl}
       onpointerdown={listUsed}
-      onkeydown={listUsed}
+      onkeydown={listKeydown}
       onfocusin={focusMoved}
       onfocusout={focusMoved}
     >
       {#each drawn as media, index (media.id)}
         {@const state = rowState(media.id)}
         {@const run = state.run}
+        {@const waitingRow = isWaitingRow(media.id)}
+        {@const waitingJobId = waitingRow
+          ? movableWaitingByMedia.get(media.id)?.[0]?.id
+          : undefined}
+        {@const removeBlocked = state.worked || (inflight.has(media.id) && !waitingJobId)}
         {@const gap = gapBefore(index)}
+        {@const isStop = drawnIndexes[index] === activeRowIndex}
+        {@const probeError = media.probe_status === 'failed' ? probeErrorSentence(media) : ''}
         {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
           role="listitem"
+          data-media-id={media.id}
           aria-setsize={list.length}
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
-          class:several={run.lines.length > 1}
+          class:several={run.lines.length > 1 ||
+            Boolean(!inflight.has(media.id) && state.failed && state.chainedFailed)}
+          class:dragging={draggingMediaId === media.id}
+          class:drop-before={dropTarget?.mediaId === media.id && dropTarget.edge === 'before'}
+          class:drop-after={dropTarget?.mediaId === media.id && dropTarget.edge === 'after'}
         >
-          <button
+          {#if waitingRow}<button
+              type="button"
+              class="drag-grip"
+              tabindex="-1"
+              aria-label={`Move ${media.name}`}
+              title="Drag to change the order (Alt+↑ and Alt+↓)"
+              onpointerdown={(event) => startDrag(event, media.id)}
+              ><Icon name="grip" size={12} /></button
+            >{/if}<button
             class="media-select"
             type="button"
+            tabindex={isStop ? 0 : -1}
             aria-current={media.selected ? 'true' : undefined}
             onclick={() => selectQueueMedia(media.id)}
           >
@@ -511,16 +821,25 @@
                   width="44"
                   height="44"
                   onerror={() => thumbRequest?.(media)}
-                />{:else}<span>{media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
-              {#if media.kind === 'video'}<b>▶</b>{/if}
+                />{:else}<Icon name={media.kind === 'video' ? 'video' : 'image'} size={16} />{/if}
+              {#if media.kind === 'video'}<b><Icon name="play" size={12} /></b>{/if}
             </div>
             <div class="media-copy">
-              <strong><FileName name={media.name} /></strong>
+              <strong class:has-own-settings={Boolean(media.own_settings)}
+                >{#if media.own_settings}<span
+                    class="pick-mark own-settings-mark"
+                    role="img"
+                    aria-label="Has its own settings"
+                    title="Has its own settings"
+                  ></span>{/if}<FileName name={media.name} /></strong
+              >
               <span
+                class:probe-error={media.probe_status === 'failed'}
+                title={probeError || undefined}
                 >{media.probe_status === 'pending'
                   ? 'Preparing preview…'
                   : media.probe_status === 'failed'
-                    ? media.error
+                    ? probeError
                     : media.width
                       ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
                       : 'Preparing preview…'}</span
@@ -530,8 +849,17 @@
                   class="queue-state failed"
                   title={jobFailureSentence(state.failed.error_code, { name: media.name }) ||
                     plainFailureReason(state.failed.error) ||
-                    undefined}>Could not finish</small
-                >{:else if !inflight.has(media.id) && state.interrupted}<small
+                    undefined}
+                  >{state.failed.chained_from && state.failed.error === CHAINED_EDIT_FAILED
+                    ? CHAINED_EDIT_FAILED
+                    : 'Could not finish'}</small
+                >{#if state.chainedFailed}<small
+                    class="queue-state failed"
+                    title={plainFailureReason(state.chainedFailed.error) || CHAINED_EDIT_FAILED}
+                    >{state.chainedFailed.error === CHAINED_EDIT_FAILED
+                      ? CHAINED_EDIT_FAILED
+                      : 'Could not finish'}</small
+                  >{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
                 >{:else if !inflight.has(media.id) && state.cancelled}<small
@@ -545,19 +873,31 @@
                   >{/each}{:else if run.text}<small
                   class="queue-state"
                   title={run.title || undefined}>{run.text}</small
+                >{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && media.probe_status !== 'failed' && !media.error}<small
+                  class="queue-state unqueued">Not in the queue</small
                 >{/if}
             </div>
           </button>
           <button
             type="button"
             class="remove"
-            aria-disabled={state.worked || inflight.has(media.id) ? 'true' : undefined}
-            title={state.worked || inflight.has(media.id) ? CANNOT_REMOVE : undefined}
+            class:queued-remove={Boolean(waitingJobId)}
+            tabindex="-1"
+            aria-disabled={removeBlocked ? 'true' : undefined}
+            title={removeBlocked
+              ? CANNOT_REMOVE
+              : waitingJobId
+                ? 'Take out of the queue'
+                : undefined}
             aria-label={`Remove ${media.name}`}
-            {...state.worked || inflight.has(media.id) ? { 'aria-description': CANNOT_REMOVE } : {}}
+            {...removeBlocked ? { 'aria-description': CANNOT_REMOVE } : {}}
             onclick={(event) => {
               event.stopPropagation();
-              void removeRow(media.id, state.worked || inflight.has(media.id));
+              if (waitingJobId && removeQueued) {
+                void removeQueued(waitingJobId, media.id);
+              } else {
+                void removeRow(media.id, removeBlocked);
+              }
             }}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
@@ -571,7 +911,7 @@
               stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg
             ></button
           >
-          {#if run.kind === 'running'}
+          {#if run.kind === 'running' && (media.id !== activeMediaId || showJobProgress)}
             <!-- Only running rows carry a progress bar, so a long list stays quiet for screen readers. -->
             <Progress
               class="row-progress"
@@ -593,19 +933,23 @@
   {#if list.length && tab === 'inputs'}
     <div class="media-actions">
       <button
+        type="button"
         class="button"
-        title="Add every image in a folder as a batch"
-        disabled={benchmarkRunning || locked}
-        onclick={addFolder}>Add folder…</button
+        disabled={benchmarkRunning}
+        onclick={() => addFiles(false)}>Add files…</button
       >
       <button
+        type="button"
         class="button"
-        disabled={Boolean(activeJobId)}
-        title={activeJobId ? 'Cannot clear the list while a queue runs.' : undefined}
-        onclick={clearMedia}>Clear</button
+        title="Add every image in a folder as a batch"
+        disabled={benchmarkRunning}
+        onclick={addFolder}>Add folder…</button
       >
+      <MoreMenu label="More media actions" items={mediaMoreItems} />
     </div>
-  {/if}
+  {/if}{#if reorderStatus}<span class="visually-hidden" role="status" aria-live="polite"
+      >{reorderStatus}</span
+    >{/if}
 </aside>
 
 <style>
@@ -618,5 +962,11 @@
     color: var(--secondary);
     font-size: var(--text-md);
     font-weight: 400;
+  }
+  .media-empty {
+    margin: 0;
+    padding: var(--space-6) var(--space-6);
+    color: var(--tertiary);
+    font-size: var(--text-md);
   }
 </style>

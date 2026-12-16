@@ -632,7 +632,7 @@ def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(mon
     monkeypatch.setattr(png_writer, "workers", lambda: 8)
 
     # Below png_writer.MIN_PIXELS an 8-bit PNG is Pillow's, on one core.
-    assert estimate_save_seconds(4000, 3000, "png", 8) > estimate_save_seconds(4000, 3000, "tif", 8)
+    assert estimate_save_seconds(1200, 1000, "png", 8) > estimate_save_seconds(1200, 1000, "tif", 8)
     # Format/bit-depth ordering reflects measured encoder speeds on 31 MP output.
     png8 = estimate_save_seconds(6400, 4800, "png", 8)
     jpg8 = estimate_save_seconds(6400, 4800, "jpg", 8)
@@ -737,25 +737,26 @@ def test_a_slower_computer_gets_a_longer_save_estimate_and_a_save_sets_the_next(
 
 
 def test_a_large_8bit_png_is_estimated_at_the_strip_writers_speed(monkeypatch):
-    """An 8-bit PNG of 16 MP or more is written in strips on several cores (png_writer), about
-    four times faster than Pillow on one core: a 192 MP result takes about 3 s, not the 12.7 s
-    of Pillow's rate, and the countdown and the job's remaining time say so."""
+    """An 8-bit PNG of MIN_PIXELS (2 MP) or more is written in strips on several cores
+    (png_writer), about four times faster than Pillow on one core: a 192 MP result takes
+    about 3 s, not the 12.7 s of Pillow's rate, and the countdown and remaining time say so."""
     from localsr.core import png_writer
     from localsr.worker import job_progress as jp
 
     monkeypatch.setattr(png_writer, "workers", lambda: 8)
-    assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 12 * 0.066)
+    assert math.isclose(jp.estimate_save_seconds(1200, 1000, "png", 8), 1.2 * 0.066)
+    assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 12 * 0.015)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 192 * 0.015)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 16), 192 * 0.056)
     # Fewer cores write fewer strips at once.
     monkeypatch.setattr(png_writer, "workers", lambda: 2)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 4 * 192 * 0.015)
     # A small PNG's save says nothing about a large one's, and the other way round.
-    jp.record_save("png", 8, 12.0, 6.0)
+    jp.record_save("png", 8, 1.2, 0.6)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 4 * 192 * 0.015)
     jp.record_save("png", 8, 192.0, 3.84, strips=True)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 3.84)
-    assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 6.0)
+    assert math.isclose(jp.estimate_save_seconds(1200, 1000, "png", 8), 0.6)
 
 
 def test_the_save_estimate_follows_the_writer_the_save_takes(monkeypatch):

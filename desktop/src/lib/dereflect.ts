@@ -1,5 +1,5 @@
 import { available } from './comingSoon';
-import { editFitFor } from './editing';
+import { editFitFor, editGpuDevice } from './editing';
 import { formatBytes } from './format';
 import type { Fit } from './plan';
 import type { CapabilityInfo, DeviceInfo, EditModel, EditSetup, StepStageSelection } from './types';
@@ -38,6 +38,13 @@ export function dereflectTech(model: Pick<EditModel, 'quantization'>): string {
   return model.quantization.slice(0, 2);
 }
 
+export function dereflectDevice(
+  capabilities: CapabilityInfo,
+  deviceId: string,
+): DeviceInfo | undefined {
+  return capabilities.devices.find((device) => device.id === deviceId);
+}
+
 /**
  * `editFitFor` on the editing device, with the two rules of this step: a size with no Mac
  * number (`min_unified_memory_gb` 0) is not offered on a Mac, and a card that reports no memory
@@ -48,7 +55,7 @@ export function dereflectSizeFit(
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
 ): Fit {
-  if (!device) return 'unknown';
+  if (!device || !editGpuDevice(device)) return 'too_heavy';
   if (device.id === 'mps' && !model.min_unified_memory_gb) return 'too_heavy';
   if (device.id !== 'mps' && !device.total_memory) return 'unknown';
   return editFitFor(model, capabilities, device);
@@ -106,7 +113,7 @@ export function dereflectNeed(
   models: readonly EditModel[],
   device: DeviceInfo | undefined,
 ): { where: string; need: string } {
-  if (!device) {
+  if (!device || !editGpuDevice(device)) {
     return { where: 'this device', need: 'Apple Silicon or a CUDA or ROCm graphics card' };
   }
   if (device.id === 'mps') {

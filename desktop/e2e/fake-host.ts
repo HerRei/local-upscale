@@ -2,6 +2,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import type { EditMemoryPreview } from '../src/lib/editing';
 import type {
   AppSnapshot,
   AutopilotAlternative,
@@ -79,8 +80,10 @@ export interface Scenario {
   };
   /** C23: Make update/engine catalog fetches reject with coded `{ code: 'unreachable', hosts, portable_url }`. */
   unreachableHosts?: string[] | { hosts: string[]; portableUrl?: string };
-  /** C21: Make `open_result`, `reveal_result`, and `open_privacy_page` reject with `{ code: 'no_handler', path_or_url }`. */
+  /** C21: Make `open_result`, `reveal_result`, and link openers reject with `{ code: 'no_handler', path_or_url }`. */
   openNoHandler?: boolean;
+  /** Override whether the build has a configured update feed (defaults to true for `update` or `privacyPending`). */
+  updateConfigured?: boolean;
   /** C18: Per-photo `own_settings` overrides (1-based photo index). */
   mediaOwnSettings?: Record<number, EnhanceSettings | null>;
   /** C19: Per-photo `skip_reason` overrides (1-based photo index) and finished queue summary. */
@@ -96,8 +99,11 @@ export interface Scenario {
   editKinds?: EditKindRule[];
   platform?: string;
   editRuntime?: string;
+  editMemoryPreviews?: EditMemoryPreview[];
   /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
   memoryGb?: number;
+  /** Override total system RAM in GB (independent of discrete GPU `memoryGb`). */
+  systemRamGb?: number;
   /**
    * What `estimate_edit` answers once two `start_edit` calls of the same model, quality,
    * steps, size and device were made (the host's rule of two measured runs); else none.
@@ -172,6 +178,13 @@ export interface Scenario {
     keptFrames?: number;
     keptSeconds?: number;
     sequence?: boolean;
+    /** Optional playback copy state for a sequence result (C16). */
+    proxy?: {
+      state?: 'none' | 'making' | 'ready' | 'failed';
+      progress?: number;
+      url?: string;
+      message?: string;
+    };
   }[];
   /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
   routeFiles?: Record<string, string>;
@@ -264,6 +277,8 @@ export interface Scenario {
       fixes?: string[];
       /** Stopped and kept: the finished tiles in pixels of the saved 6400 × 4268 file. */
       partial?: { tiles: [number, number, number, number][]; total: number };
+      /** Fixes skipped during the run (W-12, L169). */
+      skipped?: { step: string; reason: string }[];
     }[]
   >;
   /** The host reports pair slots, as the real one does: results are compared by job id. */
@@ -1418,7 +1433,8 @@ function hostScript(scenario: Scenario): void {
     }
     if (scenario.editKinds) s.edit.edit_kinds = structuredClone(scenario.editKinds);
     if (scenario.queueSummary) s.runtime.queue_summary = structuredClone(scenario.queueSummary);
-    s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
+    s.capabilities.system_ram_total =
+      (scenario.systemRamGb ?? (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16)) * GIB;
     if (kind === 'mac' && scenario.memoryGb) {
       s.capabilities.devices[0].total_memory = scenario.memoryGb * GIB;
       s.capabilities.devices[0].free_memory = (scenario.memoryGb - 4) * GIB;
@@ -1724,6 +1740,7 @@ function hostScript(scenario: Scenario): void {
         output_path: '',
         error: '',
         created_at: 1794160000, // one enqueue: a batch's jobs are created together
+        queue_position: index + 1,
         ...(scenario.jobKind && index === 0
           ? {
               kind: scenario.jobKind,
@@ -1874,6 +1891,7 @@ function hostScript(scenario: Scenario): void {
             model_label: label,
           })),
           notes: '',
+          ...(entry.skipped ? { skipped: entry.skipped } : {}),
           elapsed_seconds: entry.seconds ?? 12,
           ...(entry.stages ? { device: 'mps', neural_engine: true } : {}),
           ...(entry.partial
@@ -2049,6 +2067,16 @@ function hostScript(scenario: Scenario): void {
                       kept_seconds: entry.keptSeconds ?? entry.duration,
                     }
                   : {}),
+                ...(entry.proxy
+                  ? {
+                      proxy: {
+                        state: entry.proxy.state ?? 'ready',
+                        progress: entry.proxy.progress ?? 100,
+                        ...(entry.proxy.url ? { url: entry.proxy.url } : {}),
+                        ...(entry.proxy.message ? { message: entry.proxy.message } : {}),
+                      },
+                    }
+                  : {}),
                 ui: null,
               })),
               total_count: scenario.videoResults.length,
@@ -2059,7 +2087,7 @@ function hostScript(scenario: Scenario): void {
             },
           ]
         : []),
-      ...(scenario.videoSyncCompare
+      ...(scenario.videoSyncCompare && !scenario.videoResults
         ? [
             {
               media_id: 'video-1',
@@ -2227,7 +2255,7 @@ function hostScript(scenario: Scenario): void {
   let crashReports = structuredClone(scenario.crashReports ?? []);
   // A portable copy only reports a new version, as the .deb does: nothing to download.
   const updateStatus = (): Json => ({
-    configured: Boolean(scenario.update),
+    configured: scenario.updateConfigured ?? Boolean(scenario.update || scenario.privacyPending),
     managed_by_store: false,
     managed_by_package_manager: false,
     portable: Boolean(scenario.portable),
@@ -2430,6 +2458,15 @@ function hostScript(scenario: Scenario): void {
       ];
       return refuse('busy');
     }
+    if (config.offers?.length) {
+      const stepList: Json[] = settings.step_stages ?? [];
+      plan.offers = structuredClone(config.offers).filter((offer: Json) => {
+        if (offer.step === 'colour') return !stages.some((stage: Json) => stage.fix === 'colour');
+        if (offer.step === 'repair' || offer.step === 'dereflect')
+          return !stepList.some((stage: Json) => stage.step === offer.step);
+        return true;
+      });
+    }
     if (kind === 'none') {
       plan.reason = { code: 'no_confident_finding', args: {} };
       plan.plan_id = `ap-none-${plan.media_id}`;
@@ -2462,7 +2499,6 @@ function hostScript(scenario: Scenario): void {
       });
     }
     if (config.notes?.length) plan.notes.push(...structuredClone(config.notes));
-    if (config.offers?.length) plan.offers = structuredClone(config.offers);
     const row = stages.find((stage: Json) => stage.fix === fix);
     const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
     plan.state = same ? 'matches' : 'suggest';
@@ -2475,11 +2511,12 @@ function hostScript(scenario: Scenario): void {
   function useSuggestion(planId: string, offers: string[] = []): void {
     const plan = autopilotPlan(true);
     const alternative = plan?.alternatives?.find((entry: Json) => entry.plan_id === planId);
+    const hasOffers = offers.length > 0;
     if (
       scenario.suggestions?.refuseUse ||
       !plan ||
-      (!alternative && (plan.plan_id !== planId || plan.state !== 'suggest')) ||
-      !plan.change
+      (!alternative && (plan.plan_id !== planId || (plan.state !== 'suggest' && !hasOffers))) ||
+      (!plan.change && !alternative && !hasOffers)
     )
       throw new Error('The photo or the settings changed.');
     const settings = snapshot!.settings;
@@ -2497,6 +2534,9 @@ function hostScript(scenario: Scenario): void {
       delete lookCard.alternatives;
       delete lookCard.more_detail_too_slow;
     }
+    const baseChange = alternative
+      ? alternative.change
+      : (plan.change ?? { fix: '', model_id: '', strength: 1 });
     if (alternative) {
       plan.change = alternative.change;
       if (alternative.sets_preset) settings.quality = alternative.sets_preset;
@@ -2516,25 +2556,29 @@ function hostScript(scenario: Scenario): void {
         };
       }
     }
-    if (plan.change.look === 'strict') settings.selected_model_id = plan.change.upscaler_model_id;
+    if (baseChange.look === 'strict') settings.selected_model_id = baseChange.upscaler_model_id;
     const stages: Json[] = (settings.fix_stages ??= []);
-    const found = plan.change.fix
-      ? stages.find((stage: Json) => stage.fix === plan.change.fix)
+    const found = baseChange.fix
+      ? stages.find((stage: Json) => stage.fix === baseChange.fix)
       : undefined;
     const before = found ? structuredClone(found) : null;
-    if (plan.change.fix && plan.change.model_id) {
-      if (found) found.model_id = plan.change.model_id;
-      else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    if (baseChange.fix && baseChange.model_id) {
+      if (found) found.model_id = baseChange.model_id;
+      else stages.push({ fix: baseChange.fix, model_id: baseChange.model_id });
     }
+    const addedOfferFixes: string[] = [];
+    const addedOfferSteps: string[] = [];
     for (const offerStep of offers) {
       if (offerStep === 'colour') {
         if (!stages.some((stage: Json) => stage.fix === 'colour')) {
           stages.push({ fix: 'colour', model_id: 'ddcolor' });
+          addedOfferFixes.push('colour');
         }
       } else if (offerStep === 'repair' || offerStep === 'dereflect') {
         const steps: Json[] = (settings.step_stages ??= []);
         if (!steps.some((stage: Json) => stage.step === offerStep)) {
           steps.push({ step: offerStep });
+          addedOfferSteps.push(offerStep);
         }
       }
     }
@@ -2542,7 +2586,7 @@ function hostScript(scenario: Scenario): void {
     suggestion.applied = {
       media_id: plan.media_id,
       plan_id: planId,
-      kind: alternative?.kind ?? plan.change.look,
+      kind: alternative?.kind ?? baseChange.look,
       previousQuality,
       previousUpscaler,
       previousScale,
@@ -2551,19 +2595,22 @@ function hostScript(scenario: Scenario): void {
       previousPrimaryParams,
       writtenScale: alternative?.change.output_scale,
       writtenTask: alternative ? settings.task : undefined,
-      writtenUpscaler: plan.change.upscaler_model_id,
+      writtenUpscaler: baseChange.upscaler_model_id,
       writtenCreativity: alternative?.generative
         ? alternative.generative.creativity === 'balanced'
           ? 4
           : 0
         : undefined,
+      addedOfferFixes,
+      addedOfferSteps,
       lookCard,
       fields: {
-        fix: plan.change.fix,
+        fix: baseChange.fix,
         tick: before === null,
-        model_id: plan.change.model_id,
-        strength: plan.change.strength,
+        model_id: baseChange.model_id,
+        strength: baseChange.strength,
         previous_model: before?.model_id ?? '',
+        ...(hasOffers && !baseChange.fix ? { multi: true } : {}),
       },
     };
   }
@@ -2579,6 +2626,16 @@ function hostScript(scenario: Scenario): void {
           settings.fix_stages = stages.filter((stage: Json) => stage !== row);
         else row.model_id = applied.fields.previous_model;
       }
+    }
+    if (applied.addedOfferFixes?.length) {
+      settings.fix_stages = (settings.fix_stages ?? []).filter(
+        (stage: Json) => !applied.addedOfferFixes.includes(stage.fix),
+      );
+    }
+    if (applied.addedOfferSteps?.length) {
+      settings.step_stages = (settings.step_stages ?? []).filter(
+        (stage: Json) => !applied.addedOfferSteps.includes(stage.step),
+      );
     }
     if (applied.kind === 'quicker' && settings.quality === 'quick')
       settings.quality = applied.previousQuality;
@@ -2897,6 +2954,8 @@ function hostScript(scenario: Scenario): void {
           seconds: null,
           estimate: scenario.trialEstimate ?? null,
         }));
+      case 'preview_edit_memory':
+        return { device: args.device, busy: false, results: scenario.editMemoryPreviews ?? [] };
       case 'estimate_edit': {
         if (args.estimateV1 && scenario.editEstimate !== undefined) return scenario.editEstimate;
         const same = (call: HostCall) => {
@@ -2946,10 +3005,16 @@ function hostScript(scenario: Scenario): void {
               throw 'This edit is already in the queue.';
             }
           }
-          const added = ids.map((id) => {
+          const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+          const upscaleModel = snapshot.catalog.models.find(
+            (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+          );
+          const added: Json[] = [];
+          for (const id of ids) {
             const media = snapshot.media.find((item: Json) => item.id === id);
-            return {
-              id: `job-queued-${++appended}`,
+            const editId = `job-queued-${++appended}`;
+            added.push({
+              id: editId,
               media_id: id,
               media_name: media?.name ?? id,
               media_kind: 'image',
@@ -2964,8 +3029,27 @@ function hostScript(scenario: Scenario): void {
               kind: 'edit',
               label: editLabel(input.prompt),
               request_key: key,
-            };
-          });
+            });
+            if (input.then_upscale) {
+              added.push({
+                id: `job-queued-${++appended}`,
+                chained_from: editId,
+                media_id: id,
+                media_name: media?.name ?? id,
+                media_kind: 'image',
+                status: 'queued',
+                progress: 0,
+                elapsed_seconds: 0,
+                output_path: '',
+                error: '',
+                model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+                model_label: upscaleModel?.name ?? 'HAT-S ×4',
+                created_at: 1794160000 + appended,
+                kind: 'upscale',
+                label: `Upscale ${thenScale}×`,
+              });
+            }
+          }
           snapshot.jobs = [...added.reverse(), ...snapshot.jobs];
           emit('state-changed', null);
           return null;
@@ -2976,12 +3060,18 @@ function hostScript(scenario: Scenario): void {
         const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
         const run = ++editRuns;
         const list: Json[] = snapshot.media;
-        const jobs = ids.map((id, index) => {
+        const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+        const upscaleModel = snapshot.catalog.models.find(
+          (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+        );
+        const jobs: Json[] = [];
+        ids.forEach((id, index) => {
           const row = rows[index + 1];
           const status = row?.status ?? 'queued';
           const media = list.find((item: Json) => item.id === id);
-          return {
-            id: `job-edit-${run}-${index + 1}`,
+          const editId = `job-edit-${run}-${index + 1}`;
+          jobs.push({
+            id: editId,
             media_id: id,
             media_name: media?.name ?? id,
             media_kind: 'image',
@@ -3006,7 +3096,26 @@ function hostScript(scenario: Scenario): void {
                   seconds_per_unit: scenario.estimateEditSeconds,
                 }
               : {}),
-          };
+          });
+          if (input.then_upscale) {
+            jobs.push({
+              id: `job-upscale-${run}-${index + 1}`,
+              chained_from: editId,
+              media_id: id,
+              media_name: media?.name ?? id,
+              media_kind: 'image',
+              status: status === 'failed' ? 'failed' : 'queued',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: status === 'failed' ? 'Not started: the edit failed.' : '',
+              model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+              model_label: upscaleModel?.name ?? 'HAT-S ×4',
+              kind: 'upscale',
+              label: `Upscale ${thenScale}×`,
+              created_at: 1794170000 + run,
+            });
+          }
         });
         // The host lists the newest job first, and the jobs of one Start share its time.
         snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
@@ -3241,19 +3350,22 @@ function hostScript(scenario: Scenario): void {
           const selectedAlternative = altPlan?.alternatives?.find(
             (entry: Json) => entry.plan_id === args.alternative,
           );
+          const altOffers: string[] = Array.isArray(args.alternativeOffers)
+            ? args.alternativeOffers
+            : [];
           if (
             !altPlan ||
             (altPlan.plan_id !== args.alternative && !selectedAlternative) ||
             altPlan.media_id !== args.mediaId ||
-            !['suggest', 'matches'].includes(altPlan.state) ||
-            (!altPlan.change && !selectedAlternative)
+            (!['suggest', 'matches'].includes(altPlan.state) && altOffers.length === 0) ||
+            (!altPlan.change && !selectedAlternative && altOffers.length === 0)
           ) {
             throw 'The photo or the settings changed.';
           }
           const FIX_ORDER = ['jpeg', 'noise', 'blur', 'colour'];
           const next = structuredClone(effectiveInput);
           const stages: Json[] = (next.fix_stages ??= []);
-          const change = selectedAlternative?.change ?? altPlan.change;
+          const change = selectedAlternative?.change ?? altPlan.change ?? {};
           if (change.upscaler_model_id) next.model_id = change.upscaler_model_id;
           if (change.output_scale !== undefined) next.output_scale = change.output_scale;
           if (selectedAlternative?.generative) {
@@ -3276,6 +3388,16 @@ function hostScript(scenario: Scenario): void {
               const stage: Json = { fix: change.fix, model_id: change.model_id };
               if (params) stage.params = params;
               stages.splice(at < 0 ? stages.length : at, 0, stage);
+            }
+          }
+          for (const offerStep of altOffers) {
+            if (offerStep === 'colour' && !stages.some((stage: Json) => stage.fix === 'colour')) {
+              stages.push({ fix: 'colour', model_id: 'ddcolor' });
+            } else if (offerStep === 'repair' || offerStep === 'dereflect') {
+              const steps: Json[] = (next.step_stages ??= []);
+              if (!steps.some((stage: Json) => stage.step === offerStep)) {
+                steps.push({ step: offerStep });
+              }
             }
           }
           if (next.task === 'denoise' && !selectedAlternative?.generative) {
@@ -3580,7 +3702,12 @@ function hostScript(scenario: Scenario): void {
               throw 'This file is already in the queue with these settings.';
             }
           }
-          const added = (pictures as string[]).map((id) => {
+          const maxPosition = snapshot.jobs.reduce(
+            (max: number, job: Json) =>
+              Math.max(max, typeof job.queue_position === 'number' ? job.queue_position : 0),
+            snapshot.jobs.length,
+          );
+          const added = (pictures as string[]).map((id, idx) => {
             const media = snapshot.media.find((item: Json) => item.id === id);
             return {
               id: `job-queued-${++appended}`,
@@ -3593,6 +3720,7 @@ function hostScript(scenario: Scenario): void {
               output_path: '',
               error: '',
               created_at: 1794160000 + appended,
+              queue_position: maxPosition + idx + 1,
               kind:
                 media?.kind === 'video'
                   ? 'video'
@@ -3721,6 +3849,14 @@ function hostScript(scenario: Scenario): void {
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
+        const base = folder.split('/').pop() ?? '';
+        const looksLikeFile =
+          folder !== scenario.folderQuestion?.folder &&
+          folder !== scenario.folderPick?.path &&
+          /\.[a-z0-9]{1,5}$/i.test(base);
+        if (looksLikeFile) {
+          throw 'selected path is not a directory';
+        }
         const mode = snapshot.settings.folder_frames ?? 'ask';
         if (scenario.folderQuestion && mode === 'ask') {
           return {
@@ -3765,7 +3901,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3809,7 +3946,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3833,8 +3971,11 @@ function hostScript(scenario: Scenario): void {
         for (const job of waiting) {
           if (!wanted.includes(String(job.id))) reordered.push(job);
         }
+        reordered.forEach((job, idx) => {
+          job.queue_position = idx + 1;
+        });
         const rest = snapshot.jobs.filter((job: Json) => job.status !== 'queued');
-        snapshot.jobs = [...rest, ...reordered];
+        snapshot.jobs = [...reordered.slice().reverse(), ...rest];
         emit('state-changed', null);
         return reordered.map((job) => String(job.id));
       }
@@ -3960,7 +4101,7 @@ function hostScript(scenario: Scenario): void {
       case 'choose_media_files':
         return [];
       case 'choose_media_folder':
-        return scenario.folderPick?.path ?? null;
+        return scenario.folderPick?.path ?? scenario.folderQuestion?.folder ?? null;
       case 'scan_media_folder': {
         const folder = scenario.folderPick;
         if (!folder) return args.withDetails ? { paths: [], results_left_out: 0 } : [];
@@ -4061,11 +4202,25 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'open_result':
       case 'reveal_result':
-      case 'open_privacy_page': {
+      case 'open_privacy_page':
+      case 'open_user_guide':
+      case 'open_download_page':
+      case 'open_licences_page':
+      case 'open_source_page': {
         if (scenario.openNoHandler) {
+          const fallbackUrl: Record<string, string> = {
+            open_privacy_page: 'https://localsr.com/privacy/',
+            open_user_guide: 'https://localsr.com/guide/',
+            open_download_page: 'https://localsr.com/download/',
+            open_licences_page:
+              'https://github.com/HerRei/local-upscale/blob/main/THIRD_PARTY_NOTICES.md',
+            open_source_page: 'https://github.com/HerRei/local-upscale',
+          };
           throw {
             code: 'no_handler',
-            path_or_url: String(args.path ?? 'https://localsr.com/privacy'),
+            path_or_url: String(
+              args.path ?? args.url ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
+            ),
           };
         }
         return null;
@@ -4178,6 +4333,7 @@ function hostScript(scenario: Scenario): void {
         return updateStatus();
       case 'check_update':
       case 'check_update_at_launch':
+      case 'download_update':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4187,8 +4343,9 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return updateStatus();
+        return command === 'download_update' ? null : updateStatus();
       case 'refresh_engine_catalog':
+      case 'install_engine':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4198,7 +4355,7 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return structuredClone(snapshot.engines.catalog);
+        return command === 'install_engine' ? null : structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',
@@ -4447,10 +4604,13 @@ function hostScript(scenario: Scenario): void {
           await new Promise((resolve) => setTimeout(resolve, scenario.stamps?.delayMs));
         }
         if (scenario.stamps?.fail) throw new Error(scenario.stamps.fail);
-        const regions = scenario.stamps?.regions ?? [
+        const allRegions = scenario.stamps?.regions ?? [
           { kind: 'date', corners: [120, 920, 280, 920, 280, 960, 120, 960] },
           { kind: 'text', corners: [120, 140, 560, 140, 560, 185, 120, 185] },
         ];
+        const wanted = Array.isArray(args.kinds) ? (args.kinds as string[]) : [];
+        const regions =
+          wanted.length > 0 ? allRegions.filter((r) => wanted.includes(r.kind)) : allRegions;
         return {
           regions: structuredClone(regions),
           width: media.width,
@@ -4486,7 +4646,10 @@ function hostScript(scenario: Scenario): void {
         }
         media.proxy = { state: 'making', progress: 0 };
         emit('state-changed', null);
-        const readyUrl = scenario.sequenceProxy?.url ?? videoFixtures[0];
+        const readyUrl =
+          scenario.sequenceProxy?.url ??
+          scenario.playbackFixtureMap?.['seq-source'] ??
+          videoFixtures[0];
         const timer = setTimeout(() => {
           proxyTimers.delete(media.id);
           if (media.proxy?.state !== 'making') return;
@@ -4651,6 +4814,8 @@ function loadSyncFixtures(): Record<string, string> {
     'video-part-1s': mp4('part_30_1s.mp4'),
     'video-part-overhang': mp4('part_30_overhang.mp4'),
     'video-part-24': mp4('part_24_1s.mp4'),
+    'seq-source': mp4('seq_source_24.mp4'),
+    'seq-result': mp4('seq_result_24.mp4'),
   };
 }
 
@@ -4662,6 +4827,10 @@ function loadCompareFixtures(): {
   const meta: NonNullable<Scenario['compareFixtures']> = {};
   const bytes: Record<string, Buffer> = {};
   for (const name of readdirSync(dir)) {
+    if (name.endsWith('.mp4') && name.startsWith('seq_')) {
+      bytes[name] = readFileSync(resolve(dir, name));
+      continue;
+    }
     if (!name.endsWith('.json') || (!name.startsWith('sync_') && !name.startsWith('cmp_')))
       continue;
     const stem = name.slice(0, -5);

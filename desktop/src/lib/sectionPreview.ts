@@ -17,9 +17,10 @@ import type {
   UiSettings,
 } from './types';
 import {
-  frameRange,
   sectionEstimate,
   sectionPhase,
+  sequenceFps,
+  sequenceFrameRange,
   type FrameRange,
   type SectionPhase,
   type SectionRange,
@@ -136,7 +137,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       selectedMedia?.kind === 'video' &&
       selectedMedia.probe_status === 'ready' &&
       (selectedMedia.frame_count ?? 0) > 0 &&
-      (selectedMedia.fps ?? 0) > 0
+      sequenceFps(selectedMedia) > 0
     );
   }
 
@@ -224,11 +225,12 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     clipRow: ResultSummary,
     selectedMedia: MediaItem | undefined,
   ): SectionClip {
+    const fps = selectedMedia ? sequenceFps(selectedMedia) : 1;
     return {
       mediaId: run.mediaId,
       jobId: clipRow.job_id,
       key: run.key,
-      offset: run.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
+      offset: run.frames.start_frame / Math.max(1, fps),
     };
   }
 
@@ -236,7 +238,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     return run?.stopped
       ? ''
       : run?.failure ||
-          (job && ['failed', 'cancelled', 'interrupted'].includes(job.status)
+          (job && ['failed', 'interrupted'].includes(job.status)
             ? job.error || 'The preview did not finish.'
             : '');
   }
@@ -323,7 +325,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     )
       return;
     const range = getRanges()[media.id];
-    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
+    const frames = range ? sequenceFrameRange(range, media) : null;
     if (!range || !frames) return;
     const task = currentSettings.task;
     // Models that are not downloaded yet come first, as they do for Start.

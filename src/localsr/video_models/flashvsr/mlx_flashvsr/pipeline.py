@@ -196,19 +196,24 @@ class FlashVSRTinyPipeline:
 
         dit = WanModel(**WAN_1_3B_CONFIG)
         load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
+        dit.fuse_qkv_projections()
 
         lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
         load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
         dit.LQ_proj_in = lq_proj
 
+        # TCDecoder's first layer clamps inputs to [-3, 3] (tanh(x/3)*3). Running it in native
+        # float16 avoids MLX's bfloat16->float32 Conv2d fallback (1.82x faster, ~21% lower peak
+        # decode memory, MAE ~1.3e-5 vs fp32 Conv2d on M1 Pro). Float32 parity mode stays float32.
+        tcd_dtype = mx.float16 if target == mx.bfloat16 else target
         tcdecoder = build_tcdecoder(
             new_channels=(512, 256, 128, 128),
-            dtype=target,
+            dtype=tcd_dtype,
             new_latent_channels=16 + 768,
         )
         tcd_sd = load_checkpoint_state_dict(tcd_path)
         tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
-        load_torch_state_dict(tcdecoder, tcd_sd, dtype=target, strict=False)
+        load_torch_state_dict(tcdecoder, tcd_sd, dtype=tcd_dtype, strict=False)
         del tcd_sd
         gc.collect()
         mx.clear_cache()

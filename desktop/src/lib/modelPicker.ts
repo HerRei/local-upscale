@@ -238,6 +238,7 @@ export function editModelPickerOptions(
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
   own?: PickerOwn,
+  previews?: readonly import('./editing').EditMemoryPreview[],
 ): PickerOption[] {
   const options: PickerOption[] = [];
   if (own) {
@@ -275,11 +276,19 @@ export function editModelPickerOptions(
       });
       continue;
     }
-    const fit = editFitFor(model, capabilities, device);
+    const preview = previews?.find((entry) => entry.model_id === model.model_id);
+    const fit = previews
+      ? preview?.plan
+        ? 'runs'
+        : 'too_heavy'
+      : editFitFor(model, capabilities, device);
     const tooHeavy = fit === 'too_heavy';
+    const reason = preview?.message || (previews ? 'Checking memory…' : EDIT_FIT_LABELS.too_heavy);
     const notes = [
       fit === 'heavy' ? EDIT_FIT_LABELS.heavy : '',
-      model.installed ? '' : `${formatBytes(model.total_size_bytes)} download`,
+      model.installed
+        ? ''
+        : `${formatBytes(preview?.missing_bytes ?? model.total_size_bytes)} download`,
     ].filter(Boolean);
     const option: PickerOption = {
       modelId: model.model_id,
@@ -289,9 +298,9 @@ export function editModelPickerOptions(
       notes,
       chosen: model.model_id === chosenId,
       disabled: tooHeavy,
-      disabledReason: tooHeavy ? EDIT_FIT_LABELS.too_heavy : '',
+      disabledReason: tooHeavy ? reason : '',
       own: false,
-      title: tooHeavy ? EDIT_FIT_LABELS.too_heavy : undefined,
+      title: tooHeavy ? reason : undefined,
     };
     if (tooHeavy) blocked.push(option);
     else runnable.push(option);

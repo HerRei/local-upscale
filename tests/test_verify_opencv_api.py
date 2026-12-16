@@ -91,8 +91,8 @@ def test_scan_source_tree_finds_real_localsr_cv2_calls():
     assert "src/localsr/core/repair.py:305" in usage["inpaint"]
     assert "src/localsr/core/remove_objects.py:233" in usage["inpaint"]
     assert "src/localsr/core/exemplar_fill.py:362" in usage["inpaint"]
-    assert "src/localsr/core/image_io_16bit.py:72" in usage["imdecode"]
-    assert "src/localsr/core/image_io_16bit.py:146" in usage["imencode"]
+    assert "src/localsr/core/image_io_16bit.py:77" in usage["imdecode"]
+    assert "src/localsr/core/image_io_16bit.py:227" in usage["imencode"]
     assert "src/localsr/core/faces/landmarks.py:187" in usage["dnn.readNetFromTFLite"]
     assert "src/localsr/core/diagnosis.py:937" in usage["data.haarcascades"]
 

@@ -37,8 +37,35 @@ WINDOW = 32 * 1024
 # Pillow writes IDAT chunks of this size; the reader does not care, it keeps the file tidy.
 IDAT_BYTES = 1 << 20
 # Below this many pixels, Pillow's own writer is fast enough and this one adds nothing.
-MIN_PIXELS = 16_000_000
+MIN_PIXELS = 2_000_000
+LEGACY_MIN_PIXELS = 16_000_000
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_COLOR_CHANNELS = {0: 1, 2: 3, 6: 4}
+_PNG_PIL_MODE = {0: "L", 2: "RGB", 6: "RGBA"}
+_FALSE_ENV = frozenset({"0", "false", "no", "off"})
+
+
+def fast_export_enabled(override_env: str | None = None) -> bool:
+    """Whether the fast export defaults are enabled.
+
+    ``LOCALSR_FAST_EXPORT=0`` disables every fast export default at once; an optional
+    per-path environment variable (e.g. ``LOCALSR_PNG_FAST``) overrides it when set.
+    """
+    if override_env:
+        specific = os.environ.get(override_env)
+        if specific is not None and specific.strip() != "":
+            return specific.strip().lower() not in _FALSE_ENV
+    master = os.environ.get("LOCALSR_FAST_EXPORT")
+    if master is not None and master.strip() != "":
+        return master.strip().lower() not in _FALSE_ENV
+    return True
+
+
+def effective_min_pixels() -> int:
+    """Pixel threshold for multi-threaded PNG strip encoding, respecting test overrides."""
+    if MIN_PIXELS != 2_000_000:
+        return MIN_PIXELS
+    return MIN_PIXELS if fast_export_enabled("LOCALSR_PNG_FAST") else LEGACY_MIN_PIXELS
 
 
 def workers() -> int:
@@ -181,6 +208,35 @@ def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
         library.deflateEnd(ctypes.byref(stream))
 
 
+def zlib_compress(data: bytes, level: int = 6) -> bytes:
+    """Standard zlib-wrapped deflate using Pillow's zlib-ng when available, else Python's zlib."""
+    library = _native()
+    if library is None:
+        return zlib.compress(data, level)
+    stream = _ZStream()
+    version = library.zlibVersion()
+    if library.deflateInit2_(
+        ctypes.byref(stream), level, 8, 15, 8, 0, version, ctypes.sizeof(_ZStream)
+    ):
+        global _NATIVE
+        _NATIVE = None
+        return zlib.compress(data, level)
+    try:
+        capacity = int(library.deflateBound(ctypes.byref(stream), len(data))) + 64
+        output = ctypes.create_string_buffer(capacity)
+        source = ctypes.c_char_p(data)
+        stream.next_in = ctypes.cast(source, ctypes.c_void_p)
+        stream.avail_in = len(data)
+        stream.next_out = ctypes.cast(output, ctypes.c_void_p)
+        stream.avail_out = capacity
+        status = library.deflate(ctypes.byref(stream), 4)
+        if status != 1 or stream.avail_in:
+            raise OSError("The zlib encoder failed.")
+        return output.raw[: capacity - stream.avail_out]
+    finally:
+        library.deflateEnd(ctypes.byref(stream))
+
+
 def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
@@ -264,6 +320,44 @@ def _filter_into(
     lines[:, 1:] = candidates[chosen, np.arange(height)]
 
 
+def filter_rows_average(rows: np.ndarray, prior: np.ndarray | None, bpp: int) -> bytes:
+    """PNG scanlines using filter type 3 (Average): ``floor((a + b) / 2)`` in pure uint8.
+
+    Uses the overflow-free bit identity ``(a & b) + ((a ^ b) >> 1)`` so no int16 widening or
+    four-candidate scoring is needed. Decodes bit-identically with every PNG reader.
+    """
+    height, span = rows.shape
+    lines = np.empty((height, span + 1), dtype=np.uint8)
+    lines[:, 0] = 3
+    step = max(1, FILTER_BYTES // max(1, span))
+    for top in range(0, height, step):
+        bottom = min(height, top + step)
+        chunk = rows[top:bottom]
+        above = np.empty_like(chunk)
+        above[1:] = chunk[:-1]
+        above_first = prior if top == 0 else rows[top - 1]
+        above[0] = 0 if above_first is None else above_first
+        out = lines[top:bottom, 1:]
+        np.subtract(chunk[:, :bpp], above[:, :bpp] >> 1, out=out[:, :bpp])
+        if span > bpp:
+            a = chunk[:, :-bpp]
+            b = above[:, bpp:]
+            avg = (a & b) + ((a ^ b) >> 1)
+            np.subtract(chunk[:, bpp:], avg, out=out[:, bpp:])
+    return lines.tobytes()
+
+
+def filter_rows_sub(rows: np.ndarray, bpp: int) -> bytes:
+    """PNG scanlines using filter type 1 (Sub): horizontal byte difference by ``bpp``."""
+    height, span = rows.shape
+    lines = np.empty((height, span + 1), dtype=np.uint8)
+    lines[:, 0] = 1
+    lines[:, 1 : 1 + bpp] = rows[:, :bpp]
+    if span > bpp:
+        np.subtract(rows[:, bpp:], rows[:, :-bpp], out=lines[:, 1 + bpp :])
+    return lines.tobytes()
+
+
 def adler32_combine(first: int, second: int, second_length: int) -> int:
     """The Adler-32 of two byte strings one after the other, from theirs (zlib's own sum)."""
     base = 65521
@@ -290,19 +384,47 @@ def _strip(
     width: int,
     level: int,
     last: bool,
+    *,
+    bit_depth: int = 8,
+    channels: int = 3,
+    filter_mode: str = "adaptive",
 ) -> tuple[bytes, int, int]:
     """Filter and deflate rows ``top`` to ``bottom``, primed with the filtered rows before."""
-    span = width * 3 + 1
+    bytes_per_sample = 2 if bit_depth == 16 else 1
+    bpp = channels * bytes_per_sample
+    row_bytes = width * bpp
+    span = row_bytes + 1
     start = max(0, top - -(-WINDOW // span))
-    read_from = max(0, start - 1)
-    block = np.ascontiguousarray(rows(read_from, bottom), dtype=np.uint8)
-    if block.shape != (bottom - read_from, width, 3):
-        raise ValueError("The picture's rows do not match its size.")
-    block = block.reshape(bottom - read_from, width * 3)
+    needs_prior = filter_mode != "sub"
+    read_from = max(0, start - 1) if needs_prior else start
+    raw_block = rows(read_from, bottom)
+    if bit_depth == 16:
+        block_u16 = np.ascontiguousarray(raw_block, dtype=">u2")
+        expected_shape = (
+            (bottom - read_from, width) if channels == 1 else (bottom - read_from, width, channels)
+        )
+        if block_u16.shape != expected_shape:
+            raise ValueError("The picture's rows do not match its size.")
+        block = block_u16.view(np.uint8).reshape(bottom - read_from, row_bytes)
+    else:
+        block_u8 = np.ascontiguousarray(raw_block, dtype=np.uint8)
+        expected_shape = (
+            (bottom - read_from, width) if channels == 1 else (bottom - read_from, width, channels)
+        )
+        if block_u8.shape != expected_shape:
+            raise ValueError("The picture's rows do not match its size.")
+        block = block_u8.reshape(bottom - read_from, row_bytes)
     prior = None
-    if read_from < start:
+    if needs_prior and read_from < start:
         prior, block = block[0], block[1:]
-    lines = filter_rows(block, prior, 3)
+    if filter_mode == "average":
+        lines = filter_rows_average(block, prior, bpp)
+    elif filter_mode == "sub":
+        lines = filter_rows_sub(block, bpp)
+    elif filter_mode == "adaptive":
+        lines = filter_rows(block, prior, bpp)
+    else:
+        raise ValueError(f"Unsupported PNG filter_mode: {filter_mode!r}")
     cut = (top - start) * span
     prime, lines = lines[:cut][-WINDOW:], lines[cut:]
     return _raw_deflate(lines, prime, last, level), zlib.adler32(lines), len(lines)
@@ -318,15 +440,35 @@ def write_png(
     strip_rows: int = STRIP_ROWS,
     threads: int | None = None,
     cancelled: Callable[[], bool] | None = None,
+    bit_depth: int = 8,
+    color_type: int = 2,
+    filter_mode: str = "adaptive",
+    raw_chunks: bytes = b"",
 ) -> None:
-    """Write an 8-bit RGB PNG of ``size`` whose rows ``rows(top, bottom)`` gives as a
-    (bottom - top) x width x 3 array; it is called from several threads at once. ``options``
-    are the ones Pillow's PNG save takes for metadata (icc_profile, exif, dpi)."""
+    """Write an 8- or 16-bit PNG of ``size`` whose rows ``rows(top, bottom)`` gives as an
+    array of ``bottom - top`` rows; it may be called from several threads at once. ``options``
+    are the ones Pillow's PNG save takes for metadata (icc_profile, exif, dpi); ``raw_chunks``
+    carries pre-built ancillary chunks (used by 16-bit PNG)."""
+    if bit_depth not in (8, 16):
+        raise ValueError(f"Unsupported PNG bit_depth: {bit_depth}")
+    channels = _PNG_COLOR_CHANNELS.get(color_type)
+    if channels is None:
+        raise ValueError(f"Unsupported PNG color_type: {color_type}")
     width, height = size
     threads = threads or workers()
-    before, after = _pillow_chunks("RGB", dict(options or {}))
+    if raw_chunks:
+        before: list[tuple[bytes, bytes]] = []
+        after: list[tuple[bytes, bytes]] = []
+    elif bit_depth == 8:
+        before, after = _pillow_chunks(_PNG_PIL_MODE[color_type], dict(options or {}))
+    else:
+        before, after = [], []
     handle.write(_PNG_SIGNATURE)
-    handle.write(_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+    handle.write(
+        _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0))
+    )
+    if raw_chunks:
+        handle.write(raw_chunks)
     for kind, data in before:
         handle.write(_chunk(kind, data))
     pending = bytearray(zlib.compress(b"", level)[:2])
@@ -339,28 +481,63 @@ def write_png(
             handle.write(_chunk(b"IDAT", bytes(pending[:IDAT_BYTES])))
             del pending[:IDAT_BYTES]
 
-    def collect() -> None:
+    def emit_strip(body: bytes, strip_sum: int, length: int) -> None:
         nonlocal checksum
-        body, strip_sum, length = in_flight.popleft().result()
         checksum = adler32_combine(checksum, strip_sum, length)
         pending.extend(body)
         write_idat(False)
 
-    with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="png") as pool:
-        try:
-            for index, top in enumerate(tops):
-                if cancelled is not None and cancelled():
-                    raise InterruptedError("Cancelled during image export.")
-                bottom = min(height, top + strip_rows)
-                last = index == len(tops) - 1
-                in_flight.append(pool.submit(_strip, rows, top, bottom, width, level, last))
-                while len(in_flight) > 2 * threads:
+    def collect() -> None:
+        emit_strip(*in_flight.popleft().result())
+
+    if len(tops) <= 1 or threads <= 1:
+        for index, top in enumerate(tops):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Cancelled during image export.")
+            bottom = min(height, top + strip_rows)
+            last = index == len(tops) - 1
+            emit_strip(
+                *_strip(
+                    rows,
+                    top,
+                    bottom,
+                    width,
+                    level,
+                    last,
+                    bit_depth=bit_depth,
+                    channels=channels,
+                    filter_mode=filter_mode,
+                )
+            )
+    else:
+        with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="png") as pool:
+            try:
+                for index, top in enumerate(tops):
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError("Cancelled during image export.")
+                    bottom = min(height, top + strip_rows)
+                    last = index == len(tops) - 1
+                    in_flight.append(
+                        pool.submit(
+                            _strip,
+                            rows,
+                            top,
+                            bottom,
+                            width,
+                            level,
+                            last,
+                            bit_depth=bit_depth,
+                            channels=channels,
+                            filter_mode=filter_mode,
+                        )
+                    )
+                    while len(in_flight) > 2 * threads:
+                        collect()
+                while in_flight:
                     collect()
-            while in_flight:
-                collect()
-        finally:
-            for future in in_flight:
-                future.cancel()
+            finally:
+                for future in in_flight:
+                    future.cancel()
     pending.extend(struct.pack(">I", checksum))
     write_idat(True)
     for kind, data in after:

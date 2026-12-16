@@ -1732,7 +1732,7 @@ mod precision_tests {
             "video_task",
         );
         check(
-            number("edit_max_dimension").is_none_or(|v| [512, 768, 1024].contains(&v))
+            number("edit_max_dimension").is_none_or(|v| [0, 512, 768, 1024].contains(&v))
                 && within("edit_steps", 0..=60)
                 && within("edit_seed", 0..=i32::MAX as u64)
                 && text("edit_model_id").is_none_or(|v| v.len() <= 64),

@@ -1,8 +1,9 @@
 import { available } from './comingSoon';
 import { customModels } from './customModels';
+import { fitsFix } from './fixStages';
 import { formatBytes } from './format';
 import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './plan';
-import { PHASES, STEPS, type StepDefinition } from './steps';
+import { PHASES, STEPS, type FixStageKind, type StepDefinition } from './steps';
 import type {
   CatalogModel,
   ContentKind,
@@ -255,15 +256,36 @@ export function lowLightName(strength: number): string {
 const LOWLIGHT_CPU_ROUTES = ['directml:', 'openvino:', 'qnn'];
 
 /**
+ * The CPU peak for the lighter Low light analysis (1.333 MP × 3.67 GB/MP, measured 2026-11-29).
+ * Matches `CPU_LIGHT_PEAK_BYTES` in `lowlight.py`.
+ */
+export const LOWLIGHT_CPU_PEAK_BYTES = 3.67e9 * 1.333;
+
+/**
  * The system memory Low light needs on the CPU. Its model peaked at about 3.67 GB per analysed
  * megapixel there (measured 2026-11-29); the lighter analysis (1333 × 1000 pixels) then takes
  * 4.9 GB, and the engine gives the step half the system memory (`CPU_MEMORY_SHARE` in
- * lowlight.py): about 10 GB. A PC with 8 GB cannot run it.
+ * lowlight.py): about 10 GB. Kept on Windows pending a measured 8 GB Windows CPU run.
  */
-export const LOWLIGHT_CPU_MEMORY = (3.67e9 * 1.333) / 0.5;
+export const LOWLIGHT_CPU_MEMORY = LOWLIGHT_CPU_PEAK_BYTES / 0.5;
+
+/** Lighter-analysis GPU peak (4.5 GiB) and discrete CUDA/ROCm headroom (90 %; `lowlight.py`). */
+export const LOWLIGHT_LIGHT_GPU_BYTES = 4.5 * 1024 ** 3;
+export const LOWLIGHT_GPU_HEADROOM = 0.9;
+/** Discrete CUDA/ROCm floor: 4.5 GiB / 0.90 = 5.0 GiB (6 GB cards run lighter analysis). */
+export const LOWLIGHT_DISCRETE_GPU_MEMORY = LOWLIGHT_LIGHT_GPU_BYTES / LOWLIGHT_GPU_HEADROOM;
+/** Analysis budget above which Low light uses full 1600×1200 analysis (`FULL_ANALYSIS_BUDGET`). */
+export const LOWLIGHT_FULL_ANALYSIS_BUDGET = 7e9;
+
+export const LOWLIGHT_LIGHTER_LABEL = 'Low light · lighter analysis';
+export const LOWLIGHT_LIGHTER_DETAIL = 'Checks a smaller copy and applies the result at full size.';
 
 /** A Mac reports about two thirds of its memory to its GPU: the catalog need is a 16 GB Mac. */
 const LOWLIGHT_MAC_MEMORY = '16 GB';
+
+function isDiscreteCudaOrRocm(device: DeviceInfo | undefined): boolean {
+  return device?.type === 'cuda' || device?.type === 'rocm';
+}
 
 /**
  * The device Low light runs on for the run's device: the CPU entry for a DirectML, OpenVINO or
@@ -278,16 +300,68 @@ export function lowLightDevice(
 }
 
 /**
- * How Low light fits the device it runs on (`lowLightDevice`): on the CPU against
- * `LOWLIGHT_CPU_MEMORY`, on a GPU against the catalog's need (`fitFor`). Its need is the measured
- * total and Safe memory mode saves little of it, so it is never `heavy`: it runs or is too heavy.
+ * Whether Low light uses the lighter analysis (`SMALL_ANALYSIS_PIXELS`) on `device`, matching
+ * `lowlight.py:analysis_budget` and `pixels_for`.
+ */
+export function lowLightUsesLighterAnalysis(
+  device: DeviceInfo | undefined,
+  safeMemory = false,
+): boolean {
+  if (!device?.total_memory) return false;
+  let budget: number;
+  if (device.type === 'cpu') {
+    budget = device.total_memory * 0.5;
+  } else if (device.type === 'mps') {
+    budget = device.total_memory * (safeMemory ? 0.52 : 0.62);
+  } else if (device.type === 'cuda' || device.type === 'rocm' || device.type === 'xpu') {
+    budget = device.total_memory * (safeMemory ? 0.8 : LOWLIGHT_GPU_HEADROOM);
+  } else {
+    budget = device.total_memory;
+  }
+  return budget < LOWLIGHT_FULL_ANALYSIS_BUDGET;
+}
+
+/**
+ * How Low light fits the device it runs on (`lowLightDevice`), matching `lowlight.py:plan_lowlight`:
+ * - CPU (and DirectML/OpenVINO/QNN routed to CPU): total >= `LOWLIGHT_CPU_MEMORY` and free >= `LOWLIGHT_CPU_PEAK_BYTES`.
+ * - Discrete CUDA/ROCm: total and free >= `LOWLIGHT_DISCRETE_GPU_MEMORY` (5 GiB, so 6 GB cards run lighter analysis).
+ * - Apple Silicon (`mps`): catalog need (`vram_estimate_mb = 7450`, keeping 8 GB Macs blocked) and free >= 4.5 GiB.
+ * - Intel XPU / other GPUs: catalog need (`fitFor`), never `heavy`.
  */
 export function lowLightFit(model: CatalogModel | undefined, device: DeviceInfo | undefined): Fit {
   if (!model || !device?.total_memory) return 'unknown';
   if (device.type === 'cpu') {
-    return device.total_memory >= LOWLIGHT_CPU_MEMORY ? 'runs' : 'too_heavy';
+    if (device.total_memory < LOWLIGHT_CPU_MEMORY) return 'too_heavy';
+    if (
+      device.free_memory &&
+      device.free_memory > 0 &&
+      device.free_memory < LOWLIGHT_CPU_PEAK_BYTES
+    ) {
+      return 'too_heavy';
+    }
+    return 'runs';
+  }
+  if (isDiscreteCudaOrRocm(device)) {
+    if (device.total_memory < LOWLIGHT_DISCRETE_GPU_MEMORY) return 'too_heavy';
+    if (
+      device.free_memory &&
+      device.free_memory > 0 &&
+      device.free_memory < LOWLIGHT_DISCRETE_GPU_MEMORY
+    ) {
+      return 'too_heavy';
+    }
+    return 'runs';
   }
   const fit = fitFor(model, device);
+  if (fit === 'too_heavy') return 'too_heavy';
+  if (
+    device.type === 'mps' &&
+    device.free_memory &&
+    device.free_memory > 0 &&
+    device.free_memory < LOWLIGHT_LIGHT_GPU_BYTES
+  ) {
+    return 'too_heavy';
+  }
   return fit === 'heavy' ? 'runs' : fit;
 }
 
@@ -320,8 +394,9 @@ export function shownFit(
 
 /**
  * Where Low light cannot run and what it needs there, for the row's title and the Fix tip:
- * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 10 GB of memory`; on another GPU
- * the catalog's need, `about 7.8 GB of graphics memory`. ``device`` is the device it runs on.
+ * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 10 GB of memory`; on discrete
+ * CUDA/ROCm `6 GB of graphics memory`; on another GPU (such as XPU) the catalog's need,
+ * `about 7.8 GB of graphics memory`. ``device`` is the device it runs on.
  */
 export function lowLightNeed(
   model: CatalogModel | undefined,
@@ -335,12 +410,56 @@ export function lowLightNeed(
       need: `about ${Math.round(LOWLIGHT_CPU_MEMORY / 1e9)} GB of memory`,
     };
   }
+  if (isDiscreteCudaOrRocm(device)) {
+    return {
+      where: 'this device',
+      need: '6 GB of graphics memory',
+    };
+  }
   return {
     where: 'this device',
     need: model?.vram_estimate_mb
       ? `about ${formatBytes(model.vram_estimate_mb * 1024 * 1024)} of graphics memory`
       : 'more graphics memory',
   };
+}
+
+/** Refusal wording with next action when Low light cannot run on `device` (SPEC §10). */
+export function lowLightBlockedReason(device: DeviceInfo | undefined): string {
+  if (device?.type === 'mps') {
+    return `Low light needs ${LOWLIGHT_MAC_MEMORY} of memory on this Mac. Continue without Low light.`;
+  }
+  if (device?.type === 'cpu') {
+    return 'Low light needs more RAM. Continue without Low light.';
+  }
+  return 'Low light needs more GPU memory. Continue without Low light.';
+}
+
+/** Whether at least one available catalog model for `fix` fits `device` (never `too_heavy`). */
+export function fixRowFits(
+  fix: FixStageKind,
+  models: readonly CatalogModel[],
+  device: DeviceInfo | undefined,
+): boolean {
+  if (!device?.total_memory) return true;
+  const candidates = available(models).filter((model) => fitsFix(model, fix));
+  if (candidates.length === 0) return true;
+  return candidates.some((model) => fitFor(model, device) !== 'too_heavy');
+}
+
+/** Refusal copy with next action when no model for `fix` fits `device` (SPEC §11). */
+export function fixRowBlockedReason(fix: FixStageKind, device: DeviceInfo | undefined): string {
+  const memoryKind = device?.type === 'cpu' || device?.type === 'mps' ? 'memory' : 'GPU memory';
+  switch (fix) {
+    case 'jpeg':
+      return `Fix JPEG needs more ${memoryKind}. Continue without Fix JPEG.`;
+    case 'noise':
+      return `Fix noise needs more ${memoryKind}. Continue without Fix noise.`;
+    case 'blur':
+      return `Fix blur needs more ${memoryKind}. Continue without Fix blur.`;
+    case 'colour':
+      return `Colour needs more ${memoryKind}. Continue without Colour.`;
+  }
 }
 export type Smoothing = 'light' | 'medium' | 'strong';
 
@@ -391,9 +510,9 @@ export interface MediaFacts {
   open: boolean;
 }
 
-/** The value of a ticked Dust & scratches row: `Paint…`, `1 mark`, `3 marks`. */
+/** The value of a ticked Dust & scratches row: `Nothing to fix`, `1 mark`, `3 marks`. */
 export function marksValue(marks: number): string {
-  return marks > 0 ? `${marks} ${marks === 1 ? 'mark' : 'marks'}` : 'Paint…';
+  return marks > 0 ? `${marks} ${marks === 1 ? 'mark' : 'marks'}` : 'Nothing to fix';
 }
 
 /** The value's `title`; with several photos it adds how many have marks. */

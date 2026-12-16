@@ -303,6 +303,7 @@ export function allTitle({
   incompatibleNote,
   settings,
   runnableMedia,
+  editPaintedCount,
 }: {
   planState: PlanState;
   anyDownloadBlockingStart: boolean;
@@ -320,7 +321,10 @@ export function allTitle({
   incompatibleNote: string;
   settings: Pick<UiSettings, 'task' | 'edit_seed'>;
   runnableMedia: readonly MediaItem[];
+  editPaintedCount?: number;
 }) {
+  const painted =
+    editPaintedCount ?? queueableMedia.filter((media) => (media.step_areas?.edit ?? 0) > 0).length;
   return planState.status === 'error'
     ? 'Could not work out the plan. Try again.'
     : anyDownloadBlockingStart
@@ -341,7 +345,7 @@ export function allTitle({
                     ? skippedUnreadableNote ||
                       incompatibleNote ||
                       (settings.task === 'edit'
-                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.${painted > 0 ? ` ${painted} of them have a painted area and change only there.` : ''}`
                         : '')
                     : queueableMedia.length === 0 && runnableMedia.length > 0
                       ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
@@ -357,9 +361,9 @@ export function allPhrase({
   queueableMedia: readonly MediaItem[];
   settings: Pick<UiSettings, 'task'>;
 }) {
-  return `${startVerb === 'start video' ? 'start' : startVerb} all ${queueableMedia.length}${
-    settings.task === 'video' ? (queueableMedia.length === 1 ? ' video' : ' videos') : ''
-  }`;
+  const verb = startVerb === 'start video' ? 'upscale' : startVerb;
+  void settings;
+  return `${verb} all ${queueableMedia.length}`;
 }
 
 export function lockReason({ cancelling }: { cancelling: boolean }) {
@@ -393,11 +397,9 @@ export function headBlockReason({
             ? 'Working out the plan…'
             : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
               ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
-              : snapshot.runtime.worker !== 'ready'
-                ? 'The processing engine is not ready yet.'
-                : !settings.task
-                  ? 'Choose a task before starting.'
-                  : '';
+              : !settings.task
+                ? 'Choose a task before starting.'
+                : '';
 }
 
 export function tailBlockReason({

@@ -95,6 +95,110 @@ pub fn open_edit_link(
 }
 
 #[tauri::command]
+pub async fn preview_edit_memory(
+    state: State<'_, Arc<AppState>>,
+    device: String,
+    candidates: Vec<Value>,
+    runtime_path: String,
+) -> AppResult<crate::editing::EditMemoryPreviewReply> {
+    ensure_edit_can_start(&state)?;
+    if !lock(&state.engine)?.as_ref().is_some_and(|engine| {
+        engine
+            .features
+            .iter()
+            .any(|feature| feature == crate::editing::EDIT_PREVIEW_FEATURE)
+    }) {
+        return Err(AppError::Worker(
+            "This engine cannot check edit memory.".into(),
+        ));
+    }
+    if !lock(&state.capabilities)?
+        .devices
+        .iter()
+        .any(|entry| entry.id == device)
+    {
+        return Err(AppError::Validation(
+            "The selected editing device is unavailable.".into(),
+        ));
+    }
+    let native_runtime = edit_runtime(&state, &runtime_path).ok();
+    let root = state.model_root();
+    let (models, addons, _) = crate::editing::setup_entries_in(&root)?;
+    let custom = lock(&state.settings)?.custom_edit_model.clone();
+    let mut inputs = Vec::new();
+    for mut input in candidates.into_iter().take(models.len() + 1) {
+        let Some(id) = input.get("model_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if id == crate::editing::CUSTOM_EDIT_MODEL_ID {
+            let Some(spec) = crate::editing::find_family_spec(&custom.family) else {
+                continue;
+            };
+            input["family"] = json!(custom.family);
+            input["custom_files"] = json!(crate::editing::custom_role_entries(spec, &custom)
+                .into_iter()
+                .map(|(role, _, path)| (role, path))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            input["missing_bytes"] = json!(0);
+        } else {
+            let Some(model) = models
+                .iter()
+                .find(|model| model.model_id == id && !model.is_coming_soon())
+            else {
+                continue;
+            };
+            let mut missing = crate::editing::missing_bytes(&root, model);
+            if let Some(addon) = input
+                .get("speed")
+                .and_then(Value::as_str)
+                .and_then(|speed| crate::editing::speed_addon(&addons, &model.family, speed))
+            {
+                missing += crate::editing::missing_bytes(&root, addon);
+            }
+            input["missing_bytes"] = json!(missing);
+            if let Some(object) = input.as_object_mut() {
+                object.remove("custom_files");
+                object.remove("family");
+            }
+        }
+        inputs.push(input);
+    }
+    let request_id = Uuid::new_v4().to_string();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    lock(&state.edit_previews)?.insert(request_id.clone(), sender);
+    let sent = worker::send(
+        &state,
+        &json!({
+            "type": "edit_memory_preview_request",
+            "data": {
+            "request_id": request_id,
+            "device": device,
+            "runtime_path": native_runtime,
+            "candidates": inputs
+        }
+        }),
+    );
+    let result = match sent {
+        Ok(()) => tokio::time::timeout(Duration::from_secs(8), receiver)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                AppError::Worker("The engine did not answer the edit memory check.".into())
+            }),
+        Err(error) => Err(error),
+    };
+    lock(&state.edit_previews)?.remove(&request_id);
+    let reply: crate::editing::EditMemoryPreviewReply = serde_json::from_value(result?)?;
+    if reply.device != device {
+        return Err(AppError::Worker(
+            "Received memory readings for a different device.".into(),
+        ));
+    }
+    Ok(reply)
+}
+
+#[tauri::command]
 pub async fn start_edit(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
@@ -211,7 +315,14 @@ pub(crate) fn start_edit_checked(
         .iter()
         .find(|device| device.id == input.device)
         .cloned()
-        .ok_or_else(|| AppError::Validation("The selected editing GPU is unavailable.".into()))?;
+        .ok_or_else(|| {
+            AppError::Validation("The selected editing device is unavailable.".into())
+        })?;
+    if device.is_integrated && device.id != "mps" && !model.cpu_only {
+        return Err(AppError::Validation(
+            "Editing on this device needs a CPU model. Use Mage-Flow or use Fix.".into(),
+        ));
+    }
     validate_edit_expert(
         &device,
         edit_vram_limit_mb,
@@ -219,15 +330,23 @@ pub(crate) fn start_edit_checked(
         edit_allow_over_minimum,
         lock(&state.engine)?.as_ref(),
     )?;
-    crate::editing::validate_edit_memory(
-        &model,
-        &capabilities,
-        &device,
-        input.max_dimension,
-        edit_allow_any_size,
-        edit_allow_over_minimum,
-    )
-    .map_err(AppError::Validation)?;
+    let has_live_edit_plan = lock(&state.engine)?.as_ref().is_some_and(|engine| {
+        engine
+            .features
+            .iter()
+            .any(|feature| feature == crate::editing::EDIT_PREVIEW_FEATURE)
+    });
+    if !has_live_edit_plan {
+        crate::editing::validate_edit_memory(
+            &model,
+            &capabilities,
+            &device,
+            input.max_dimension,
+            edit_allow_any_size,
+            edit_allow_over_minimum,
+        )
+        .map_err(AppError::Validation)?;
+    }
     let runtime = if model.runtime.as_deref() == Some("kandinsky5_i2i") {
         PathBuf::from("kandinsky5_i2i")
     } else {
@@ -349,6 +468,7 @@ pub(crate) fn start_edit_checked(
                     reference_paths.to_vec(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                    edit.edit_exact_size = has_live_edit_plan;
                     edit.expected_output_dir_identity = Some(destination.identity);
                     edit.expected_source_file_identity = launch_binding
                         .and_then(|binding| binding.source_file_id)
@@ -695,6 +815,7 @@ fn build_edit_request(
         edit_vram_limit_mb,
         edit_allow_any_size,
         edit_allow_over_minimum,
+        edit_exact_size: false,
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
         mask_path,
@@ -4579,6 +4700,16 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             && !has(SLOW_MOTION_FEATURE))
         .then_some(SLOW_MOTION_UNSUPPORTED),
         Some("edit_job_request") => {
+            if data["edit_exact_size"] == true && !has(crate::editing::EDIT_PREVIEW_FEATURE) {
+                return Some(
+                    "This engine cannot check the saved edit. Use the current engine or use Fix.",
+                );
+            }
+            if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
+                return Some(
+                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.",
+                );
+            }
             if data["mask_path"]
                 .as_str()
                 .is_some_and(|mask| !mask.is_empty())
@@ -9893,10 +10024,24 @@ pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str 
     }
 }
 
+pub(crate) fn is_allowed_download_page_url(url: &str) -> bool {
+    url == DOWNLOAD_PAGE_URL
+        || url == crate::portable_copy::DOWNLOAD_PAGE_URL
+        || url == "https://localsr.com/download"
+}
+
 #[tauri::command]
-pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
-    let url = download_page_for(&state.paths);
-    open_detached_coded(url, url, "could not open the download page")
+pub fn open_download_page(state: State<'_, Arc<AppState>>, url: Option<String>) -> AppResult<()> {
+    if let Some(requested) = url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_allowed_download_page_url(requested) {
+            return Err(AppError::Validation(
+                "That is not LocalSR's download page.".into(),
+            ));
+        }
+        return open_detached_coded(requested, requested, "could not open the download page");
+    }
+    let target = download_page_for(&state.paths);
+    open_detached_coded(target, target, "could not open the download page")
 }
 
 /// Show a portable copy's data folder in the system's file manager. Not locked while a job
@@ -9930,6 +10075,29 @@ pub fn open_privacy_page() -> AppResult<()> {
         PRIVACY_PAGE_URL,
         PRIVACY_PAGE_URL,
         "could not open the privacy page",
+    )
+}
+
+pub(crate) const LICENCES_PAGE_URL: &str =
+    "https://github.com/HerRei/local-upscale/blob/main/THIRD_PARTY_NOTICES.md";
+
+#[tauri::command]
+pub fn open_licences_page() -> AppResult<()> {
+    open_detached_coded(
+        LICENCES_PAGE_URL,
+        LICENCES_PAGE_URL,
+        "could not open the licences page",
+    )
+}
+
+pub(crate) const SOURCE_CODE_URL: &str = "https://github.com/HerRei/local-upscale";
+
+#[tauri::command]
+pub fn open_source_page() -> AppResult<()> {
+    open_detached_coded(
+        SOURCE_CODE_URL,
+        SOURCE_CODE_URL,
+        "could not open the source code page",
     )
 }
 
@@ -10376,6 +10544,16 @@ fn prepare_start_input(
     validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    if input
+        .step_stages
+        .iter()
+        .any(|selection| selection.step == "dereflect")
+        && !(input.device == "mps" || input.device == "cuda" || input.device.starts_with("cuda:"))
+    {
+        return Err(AppError::Validation(
+            "Reflections needs Apple silicon or a CUDA or ROCm graphics card.".into(),
+        ));
+    }
     // Lock order: `catalog` before `engine`. Both guards live to the end of this statement;
     // nothing may take `catalog` while it holds `engine` (see `queued_engine_refusal`).
     validate_photo_bundle_engine(
@@ -10500,7 +10678,8 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         return Err(AppError::Validation("unknown video task".into()));
     }
     // Zero steps means the chosen model's own default.
-    if !steps.param_has_int_choice("edit", "max_dimension", settings.edit_max_dimension)
+    if (settings.edit_max_dimension != 0
+        && !steps.param_has_int_choice("edit", "max_dimension", settings.edit_max_dimension))
         || !steps.param_ui_int_in_range("edit", "steps", settings.edit_steps)
         || !steps.param_int_in_range("edit", "seed", settings.edit_seed)
         || settings.edit_model_id.len() > 64
@@ -12355,7 +12534,9 @@ fn apply_effective_tile_size(
     }
     for step in step_models {
         if let Some(model) = find_model(&step.model_id) {
-            stage_models.push(model);
+            if model_uses_job_tile_size(model) {
+                stage_models.push(model);
+            }
         }
     }
     if stage_models.is_empty() {
@@ -12369,9 +12550,36 @@ fn apply_effective_tile_size(
     Ok(())
 }
 
-/// Whether 512 px tiles fit: every model has a catalog memory estimate and no shared tile
+/// Whether a catalog model runs through the tiled image engine (`tile_size`).
+/// Step models with their own geometry (background removal, inpainting, RAW denoise,
+/// diagnosis, low light, face recovery, text) never use the job's tile size and must not
+/// veto 512 px tiles for tiled stages.
+fn model_uses_job_tile_size(model: &crate::types::CatalogModel) -> bool {
+    const UNTILED_STAGES: &[&str] = &[
+        "background",
+        "inpaint",
+        "rawdenoise",
+        "diagnosis",
+        "lowlight",
+        "face_recovery",
+        "text",
+        "raw",
+    ];
+    if !model.stage.is_empty() {
+        return !UNTILED_STAGES.contains(&model.stage.as_str());
+    }
+    if model.purposes.is_empty() {
+        return true;
+    }
+    !model
+        .purposes
+        .iter()
+        .all(|purpose| UNTILED_STAGES.contains(&purpose.as_str()))
+}
+
+/// Whether 512 px tiles fit: every tiled model has a catalog memory estimate and no shared tile
 /// statistics, Core ML takes the tile with its halo, and `free_memory` is at least four times
-/// the largest estimate (4 GiB at least).
+/// the largest tiled estimate (4 GiB at least). Untiled step models are ignored.
 fn large_tile_fits(
     free_memory: u64,
     is_coreml: bool,
@@ -12386,8 +12594,13 @@ fn large_tile_fits(
     if free_memory == 0 || models.is_empty() {
         return false;
     }
+    let mut has_tiled = false;
     let mut max_vram_mb = 0u64;
     for model in models {
+        if !model_uses_job_tile_size(model) {
+            continue;
+        }
+        has_tiled = true;
         if model.shared_tile_statistics || model.vram_estimate_mb == 0 {
             return false;
         }
@@ -12400,6 +12613,9 @@ fn large_tile_fits(
             }
         }
         max_vram_mb = max_vram_mb.max(model.vram_estimate_mb);
+    }
+    if !has_tiled {
+        return false;
     }
     let required_bytes = max_vram_mb
         .saturating_mul(1024 * 1024)
@@ -12440,10 +12656,12 @@ pub(crate) fn tile_at_turn(state: &AppState, request_json: &str) -> AppResult<Op
         let mut models = Vec::new();
         for stage in data["stages"].as_array().into_iter().flatten() {
             let id = stage["model_id"].as_str().unwrap_or_default();
+            let is_step_stage = stage.get("step").is_some_and(Value::is_string);
             match catalog.models.iter().find(|model| model.model_id == id) {
+                Some(model) if is_step_stage && !model_uses_job_tile_size(model) => {}
                 Some(model) => models.push(model),
-                // A step without a catalog model of its own (a filter) adds no memory.
-                None if stage.get("step").is_some_and(Value::is_string) => {}
+                // A step without a catalog model of its own (a filter or native bundle) adds no tiled memory.
+                None if is_step_stage => {}
                 None => return Ok(None),
             }
         }

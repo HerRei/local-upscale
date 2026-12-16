@@ -5,11 +5,19 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
 from localsr.protocol.messages import VideoMemoryStatus
 
-GiB = 2**30
+if TYPE_CHECKING:
+    from localsr.core.model_catalog import CatalogVideoModel
+
+GIB = 1024**3
+# Measured 1080p host-RAM footprints from model_catalog.py (SPEC §1).
+_SEEDVR2_3B_Q4_HOST_1080P_BYTES = int(7.1 * GIB)
+_SEEDVR2_7B_HOST_1080P_BYTES = int(11.3 * GIB)
 
 
 @dataclass(frozen=True)
@@ -20,6 +28,237 @@ class SeedMemoryPlan:
     blocks_to_swap: int
     offload_tensors: bool
     keep_dit_resident: bool = False
+
+
+@dataclass(frozen=True)
+class VideoPlanPreview:
+    """Weight-free admission and preset preview shared by the worker and UI (SPEC 'One decision')."""
+
+    model_id: str
+    engine_kind: str
+    execution_unit: str
+    plan: str
+    size: int
+    missing_bytes: int
+    required_gpu_bytes: int
+    available_gpu_bytes: int
+    required_host_bytes: int
+    available_host_bytes: int
+    admitted: bool
+    preset_eligible: bool
+    reason_code: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_id": self.model_id,
+            "engine_kind": self.engine_kind,
+            "execution_unit": self.execution_unit,
+            "plan": self.plan,
+            "size": self.size,
+            "missing_bytes": self.missing_bytes,
+            "required_bytes": {
+                "gpu": self.required_gpu_bytes,
+                "host": self.required_host_bytes,
+            },
+            "available_bytes": {
+                "gpu": self.available_gpu_bytes,
+                "host": self.available_host_bytes,
+            },
+            "admitted": self.admitted,
+            "preset_eligible": self.preset_eligible,
+            "reason_code": self.reason_code,
+            "reason": self.reason,
+        }
+
+
+def is_seedvr2_7b(model_id: str) -> bool:
+    return "7b" in model_id.lower()
+
+
+def _missing_bundle_bytes(model: CatalogVideoModel, installed_files: Iterable[str]) -> int:
+    present = set(installed_files)
+    seen: set[str] = set()
+    total = 0
+    for entry in model.files:
+        key = entry.filename
+        if key in seen:
+            continue
+        seen.add(key)
+        if key not in present:
+            total += int(entry.size_bytes)
+    return total
+
+
+def preview_video_bundle(
+    model: CatalogVideoModel,
+    *,
+    device_id: str,
+    video_engines: Sequence[str],
+    total_gpu_bytes: int = 0,
+    free_gpu_bytes: int = 0,
+    total_ram_bytes: int = 0,
+    free_ram_bytes: int = 0,
+    low_memory: bool = True,
+    target_resolution: int = 1080,
+    installed_files: Iterable[str] = (),
+) -> VideoPlanPreview:
+    """Evaluate one temporal video bundle without loading weights.
+
+    Mirrors the worker's device, catalog-floor, FP8-on-Mac, and host-RAM gates so
+    the desktop presets and library use the exact same verdict as `_run_video_job`.
+    """
+    backend = device_id.split(":", 1)[0].lower()
+    is_cuda = backend == "cuda"
+    is_mps = backend == "mps"
+    unit = "Apple GPU" if is_mps else ("GPU" if is_cuda else "")
+    missing = _missing_bundle_bytes(model, installed_files)
+    # SeedVR2-7B variants are manual Labs choices only, never automatic defaults (SPEC §1).
+    preset_ok = not is_seedvr2_7b(model.model_id)
+
+    req_gpu = int(model.min_vram_gb * GIB) if is_cuda else 0
+    req_host = int(model.min_unified_memory_gb * GIB) if is_mps else 0
+    if model.engine_kind == "seedvr2" and is_cuda and target_resolution >= 1080:
+        if is_seedvr2_7b(model.model_id):
+            req_host = _SEEDVR2_7B_HOST_1080P_BYTES
+        elif low_memory and "q4" in model.model_id.lower():
+            req_host = _SEEDVR2_3B_Q4_HOST_1080P_BYTES
+
+    def blocked(code: str, reason: str) -> VideoPlanPreview:
+        return VideoPlanPreview(
+            model_id=model.model_id,
+            engine_kind=model.engine_kind,
+            execution_unit=unit,
+            plan="blocked",
+            size=target_resolution,
+            missing_bytes=missing,
+            required_gpu_bytes=req_gpu,
+            available_gpu_bytes=free_gpu_bytes if is_cuda else 0,
+            required_host_bytes=req_host,
+            available_host_bytes=free_ram_bytes,
+            admitted=False,
+            preset_eligible=False,
+            reason_code=code,
+            reason=reason,
+        )
+
+    if model.engine_kind not in video_engines:
+        return blocked("engine_unavailable", f"This installation can't run {model.name}.")
+
+    if not (is_cuda or is_mps):
+        return blocked(
+            "unsupported_device",
+            "Redraw isn't available on this device. Use Per frame.",
+        )
+
+    if is_mps and ("mps" in model.unsupported_backends or "fp8" in model.model_id.lower()):
+        return blocked(
+            "fp8_unsupported_on_mac",
+            "FP8 needs an NVIDIA or AMD graphics card. Use SeedVR2-3B Q4.",
+        )
+
+    if is_cuda and "cuda" in model.unsupported_backends:
+        return blocked(
+            "unsupported_device",
+            "Redraw isn't available on this device. Use Per frame.",
+        )
+
+    if is_mps:
+        installed_gb = round(total_ram_bytes / GIB) if total_ram_bytes > 0 else 0
+        if (
+            model.min_unified_memory_gb > 0
+            and installed_gb > 0
+            and installed_gb < model.min_unified_memory_gb
+        ):
+            return blocked(
+                "mac_too_small",
+                f"{model.name} needs {model.min_unified_memory_gb} GB of memory on this Mac. "
+                f"This Mac has {installed_gb} GB.",
+            )
+    elif is_cuda:
+        installed_gpu_gb = round(total_gpu_bytes / GIB) if total_gpu_bytes > 0 else 0
+        if model.min_vram_gb > 0 and installed_gpu_gb > 0 and installed_gpu_gb < model.min_vram_gb:
+            return blocked(
+                "gpu_too_small",
+                f"{model.name} needs {model.min_vram_gb} GB of GPU memory. "
+                f"This card has {installed_gpu_gb} GB.",
+            )
+        if req_host > 0 and free_ram_bytes > 0 and free_ram_bytes < req_host:
+            needed_gb = req_host / GIB
+            free_gb = free_ram_bytes / GIB
+            return blocked(
+                "host_shortage",
+                f"{model.name} needs {needed_gb:.1f} GB of free RAM. {free_gb:.1f} GB is free now.",
+            )
+
+    if model.engine_kind == "seedvr2":
+        seed_plan = seed_memory_plan(device_id, low_memory)
+        plan_name = "shared" if is_mps else ("reduced" if seed_plan.low_memory else "full")
+    elif model.engine_kind == "flashvsr":
+        plan_name = "tiled"
+    else:
+        plan_name = "shared" if is_mps else "tiled"
+
+    return VideoPlanPreview(
+        model_id=model.model_id,
+        engine_kind=model.engine_kind,
+        execution_unit=unit,
+        plan=plan_name,
+        size=target_resolution,
+        missing_bytes=missing,
+        required_gpu_bytes=req_gpu,
+        available_gpu_bytes=free_gpu_bytes if is_cuda else 0,
+        required_host_bytes=req_host,
+        available_host_bytes=free_ram_bytes,
+        admitted=True,
+        preset_eligible=preset_ok,
+    )
+
+
+def choose_video_bundle_from_preview(
+    previews: Sequence[VideoPlanPreview],
+    quality: str,
+    *,
+    device_id: str,
+    total_gpu_bytes: int = 0,
+    total_ram_bytes: int = 0,
+) -> VideoPlanPreview | None:
+    """Pick the preset video bundle from admitted weight-free previews (SPEC §1, §7)."""
+    eligible = [p for p in previews if p.admitted and p.preset_eligible]
+    if not eligible:
+        return None
+    by_id = {p.model_id: p for p in eligible}
+    flash = next((p for p in eligible if p.engine_kind == "flashvsr"), None)
+    kvsr = next((p for p in eligible if p.engine_kind == "kandinsky_vsr"), None)
+
+    if quality == "quick":
+        for candidate in (flash, by_id.get("seedvr2_3b_q4"), kvsr):
+            if candidate is not None:
+                return candidate
+        return next((p for p in eligible if p.engine_kind == "seedvr2"), eligible[0])
+
+    backend = device_id.split(":", 1)[0].lower()
+    if backend == "mps":
+        ram_gb = total_ram_bytes / GIB if total_ram_bytes > 0 else 0.0
+        order = (
+            ("seedvr2_3b", "seedvr2_3b_q4") if ram_gb >= 48.0 else ("seedvr2_3b_q4", "seedvr2_3b")
+        )
+    else:
+        vram_gb = total_gpu_bytes / GIB if total_gpu_bytes > 0 else 0.0
+        if vram_gb >= 22.0:
+            order = ("seedvr2_3b", "seedvr2_3b_fp8", "seedvr2_3b_q4")
+        elif vram_gb >= 14.0:
+            order = ("seedvr2_3b_fp8", "seedvr2_3b_q4", "seedvr2_3b")
+        else:
+            order = ("seedvr2_3b_q4", "seedvr2_3b_fp8", "seedvr2_3b")
+
+    for model_id in order:
+        if model_id in by_id:
+            return by_id[model_id]
+    for fallback in (flash, kvsr):
+        if fallback is not None:
+            return fallback
+    return next((p for p in eligible if p.engine_kind == "seedvr2"), eligible[0])
 
 
 def seed_memory_plan(
@@ -44,14 +283,14 @@ def seed_memory_plan(
 
     width, height = output_size or (1280, 720)
     pixels = width * height
-    # L4 measured a +3.2 GiB peak with resident 3B FP8. Keep workspace for
+    # L4 measured a +3.2 GIB peak with resident 3B FP8. Keep workspace for
     # both VAE and diffusion on top of weights, including full-frame buffers.
-    activation_bytes = int((3.5 + 2 * pixels / (1280 * 720)) * GiB)
+    activation_bytes = int((3.5 + 2 * pixels / (1280 * 720)) * GIB)
     keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
-    spare = free_bytes - (dit_bytes if keep_resident else GiB)
-    # A 512 px tile alone requested 8.44 GiB on T4. Leave it as a bench
+    spare = free_bytes - (dit_bytes if keep_resident else GIB)
+    # A 512 px tile alone requested 8.44 GIB on T4. Leave it as a bench
     # option while its quality and allocator requirements are measured.
-    tile = 256 if spare >= activation_bytes + 3 * GiB else 128
+    tile = 256 if spare >= activation_bytes + 3 * GIB else 128
     clip_frames = 5
     if (
         os.environ.get("LSR_SEEDVR2_CUDA_BATCH9") == "1"
@@ -65,9 +304,9 @@ def seed_memory_plan(
 
 def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:
     # Round above the measured 3B Q4 PyTorch 540p and 720p peaks. The MLX
-    # model remains allocated during VAE decode, with +1.86 GiB seen at 540p.
+    # model remains allocated during VAE decode, with +1.86 GIB seen at 540p.
     pixels = output_size[0] * output_size[1]
-    return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GiB)
+    return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GIB)
 
 
 def read_memory(device: str) -> dict:

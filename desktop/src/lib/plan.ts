@@ -547,7 +547,7 @@ export function resolvePlan(
           installed: bundle.installed,
           canDownload: !bundle.installed && bundle.automated_download_allowed,
           needsFile: !bundle.installed && !bundle.automated_download_allowed,
-          sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+          sizeBytes: bundle.installed ? 0 : (bundle.missing_size_bytes ?? bundle.total_size_bytes),
         },
         step,
       );
@@ -664,7 +664,7 @@ export function resolvePlan(
       installed: video.installed,
       canDownload: !video.installed && video.automated_download_allowed,
       needsFile: !video.installed && !video.automated_download_allowed,
-      sizeBytes: video.installed ? 0 : video.total_size_bytes,
+      sizeBytes: video.installed ? 0 : (video.missing_size_bytes ?? video.total_size_bytes),
     });
   } else if (
     settings.task === 'upscale' &&
@@ -704,7 +704,7 @@ export function resolvePlan(
       installed: bundle.installed,
       canDownload: !bundle.installed && bundle.automated_download_allowed,
       needsFile: !bundle.installed && !bundle.automated_download_allowed,
-      sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+      sizeBytes: bundle.installed ? 0 : (bundle.missing_size_bytes ?? bundle.total_size_bytes),
     });
   } else {
     const primary = byId(settings.selected_model_id);
@@ -762,7 +762,9 @@ export function resolvePlan(
       installed: interpolation.installed,
       canDownload: !interpolation.installed && interpolation.automated_download_allowed,
       needsFile: !interpolation.installed && !interpolation.automated_download_allowed,
-      sizeBytes: interpolation.installed ? 0 : interpolation.total_size_bytes,
+      sizeBytes: interpolation.installed
+        ? 0
+        : (interpolation.missing_size_bytes ?? interpolation.total_size_bytes),
     };
     if (settings.video_interpolation_order === 'before_upscale')
       stages.splice(leadingSteps, 0, stage);
@@ -790,7 +792,9 @@ export function resolvePlan(
       installed: audioModel.installed,
       canDownload: !audioModel.installed && audioModel.automated_download_allowed,
       needsFile: !audioModel.installed && !audioModel.automated_download_allowed,
-      sizeBytes: audioModel.installed ? 0 : audioModel.total_size_bytes,
+      sizeBytes: audioModel.installed
+        ? 0
+        : (audioModel.missing_size_bytes ?? audioModel.total_size_bytes),
     });
   }
   return stages;
@@ -1062,7 +1066,8 @@ export function choosePresetModel(
           (pins[presetSlot(task, content, quality)] ??
             (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
       );
-  if (pinned) return pinned;
+  // SPEC §11: Skip a saved pin that won't fit this machine for this job while preserving the pin.
+  if (pinned && fitFor(pinned, device) !== 'too_heavy') return pinned;
   const eligible = candidates.filter(
     (model) =>
       presetMayPick(model) &&
@@ -1072,10 +1077,36 @@ export function choosePresetModel(
   if (restoring) return rankForQuality(eligible, quality)[0];
   const bestMatch = Math.max(0, ...eligible.map((model) => contentMatch(model, content)));
   const topMatched = eligible.filter((model) => contentMatch(model, content) === bestMatch);
+  const npuArchs = snapshot.capabilities?.npu_architectures ?? undefined;
   const ranked = device
-    ? rankUpscalersForHardware(topMatched, quality, device)
+    ? rankUpscalersForHardware(topMatched, quality, device, npuArchs)
     : rankForQuality(topMatched, quality);
   return ranked[0];
+}
+
+/** SPEC §11: Notice when a saved pin fails fit on the current machine and is skipped for this job. */
+export function skippedPinNotice(
+  snapshot: AppSnapshot,
+  task: TaskKind,
+  quality: 'quick' | 'best',
+  content: ContentKind = 'photo',
+  pins: Record<string, string> = {},
+  videoTask: 'upscale' | 'denoise' = 'upscale',
+  device?: DeviceInfo,
+): string | undefined {
+  const restoring = task === 'denoise' || (task === 'video' && videoTask === 'denoise');
+  if (restoring || !device) return undefined;
+  const candidates = modelsForTask(snapshot, task, videoTask);
+  const pinned = candidates.find(
+    (model) =>
+      model.model_id ===
+      (pins[presetSlot(task, content, quality)] ??
+        (content === 'astro' ? pins[presetSlot(task, 'photo', quality)] : undefined)),
+  );
+  if (!pinned || fitFor(pinned, device) !== 'too_heavy') return undefined;
+  const replacement = choosePresetModel(snapshot, task, quality, content, pins, videoTask, device);
+  if (!replacement || replacement.model_id === pinned.model_id) return undefined;
+  return `${displayName(pinned)} won’t fit here. Using ${displayName(replacement)} for this job.`;
 }
 
 /** Download size for a preset, counting each model once. */

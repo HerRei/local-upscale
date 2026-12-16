@@ -107,6 +107,7 @@ target_height
 png_base64
 
 # Framework callbacks and third-party object attributes.
+_.__torch_dispatch__  # PyTorch calls the profiling mode from its dispatcher
 _.MAX_IMAGE_PIXELS  # Pillow reads this only in the isolated export-preview child
 _.do_GET  # http.server handler
 _.log_message  # http.server handler
@@ -225,6 +226,8 @@ _.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry
 # Model library times (engine feature model_speeds): the request message the Rust host sends,
 # parsed through the schema by request_validation.validate_model_speeds_request.
 ModelSpeedsRequest
+# Photo bundle memory preview (engine feature photo_plan_preview): sent by the Rust host.
+PhotoPlanRequest
 
 # Catalog weight measured against Real-ESRGAN x4 (task M0): exported with the catalog by
 # asdict and read by the model library's time estimate.
@@ -306,3 +309,16 @@ media_id
 convert_runner_dit_to_mlx
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
 describe_mlx_runtime
+
+# Weight-free Low light planner and bundle missing-byte helper shared with tests and parity checks.
+LowLightPlan
+admitted
+execution_device
+plan_lowlight
+bundle_missing_bytes
+
+# HardwareTier enum member kept aligned with desktop hardwarePreset.ts (SPEC §7/§9), and
+# PlanPreviewInfo fields serialized via dataclasses.asdict() in protocol/messages.py.
+IGPU_SMALL
+recommended_quick_id
+recommended_best_id

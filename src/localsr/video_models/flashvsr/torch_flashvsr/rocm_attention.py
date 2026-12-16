@@ -4,6 +4,7 @@
 # backend dispatch via FLASHVSR_ATTENTION, and formatted for repository lint rules.
 """Block-sparse execution of the official 128-token LCSA block mask."""
 
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -13,6 +14,10 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
+
+from . import triton_attention
+
+logger = logging.getLogger(__name__)
 
 SDPBackend: Any = None
 sdpa_kernel: Any = None
@@ -275,6 +280,135 @@ def gather_attention(
     return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
 
 
+def _import_sageattn():
+    """Import optional ``sageattention.sageattn`` (e.g. IxMxAMAR/SageAttention-RDNA4)."""
+    try:
+        from sageattention import sageattn  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "FLASHVSR_ATTENTION=sage_rdna4 requires the optional 'sageattention' package "
+            "(e.g. IxMxAMAR/SageAttention-RDNA4 for gfx120x)."
+        ) from exc
+    return sageattn
+
+
+def gather_attention_bucketed(
+    q,
+    k,
+    v,
+    mask,
+    *,
+    precision: str = "native",
+    chunk_bytes: int = GATHER_CHUNK_BYTES,
+    use_sage: bool = False,
+):
+    """Count-bucketed pure-PyTorch block-sparse attention with mask-free SDPA on full blocks.
+
+    Groups query-block rows by their exact active key-block count ``c`` using a single tiny
+    CPU transfer of the 1-D ``counts`` vector. When ``Sk`` is a multiple of ``BLOCK_SIZE``
+    (always true in FlashVSR), every row in bucket ``c`` attends to exactly ``c * BLOCK_SIZE``
+    valid keys, so ``attn_mask=None`` and SDPA dispatches directly to FlashAttention / AOTriton
+    (or optional ``sageattn`` when ``use_sage=True``) with zero wasted padded keys and zero
+    additive bias allocation.
+    """
+    if chunk_bytes <= 0:
+        raise ValueError(f"chunk_bytes must be positive, got {chunk_bytes}")
+    sage_fn = _import_sageattn() if use_sage else None
+    B, H, Sq, D = q.shape
+    Sk = k.shape[2]
+    if Sq == 0 or Sk == 0 or B == 0 or H == 0:
+        return torch.zeros_like(q)
+
+    n_q = (Sq + BLOCK_SIZE - 1) // BLOCK_SIZE
+    n_k = (Sk + BLOCK_SIZE - 1) // BLOCK_SIZE
+    pad_q = n_q * BLOCK_SIZE - Sq
+    pad_k = n_k * BLOCK_SIZE - Sk
+    q_pad = F.pad(q, (0, 0, 0, pad_q)) if pad_q else q
+    k_pad = F.pad(k, (0, 0, 0, pad_k)) if pad_k else k
+    v_pad = F.pad(v, (0, 0, 0, pad_k)) if pad_k else v
+
+    q_blocks = q_pad.reshape(B, H, n_q, BLOCK_SIZE, D)
+    k_blocks = k_pad.reshape(B, H, n_k, BLOCK_SIZE, D)
+    v_blocks = v_pad.reshape(B, H, n_k, BLOCK_SIZE, D)
+
+    out_dtype = q.dtype
+    compute_dtype = cpu_sdpa_compute_dtype(out_dtype, q.device, precision=precision)
+    elem_bytes = 4 if compute_dtype == torch.float32 else q.element_size()
+
+    R_total = B * H * n_q
+    out_blocks = torch.zeros((R_total, BLOCK_SIZE, D), dtype=out_dtype, device=q.device)
+    flat_mask = mask.reshape(R_total, n_k)
+    counts = flat_mask.sum(dim=-1)
+
+    # Single tiny host transfer to discover active bucket sizes without per-chunk GPU syncs.
+    counts_cpu = counts.to(device="cpu", dtype=torch.int64).tolist()
+    buckets: dict[int, list[int]] = {}
+    for row_id, cnt in enumerate(counts_cpu):
+        if cnt > 0:
+            buckets.setdefault(cnt, []).append(row_id)
+
+    if not buckets:
+        return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
+
+    tail_len = Sk % BLOCK_SIZE
+    tok_arange = torch.arange(BLOCK_SIZE, device=q.device) if tail_len else None
+
+    for c_val, row_ids in buckets.items():
+        row_tensor = torch.tensor(row_ids, dtype=torch.long, device=q.device)
+        n_rows_bucket = len(row_ids)
+        per_row_bytes = (
+            2 * BLOCK_SIZE * D * elem_bytes + c_val * BLOCK_SIZE * (2 * D + 1) * elem_bytes
+        )
+        max_chunk_rows = max(1, chunk_bytes // max(1, per_row_bytes))
+
+        for start in range(0, n_rows_bucket, max_chunk_rows):
+            r_slice = row_tensor[start : start + max_chunk_rows]
+            rows = int(r_slice.numel())
+            b_slice = r_slice // (H * n_q)
+            h_slice = (r_slice // n_q) % H
+            q_slice = r_slice % n_q
+
+            m_slice = flat_mask.index_select(0, r_slice)
+            # Every row in this bucket has exactly c_val True entries.
+            blk_nz = m_slice.nonzero(as_tuple=True)[1].reshape(rows, c_val)
+
+            k_g = k_blocks[b_slice[:, None], h_slice[:, None], blk_nz].reshape(
+                rows, 1, c_val * BLOCK_SIZE, D
+            )
+            v_g = v_blocks[b_slice[:, None], h_slice[:, None], blk_nz].reshape(
+                rows, 1, c_val * BLOCK_SIZE, D
+            )
+            q_c = q_blocks[b_slice, h_slice, q_slice].unsqueeze(1)
+            if compute_dtype != out_dtype:
+                q_c = q_c.to(compute_dtype)
+                k_g = k_g.to(compute_dtype)
+                v_g = v_g.to(compute_dtype)
+
+            if tail_len == 0:
+                attn_bias = None
+            else:
+                assert tok_arange is not None
+                tok_valid = (blk_nz[:, :, None] != (n_k - 1)) | (
+                    tok_arange[None, None, :] < tail_len
+                )
+                tok_valid_flat = tok_valid.reshape(rows, c_val * BLOCK_SIZE)
+                attn_bias = torch.zeros(
+                    (rows, 1, 1, c_val * BLOCK_SIZE), dtype=compute_dtype, device=q.device
+                )
+                attn_bias.masked_fill_(~tok_valid_flat[:, None, None, :], float("-inf"))
+
+            if sage_fn is not None and attn_bias is None and q_c.is_cuda:
+                res = sage_fn(q_c, k_g, v_g, tensor_layout="HND", is_causal=False)
+            else:
+                with _cpu_sdpa_context(q.device):
+                    res = F.scaled_dot_product_attention(
+                        q_c, k_g, v_g, attn_mask=attn_bias, dropout_p=0.0
+                    )
+            out_blocks.index_copy_(0, r_slice, res.squeeze(1).to(out_dtype))
+
+    return out_blocks.reshape(B, H, n_q * BLOCK_SIZE, D)[:, :, :Sq, :].contiguous()
+
+
 @lru_cache(maxsize=1)
 def _compiled_attention():
     from torch.nn.attention.flex_attention import flex_attention
@@ -282,31 +416,25 @@ def _compiled_attention():
     return torch.compile(flex_attention, dynamic=False, fullgraph=True)
 
 
-def sparse_attention(q, k, v, mask):
-    expected = (
-        q.shape[0],
-        q.shape[1],
-        (q.shape[2] + BLOCK_SIZE - 1) // BLOCK_SIZE,
-        (k.shape[2] + BLOCK_SIZE - 1) // BLOCK_SIZE,
-    )
-    if mask.shape != expected or mask.dtype != torch.bool or mask.device != q.device:
-        raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
+@lru_cache(maxsize=1)
+def _compiled_attention_dynamic():
+    from torch.nn.attention.flex_attention import flex_attention
 
-    backend = os.environ.get("FLASHVSR_ATTENTION", "gather")
-    if backend not in ("gather", "flex", "reference"):
-        raise ValueError("FLASHVSR_ATTENTION must be gather, flex, or reference")
-    precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
-    if precision not in ("native", "fp32"):
-        raise ValueError("FLASHVSR_ROCM_PRECISION must be native or fp32")
+    return torch.compile(flex_attention, dynamic=True, fullgraph=True)
 
-    if backend == "reference":
-        return reference_attention(q, k, v, mask)
-    if backend == "gather":
-        return gather_attention(q, k, v, mask, precision=precision)
 
+def _flex_sparse_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    mask: torch.Tensor,
+    *,
+    dynamic: bool,
+    precision: str,
+) -> torch.Tensor:
     from torch.nn.attention.flex_attention import BlockMask
 
-    counts = mask.sum(-1).to(torch.int32)
+    counts = mask.sum(-1, dtype=torch.int32)
     indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
         torch.int32
     )
@@ -319,16 +447,197 @@ def sparse_attention(q, k, v, mask):
         BLOCK_SIZE=BLOCK_SIZE,
         seq_lengths=(q.shape[2], k.shape[2]),
     )
+    flex_fn = _compiled_attention_dynamic() if dynamic else _compiled_attention()
     compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
     if compute_dtype != q.dtype:
-        out = _compiled_attention()(
+        out = flex_fn(
             q.to(compute_dtype),
             k.to(compute_dtype),
             v.to(compute_dtype),
             block_mask=block_mask,
         ).to(q.dtype)
     else:
-        out = _compiled_attention()(q, k, v, block_mask=block_mask)
+        out = flex_fn(q, k, v, block_mask=block_mask)
     # Empty rows have no allowed keys and return zero, rather than NaN.
     valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
     return torch.where(valid[..., None], out, 0)
+
+
+_FAILED_DEFAULT_FLEX: set[tuple[str, torch.dtype]] = set()
+_AUTO_BACKEND_CACHE: dict[tuple[str, str, str], str] = {}
+
+
+def reset_auto_backend_cache() -> None:
+    """Clear cached per-device auto attention backend probe verdicts (used in tests)."""
+    _AUTO_BACKEND_CACHE.clear()
+    _FAILED_DEFAULT_FLEX.clear()
+
+
+def _device_arch_key(device: torch.device) -> tuple[str, int, int, str]:
+    """Return ``(key, major, minor, gcn_arch)`` for ``device``."""
+    if device.type != "cuda":
+        return (str(device), 0, 0, "")
+    try:
+        props = torch.cuda.get_device_properties(device)
+    except Exception:  # noqa: BLE001
+        return (str(device), 0, 0, "")
+    major = int(getattr(props, "major", 0) or 0)
+    minor = int(getattr(props, "minor", 0) or 0)
+    gcn = str(getattr(props, "gcnArchName", "") or "")
+    arch_tag = gcn.split(":", 1)[0] if gcn else f"sm_{major}{minor}"
+    backend_tag = "rocm" if getattr(torch.version, "hip", None) else "cuda"
+    return (f"{backend_tag}:{device.index or 0}:{arch_tag}", major, minor, arch_tag)
+
+
+def _auto_candidates_for_device(device: torch.device, dtype: torch.dtype) -> list[str]:
+    if device.type != "cuda" or dtype not in (torch.float16, torch.bfloat16):
+        return []
+    _key, major, minor, gcn_arch = _device_arch_key(device)
+    is_rocm = bool(getattr(torch.version, "hip", None))
+    candidates: list[str] = []
+    if is_rocm:
+        # Legacy GCN/Vega (e.g. gfx906 Radeon VII) and RDNA2/3 without verified Triton support
+        # skip compiled Triton/Flex probes and run pure-PyTorch gather_bucket directly.
+        if gcn_arch.startswith(("gfx12", "gfx11", "gfx94", "gfx95")):
+            if triton_attention.triton_available():
+                candidates.append("triton")
+            candidates.append("flex_dynamic")
+    else:
+        # NVIDIA CUDA: direct Triton block-sparse works on sm_75+ (Turing T4 & Ada/Ampere+);
+        # FlexAttention requires sm_80+ (fails Dynamo trace on Turing sm_75).
+        if (major, minor) >= (7, 5) and triton_attention.triton_available():
+            candidates.append("triton")
+        if (major, minor) >= (8, 0):
+            candidates.append("flex_dynamic")
+    return candidates
+
+
+def _probe_attention_backend(candidate: str, device: torch.device, dtype: torch.dtype) -> bool:
+    """Run a tiny 1-block trial call to verify ``candidate`` compiles and produces finite output."""
+    with torch.no_grad():
+        q = torch.randn(1, 2, BLOCK_SIZE, 128, device=device, dtype=dtype) * 0.1
+        k = torch.randn(1, 2, BLOCK_SIZE * 2, 128, device=device, dtype=dtype) * 0.1
+        v = torch.randn(1, 2, BLOCK_SIZE * 2, 128, device=device, dtype=dtype) * 0.1
+        mask = torch.tensor([[[[True, False]], [[False, False]]]], device=device, dtype=torch.bool)
+        if candidate == "triton":
+            out = triton_attention.triton_block_sparse_attention(q, k, v, mask)
+        elif candidate == "flex_dynamic":
+            out = _flex_sparse_attention(q, k, v, mask, dynamic=True, precision="native")
+        else:
+            return False
+        if out.shape != q.shape or not bool(torch.isfinite(out).all().item()):
+            return False
+        if float(out[:, 1].abs().max().item()) != 0.0:
+            return False
+    return True
+
+
+def resolve_auto_attention_backend(device: torch.device, dtype: torch.dtype) -> str:
+    """Resolve ``FLASHVSR_ATTENTION=auto`` once per ``(device, arch, dtype, torch_version)``."""
+    if device.type != "cuda":
+        return "gather_bucket"
+    dev_key, _major, _minor, _arch = _device_arch_key(device)
+    cache_key = (dev_key, str(dtype), str(torch.__version__))
+    cached = _AUTO_BACKEND_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    chosen = "gather_bucket"
+    for candidate in _auto_candidates_for_device(device, dtype):
+        try:
+            if _probe_attention_backend(candidate, device, dtype):
+                chosen = candidate
+                break
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "FlashVSR attention backend %r failed probe on %s (%s); trying fallback: %s",
+                candidate,
+                dev_key,
+                dtype,
+                exc,
+            )
+    _AUTO_BACKEND_CACHE[cache_key] = chosen
+    return chosen
+
+
+_VALID_ATTENTION_BACKENDS = (
+    "auto",
+    "triton",
+    "gather",
+    "gather_bucket",
+    "flex",
+    "flex_dynamic",
+    "sage_rdna4",
+    "reference",
+)
+
+
+def sparse_attention(q, k, v, mask):
+    expected = (
+        q.shape[0],
+        q.shape[1],
+        (q.shape[2] + BLOCK_SIZE - 1) // BLOCK_SIZE,
+        (k.shape[2] + BLOCK_SIZE - 1) // BLOCK_SIZE,
+    )
+    if mask.shape != expected or mask.dtype != torch.bool or mask.device != q.device:
+        raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
+
+    explicit_backend = os.environ.get("FLASHVSR_ATTENTION", "").strip()
+    backend = explicit_backend or "auto"
+    if backend not in _VALID_ATTENTION_BACKENDS:
+        raise ValueError(
+            "FLASHVSR_ATTENTION must be one of " + ", ".join(_VALID_ATTENTION_BACKENDS)
+        )
+    precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
+    if precision not in ("native", "fp32"):
+        raise ValueError("FLASHVSR_ROCM_PRECISION must be native or fp32")
+
+    if not explicit_backend and precision == "native" and not getattr(torch.version, "hip", None):
+        from localsr.core.cuda_tuning import select_cuda_flashvsr_sparse_attention
+
+        # Use the measured CUDA default with a per-device/dtype fallback on compile or run errors.
+        default_backend = select_cuda_flashvsr_sparse_attention(q.device)
+        if default_backend == "flex" or q.device.type == "cuda":
+            backend = default_backend
+            if backend == "flex":
+                key = (_device_arch_key(q.device)[0], q.dtype)
+                if key not in _FAILED_DEFAULT_FLEX:
+                    try:
+                        return _flex_sparse_attention(
+                            q, k, v, mask, dynamic=False, precision=precision
+                        )
+                    except Exception as error:  # noqa: BLE001
+                        logger.warning(
+                            "FlashVSR FlexAttention failed on %s (%s); using gather.",
+                            q.device,
+                            error,
+                        )
+                        _FAILED_DEFAULT_FLEX.add(key)
+                backend = "gather"
+
+    if backend == "auto":
+        backend = (
+            "gather_bucket"
+            if precision == "fp32"
+            else resolve_auto_attention_backend(q.device, q.dtype)
+        )
+
+    if backend == "reference":
+        return reference_attention(q, k, v, mask)
+    if backend == "gather":
+        return gather_attention(q, k, v, mask, precision=precision)
+    if backend == "gather_bucket":
+        return gather_attention_bucketed(q, k, v, mask, precision=precision)
+    if backend == "sage_rdna4":
+        return gather_attention_bucketed(q, k, v, mask, precision=precision, use_sage=True)
+    if backend == "triton":
+        return triton_attention.triton_block_sparse_attention(q, k, v, mask)
+
+    return _flex_sparse_attention(
+        q,
+        k,
+        v,
+        mask,
+        dynamic=(backend == "flex_dynamic"),
+        precision=precision,
+    )

@@ -63,6 +63,8 @@ def make_engine() -> InferenceEngine:
 @pytest.fixture
 def bundles(monkeypatch, tmp_path):
     """``load_bundle`` replaced by a recorder; the device reading says ``free`` (64 GiB)."""
+    import psutil
+
     calls: list[dict] = []
     reading = {"free": 64 * GIB}
 
@@ -78,6 +80,9 @@ def bundles(monkeypatch, tmp_path):
 
     monkeypatch.setattr(E, "load_bundle", load_bundle)
     monkeypatch.setattr(kandinsky_sr, "memory_reading", memory_reading)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=64 * GIB, available=64 * GIB)
+    )
     monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     directory = tmp_path / "bundle"
     directory.mkdir()
@@ -102,6 +107,7 @@ def bundles(monkeypatch, tmp_path):
         (Q8, "mps", 12, RESIDENT),
         (Q8, "mps", 8, replace(LOSSLESS, mapped=True)),
         (Q8, "mps", 6, replace(LOSSLESS, mapped=True)),
+        (Q8, "mps", 4, replace(SMALL, mapped=True)),
         (CPU_Q8, "cpu", 12, RESIDENT),
         (CPU_Q8, "cpu", 8, SAVERS),
     ],
@@ -135,25 +141,21 @@ def test_a_gpu_budget_under_the_smallest_plan_is_refused(bundles):
 
 
 @pytest.mark.parametrize(
-    ("model", "kind", "budget_gib", "expected"),
-    [(Q8, "mps", 4, replace(STREAM, mapped=True)), (CPU_Q8, "cpu", 6, SAVERS)],
+    ("model", "kind", "budget_gib"),
+    [(Q8, "mps", 3), (CPU_Q8, "cpu", 6)],
 )
-def test_a_mac_or_cpu_below_every_plan_runs_the_smallest(
-    bundles, model, kind, budget_gib, expected
-):
-    """Admission judges Apple GPUs and the CPU by the computer's memory, as RC1 did; the
-    smallest plan runs, and its VAE falls back to tiles if it must."""
-    lines: list[str] = []
-    kandinsky_sr.load(
-        make_engine(),
-        model,
-        bundles.directory,
-        admission(kind, torch.float32 if kind == "cpu" else torch.bfloat16),
-        memory_budget=budget_gib * GIB,
-        log=lines.append,
-    )
-    assert bundles.calls[0]["plan"] == expected
-    assert f"memory plan: {expected}" in lines[0] and "no plan fits" in lines[0]
+def test_a_mac_or_cpu_below_every_plan_is_refused(bundles, model, kind, budget_gib):
+    """When no plan fits the measured budget, Apple GPUs and CPU refuse rather than forcing
+    the smallest plan (SPEC §8)."""
+    with pytest.raises(kandinsky_sr.KandinskyRefused):
+        kandinsky_sr.load(
+            make_engine(),
+            model,
+            bundles.directory,
+            admission(kind, torch.float32 if kind == "cpu" else torch.bfloat16),
+            memory_budget=budget_gib * GIB,
+        )
+    assert bundles.calls == []
 
 
 def test_the_budget_only_caps_what_the_device_has(bundles):
@@ -175,7 +177,13 @@ def test_the_budget_only_caps_what_the_device_has(bundles):
 def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
     bundles.reading["free"] = int(4.6 * GIB)
     kandinsky_sr.load(make_engine(), Q8, bundles.directory, admission("mps"))
-    assert bundles.calls[0]["plan"] == replace(STREAM, mapped=True)
+    assert bundles.calls[0]["plan"] == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_decode_band_rows=128,
+    )
 
 
 # ----- a loaded bundle --------------------------------------------------------------------------
@@ -269,21 +277,31 @@ def test_cuda_reads_the_free_memory_of_the_selected_device_after_emptying_its_ca
 
 
 def test_an_apple_gpu_has_its_working_set_less_what_the_process_holds(monkeypatch):
+    import psutil
+
     monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12 * GIB, raising=False)
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 5 * GIB, raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available=24 * GIB, total=32 * GIB)
+    )
     free, reason = kandinsky_sr.memory_reading("mps", held_bytes=4 * GIB)
     assert free == 11 * GIB and "mps" in reason
 
 
 def test_a_cached_bundle_only_offsets_its_share_of_an_overfull_working_set(monkeypatch):
+    import psutil
+
     monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 8 * GIB, raising=False)
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 10 * GIB, raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available=24 * GIB, total=32 * GIB)
+    )
     assert kandinsky_sr.memory_reading("mps", held_bytes=5 * GIB)[0] == 3 * GIB
 
 
@@ -297,7 +315,7 @@ def test_the_cpu_has_the_available_ram(monkeypatch):
     assert free == 10 * GIB and "RAM" in reason
 
 
-def test_a_device_that_cannot_say_keeps_the_resident_plan(monkeypatch):
+def test_a_device_that_cannot_say_is_refused(monkeypatch):
     def broken():
         raise RuntimeError("MPS backend is not available")
 
@@ -307,24 +325,29 @@ def test_a_device_that_cannot_say_keeps_the_resident_plan(monkeypatch):
     monkeypatch.setattr(torch.mps, "recommended_max_memory", broken, raising=False)
     free, _ = kandinsky_sr.memory_reading("mps")
     assert free is None
-    choice = kandinsky_sr.choose_memory_plan(Q8, "mps", None, "no reading")
-    assert choice.plan == RESIDENT
+    with pytest.raises(kandinsky_sr.KandinskyRefused):
+        kandinsky_sr.choose_memory_plan(Q8, "mps", None, "no reading")
     # An explicit budget still decides.
-    assert kandinsky_sr.choose_memory_plan(Q8, "mps", 4 * GIB, "budget").plan.stream_blocks
+    assert kandinsky_sr.choose_memory_plan(Q8, "mps", 6 * GIB, "budget").plan.stream_blocks
 
 
 # ----- admission ------------------------------------------------------------------------------
 
 
 def test_a_gpu_is_admitted_with_room_for_the_smallest_plan():
-    admitted = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=4 * GIB, cuda_bf16=True)
+    admitted = kandinsky_sr.admit(
+        Q8, "cuda:0", "auto", cuda_free=4 * GIB, ram_free=16 * GIB, cuda_bf16=True
+    )
     assert admitted.device == torch.device("cuda:0")
-    bf16 = kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=4 * GIB, cuda_bf16=False)
-    assert bf16.compute_dtype == torch.float16
+    bf16 = kandinsky_sr.admit(
+        BF16, "cuda:0", "auto", cuda_free=4 * GIB, ram_free=16 * GIB, cuda_bf16=False
+    )
+    # Kandinsky overflows in FP16, so CUDA without BF16 falls back to FP32.
+    assert bf16.compute_dtype == torch.float32
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="about 1.9 GB of free graphics"):
-        kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=GIB, cuda_bf16=True)
+        kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
-        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, cuda_bf16=True)
+        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
 
 
 def test_auto_detects_bf16_support_on_the_selected_cuda_device(monkeypatch):
@@ -341,8 +364,8 @@ def test_auto_detects_bf16_support_on_the_selected_cuda_device(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "device", on_device)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: selected == 0)
-    older = kandinsky_sr.admit(Q8, "cuda:1", "auto", cuda_free=4 * GIB)
-    assert older.compute_dtype == torch.float16
+    older = kandinsky_sr.admit(Q8, "cuda:1", "auto", cuda_free=4 * GIB, ram_free=16 * GIB)
+    assert older.compute_dtype == torch.float32
     assert selected == 0
 
 

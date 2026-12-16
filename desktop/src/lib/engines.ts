@@ -3,6 +3,7 @@ import { formatBytes } from './format';
 import type {
   EngineCatalogEntry,
   EngineManagerSnapshot,
+  FeedUnreachableError,
   InstalledEngine,
   UiSettings,
 } from './types';
@@ -11,8 +12,9 @@ const BACKEND_RANK: Record<string, number> = {
   cuda: 0,
   rocm: 1,
   directml: 2,
-  mps: 3,
-  cpu: 4,
+  qnn: 3,
+  mps: 4,
+  cpu: 5,
 };
 
 export interface EngineOffer {
@@ -54,6 +56,8 @@ export function engineDisplayName(backend: string): string {
       return 'NVIDIA CUDA';
     case 'rocm':
       return 'AMD ROCm';
+    case 'qnn':
+      return 'Snapdragon (QNN)';
     case 'mps':
       return 'Apple Silicon (MPS)';
     default:
@@ -69,6 +73,8 @@ export function engineShortName(backend: string): string {
       return 'AMD';
     case 'directml':
       return 'DirectML';
+    case 'qnn':
+      return 'Snapdragon';
     default:
       return engineDisplayName(backend);
   }
@@ -91,6 +97,14 @@ export function recommendedEngineOffer(
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
   if (settings.privacy_choice_made === false) return null;
+  // Windows on ARM ships a single Snapdragon (QNN) engine holding CPU, Adreno GPU and NPU.
+  if (
+    engines.bundled_backend === 'qnn' ||
+    engines.active_backend === 'qnn' ||
+    engines.installed.some((item) => item.backend === 'qnn')
+  ) {
+    return null;
+  }
   const unavailableReason = engines.recommendation.cuda_unavailable_reason;
   const moved = engines.offer_after_move ?? '';
   if (
@@ -222,6 +236,87 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   });
 }
 
+export const PORTABLE_DOWNLOAD_TITLE =
+  'Opens the download page for the portable copy, which has its engine inside.';
+
+const UNREACHABLE_FALLBACK =
+  'Could not reach the download server. Check your internet connection and try again.';
+
+export interface EngineErrorActions {
+  unreachable: true;
+  headline: string;
+  detail: string;
+  hosts: string[];
+  portableUrl: string;
+  portableTitle: string;
+}
+
+function parseCodedJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw instanceof Error) {
+    return parseCodedJsonObject(raw.message);
+  }
+  if (raw && typeof raw === 'object') {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+/** Recognise a coded `{ code: 'unreachable', hosts, portable_url }` feed error (C23). */
+export function extractFeedUnreachableError(raw: unknown): FeedUnreachableError | null {
+  const candidate = parseCodedJsonObject(raw);
+  if (!candidate || candidate.code !== 'unreachable' || !Array.isArray(candidate.hosts)) {
+    return null;
+  }
+  const hosts: string[] = [];
+  for (const host of candidate.hosts) {
+    if (typeof host !== 'string') continue;
+    const trimmed = host.trim();
+    if (trimmed && !hosts.includes(trimmed)) hosts.push(trimmed);
+  }
+  if (!hosts.length) return null;
+  const portable_url =
+    typeof candidate.portable_url === 'string' ? candidate.portable_url.trim() : '';
+  return { code: 'unreachable', hosts, portable_url };
+}
+
+function formatUnreachableHosts(hosts: string[]): string {
+  if (hosts.length === 1) return hosts[0];
+  if (hosts.length === 2) return `${hosts[0]} or ${hosts[1]}`;
+  return `${hosts.slice(0, -1).join(', ')} or ${hosts[hosts.length - 1]}`;
+}
+
+export function engineErrorActions(raw: unknown): EngineErrorActions | null {
+  const coded = extractFeedUnreachableError(raw);
+  if (!coded) return null;
+  const headline = `Could not reach ${formatUnreachableHosts(coded.hosts)}.`;
+  const detail =
+    coded.hosts.length === 1
+      ? 'Check your connection, or a firewall or antivirus that blocks it.'
+      : 'Check your connection, or a firewall or antivirus that blocks them.';
+  return {
+    unreachable: true,
+    headline,
+    detail,
+    hosts: coded.hosts,
+    portableUrl: coded.portable_url,
+    portableTitle: PORTABLE_DOWNLOAD_TITLE,
+  };
+}
+
 export function plainEngineError(raw: unknown): string {
+  const actions = engineErrorActions(raw);
+  if (actions) return `${actions.headline} ${actions.detail}`;
+  const candidate = parseCodedJsonObject(raw);
+  if (candidate?.code === 'unreachable') return UNREACHABLE_FALLBACK;
   return plainError(raw, 'The engine operation failed.').message;
 }

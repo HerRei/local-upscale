@@ -94,7 +94,7 @@ def writes_in_strips(
         return False
     from localsr.core import png_writer
 
-    return width * height >= png_writer.MIN_PIXELS
+    return width * height >= png_writer.effective_min_pixels()
 
 
 def _probe_image() -> Any:

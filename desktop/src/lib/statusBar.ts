@@ -1,6 +1,7 @@
 import type { DownloadLine } from './downloadSummary';
 import type { etaView } from './eta-display';
 import type { PendingDownloads } from './plan';
+import type { TrashErrorState } from './trashOutputs';
 import type { Estimate, MediaItem, ModelDownloadStatus, RuntimeStatus, UiSettings } from './types';
 
 export interface StatusBarView {
@@ -9,6 +10,13 @@ export interface StatusBarView {
   booting: boolean;
   cancelling: boolean;
   saving: boolean;
+  savingShown: boolean;
+  optimisticRun: boolean;
+  optimisticRunCount: number;
+  startingEngine: boolean;
+  showJobProgress: boolean;
+  showProgressNumbers: boolean;
+  selectedIsSaving: boolean;
   activeStepTitle: string;
   downloadStatus: DownloadLine | null;
   preparing: boolean;
@@ -31,9 +39,17 @@ export interface StatusBarView {
   folderScanNote: string;
   resumedQueueNote: string;
   addNote: string;
+  /** Short 3 s status announcement for scope drop (W-24) and panel Undo/Redo (W-09). */
+  panelNote?: string;
   skippedUnreadableNote: string;
   allBlockedNote: string;
   savedCopyNote: string;
+  trashNote?: string;
+  trashError?: TrashErrorState | null;
+  trashName?: string;
+  canTrashResult?: boolean;
+  trashingResult?: boolean;
+  trashResultDisabledReason?: string;
   hardwareNote: string;
   hardwareHint: { text: string; downloads: boolean } | null;
   queueEta: ReturnType<typeof etaView>['timing'];
@@ -42,6 +58,7 @@ export interface StatusBarView {
   livePreviewWarning: string;
   retryingEngine: boolean;
   resultActionsVisible: boolean;
+  resultOpenerError?: unknown;
   selectedOutputName: string;
   resultActions: { reveal: string; open: string };
   canSaveResultAs: boolean;
@@ -104,6 +121,10 @@ export interface StatusBarActions {
   openResult: () => Promise<void>;
   saveResultAs: () => Promise<void>;
   useResultAsInput: () => Promise<void>;
+  trashResult?: () => Promise<void>;
+  retryTrashError?: () => Promise<void>;
+  revealTrashError?: () => Promise<void>;
+  showTrashErrorDetails?: () => void;
   addToQueue: (all: boolean) => Promise<void>;
   cancelSelectedImage: () => Promise<void>;
   cancelWork: () => Promise<void>;

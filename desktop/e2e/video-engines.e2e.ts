@@ -124,7 +124,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
     'Above 4×, FlashVSR runs at 4× and resizes the rest.',
   );
 
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   const { input } = (await hostCalls(page, 'start_jobs'))[0].args as {
     input: { video_model_id: string; output_scale: number; video_target_resolution: number };
@@ -134,7 +134,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   expect(input.video_target_resolution).toBe(0);
 });
 
-test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedVR2 still runs', async ({
+test('on the CPU of the same Mac the library marks both FlashVSR and SeedVR2 unavailable', async ({
   page,
 }) => {
   await openApp(page, { ...mac, settings: { ...mac.settings, device_id: 'cpu' } });
@@ -147,8 +147,10 @@ test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedV
   await flashRow.click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
-  await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
-  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeEnabled();
+  const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
+  await expect(seedRow.locator('.pill.bad')).toHaveText('Unavailable');
+  await seedRow.click();
+  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
   await library.getByRole('button', { name: 'Close model library' }).click();
   await expect(page.locator('.inline-warning')).toHaveCount(0);
@@ -174,7 +176,7 @@ test('a saved FlashVSR choice that cannot run here says why and cannot start', a
     'FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
   );
   await expect(page.getByLabel('FlashVSR memory')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Start selected video' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
 });
 
 test('on a Windows PC each video model is judged by its own rule in the library', async ({
@@ -203,9 +205,10 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   const seedFamily = library.getByRole('button', { name: /^SeedVR2-3B/ });
   await expect(seedFamily.locator('.pill.bad')).toHaveText('Unavailable');
   await seedFamily.click();
+  await library.getByRole('button', { name: 'More sizes' }).click();
   for (const quant of [/FP8/, /^Full detail/]) {
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: quant })
       .click();
     await expect(library.locator('.detail .fit')).toHaveText(

@@ -222,293 +222,234 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
+        // Relax synchronous before journal_mode=WAL so schema setup on a WAL database
+        // does not fsync every statement; rollback-journal filesystems restore FULL right away.
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         let journal: String =
             connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         let in_wal = journal.eq_ignore_ascii_case("wal");
+        if !in_wal {
+            connection.pragma_update(None, "synchronous", "FULL")?;
+        }
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS media (
-                id TEXT PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                width INTEGER NOT NULL DEFAULT 0,
-                height INTEGER NOT NULL DEFAULT 0,
-                frame_count INTEGER NOT NULL DEFAULT 0,
-                fps REAL NOT NULL DEFAULT 0,
-                duration_seconds REAL NOT NULL DEFAULT 0,
-                preview_data_url TEXT NOT NULL DEFAULT '',
-                probe_status TEXT NOT NULL DEFAULT 'pending',
-                error TEXT NOT NULL DEFAULT '',
-                selected INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS media_created_idx ON media(created_at);
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY,
-                media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
-                status TEXT NOT NULL,
-                request_json TEXT NOT NULL,
-                progress REAL NOT NULL DEFAULT 0,
-                output_path TEXT NOT NULL DEFAULT '',
-                error TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(status, created_at);
-            CREATE TABLE IF NOT EXISTS patch_timings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                model_id TEXT NOT NULL,
-                device TEXT NOT NULL,
-                elapsed_seconds REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS patch_timings_idx ON patch_timings(model_id, device, id);
-            ",
-        )?;
-        // Existing queues predate HDR metadata; preserve every media/job row.
-        for column in ["hdr_format", "audio_warning", "field_order"] {
-            let present: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
-                [column],
-                |row| row.get(0),
+        {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS media (
+                    id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    frame_count INTEGER NOT NULL DEFAULT 0,
+                    fps REAL NOT NULL DEFAULT 0,
+                    duration_seconds REAL NOT NULL DEFAULT 0,
+                    preview_data_url TEXT NOT NULL DEFAULT '',
+                    probe_status TEXT NOT NULL DEFAULT 'pending',
+                    error TEXT NOT NULL DEFAULT '',
+                    selected INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    hdr_format TEXT NOT NULL DEFAULT '',
+                    audio_warning TEXT NOT NULL DEFAULT '',
+                    field_order TEXT NOT NULL DEFAULT '',
+                    image_sequence INTEGER NOT NULL DEFAULT 0,
+                    sequence_fps REAL,
+                    beside_folder TEXT,
+                    repair_found INTEGER NOT NULL DEFAULT 0,
+                    thumbnail_data_url TEXT NOT NULL DEFAULT '',
+                    source_format TEXT,
+                    bits INTEGER,
+                    raw_cfa TEXT,
+                    fits_json TEXT,
+                    probe_error_code TEXT,
+                    has_audio INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE INDEX IF NOT EXISTS media_created_idx ON media(created_at);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL,
+                    request_json TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    output_path TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    elapsed_seconds REAL NOT NULL DEFAULT 0,
+                    ui_json TEXT NOT NULL DEFAULT '',
+                    queue_position INTEGER NOT NULL DEFAULT 0,
+                    chained_from TEXT,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    scratch_path TEXT NOT NULL DEFAULT '',
+                    scratch_identity_json TEXT NOT NULL DEFAULT '',
+                    output_sha256 TEXT NOT NULL DEFAULT '',
+                    partial_json TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(status, created_at);
+                CREATE TABLE IF NOT EXISTS patch_timings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    model_id TEXT NOT NULL,
+                    device TEXT NOT NULL,
+                    elapsed_seconds REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS patch_timings_idx ON patch_timings(model_id, device, id);
+                CREATE TABLE IF NOT EXISTS step_paint (
+                    media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                    step TEXT NOT NULL,
+                    strokes TEXT NOT NULL DEFAULT '',
+                    marks INTEGER NOT NULL DEFAULT 0,
+                    rev INTEGER NOT NULL DEFAULT 0,
+                    largest_share REAL NOT NULL DEFAULT 0.0,
+                    PRIMARY KEY (media_id, step)
+                );
+                CREATE TABLE IF NOT EXISTS media_settings (
+                    media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+                    settings TEXT NOT NULL
+                );
+                ",
             )?;
-            if !present {
-                connection.execute(
-                    &format!("ALTER TABLE media ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
+            let media_columns = table_columns(&tx, "media")?;
+            // Existing queues predate HDR metadata; preserve every media/job row.
+            for (column, definition) in [
+                ("hdr_format", "TEXT NOT NULL DEFAULT ''"),
+                ("audio_warning", "TEXT NOT NULL DEFAULT ''"),
+                ("field_order", "TEXT NOT NULL DEFAULT ''"),
+                ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
+                ("sequence_fps", "REAL"),
+                ("beside_folder", "TEXT"),
+                // How many marks the engine found on its own (found_marks.rs); the person's strokes
+                // are kept apart, in `step_paint`.
+                ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
+                // Compact <= 96 px JPEG thumbnail for media list rows (lane TH).
+                ("thumbnail_data_url", "TEXT NOT NULL DEFAULT ''"),
+                // Probed photo format facts (C4).
+                ("source_format", "TEXT"),
+                ("bits", "INTEGER"),
+                ("raw_cfa", "TEXT"),
+                ("fits_json", "TEXT"),
+                // Coded probe failure (C20: 'no_video', 'video_as_image', ...).
+                ("probe_error_code", "TEXT"),
+                ("has_audio", "INTEGER NOT NULL DEFAULT 1"),
+            ] {
+                if !media_columns.contains(column) {
+                    tx.execute(
+                        &format!("ALTER TABLE media ADD COLUMN {column} {definition}"),
+                        [],
+                    )?;
+                }
+            }
+            if !has_column(&tx, "step_paint", "largest_share")? {
+                tx.execute(
+                    "ALTER TABLE step_paint ADD COLUMN largest_share REAL NOT NULL DEFAULT 0.0",
                     [],
                 )?;
             }
-        }
-        for (column, definition) in [
-            ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
-            ("sequence_fps", "REAL"),
-            ("beside_folder", "TEXT"),
-            // How many marks the engine found on its own (found_marks.rs); the person's strokes
-            // are kept apart, in `step_paint`.
-            ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
-            // Compact <= 96 px JPEG thumbnail for media list rows (lane TH).
-            ("thumbnail_data_url", "TEXT NOT NULL DEFAULT ''"),
-            // Probed photo format facts (C4).
-            ("source_format", "TEXT"),
-            ("bits", "INTEGER"),
-            ("raw_cfa", "TEXT"),
-            ("fits_json", "TEXT"),
-            // Coded probe failure (C20: 'no_video', 'video_as_image', ...).
-            ("probe_error_code", "TEXT"),
-        ] {
-            let present: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
-                [column],
-                |row| row.get(0),
-            )?;
-            if !present {
-                connection.execute(
-                    &format!("ALTER TABLE media ADD COLUMN {column} {definition}"),
+            // The copy is a convenience for builds that kept paint in the old columns. If it fails
+            // (it rolls back), the queue stays where it is and is used without that paint: a failing
+            // statement must never be taken for a damaged file (`is_damage`).
+            if let Err(error) = copy_paint_to_step_paint(&tx) {
+                eprintln!("LocalSR could not copy the paint of an older build: {error}");
+            }
+            let job_columns = table_columns(&tx, "jobs")?;
+            if !job_columns.contains("elapsed_seconds") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN elapsed_seconds REAL NOT NULL DEFAULT 0",
                     [],
                 )?;
             }
-        }
-        // The paint of every step that takes any, one row per photo and step: the strokes as
-        // JSON, how many of them paint, and a counter that names the mask file of each state.
-        connection.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS step_paint (
-                media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
-                step TEXT NOT NULL,
-                strokes TEXT NOT NULL DEFAULT '',
-                marks INTEGER NOT NULL DEFAULT 0,
-                rev INTEGER NOT NULL DEFAULT 0,
-                largest_share REAL NOT NULL DEFAULT 0.0,
-                PRIMARY KEY (media_id, step)
-            );
-            ",
-        )?;
-        if !has_column(&connection, "step_paint", "largest_share")? {
-            connection.execute(
-                "ALTER TABLE step_paint ADD COLUMN largest_share REAL NOT NULL DEFAULT 0.0",
-                [],
-            )?;
-        }
-        // A photo's or video's own Enhance settings (`EnhanceSettings`) as JSON, one row per
-        // file; the row goes with the file.
-        connection.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS media_settings (
-                media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
-                settings TEXT NOT NULL
-            );
-            ",
-        )?;
-        // The copy is a convenience for builds that kept paint in the old columns. If it fails
-        // (it rolls back), the queue stays where it is and is used without that paint: a failing
-        // statement must never be taken for a damaged file (`is_damage`).
-        if let Err(error) = copy_paint_to_step_paint(&connection) {
-            eprintln!("LocalSR could not copy the paint of an older build: {error}");
-        }
-        let has_audio_col: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name='has_audio')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_audio_col {
-            connection.execute(
-                "ALTER TABLE media ADD COLUMN has_audio INTEGER NOT NULL DEFAULT 1",
-                [],
-            )?;
-        }
-        let has_duration: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='elapsed_seconds')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_duration {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN elapsed_seconds REAL NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        let has_ui: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='ui_json')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_ui {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN ui_json TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
-        }
-        let has_queue_position: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='queue_position')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_queue_position {
-            let transaction = connection.unchecked_transaction()?;
-            transaction.execute_batch(
-                "ALTER TABLE jobs ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0;
-                 WITH ranked AS (
-                     SELECT rowid AS id, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS position FROM jobs
-                 )
-                 UPDATE jobs SET queue_position = ranked.position FROM ranked WHERE jobs.rowid = ranked.id;",
-            )?;
-            transaction.commit()?;
-        }
-        let has_chained_from: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='chained_from')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_chained_from {
-            connection.execute("ALTER TABLE jobs ADD COLUMN chained_from TEXT", [])?;
-        }
-        connection.execute_batch(
-            "CREATE INDEX IF NOT EXISTS jobs_dispatch_idx ON jobs(status, queue_position);
-             CREATE INDEX IF NOT EXISTS jobs_position_idx ON jobs(queue_position);
-             CREATE INDEX IF NOT EXISTS jobs_chain_idx ON jobs(chained_from) WHERE chained_from IS NOT NULL;",
-        )?;
-        let has_hidden: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='hidden')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_hidden {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        let has_scratch: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='scratch_path')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_scratch {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
-        }
-        let has_scratch_identity: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='scratch_identity_json')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_scratch_identity {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
-            if let Err(error) = backfill_pre_identity_scratch(&connection) {
-                eprintln!("LocalSR could not record earlier scratch identities: {error}");
+            if !job_columns.contains("ui_json") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN ui_json TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
             }
-        }
-        let has_output_sha256: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='output_sha256')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_output_sha256 {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN output_sha256 TEXT NOT NULL DEFAULT ''",
-                [],
+            if !job_columns.contains("queue_position") {
+                in_atomic_unit(&tx, "migrate_queue_position", |conn| {
+                    conn.execute_batch(
+                        "ALTER TABLE jobs ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0;
+                         WITH ranked AS (
+                             SELECT rowid AS id, ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS position FROM jobs
+                         )
+                         UPDATE jobs SET queue_position = ranked.position FROM ranked WHERE jobs.rowid = ranked.id;",
+                    )?;
+                    Ok(())
+                })?;
+            }
+            if !job_columns.contains("chained_from") {
+                tx.execute("ALTER TABLE jobs ADD COLUMN chained_from TEXT", [])?;
+            }
+            if !job_columns.contains("hidden") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            if !job_columns.contains("scratch_path") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN scratch_path TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !job_columns.contains("scratch_identity_json") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+                if let Err(error) = backfill_pre_identity_scratch(&tx) {
+                    eprintln!("LocalSR could not record earlier scratch identities: {error}");
+                }
+            }
+            if !job_columns.contains("output_sha256") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN output_sha256 TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            // What a job stopped with its finished part kept left behind (results.rs reads it).
+            if !job_columns.contains("partial_json") {
+                tx.execute(
+                    "ALTER TABLE jobs ADD COLUMN partial_json TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            // Result history of one media, newest first (see list_media_results),
+            // history lists of every media, and saved model run speeds.
+            tx.execute_batch(
+                "
+                CREATE INDEX IF NOT EXISTS jobs_dispatch_idx ON jobs(status, queue_position);
+                CREATE INDEX IF NOT EXISTS jobs_position_idx ON jobs(queue_position);
+                CREATE INDEX IF NOT EXISTS jobs_chain_idx ON jobs(chained_from) WHERE chained_from IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS jobs_media_results_idx ON jobs(media_id, updated_at);
+                CREATE INDEX IF NOT EXISTS jobs_history_idx ON jobs(hidden, status, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS saved_model_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT UNIQUE,
+                    request_json TEXT NOT NULL,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    frame_count INTEGER NOT NULL DEFAULT 0,
+                    hdr_format TEXT NOT NULL DEFAULT '',
+                    elapsed_seconds REAL NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS saved_model_runs_idx ON saved_model_runs(created_at DESC, id DESC);
+                CREATE TABLE IF NOT EXISTS saved_engine_speeds (
+                    profile_key TEXT PRIMARY KEY,
+                    speeds_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                ",
             )?;
-        }
-        // What a job stopped with its finished part kept left behind (results.rs reads it).
-        let has_partial: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='partial_json')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_partial {
-            connection.execute(
-                "ALTER TABLE jobs ADD COLUMN partial_json TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
-        }
-        // Result history of one media, newest first (see list_media_results).
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS jobs_media_results_idx ON jobs(media_id, updated_at)",
-            [],
-        )?;
-        // The history lists of every media filter on hidden and status, newest first.
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS jobs_history_idx ON jobs(hidden, status, updated_at DESC)",
-            [],
-        )?;
-        // Saved model run speeds survive media/job clearing forever, with paths and prompts
-        // scrubbed before storage.
-        connection.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS saved_model_runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id TEXT UNIQUE,
-                request_json TEXT NOT NULL,
-                width INTEGER NOT NULL DEFAULT 0,
-                height INTEGER NOT NULL DEFAULT 0,
-                frame_count INTEGER NOT NULL DEFAULT 0,
-                hdr_format TEXT NOT NULL DEFAULT '',
-                elapsed_seconds REAL NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS saved_model_runs_idx ON saved_model_runs(created_at DESC, id DESC);
-            CREATE TABLE IF NOT EXISTS saved_engine_speeds (
-                profile_key TEXT PRIMARY KEY,
-                speeds_json TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            ",
-        )?;
-        speeds::create_tables(&connection)?;
-        if let Err(error) = backfill_saved_model_runs(&connection) {
-            eprintln!("LocalSR could not copy earlier job speeds: {error}");
-        }
-        // From here on commits do not wait for the disk (see `durable` for the writes that do).
-        // Only a WAL database may relax this: a rollback journal needs FULL to stay intact.
-        if in_wal {
-            connection.pragma_update(None, "synchronous", "NORMAL")?;
+            speeds::create_tables(&tx)?;
+            if let Err(error) =
+                in_atomic_unit(&tx, "backfill_saved_model_runs", backfill_saved_model_runs)
+            {
+                eprintln!("LocalSR could not copy earlier job speeds: {error}");
+            }
+            tx.commit()?;
         }
         let mut database = Self {
             connection,
@@ -1331,8 +1272,10 @@ impl Database {
                 ),
                 None => (String::new(), 0.0),
             };
+            let queue_position = row.get::<_, i64>(17)?;
+            let queued_position = (status == "queued").then_some(queue_position);
             Ok((
-                row.get::<_, i64>(17)?,
+                queue_position,
                 JobRecord {
                     chained_from: row.get(16)?,
                     model_id,
@@ -1347,6 +1290,7 @@ impl Database {
                     planned_output_path,
                     error,
                     created_at: row.get(8)?,
+                    queue_position: queued_position,
                     work_key,
                     work_units,
                     elapsed_seconds: row.get(14)?,
@@ -2623,21 +2567,21 @@ impl Database {
         } else {
             ""
         };
-        let transaction = self.connection.unchecked_transaction()?;
-        let ended = transaction.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4,
-                error=CASE WHEN ?2='cancelled' AND status='cancelling' AND error IN (?8, ?9) THEN error ELSE ?5 END,
-                output_sha256=?6, updated_at=?7 WHERE id=?1
-             AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, valid_sha, now_millis(),
-                crate::cancellation::SkipReason::User.sentence(),
-                crate::cancellation::SkipReason::Disk.sentence()],
-        )?;
-        if ended != 0 && matches!(status, "failed" | "cancelled" | "interrupted") {
-            fail_waiting_children(&transaction, id)?;
-        }
-        transaction.commit()?;
-        Ok(())
+        in_atomic_unit(&self.connection, "finish_job", |conn| {
+            let ended = conn.execute(
+                "UPDATE jobs SET status=?2, progress=?3, output_path=?4,
+                    error=CASE WHEN ?2='cancelled' AND status='cancelling' AND error IN (?8, ?9) THEN error ELSE ?5 END,
+                    output_sha256=?6, updated_at=?7 WHERE id=?1
+                 AND status NOT IN ('completed','failed','cancelled','interrupted')",
+                params![id, status, progress, output, error, valid_sha, now_millis(),
+                    crate::cancellation::SkipReason::User.sentence(),
+                    crate::cancellation::SkipReason::Disk.sentence()],
+            )?;
+            if ended != 0 && matches!(status, "failed" | "cancelled" | "interrupted") {
+                fail_waiting_children(conn, id)?;
+            }
+            Ok(())
+        })
         })
     }
 
@@ -2985,6 +2929,45 @@ fn has_column(connection: &Connection, table: &str, column: &str) -> AppResult<b
     )?)
 }
 
+fn table_columns(
+    connection: &Connection,
+    table: &str,
+) -> AppResult<std::collections::HashSet<String>> {
+    let mut statement =
+        connection.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    Ok(rows)
+}
+
+fn in_atomic_unit<T>(
+    connection: &Connection,
+    savepoint: &str,
+    body: impl FnOnce(&Connection) -> AppResult<T>,
+) -> AppResult<T> {
+    if connection.is_autocommit() {
+        let transaction = connection.unchecked_transaction()?;
+        let value = body(&transaction)?;
+        transaction.commit()?;
+        Ok(value)
+    } else {
+        connection.execute_batch(&format!("SAVEPOINT {savepoint}"))?;
+        match body(connection) {
+            Ok(value) => {
+                connection.execute_batch(&format!("RELEASE SAVEPOINT {savepoint}"))?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}"
+                ));
+                Err(error)
+            }
+        }
+    }
+}
+
 /// Older (test) builds kept the paint of Dust & scratches and of Remove objects in three columns
 /// each on the media table. Copies every photo's paint to `step_paint` with strokes, mark count
 /// and revision as they were (the revision names the mask file), and leaves the old columns where
@@ -3003,33 +2986,33 @@ fn copy_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
     if steps.is_empty() {
         return Ok(());
     }
-    let transaction = connection.unchecked_transaction()?;
-    for step in steps {
-        let column = |part: &str, empty: &str| -> AppResult<String> {
-            let name = format!("{step}_{part}");
-            Ok(if has_column(connection, "media", &name)? {
-                format!("COALESCE({name}, {empty})")
-            } else {
-                empty.to_owned()
-            })
-        };
-        let (strokes, marks, rev) = (
-            column("strokes", "''")?,
-            column("marks", "0")?,
-            column("rev", "0")?,
-        );
-        transaction.execute(
-            &format!(
-                "INSERT INTO step_paint (media_id, step, strokes, marks, rev)
-                 SELECT id, '{step}', {strokes}, {marks}, {rev} FROM media
-                 WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0
-                 ON CONFLICT(media_id, step) DO NOTHING"
-            ),
-            [],
-        )?;
-    }
-    transaction.commit()?;
-    Ok(())
+    in_atomic_unit(connection, "copy_paint_to_step_paint", |conn| {
+        for step in steps {
+            let column = |part: &str, empty: &str| -> AppResult<String> {
+                let name = format!("{step}_{part}");
+                Ok(if has_column(conn, "media", &name)? {
+                    format!("COALESCE({name}, {empty})")
+                } else {
+                    empty.to_owned()
+                })
+            };
+            let (strokes, marks, rev) = (
+                column("strokes", "''")?,
+                column("marks", "0")?,
+                column("rev", "0")?,
+            );
+            conn.execute(
+                &format!(
+                    "INSERT INTO step_paint (media_id, step, strokes, marks, rev)
+                     SELECT id, '{step}', {strokes}, {marks}, {rev} FROM media
+                     WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0
+                     ON CONFLICT(media_id, step) DO NOTHING"
+                ),
+                [],
+            )?;
+        }
+        Ok(())
+    })
 }
 
 /// A failure that says the file's content is unusable, as opposed to the file being

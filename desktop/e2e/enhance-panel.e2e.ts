@@ -1185,10 +1185,10 @@ test('Low light: a device with too little memory has the row disabled with its r
   await expect(lowLight(page)).toBeDisabled();
   await expect(lowLight(page).locator('../..')).toHaveAttribute(
     'title',
-    'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+    'Not available on this device: Low light needs 6 GB of graphics memory.',
   );
   await page.getByRole('button', { name: 'About Low light' }).hover();
-  await expect(page.getByRole('tooltip')).toContainText('needs about 7.8 GB of graphics memory');
+  await expect(page.getByRole('tooltip')).toContainText('needs 6 GB of graphics memory');
 });
 
 test('Low light: a video has no row', async ({ page }) => {
@@ -1492,7 +1492,9 @@ test('Finish is the last row of the Result block for a photo and a video', async
     await expect(group.getByRole('checkbox')).toHaveCount(2);
     for (const name of ['Dehalo', 'Natural sharpen'])
       await expect(group.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
-    await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0);
+    await expect(page.locator('.enhance-pane').getByRole('button', { name: /^More/ })).toHaveCount(
+      0,
+    );
     const cleanUp = page.getByRole('group', { name: /^Clean up/ });
     expect((await group.boundingBox())!.y).toBeGreaterThan((await cleanUp.boundingBox())!.y);
     const sizeBox = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;

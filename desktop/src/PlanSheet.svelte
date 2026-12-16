@@ -10,10 +10,11 @@
   import {
     DEREFLECT_FAMILY,
     dereflectModels,
+    dereflectDevice,
     dereflectSizeFit,
     dereflectSizeName,
   } from './lib/dereflect';
-  import { EDIT_FIT_LABELS, editDevice, editFamilyLabel, editVariantName } from './lib/editing';
+  import { EDIT_FIT_LABELS, editFamilyLabel, editVariantName } from './lib/editing';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import { mayBeUnstable } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
@@ -41,6 +42,7 @@
     smoothingOf,
   } from './lib/fixRows';
   import { FIX_NAMES, type FixStageKind } from './lib/steps';
+  import { marksCount } from './lib/foundMarks';
   import { scanChoice, scanOptions, scanRate } from './lib/stepRows';
   import type {
     AppSnapshot,
@@ -122,7 +124,7 @@
     const fit = dereflectSizeFit(
       model,
       snapshot.capabilities,
-      editDevice(snapshot.capabilities, settings),
+      dereflectDevice(snapshot.capabilities, settings.device_id),
     );
     return [
       dereflectSizeName(model, reflectionSizes),
@@ -230,7 +232,7 @@
     {@const tryOthers = stage.role === 'primary' && canTryOthers}
     {@const name =
       stage.kind === 'repair'
-        ? marksValue(selectedMedia?.repair_marks ?? 0)
+        ? marksValue(marksCount(selectedMedia))
         : stage.model
           ? displayName(stage.model)
           : stage.videoModel

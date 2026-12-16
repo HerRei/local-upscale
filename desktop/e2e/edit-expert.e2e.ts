@@ -216,8 +216,9 @@ test.describe('Edit Expert settings', () => {
     await expect(page.locator('#edit-size option[value="1024"]')).toBeEnabled();
     await page.locator('#edit-size').selectOption('1024');
     await page.getByLabel('What to change', { exact: true }).fill('Brighten the sky');
-    await page.getByRole('button', { name: 'Edit selected' }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
+    await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
     const start = (await hostCalls(page, 'start_edit')).at(-1);
     expect((start?.args as { input: Record<string, unknown> }).input).toMatchObject({
       max_dimension: 1024,
@@ -393,7 +394,8 @@ test.describe('Edit memory notes', () => {
     await expect(library.locator('.detail .fit')).toHaveText(
       'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
-    const quantisations = library.getByRole('list', { name: 'Quantisations' });
+    const quantisations = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await expect(quantisations.getByRole('button', { name: /Q2_K,/ })).toContainText(
       'Larger than this GPU',
     );
@@ -426,6 +428,24 @@ test.describe('Edit memory notes', () => {
     await expect(page.locator('#edit-size option[value="768"]')).toHaveText('768 px · may not fit');
     await expect(page.locator('#edit-size option[value="1024"]')).toHaveText(
       '1024 px · may not fit',
+    );
+  });
+
+  test('case 5 note', async ({ page }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      memoryGb: 4,
+      systemRamGb: 32,
+      installed: ['flux2_klein_4b_q4_0'],
+      settings: {
+        edit_model_id: 'flux2_klein_4b_q4_0',
+        edit_max_dimension: 1024,
+        edit_allow_any_size: true,
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
+      '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
     );
   });
 });

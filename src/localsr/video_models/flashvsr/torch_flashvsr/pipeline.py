@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import os
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, Optional, Tuple, Union
@@ -184,21 +185,27 @@ def model_fn_wan_video(
     topk = int(square_num * topk_ratio) - 1
     kv_len = int(kv_ratio)
 
-    if cur_process_idx == 0:
-        freqs = (
-            torch.cat(
-                [
-                    dit.freqs[0][:f].view(f, 1, 1, -1).expand(f, h, w, -1),
-                    dit.freqs[1][:h].view(1, h, 1, -1).expand(f, h, w, -1),
-                    dit.freqs[2][:w].view(1, 1, w, -1).expand(f, h, w, -1),
-                ],
-                dim=-1,
-            )
-            .reshape(f * h * w, 1, -1)
-            .to(x.device)
-        )
+    f_start = 0 if cur_process_idx == 0 else 4 + cur_process_idx * 2
+    if getattr(dit, "_rope_fp32", False):
+        (f_cos, f_sin), (h_cos, h_sin), (w_cos, w_sin) = dit.get_freqs_fp32(x.device)
+        cos = torch.cat(
+            [
+                f_cos[f_start : f_start + f].view(f, 1, 1, -1).expand(f, h, w, -1),
+                h_cos[:h].view(1, h, 1, -1).expand(f, h, w, -1),
+                w_cos[:w].view(1, 1, w, -1).expand(f, h, w, -1),
+            ],
+            dim=-1,
+        ).reshape(1, f * h * w, 1, -1)
+        sin = torch.cat(
+            [
+                f_sin[f_start : f_start + f].view(f, 1, 1, -1).expand(f, h, w, -1),
+                h_sin[:h].view(1, h, 1, -1).expand(f, h, w, -1),
+                w_sin[:w].view(1, 1, w, -1).expand(f, h, w, -1),
+            ],
+            dim=-1,
+        ).reshape(1, f * h * w, 1, -1)
+        freqs: Any = (cos, sin)
     else:
-        f_start = 4 + cur_process_idx * 2
         freqs = (
             torch.cat(
                 [
@@ -269,6 +276,10 @@ class FlashVSRTinyPipeline:
         self.timestep: Optional[torch.Tensor] = None
         self.t: Optional[torch.Tensor] = None
         self.t_mod: Optional[torch.Tensor] = None
+        self.batched_lq_proj: bool = False
+        self.tcd_parallel_chunk_size: Optional[int] = None
+        self.tcd_channels_last: bool = False
+        self.tcd_empty_cache_per_chunk: bool = False
 
     @classmethod
     def from_pretrained(
@@ -404,6 +415,7 @@ class FlashVSRTinyPipeline:
         color_fix_method: Literal["wavelet", "adain"] = "adain",
         return_latents: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        stage_timings: Optional[dict[str, float]] = None,
     ) -> torch.Tensor:
         assert cfg_scale == 1.0, "cfg_scale must be 1.0"
         if self.prompt_emb_posi is None or "context" not in self.prompt_emb_posi:
@@ -449,111 +461,184 @@ class FlashVSRTinyPipeline:
         pre_cache_k: list[Optional[torch.Tensor]] = [None] * len(self.dit.blocks)
         pre_cache_v: list[Optional[torch.Tensor]] = [None] * len(self.dit.blocks)
 
-        for cur_process_idx in range(process_total_num):
-            if cur_process_idx == 0:
-                pre_cache_k = [None] * len(self.dit.blocks)
-                pre_cache_v = [None] * len(self.dit.blocks)
-                LQ_latents = None
-                inner_loop_num = 7
-                for inner_idx in range(inner_loop_num):
-                    cur = (
-                        lq_proj.stream_forward(
-                            LQ_video[
-                                :, :, max(0, inner_idx * 4 - 3) : (inner_idx + 1) * 4 - 3, :, :
-                            ]
+        def _sync() -> None:
+            if stage_timings is not None and torch.device(self.device).type == "cuda":
+                torch.cuda.synchronize(self.device)
+
+        try:
+            for cur_process_idx in range(process_total_num):
+                if stage_timings is not None:
+                    _sync()
+                    t_lq0 = time.perf_counter()
+                if cur_process_idx == 0:
+                    pre_cache_k = [None] * len(self.dit.blocks)
+                    pre_cache_v = [None] * len(self.dit.blocks)
+                    LQ_latents = None
+                    inner_loop_num = 7
+                    if self.batched_lq_proj and LQ_video is not None and lq_proj is not None:
+                        LQ_latents = lq_proj.stream_forward_batched(LQ_video[:, :, :25, :, :])
+                    else:
+                        for inner_idx in range(inner_loop_num):
+                            cur = (
+                                lq_proj.stream_forward(
+                                    LQ_video[
+                                        :,
+                                        :,
+                                        max(0, inner_idx * 4 - 3) : (inner_idx + 1) * 4 - 3,
+                                        :,
+                                        :,
+                                    ]
+                                )
+                                if LQ_video is not None and lq_proj is not None
+                                else None
+                            )
+                            if cur is None:
+                                continue
+                            if LQ_latents is None:
+                                LQ_latents = cur
+                            else:
+                                for layer_idx in range(len(LQ_latents)):
+                                    LQ_latents[layer_idx] = torch.cat(
+                                        [LQ_latents[layer_idx], cur[layer_idx]], dim=1
+                                    )
+                    LQ_cur_idx = (inner_loop_num - 1) * 4 - 3
+                    cur_latents = latents[:, :, :6, :, :]
+                else:
+                    LQ_latents = None
+                    inner_loop_num = 2
+                    if self.batched_lq_proj and LQ_video is not None and lq_proj is not None:
+                        start_f = cur_process_idx * 8 + 17
+                        end_f = start_f + inner_loop_num * 4
+                        LQ_latents = lq_proj.stream_forward_batched(
+                            LQ_video[:, :, start_f:end_f, :, :]
                         )
-                        if LQ_video is not None and lq_proj is not None
-                        else None
-                    )
-                    if cur is None:
-                        continue
-                    if LQ_latents is None:
-                        LQ_latents = cur
                     else:
-                        for layer_idx in range(len(LQ_latents)):
-                            LQ_latents[layer_idx] = torch.cat(
-                                [LQ_latents[layer_idx], cur[layer_idx]], dim=1
+                        for inner_idx in range(inner_loop_num):
+                            start_f = cur_process_idx * 8 + 17 + inner_idx * 4
+                            end_f = cur_process_idx * 8 + 21 + inner_idx * 4
+                            cur = (
+                                lq_proj.stream_forward(LQ_video[:, :, start_f:end_f, :, :])
+                                if LQ_video is not None and lq_proj is not None
+                                else None
                             )
-                LQ_cur_idx = (inner_loop_num - 1) * 4 - 3
-                cur_latents = latents[:, :, :6, :, :]
-            else:
-                LQ_latents = None
-                inner_loop_num = 2
-                for inner_idx in range(inner_loop_num):
-                    start_f = cur_process_idx * 8 + 17 + inner_idx * 4
-                    end_f = cur_process_idx * 8 + 21 + inner_idx * 4
-                    cur = (
-                        lq_proj.stream_forward(LQ_video[:, :, start_f:end_f, :, :])
-                        if LQ_video is not None and lq_proj is not None
-                        else None
+                            if cur is None:
+                                continue
+                            if LQ_latents is None:
+                                LQ_latents = cur
+                            else:
+                                for layer_idx in range(len(LQ_latents)):
+                                    LQ_latents[layer_idx] = torch.cat(
+                                        [LQ_latents[layer_idx], cur[layer_idx]], dim=1
+                                    )
+                    LQ_cur_idx = cur_process_idx * 8 + 21 + (inner_loop_num - 2) * 4
+                    cur_latents = latents[
+                        :, :, 4 + cur_process_idx * 2 : 6 + cur_process_idx * 2, :, :
+                    ]
+
+                if stage_timings is not None:
+                    _sync()
+                    stage_timings["lq_proj"] = stage_timings.get("lq_proj", 0.0) + (
+                        time.perf_counter() - t_lq0
                     )
-                    if cur is None:
-                        continue
-                    if LQ_latents is None:
-                        LQ_latents = cur
-                    else:
-                        for layer_idx in range(len(LQ_latents)):
-                            LQ_latents[layer_idx] = torch.cat(
-                                [LQ_latents[layer_idx], cur[layer_idx]], dim=1
-                            )
-                LQ_cur_idx = cur_process_idx * 8 + 21 + (inner_loop_num - 2) * 4
-                cur_latents = latents[:, :, 4 + cur_process_idx * 2 : 6 + cur_process_idx * 2, :, :]
+                    t_dit0 = time.perf_counter()
 
-            noise_pred_posi, pre_cache_k, pre_cache_v = model_fn_wan_video(
-                self.dit,
-                x=cur_latents,
-                timestep=self.timestep,
-                context=None,
-                LQ_latents=LQ_latents,
-                is_full_block=is_full_block,
-                is_stream=True,
-                pre_cache_k=pre_cache_k,
-                pre_cache_v=pre_cache_v,
-                topk_ratio=topk_ratio,
-                kv_ratio=kv_ratio,
-                cur_process_idx=cur_process_idx,
-                t_mod=self.t_mod,
-                t=self.t,
-                local_range=local_range,
-            )
+                noise_pred_posi, pre_cache_k, pre_cache_v = model_fn_wan_video(
+                    self.dit,
+                    x=cur_latents,
+                    timestep=self.timestep,
+                    context=None,
+                    LQ_latents=LQ_latents,
+                    is_full_block=is_full_block,
+                    is_stream=True,
+                    pre_cache_k=pre_cache_k,
+                    pre_cache_v=pre_cache_v,
+                    topk_ratio=topk_ratio,
+                    kv_ratio=kv_ratio,
+                    cur_process_idx=cur_process_idx,
+                    t_mod=self.t_mod,
+                    t=self.t,
+                    local_range=local_range,
+                )
 
-            cur_latents = cur_latents - noise_pred_posi
-            latents_total.append(cur_latents)
-            if progress_callback is not None:
-                progress_callback(cur_process_idx + 1, process_total_num)
+                cur_latents = cur_latents - noise_pred_posi
+                if stage_timings is not None:
+                    _sync()
+                    stage_timings["dit"] = stage_timings.get("dit", 0.0) + (
+                        time.perf_counter() - t_dit0
+                    )
+                latents_total.append(cur_latents)
+                if progress_callback is not None:
+                    progress_callback(cur_process_idx + 1, process_total_num)
 
-        latents = torch.cat(latents_total, dim=2)
-
-        # Free streaming caches and LQ projections before decoding (required to fit 768x1408 on 16 GB).
-        pre_cache_k = pre_cache_v = LQ_latents = latents_total = None  # type: ignore[assignment]
-        if lq_proj is not None:
-            lq_proj.clear_cache()
-        if torch.device(self.device).type == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            latents = torch.cat(latents_total, dim=2)
+        finally:
+            # Free streaming caches and LQ projections before decoding (required to fit 16 GB).
+            pre_cache_k = pre_cache_v = LQ_latents = latents_total = None  # type: ignore[assignment]
+            if lq_proj is not None:
+                lq_proj.clear_cache()
+            if torch.device(self.device).type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         if self.TCDecoder is None or return_latents:
             return latents
 
+        if stage_timings is not None:
+            _sync()
+            t_dec0 = time.perf_counter()
+        tcd_param = next(self.TCDecoder.parameters(), None)
+        tcd_dtype = tcd_param.dtype if tcd_param is not None else latents.dtype
         cond = LQ_video[:, :, :LQ_cur_idx, :, :] if LQ_video is not None else None
-        frames = (
-            self.TCDecoder.decode_video(
-                latents.transpose(1, 2),
-                parallel=False,
-                show_progress_bar=False,
-                cond=cond,
+        try:
+            lat_in = latents.transpose(1, 2)
+            if lat_in.dtype != tcd_dtype:
+                lat_in = lat_in.to(dtype=tcd_dtype)
+            cond_in = (
+                cond.to(dtype=tcd_dtype) if cond is not None and cond.dtype != tcd_dtype else cond
             )
-            .transpose(1, 2)
-            .mul_(2)
-            .sub_(1)
-        )
+            frames = (
+                self.TCDecoder.decode_video(
+                    lat_in,
+                    parallel=False,
+                    show_progress_bar=False,
+                    cond=cond_in,
+                    parallel_chunk_size=self.tcd_parallel_chunk_size,
+                    channels_last=self.tcd_channels_last,
+                    empty_cache_per_chunk=self.tcd_empty_cache_per_chunk,
+                )
+                .transpose(1, 2)
+                .mul_(2)
+                .sub_(1)
+            )
+        finally:
+            # Always clear TCDecoder.mem right after decode so full-res decoder tensors cannot
+            # leak across tiles/runs and pin caching-allocator segments.
+            latents = None  # type: ignore[assignment]
+            cond = None
+            self.TCDecoder.clean_mem()
+            if torch.device(self.device).type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        if stage_timings is not None:
+            _sync()
+            stage_timings["tcdecoder"] = stage_timings.get("tcdecoder", 0.0) + (
+                time.perf_counter() - t_dec0
+            )
 
         if color_fix and LQ_video is not None:
+            if stage_timings is not None:
+                _sync()
+                t_cf0 = time.perf_counter()
             frames = self.ColorCorrector(
-                frames.to(device=LQ_video.device),
+                frames.to(device=LQ_video.device, dtype=LQ_video.dtype),
                 LQ_video[:, :, : frames.shape[2], :, :],
                 clip_range=(-1.0, 1.0),
                 chunk_size=16,
                 method=color_fix_method,
             )
+            if stage_timings is not None:
+                _sync()
+                stage_timings["color_fix"] = stage_timings.get("color_fix", 0.0) + (
+                    time.perf_counter() - t_cf0
+                )
 
         return frames[0]

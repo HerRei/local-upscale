@@ -6,6 +6,7 @@ import { systemPlatform } from './platform';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AddFolderAdded,
+  AddFolderQuestion,
   AddFolderResponse,
   AppSnapshot,
   AutopilotPlanCost,
@@ -39,6 +40,7 @@ import type {
   Estimate,
   ImproveEstimateScope,
   ModelTimeAnswer,
+  PhotoPlanPreview,
   LeaderboardModelSpeed,
   BenchmarkPlanAnswer,
   BenchmarkSpeedRow,
@@ -94,22 +96,37 @@ export async function chooseMediaFiles(): Promise<string[]> {
   return invoke<string[]>('choose_media_files');
 }
 
-export async function chooseMediaFolder(): Promise<{
-  paths: string[];
+export interface ChosenMediaFolder {
+  paths?: string[];
+  mediaIds?: string[];
+  mode?: 'sequence' | 'photos' | string;
   outputDirectory?: string;
   resultsLeftOut?: number;
   queueRunning?: boolean;
-} | null> {
+  question?: AddFolderQuestion;
+}
+
+export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
-    path: selection,
-    withDetails: true,
+  const result = await invoke<AddFolderResponse | string[] | FolderScan>('add_folder', {
+    folder: selection,
   });
-  // Older hosts answer with the original array and have the original folder behaviour.
+  // Older hosts answer with the original array or FolderScan and have the original folder behaviour.
   if (Array.isArray(result))
     return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  if ('question' in result) {
+    return { question: result };
+  }
+  if ('media_ids' in result) {
+    return {
+      mediaIds: result.media_ids,
+      mode: result.mode,
+      outputDirectory: result.output_directory,
+      resultsLeftOut: result.results_left_out,
+    };
+  }
   return {
     paths: result.paths,
     outputDirectory: result.output_directory,
@@ -432,6 +449,12 @@ export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<v
 export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
   invoke('reorder_queue', { jobIds });
 export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
+export const previewEditMemory = (
+  device: string,
+  candidates: import('./editing').EditPreviewCandidate[],
+  runtimePath: string,
+): Promise<import('./editing').EditMemoryPreviewReply> =>
+  invoke('preview_edit_memory', { device, candidates, runtimePath });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
 export interface AddEditReferencesResult {
   added: number;
@@ -548,9 +571,9 @@ export async function openUserGuide(): Promise<void> {
   if (isTauri()) await invoke('open_user_guide');
 }
 
-/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm). */
-export async function openDownloadPage(): Promise<void> {
-  if (isTauri()) await invoke('open_download_page');
+/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm), or a C23 portable download URL. */
+export async function openDownloadPage(url?: string): Promise<void> {
+  if (isTauri()) await invoke('open_download_page', url ? { url } : undefined);
 }
 
 /** A portable copy's data folder in the system's file manager; the host knows the folder. */
@@ -574,6 +597,14 @@ export async function listenForSecondCopy(
 /** In-app tutorial for loading a custom checkpoint file. */
 export async function openPrivacyPage(): Promise<void> {
   if (isTauri()) await invoke('open_privacy_page');
+}
+
+export async function openLicencesPage(): Promise<void> {
+  if (isTauri()) await invoke('open_licences_page');
+}
+
+export async function openSourcePage(): Promise<void> {
+  if (isTauri()) await invoke('open_source_page');
 }
 
 /** Opens the public board's own page; the host refuses any other address. */
@@ -891,6 +922,34 @@ export async function modelSpeeds(device: string): Promise<ModelSpeedsAnswer> {
   }
 }
 
+/**
+ * Weight-free photo bundle memory admission preview answered by the worker's own planners
+ * (`photo_plan_request`). Returns null in a browser or when the engine does not support it.
+ */
+export async function photoPlanPreview(
+  device: string,
+  outputWidth?: number,
+  outputHeight?: number,
+): Promise<PhotoPlanPreview | null> {
+  if (!isTauri() || !device) return null;
+  try {
+    const answer = await invoke<Partial<PhotoPlanPreview> | null>('photo_plan_preview', {
+      device,
+      ...(outputWidth && outputWidth > 0 ? { outputWidth } : {}),
+      ...(outputHeight && outputHeight > 0 ? { outputHeight } : {}),
+    });
+    if (!answer?.available) return null;
+    return {
+      available: true,
+      device: answer.device ?? device,
+      busy: Boolean(answer.busy),
+      models: answer.models ?? [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface UpdateStatus {
   configured: boolean;
   managed_by_store: boolean;
@@ -946,6 +1005,7 @@ export const requestPatchPreview = (request: {
   input: import('./types').StartBatchInput;
   replace?: import('./types').PatchReplace | null;
   alternative?: string | null;
+  alternativeOffers?: string[] | null;
   stageLimit?: number | null;
   force?: boolean;
 }): Promise<void> =>
@@ -957,6 +1017,7 @@ export const requestPatchPreview = (request: {
     input: request.input,
     replace: request.replace ?? null,
     alternative: request.alternative ?? null,
+    ...(request.alternativeOffers?.length ? { alternativeOffers: request.alternativeOffers } : {}),
     stageLimit: request.stageLimit ?? null,
     force: request.force ?? false,
   });

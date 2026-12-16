@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import type { EditMemoryPreview } from '../src/lib/editing';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
@@ -45,6 +47,9 @@ import {
 // deliberate visual change and review the images in the diff.
 
 const VIDEO_PIXELS_HIDDEN = fileURLToPath(new URL('./hide-video-pixels.css', import.meta.url));
+const editMemoryCases = JSON.parse(
+  readFileSync(new URL('../../tests/fixtures/edit_memory_cases.json', import.meta.url), 'utf8'),
+) as { live: { name: string; results: EditMemoryPreview[] }[] };
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -160,9 +165,9 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Faces', exact: true }).check();
-    // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
+    // The model and its detector together match Start's download total (72 MB).
     const facesValue = page.getByRole('button', { name: /^Faces options/ });
-    await expect(facesValue).toContainText('70% · 69 MB');
+    await expect(facesValue).toContainText('70% · 72 MB');
     // Options open in a popover on click (U28), so ticking keeps the popover closed.
     await expect(facesValue).toHaveAttribute('aria-expanded', 'false');
     // The pointer would stay on the checkbox, and WebKit draws its hover state only sometimes.
@@ -447,9 +452,10 @@ test.describe('screens @visual', () => {
       await page.getByRole('button', { name: 'Not now' }).click();
       await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
       await page.locator('.fix-value[data-paints="repair"]').click();
-      await page.getByRole('button', { name: /^Find…/ }).click();
+      const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+      await bar.getByRole('button', { name: /^(Find…|\d+ marks?)/ }).click();
       await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-      await expect(page.getByRole('button', { name: /^\d+ found/ })).toBeVisible();
+      await expect(bar.getByRole('button', { name: /^\d+ marks?/ })).toBeVisible();
       // The pointer leaves the viewer, and its zoom bar fades out before the picture is taken.
       await page.mouse.move(0, 0, { steps: 8 });
       await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
@@ -927,14 +933,27 @@ test.describe('screens @visual', () => {
   });
 
   test('library edit sizes: Qwen Balanced with the picture and six sizes', async ({ page }) => {
-    await openApp(page, qwenMac36);
+    const preview = editMemoryCases.live.find(
+      (entry) => entry.name === 'Mac 36 Qwen Balanced busy',
+    )!;
+    await openApp(page, {
+      ...qwenMac36,
+      features: [...(qwenMac36.features ?? []), 'edit_memory_preview'],
+      settings: { ...qwenMac36.settings, edit_max_dimension: 768 },
+      editMemoryPreviews: preview.results,
+    });
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Qwen Image Edit 2511/ }).click();
-    const quants = library.getByRole('list', { name: 'Quantisations' });
+    const quants = library.getByRole('list', { name: 'Sizes of this model' });
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await quants.getByRole('button', { name: /^Balanced, Q4_K_M/ }).click();
-    await quants.evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    const blocked = preview.results.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
+    const memoryNote = library.getByText(blocked.message, { exact: true });
+    await expect(memoryNote).toBeVisible();
+    await expect(library.getByRole('button', { name: /^Download 19/ })).toBeDisabled();
+    await memoryNote.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-edit-sizes');
   });
@@ -1001,6 +1020,10 @@ test.describe('screens @visual', () => {
     await openApp(page, {
       ...qwenMac16,
       installed: ['qwen_edit_2511_q2_k', 'qwen_edit_2511_lightning_4step'],
+      features: [...(qwenMac16.features ?? []), 'edit_memory_preview'],
+      settings: { ...qwenMac16.settings, edit_max_dimension: 0 },
+      editMemoryPreviews: editMemoryCases.live.find((entry) => entry.name === 'Mac 16 Qwen Quick')!
+        .results,
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -1009,6 +1032,7 @@ test.describe('screens @visual', () => {
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: /^Advanced/ }).click();
     await expect(page.locator('#edit-steps')).toBeDisabled();
+    await expect(page.locator('#edit-size option:checked')).toHaveText('Automatic · 512 px');
     await page.locator('#edit-steps').scrollIntoViewIfNeeded();
     await shoot(page, 'edit-quality-advanced');
   });
@@ -1033,8 +1057,9 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
     await familyRow.scrollIntoViewIfNeeded();
     await familyRow.click();
+    await library.getByRole('button', { name: 'More sizes' }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Large, Q4/ })
       .click();
     await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
@@ -1053,7 +1078,8 @@ test.describe('screens @visual', () => {
     const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
-    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    await library.getByRole('button', { name: 'More sizes' }).click();
+    const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
     await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
     await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
@@ -1169,7 +1195,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: 'Edit all 12' }).click();
-    await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
+    await expect(page.locator('.status-bar strong')).toContainText('Editing · 38% · 10 waiting');
     await showPane(page, 'media');
     await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');
     await page.mouse.move(0, 0);
@@ -1189,7 +1215,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'recipes-library-edit');
   });
 
-  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }, testInfo) => {
+  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }) => {
     await openApp(page, editRecipes);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -1205,10 +1231,8 @@ test.describe('screens @visual', () => {
       'true',
     );
     await page.mouse.move(0, 0);
-    // The wide WebKit baseline includes the debounced Edit estimate.
-    if (testInfo.project.name === 'webkit-1440') {
-      await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
-    }
+    // Wait for the debounced estimate before capturing the footer.
+    await expect(page.locator('.foot-cost-time [aria-hidden]')).toHaveText('about 2 min');
     await shoot(page, 'recipes-menu-edit');
   });
 
@@ -1315,7 +1339,13 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
-    await openPatchButton(page).click();
+    if ((page.viewportSize()?.width ?? 1024) < 1280) {
+      await openPatchButton(page).click();
+    } else {
+      // Wide layout moves Preview into More while a finished result is shown (B-6).
+      await page.getByRole('button', { name: 'More actions' }).click();
+      await page.getByRole('menuitem', { name: /^Preview\b/ }).click();
+    }
     await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
     await expect(page.getByRole('group', { name: 'Result after each step' })).toHaveCount(0);
     await page.mouse.move(0, 0);

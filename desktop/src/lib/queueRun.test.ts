@@ -5,9 +5,10 @@ import {
   jobCountText,
   photoJobLabel,
   queueMatch,
+  unqueued,
   type WantedJob,
 } from './queueRun';
-import type { JobRecord } from './types';
+import type { JobRecord, MediaItem } from './types';
 
 const job = (over: Partial<JobRecord>): JobRecord => ({
   id: 'j1',
@@ -118,5 +119,32 @@ describe('jobCountText', () => {
   it('says job where one file can have several', () => {
     expect(jobCountText(1)).toBe('1 job');
     expect(jobCountText(3)).toBe('3 jobs');
+  });
+});
+
+describe('unqueued', () => {
+  const item = (id: string): MediaItem => ({
+    id,
+    path: `/${id}.jpg`,
+    name: `${id}.jpg`,
+    kind: 'image',
+    width: 800,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: false,
+  });
+
+  it('returns only media not covered by the running queue', () => {
+    const media = [item('p1'), item('p2'), item('p3')];
+    const jobs = [
+      job({ id: 'j1', media_id: 'p1', status: 'running', created_at: 100 }),
+      job({ id: 'j2', media_id: 'p2', status: 'queued', created_at: 100 }),
+    ];
+    expect(unqueued(media, jobs).map((m) => m.id)).toEqual(['p3']);
   });
 });

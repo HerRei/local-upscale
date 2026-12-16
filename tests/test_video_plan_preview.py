@@ -1,0 +1,166 @@
+from localsr.core.model_catalog import VIDEO_MODEL_CATALOG, ModelAvailability
+from localsr.core.video_memory import (
+    GIB,
+    choose_video_bundle_from_preview,
+    preview_video_bundle,
+)
+
+FULL_ENGINES = ("spandrel_image", "seedvr2", "flashvsr", "kandinsky_vsr")
+AVAILABLE_VIDEOS = [m for m in VIDEO_MODEL_CATALOG if m.availability == ModelAvailability.AVAILABLE]
+
+
+def _previews_for(
+    device_id: str,
+    *,
+    gpu_gb: float = 0,
+    free_gpu_gb: float = 0,
+    ram_gb: float = 16,
+    free_ram_gb: float | None = None,
+    installed_files: tuple[str, ...] = (),
+):
+    free_ram = free_ram_gb if free_ram_gb is not None else ram_gb * 0.7
+    return [
+        preview_video_bundle(
+            model,
+            device_id=device_id,
+            video_engines=FULL_ENGINES,
+            total_gpu_bytes=int(gpu_gb * GIB),
+            free_gpu_bytes=int(free_gpu_gb * GIB),
+            total_ram_bytes=int(ram_gb * GIB),
+            free_ram_bytes=int(free_ram * GIB),
+            installed_files=installed_files,
+        )
+        for model in AVAILABLE_VIDEOS
+    ]
+
+
+def test_video_plan_preview_matches_spec_defaults_table_and_never_defaults_7b():
+    # 8 GB GPU + 16 GB RAM (11.2 GiB free): Quick/Best = 3B Q4, 7B refused at 11.2 GiB free & never preset-eligible.
+    p8 = _previews_for("cuda:0", gpu_gb=8, free_gpu_gb=7.2, ram_gb=16, free_ram_gb=11.2)
+    by_id8 = {p.model_id: p for p in p8}
+    assert by_id8["seedvr2_3b_q4"].admitted is True
+    assert by_id8["seedvr2_3b_q4"].preset_eligible is True
+    assert by_id8["seedvr2_7b_q4"].admitted is False
+    assert by_id8["seedvr2_7b_q4"].reason_code == "host_shortage"
+    assert by_id8["seedvr2_7b_sharp_q4"].preset_eligible is False
+    assert (
+        choose_video_bundle_from_preview(
+            p8, "quick", device_id="cuda:0", total_gpu_bytes=8 * GIB
+        ).model_id
+        == "seedvr2_3b_q4"
+    )
+    assert (
+        choose_video_bundle_from_preview(
+            p8, "best", device_id="cuda:0", total_gpu_bytes=8 * GIB
+        ).model_id
+        == "seedvr2_3b_q4"
+    )
+
+    # 12 GB GPU: Quick = FlashVSR, Best = 3B Q4.
+    p12 = _previews_for("cuda:0", gpu_gb=12, free_gpu_gb=10.8, ram_gb=16, free_ram_gb=11.2)
+    assert (
+        choose_video_bundle_from_preview(
+            p12, "quick", device_id="cuda:0", total_gpu_bytes=12 * GIB
+        ).model_id
+        == "flashvsr_v11"
+    )
+    assert (
+        choose_video_bundle_from_preview(
+            p12, "best", device_id="cuda:0", total_gpu_bytes=12 * GIB
+        ).model_id
+        == "seedvr2_3b_q4"
+    )
+
+    # 16 GB and 20 GB GPU: Quick = FlashVSR, Best = FP8.
+    for vram in (16, 20):
+        p = _previews_for(
+            "cuda:0", gpu_gb=vram, free_gpu_gb=vram * 0.9, ram_gb=16, free_ram_gb=11.2
+        )
+        assert (
+            choose_video_bundle_from_preview(
+                p, "quick", device_id="cuda:0", total_gpu_bytes=vram * GIB
+            ).model_id
+            == "flashvsr_v11"
+        )
+        assert (
+            choose_video_bundle_from_preview(
+                p, "best", device_id="cuda:0", total_gpu_bytes=vram * GIB
+            ).model_id
+            == "seedvr2_3b_fp8"
+        )
+
+    # 22 GB and 24 GB GPU: Quick = FlashVSR, Best = Full (3B).
+    for vram in (22, 24):
+        p = _previews_for(
+            "cuda:0", gpu_gb=vram, free_gpu_gb=vram * 0.9, ram_gb=32, free_ram_gb=22.4
+        )
+        assert (
+            choose_video_bundle_from_preview(
+                p, "quick", device_id="cuda:0", total_gpu_bytes=vram * GIB
+            ).model_id
+            == "flashvsr_v11"
+        )
+        assert (
+            choose_video_bundle_from_preview(
+                p, "best", device_id="cuda:0", total_gpu_bytes=vram * GIB
+            ).model_id
+            == "seedvr2_3b"
+        )
+
+    # Mac tiers: 8 GB none; 16/24/32/36 GB Flash / 3B Q4 (never FP8); 48/64 GB Flash / Full.
+    p_mac8 = _previews_for("mps", ram_gb=8, free_ram_gb=5.33)
+    assert (
+        choose_video_bundle_from_preview(p_mac8, "best", device_id="mps", total_ram_bytes=8 * GIB)
+        is None
+    )
+    for ram in (16, 24, 32, 36):
+        p_mac = _previews_for("mps", ram_gb=ram, free_ram_gb=ram * 0.7)
+        assert {p.model_id: p for p in p_mac}[
+            "seedvr2_3b_fp8"
+        ].reason_code == "fp8_unsupported_on_mac"
+        assert (
+            choose_video_bundle_from_preview(
+                p_mac, "quick", device_id="mps", total_ram_bytes=ram * GIB
+            ).model_id
+            == "flashvsr_v11"
+        )
+        assert (
+            choose_video_bundle_from_preview(
+                p_mac, "best", device_id="mps", total_ram_bytes=ram * GIB
+            ).model_id
+            == "seedvr2_3b_q4"
+        )
+    for ram in (48, 64):
+        p_mac = _previews_for("mps", ram_gb=ram, free_ram_gb=ram * 0.7)
+        assert (
+            choose_video_bundle_from_preview(
+                p_mac, "best", device_id="mps", total_ram_bytes=ram * GIB
+            ).model_id
+            == "seedvr2_3b"
+        )
+
+
+def test_video_plan_preview_missing_bytes_excludes_installed_shared_vae():
+    q4 = next(m for m in AVAILABLE_VIDEOS if m.model_id == "seedvr2_3b_q4")
+    vae = next(f for f in q4.files if "vae" in f.filename.lower())
+    fresh = preview_video_bundle(
+        q4,
+        device_id="cuda:0",
+        video_engines=FULL_ENGINES,
+        total_gpu_bytes=8 * GIB,
+        free_gpu_bytes=7 * GIB,
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=11 * GIB,
+    )
+    partial = preview_video_bundle(
+        q4,
+        device_id="cuda:0",
+        video_engines=FULL_ENGINES,
+        total_gpu_bytes=8 * GIB,
+        free_gpu_bytes=7 * GIB,
+        total_ram_bytes=16 * GIB,
+        free_ram_bytes=11 * GIB,
+        installed_files=(vae.filename,),
+    )
+    assert fresh.missing_bytes == sum(f.size_bytes for f in q4.files)
+    assert partial.missing_bytes == fresh.missing_bytes - vae.size_bytes

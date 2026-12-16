@@ -55,8 +55,10 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
     policy = json.loads((ROOT / "packaging/nvidia/redistributables.json").read_text())
     report = nvidia.classify(
         [
-            "_internal/nvidia/cublas/lib/libcublas.so.12",
-            "_internal/nvidia/cudnn/lib/libcudnn_cnn.so.9",
+            "_internal/nvidia/cu13/lib/libcublas.so.13",
+            "_internal/nvidia/cu13/lib/libcudnn_cnn.so.9",
+            "_internal/nvidia/cu13/lib/libnvtx3interop.so.1",
+            "_internal/nvidia/cu13/lib/libcupti.so.13",
             "engine/_internal/torch/lib/cudnn64_9.dll",
             "engine/_internal/torch/lib/cudnn_engines_precompiled64_9.dll",
             "_internal/nvidia/nccl/lib/libnccl.so.2",
@@ -79,6 +81,8 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
         "cuFile",
         "NVSHMEM",
         "CUDA Runtime",
+        "CUPTI",
+        "NVTX",
         "nvJPEG",
     }
 
@@ -87,13 +91,20 @@ def test_nvidia_policy_allows_attachment_a_and_rejects_unlisted_libraries():
             "_internal/torch/lib/cusolverMg64_11.dll",
             "_internal/torch/lib/nvrtc64_120_0.alt.dll",
             "_internal/libcuda.so.1",
+            "_internal/torch/lib/nvperf_host.dll",
+            "_internal/nvidia/cu13/lib/libcheckpoint.so",
+            "_internal/nvidia/cu13/lib/libnvblas.so.13",
             "_internal/nvidia/unknown/lib/libnvfuture.so.1",
         ],
         policy,
     )
     assert not blocked["ok"]
-    assert {entry["component"] for entry in blocked["forbidden"]} == {"NVIDIA driver libraries"}
+    assert {entry["component"] for entry in blocked["forbidden"]} == {
+        "NVIDIA driver libraries",
+        "Optional NVIDIA profiling libraries",
+    }
     assert set(blocked["unknown"]) == {
+        "_internal/nvidia/cu13/lib/libnvblas.so.13",
         "_internal/torch/lib/cusolverMg64_11.dll",
         "_internal/torch/lib/nvrtc64_120_0.alt.dll",
     }

@@ -112,4 +112,12 @@ describe('SectionBar', () => {
     expect(screen.queryByRole('button', { name: /^Preview/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Close preview' })).toBeTruthy();
   });
+
+  it('a cancelled preview shows no failure', () => {
+    bar({ kind: 'failed', error: 'Cancelled by the user.' });
+    expect(screen.queryByText('Preview failed.')).toBeNull();
+    expect(screen.queryByText(/Cancelled by the user/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeTruthy();
+  });
 });

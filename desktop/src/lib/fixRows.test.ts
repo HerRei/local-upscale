@@ -639,7 +639,11 @@ describe('fixRows, Dust & scratches', () => {
   });
 
   it('values and titles count the marks of the open photo and of the queue', () => {
-    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual(['Paint…', '1 mark', '3 marks']);
+    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual([
+      'Nothing to fix',
+      '1 mark',
+      '3 marks',
+    ]);
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(marksTitle(facts)).toBe('Paint over the marks on this photo');
     expect(marksTitle({ ...facts, marks: 3, marked: 1 })).toBe(
@@ -780,7 +784,7 @@ describe('fixRows, low light', () => {
     expect(lowLightDevice(undefined, [cpu])).toBeUndefined();
   });
 
-  it('a CPU route needs about 10 GB of system memory; a GPU the catalog need', () => {
+  it('a CPU route needs about 10 GB of system memory; CUDA/ROCm 6 GB runs lighter; 8 GB Mac stays too heavy', () => {
     expect(LOWLIGHT_CPU_MEMORY / 1e9).toBeCloseTo(9.78, 2);
     // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC cannot.
     const directml = unit('directml:1', 'directml', 6);
@@ -792,8 +796,40 @@ describe('fixRows, low light', () => {
     );
     expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(false);
     expect(lowLightFits(model, unit('cpu', 'cpu', 10))).toBe(true);
-    // A GPU of 6 GiB, the same card through CUDA, cannot.
-    expect(lowLightFits(model, unit('cuda:0', 'cuda', 6))).toBe(false);
+    // Busy 16 GiB CPU host with only 3 GiB free cannot run Low light right now.
+    expect(lowLightFit(model, { ...unit('cpu', 'cpu', 16), free_memory: 3 * 1024 ** 3 })).toBe(
+      'too_heavy',
+    );
+    // Discrete CUDA and ROCm 6 GiB cards run Low light (lighter analysis); 4 GiB does not.
+    expect(lowLightFit(model, unit('cuda:0', 'cuda', 6))).toBe('runs');
+    expect(lowLightFit(model, unit('cuda:0', 'rocm', 6))).toBe('runs');
+    expect(lowLightFit(model, unit('cuda:0', 'cuda', 4))).toBe('too_heavy');
+    // Exact boundary on discrete CUDA: 5 GiB (4.5 GiB / 0.90) runs; 1 byte below is too heavy.
+    const exactFloor = 5 * 1024 ** 3;
+    expect(
+      lowLightFit(model, {
+        ...unit('cuda:0', 'cuda', 5),
+        total_memory: exactFloor,
+        free_memory: exactFloor,
+      }),
+    ).toBe('runs');
+    expect(
+      lowLightFit(model, {
+        ...unit('cuda:0', 'cuda', 5),
+        total_memory: exactFloor - 1,
+        free_memory: exactFloor - 1,
+      }),
+    ).toBe('too_heavy');
+    // Busy 6 GiB CUDA card with only 3 GiB free is blocked.
+    expect(lowLightFit(model, { ...unit('cuda:0', 'cuda', 6), free_memory: 3 * 1024 ** 3 })).toBe(
+      'too_heavy',
+    );
+    // 8 GB Mac (~5.33 GiB Metal working set) stays too heavy (vram_estimate_mb = 7450 preserved).
+    expect(lowLightFit(model, unit('mps', 'mps', 5.33))).toBe('too_heavy');
+    expect(lowLightFit(model, unit('mps', 'mps', 11.84))).toBe('runs');
+    // XPU stays on its own tested GPU rule (7450 MiB).
+    expect(lowLightFit(model, unit('xpu:0', 'xpu', 6))).toBe('too_heavy');
+    expect(lowLightFit(model, unit('xpu:0', 'xpu', 8))).toBe('runs');
     // Never heavy: 7.8 GB of 10 GiB is more than two thirds, and it runs.
     expect(lowLightFit(model, unit('cuda:0', 'cuda', 10))).toBe('runs');
     expect(lowLightFit(model, unit('cpu', 'cpu', 0))).toBe('unknown');
@@ -814,12 +850,20 @@ describe('fixRows, low light', () => {
     expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('too_heavy');
   });
 
-  it('says what it needs: 16 GB on a Mac, graphics memory on a GPU, memory on the CPU', () => {
+  it('says what it needs: 16 GB on a Mac, 6 GB on CUDA/ROCm, catalog need on XPU, memory on CPU', () => {
     expect(lowLightNeed(model, unit('mps', 'mps', 5.3))).toEqual({
       where: 'this Mac',
       need: '16 GB of memory',
     });
     expect(lowLightNeed(model, unit('cuda:0', 'cuda', 4))).toEqual({
+      where: 'this device',
+      need: '6 GB of graphics memory',
+    });
+    expect(lowLightNeed(model, unit('cuda:0', 'rocm', 4))).toEqual({
+      where: 'this device',
+      need: '6 GB of graphics memory',
+    });
+    expect(lowLightNeed(model, unit('xpu:0', 'xpu', 6))).toEqual({
       where: 'this device',
       need: 'about 7.8 GB of graphics memory',
     });
@@ -827,6 +871,67 @@ describe('fixRows, low light', () => {
       where: 'this device',
       need: 'about 10 GB of memory',
     });
+  });
+
+  it('agrees with core/lowlight.py on thresholds, lighter analysis, blocked copy, and Fix row gating', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const {
+      LOWLIGHT_CPU_PEAK_BYTES,
+      LOWLIGHT_DISCRETE_GPU_MEMORY,
+      LOWLIGHT_FULL_ANALYSIS_BUDGET,
+      LOWLIGHT_LIGHT_GPU_BYTES,
+      LOWLIGHT_LIGHTER_DETAIL,
+      LOWLIGHT_LIGHTER_LABEL,
+      fixRowBlockedReason,
+      fixRowFits,
+      lowLightBlockedReason,
+      lowLightUsesLighterAnalysis,
+    } = await import('./fixRows');
+
+    const py = fs.readFileSync(
+      path.resolve(__dirname, '../../../src/localsr/core/lowlight.py'),
+      'utf-8',
+    );
+    expect(py).toContain('FULL_ANALYSIS_BUDGET = 7 * 10**9');
+    expect(py).toContain('LIGHT_ANALYSIS_GPU_BYTES = int(4.5 * 1024**3)');
+    expect(py).toContain('CPU_PEAK_BYTES_PER_MP = 3.67e9');
+    expect(LOWLIGHT_FULL_ANALYSIS_BUDGET).toBe(7e9);
+    expect(LOWLIGHT_LIGHT_GPU_BYTES).toBe(4.5 * 1024 ** 3);
+    expect(LOWLIGHT_DISCRETE_GPU_MEMORY).toBe(5 * 1024 ** 3);
+    expect(LOWLIGHT_CPU_PEAK_BYTES).toBeCloseTo(3.67e9 * 1.333, 0);
+
+    // Lighter analysis applies on 6 GB CUDA/ROCm and 12 GB CPU, full analysis on 8 GB CUDA and 16 GB Mac/CPU.
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'cuda', 6))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'rocm', 6))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'cuda', 8))).toBe(false);
+    expect(lowLightUsesLighterAnalysis(unit('mps', 'mps', 11.84))).toBe(false);
+    expect(lowLightUsesLighterAnalysis(unit('cpu', 'cpu', 12))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cpu', 'cpu', 16))).toBe(false);
+    expect(LOWLIGHT_LIGHTER_LABEL).toBe('Low light · lighter analysis');
+    expect(LOWLIGHT_LIGHTER_DETAIL).toBe(
+      'Checks a smaller copy and applies the result at full size.',
+    );
+
+    // Exact refusal copy from SPEC §10.
+    expect(lowLightBlockedReason(unit('cpu', 'cpu', 8))).toBe(
+      'Low light needs more RAM. Continue without Low light.',
+    );
+    expect(lowLightBlockedReason(unit('mps', 'mps', 5.33))).toBe(
+      'Low light needs 16 GB of memory on this Mac. Continue without Low light.',
+    );
+    expect(lowLightBlockedReason(unit('cuda:0', 'cuda', 4))).toBe(
+      'Low light needs more GPU memory. Continue without Low light.',
+    );
+
+    // Fix JPEG is blocked on 2 GB GPUs (FBCNN 2500 MiB > 2048 MiB) and fits on 3 GB GPUs.
+    const catalog = demoSnapshot().catalog.models;
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 2))).toBe(false);
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
+    expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
+    expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 2))).toBe(
+      'Fix JPEG needs more GPU memory. Continue without Fix JPEG.',
+    );
   });
 });
 

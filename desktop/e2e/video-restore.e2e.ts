@@ -93,7 +93,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   expect([...savedRecipe.fixes].sort()).toEqual(['jpeg', 'noise']);
   expect(savedRecipe.stages.map((s) => s.fix).sort()).toEqual(['jpeg', 'noise']);
 
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Restore' }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   const { input: restoreCall } = (await hostCalls(page, 'start_jobs'))[0].args as {
     input: {
@@ -114,7 +114,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   await expect(stages).toContainText('LocalSR Photo S');
   await page.keyboard.press('Escape');
 
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
   const { input: upscaleCall } = (await hostCalls(page, 'start_jobs'))[1].args as {
     input: {
@@ -161,11 +161,11 @@ test('video Same size with nothing picked disables Start until a fix or video op
   const noise = fix(page, 'Noise');
   await expect(noise).not.toBeChecked();
   await expect(page.getByText(/Nothing to run\. Pick what to fix/).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start selected video' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Restore' })).toBeDisabled();
 
   await fix(page, 'Blur').click();
   await expect(page.getByText(/Nothing to run\. Pick what to fix/)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Start selected video' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Restore' })).toBeEnabled();
 });
 
 test('Temporal denoise: ticking stores 75, fills the plan and the inline tray fits inside the window', async ({

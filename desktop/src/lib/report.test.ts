@@ -85,3 +85,17 @@ it('redacts and shortens the crash title and supplies a message for an empty rep
   expect(title('word '.repeat(32))).toBe('Crash: ' + 'word '.repeat(24));
   expect(title(' \n ')).toBe('Crash: Unexpected error');
 });
+
+it('the report names the Labs build', () => {
+  const url = new URL(
+    reportUrl(
+      'NPU run failed',
+      '0.8.0-beta',
+      'Windows',
+      JSON.stringify({ platform: 'windows' }),
+      '',
+      { arch: 'arm64', labs: true, emulated: false },
+    ),
+  );
+  expect(url.searchParams.get('hardware')).toContain('windows-aarch64 (Labs)');
+});

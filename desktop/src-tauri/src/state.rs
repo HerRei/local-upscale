@@ -153,6 +153,7 @@ pub struct AppState {
     /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
     /// before any filesystem metadata check, grant, or media probe occurs.
     pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    pub edit_previews: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
     /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
     /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
     pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
@@ -187,6 +188,8 @@ pub struct AppState {
     pub autopilot: Mutex<crate::autopilot::AutopilotBook>,
     /// The library's requests for the engine's measured speeds that wait for an answer.
     pub model_speeds: crate::model_speeds::SpeedsBook,
+    /// Weight-free photo bundle memory plan previews waiting for the worker.
+    pub photo_plan: crate::photo_plan::PhotoPlanBook,
     pub scan_checks: crate::scan_check::ScanBook,
     /// The searches for dust and scratches waiting for the engine (found_marks.rs).
     pub found_marks: crate::found_marks::FoundBook,
@@ -351,6 +354,7 @@ impl AppState {
             run_outputs: crate::run_report::RunOutputs::default(),
             run_jobs: crate::run_report::RunJobs::default(),
             pending_untrusted_requests: Mutex::new(HashMap::new()),
+            edit_previews: Mutex::default(),
             verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
@@ -367,6 +371,7 @@ impl AppState {
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
             autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),
+            photo_plan: crate::photo_plan::PhotoPlanBook::default(),
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),

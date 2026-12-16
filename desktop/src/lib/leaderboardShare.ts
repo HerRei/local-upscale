@@ -1,5 +1,9 @@
 import { writable } from 'svelte/store';
-import type { LeaderboardSubmission } from './benchmarkScore';
+import {
+  normalizeHardwareKey,
+  type LeaderboardEntry,
+  type LeaderboardSubmission,
+} from './benchmarkScore';
 
 /** One line of "What is sent": a label, the values as they are sent, and the fields it covers. */
 export interface ShareLine {
@@ -23,7 +27,10 @@ function duration(seconds: number): string {
  * submission belongs to one line (`submissionLeafPaths` and the test of this file keep it so),
  * and device names stand exactly as the system reported them.
  */
-export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
+export function submissionLines(
+  sub: LeaderboardSubmission,
+  communityEntries: readonly LeaderboardEntry[] = [],
+): ShareLine[] {
   const { cpu, gpu, npu } = sub.hardware;
   const modelCount = new Set((sub.model_speeds ?? []).map((row) => row.model_id)).size;
   const tier = sub.suite_tier === 'quick' ? 'quick test' : 'full test';
@@ -45,6 +52,21 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
     boardLabelChars.length <= 140
       ? boardLabel
       : `${boardLabelChars.slice(0, 139).join('').trimEnd()}…`;
+  const subKey = normalizeHardwareKey({
+    cpu: cpu.name,
+    gpu: gpu?.name ?? null,
+    npu: npu?.name ?? null,
+    ramGb: hw.ram_gb,
+    unifiedMemory: hw.unified_memory,
+    os: hw.os,
+    suiteTier: sub.suite_tier,
+    benchmarkVersion: sub.benchmark_version,
+  });
+  const matchedGroup = communityEntries.find((entry) => normalizeHardwareKey(entry) === subKey);
+  const listedAs =
+    matchedGroup && matchedGroup.combo && matchedGroup.combo !== shownLabel
+      ? `${matchedGroup.combo} (joins existing hardware row)`
+      : shownLabel;
   const match =
     sub.integrity.min_psnr_db === null
       ? 'picture match: no dB value'
@@ -154,7 +176,7 @@ export function submissionLines(sub: LeaderboardSubmission): ShareLine[] {
     },
     {
       label: 'Listed as',
-      value: shownLabel,
+      value: listedAs,
       fields: [],
     },
     {

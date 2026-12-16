@@ -22,9 +22,10 @@ dependencies = [
     "spandrel>=0.4.0",
     "Pillow>=13.0.0",
     "rawpy>=0.25.1",
-    # Current macOS Intel PyTorch wheels use the NumPy 1.x C API. NumPy 2.x
-    # imports but leaves torch.from_numpy()/Tensor.numpy() unavailable.
-    "numpy>=1.24.0,<2.0",
+    # Keep NumPy 1.x for the Python 3.11 desktop builds. NumPy 1.26 has no
+    # Python 3.13 wheels, and the ONNX exporter's ml-dtypes requires 2.1 there.
+    "numpy>=1.24.0,<2.0; python_version < '3.13'",
+    "numpy>=2.1.0,<3.0; python_version >= '3.13'",
     "tifffile>=2023.0.0",
     "av>=12.0.0",
     "psutil>=7.0.0",

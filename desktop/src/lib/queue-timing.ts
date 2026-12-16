@@ -62,8 +62,9 @@ export function queueTiming(
   const sameImage = [active, ...queued].filter((job) => job.media_id === next.media_id).length;
   return {
     currentSeconds,
-    nextName:
-      sameImage > 1 && next.model_label
+    nextName: next.chained_from
+      ? `${next.media_name} · ${next.label || 'Upscale'} · after the edit`
+      : sameImage > 1 && next.model_label
         ? `${next.media_name} · ${next.model_label}`
         : next.media_name,
     nextSeconds: durations[0],
@@ -85,7 +86,11 @@ export function queueModelState(jobs: JobRecord[], mediaId: string, activeJobId:
     inflight.find((job) => job.id === activeJobId) ??
     inflight.find((job) => job.status !== 'queued');
   const queued = inflight.filter((job) => job.status === 'queued').length;
-  if (active)
-    return `${active.status === 'cancelling' ? 'Cancelling' : 'Running'} ${active.model_label || 'model'}${queued ? ` · ${queued} queued` : ''}`;
+  if (active) {
+    const label = active.chained_from
+      ? `${active.model_label || 'model'} · after the edit`
+      : active.model_label || 'model';
+    return `${active.status === 'cancelling' ? 'Cancelling' : 'Running'} ${label}${queued ? ` · ${queued} queued` : ''}`;
+  }
   return queued > 1 ? `${queued} queued` : 'queued';
 }

@@ -684,15 +684,9 @@ def seedvr2_compute_dtype(device: torch.device) -> torch.dtype:
     """Choose DiT compute precision for the selected device, including ROCm."""
     if device.type != "cuda":
         return torch.bfloat16
-    properties = torch.cuda.get_device_properties(device)
-    if torch.version.hip:
-        from localsr.core.rocm_env import normalize_rocm_arch
+    from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
-        arch = normalize_rocm_arch(getattr(properties, "gcnArchName", "")) or ""
-        native_bf16 = arch.startswith(("gfx90a", "gfx94", "gfx95", "gfx11", "gfx12"))
-    else:
-        native_bf16 = properties.major >= 8
-    return torch.bfloat16 if native_bf16 else torch.float32
+    return choose_cuda_bf16_dtype(device, fp16_safe=False)
 
 
 def validate_dit_compute_dtype(dtype: torch.dtype) -> None:

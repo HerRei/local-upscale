@@ -62,6 +62,7 @@ mod patch_preview;
 mod paths;
 #[cfg(test)]
 mod perf_bench;
+mod photo_plan;
 mod pipe_lines;
 mod plugin_token;
 mod portable_copy;
@@ -522,6 +523,7 @@ fn build_application(
                 commands::open_model_license,
                 commands::open_example_source,
                 model_speeds::model_speeds,
+                photo_plan::photo_plan_preview,
                 scan_check::scan_check,
                 commands::take_launch_intents,
                 commands::add_request_media,
@@ -583,6 +585,7 @@ fn build_application(
                 commands::remove_queued,
                 commands::open_edit_link,
                 commands::start_edit,
+                commands::preview_edit_memory,
                 commands::choose_edit_references,
                 commands::add_edit_references,
                 commands::remove_edit_references,
@@ -637,6 +640,8 @@ fn build_application(
                 commands::reveal_data_folder,
                 commands::open_custom_model_tutorial,
                 commands::open_privacy_page,
+                commands::open_licences_page,
+                commands::open_source_page,
                 commands::open_leaderboard_page,
                 commands::benchmark_leaderboard_configured,
                 commands::reveal_result,

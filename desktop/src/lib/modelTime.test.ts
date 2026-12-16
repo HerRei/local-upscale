@@ -318,4 +318,45 @@ describe('the words of a time', () => {
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
     expect(videoClassicCell?.basis).toBe('per frame · rough estimate');
   });
+
+  it('matches Apple M1 Pro from device.chip when device.name is generic Apple GPU (Metal)', async () => {
+    const { hardwareBundleEstimate, hardwareDurationMultiplier } = await import('./modelTime');
+    const m1ProReported = {
+      device: {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple GPU (Metal)',
+        chip: 'Apple M1 Pro',
+        total_memory: Math.round(11.84 * 1024 ** 3),
+        free_memory: 8 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [256, 512],
+      } as Parameters<typeof hardwareDurationMultiplier>[1] extends { device?: infer D }
+        ? NonNullable<D> & { chip?: string }
+        : never,
+    };
+    expect(hardwareDurationMultiplier('mps', m1ProReported)).toBe(1.0);
+
+    const rx9060 = {
+      device: {
+        id: 'cuda:0',
+        type: 'rocm',
+        name: 'AMD Radeon RX 9060 XT (ROCm)',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 14 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [512],
+      },
+    };
+    const vosrEst = hardwareBundleEstimate(
+      'photo_bundle',
+      'vosr_2',
+      'cuda:0',
+      'AMD Radeon RX 9060 XT',
+      rx9060,
+    );
+    expect(vosrEst?.cell.text).toBe('≈ 35 s');
+  });
 });

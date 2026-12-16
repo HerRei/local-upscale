@@ -19,6 +19,7 @@ from localsr.core.edit_memory import (
     EditMemory,
     EditPlan,
     check_edit_pressure,
+    is_kandinsky_i2i,
     plan_edit,
     reserve_for,
 )
@@ -48,7 +49,12 @@ def test_mac_profiles_admit_at_their_tier_and_refuse_below_it(selected):
     assert plan.max_dimension == 512
     smaller = [tier for tier in MAC_TIERS if tier < capacity]
     if smaller:
-        with pytest.raises(MemoryError, match="smaller"):
+        requirement = (
+            f"{capacity} GB of unified memory"
+            if is_kandinsky_i2i(selected)
+            else f"{capacity} GB of memory on this Mac"
+        )
+        with pytest.raises(MemoryError, match=requirement):
             plan_edit(selected, EditMemory(smaller[-1] * GIB, smaller[-1] * GIB, unified=True))
 
 
@@ -81,13 +87,25 @@ def test_gpu_profiles_allow_driver_overhead_and_keep_vram_reserve(selected):
         64 * GIB, 60 * GIB, gpu_total=capacity * GIB - 32 * 1024**2, gpu_free=(capacity - 1) * GIB
     )
     plan = plan_edit(selected, memory, 1024)
+    if is_kandinsky_i2i(selected):
+        # The plan envelope already includes headroom. The catalog still publishes
+        # the resident tier while the loader admits streaming by driver free memory.
+        assert plan.gpu_budget == memory.gpu_free
+        assert plan.kandinsky_memory_plan == "resident"
+        assert plan.max_dimension == 1024
+        smaller = replace(memory, gpu_total=8 * GIB, gpu_free=int(7.2 * GIB))
+        streamed = plan_edit(selected, smaller, 1024)
+        assert streamed.kandinsky_memory_plan == "stream_banded"
+        assert streamed.gpu_budget == smaller.gpu_free
+        assert streamed.max_dimension == plan.max_dimension
+        return
     gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
     min_budget = 4 * GIB if capacity >= 8 else int(memory.gpu_total * 0.50)
     assert min_budget <= plan.gpu_budget <= memory.gpu_free - gpu_reserve
     assert plan.max_dimension in (512, 768, 1024)
     smaller = [tier for tier in GPU_TIERS if tier < capacity]
     if smaller:
-        with pytest.raises(MemoryError, match="smaller"):
+        with pytest.raises(MemoryError, match=f"Needs {capacity} GB GPU"):
             plan_edit(
                 selected,
                 EditMemory(
@@ -102,7 +120,7 @@ def test_advertised_total_ram_does_not_authorize_loading_on_a_busy_mac(monkeypat
         image_edit, "check_runtime", lambda _: pytest.fail("Runtime must not start")
     )
     request = {"model_id": model()["model_id"], "prompt": "Change the background.", "device": "mps"}
-    with pytest.raises(MemoryError, match="currently available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         image_edit.run_edit_job(
             request, threading.Event(), lambda _: None, sampler=lambda _: memory
         )
@@ -127,8 +145,8 @@ def test_busy_16gb_mac_admits_flux_klein_when_macos_reports_it_free():
     assert plan.reserve_ram == 2 * GIB
     assert plan.gpu_budget == plan.required_ram
     # Without the macOS free level, psutil's figure alone stays conservative.
-    with pytest.raises(MemoryError, match="currently available"):
-        plan_edit(model("Q4_0", "flux2-klein-4b"), replace(BUSY_16GB_MAC, obtainable_ram=0))
+    with pytest.raises(MemoryError, match="GB is free now"):
+        plan_edit(model("Q4_0", "flux2-klein-4b"), replace(BUSY_16GB_MAC, obtainable_ram=None))
 
 
 def test_measured_flux_klein_run_does_not_trip_the_supervisor():
@@ -150,7 +168,7 @@ def test_host_memory_reads_the_macos_free_level(monkeypatch):
 
     monkeypatch.setattr(edit_memory, "_sysctl_int", lambda _: None)
     memory = edit_memory.read_host_memory(unified=True)
-    assert memory.obtainable_ram == 0 and memory.free_ram == memory.available_ram
+    assert memory.obtainable_ram is None and memory.free_ram == memory.available_ram
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS sysctl")
@@ -675,7 +693,11 @@ def test_native_command_preserves_quantization_and_model_specific_configuration(
     assert command[command.index("--max-vram") + 1] == "6.00"
     if family == "mage-flow-edit-turbo":
         assert command[command.index("--backend") + 1] == "cpu"
-        assert "--threads" not in command
+        expected_threads = image_edit.cpu_edit_threads()
+        if expected_threads is None:
+            assert "--threads" not in command
+        else:
+            assert command[command.index("--threads") + 1] == str(expected_threads)
     else:
         assert command[command.index("--backend") + 1].startswith(
             {"MPS": "diffusion=MTL0", "CUDA": "diffusion=CUDA0", "VULKAN": "diffusion=Vulkan1"}[
@@ -1489,7 +1511,7 @@ def test_custom_edit_memory_estimate_uses_real_file_sizes(tmp_path):
     assert minimum_vram_gb(model_cfg) == 16
 
     # Guard refuses when Mac RAM is below the real custom requirement, and admits when it fits.
-    with pytest.raises(MemoryError, match="smaller"):
+    with pytest.raises(MemoryError, match="32 GB of memory on this Mac"):
         plan_edit(model_cfg, EditMemory(16 * GIB, 14 * GIB, unified=True))
     plan = plan_edit(model_cfg, EditMemory(32 * GIB, 24 * GIB, unified=True))
     assert plan.required_ram == expected_mac
@@ -1661,24 +1683,31 @@ def test_plan_edit_places_parts_by_discrete_gpu_memory(model_id, gpu_gb, max_dim
 
 
 @pytest.mark.parametrize(
-    "model_id,ram_gb",
+    "model_id,ram_gb,expected",
     [
-        ("flux2_klein_4b_q4_0", 16),
-        ("flux2_klein_4b_q8_0", 16),
-        ("mage_flow_edit_turbo_q6_k", 16),
-        ("qwen_edit_2511_q2_k", 24),
-        ("qwen_edit_2511_q4_k_m", 32),
-        ("qwen_edit_2511_q8_0", 48),
+        ("flux2_klein_4b_q4_0", 16, ("gpu", "gpu", True)),
+        ("flux2_klein_4b_q8_0", 16, ("gpu", "gpu", True)),
+        ("flux3_image_klein_q4_k_m", 16, ("gpu", "gpu", True)),
+        ("mage_flow_edit_turbo_q6_k", 16, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q2_k", 24, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q4_k_m", 32, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q8_0", 48, ("cpu", "cpu", True)),
     ],
 )
-def test_plan_edit_keeps_unified_memory_on_cpu_for_every_family(model_id, ram_gb):
+def test_plan_edit_keeps_unified_memory_on_cpu_for_every_family(
+    monkeypatch, model_id, ram_gb, expected
+):
+    monkeypatch.delenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", raising=False)
     selected = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
     memory = EditMemory(ram_gb * GIB, int(ram_gb * 0.85 * GIB), unified=True)
     plan = plan_edit(selected, memory, 1024)
-    assert (plan.text_encoder, plan.vae, plan.offload) == ("cpu", "cpu", True)
+    assert (plan.text_encoder, plan.vae, plan.offload) == expected
 
 
-def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements():
+def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(monkeypatch):
+    monkeypatch.delenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", raising=False)
+    monkeypatch.setenv("LOCALSR_EDIT_CPU_THREADS", "0")
+
     def run_cmd(selected, plan, device, backend="", rocm=False, gpu_override=None):
         files = {entry["role"]: Path("/models") / entry["filename"] for entry in selected["files"]}
         return image_edit.build_edit_command(
@@ -1734,6 +1763,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -1783,6 +1814,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -1828,6 +1861,8 @@ def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        "0.25",
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -1915,7 +1950,7 @@ def test_discrete_gpu_host_admission_accounts_for_gpu_placement():
     assert (plan.text_encoder, plan.vae, plan.offload) == ("gpu", "gpu", False)
     assert plan.required_ram <= 2 * GIB
     # If forced to CPU, the 5.15 GiB text encoder exceeds the 2 GiB host headroom.
-    with pytest.raises(MemoryError, match="currently available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         plan_edit(qwen_q4, tight_host_24g_gpu, 512, text_encoder="cpu")
 
 
@@ -2347,7 +2382,7 @@ def test_4gb_and_6gb_cards_admit_small_models_with_cpu_encoders_and_offload():
 
     # Busy 4 GB card still refuses when too little VRAM is free.
     busy_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=2 * GIB)
-    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+    with pytest.raises(MemoryError, match="GB free GPU memory"):
         plan_edit(flux2_q4, busy_4, 512)
 
     # 6 GB card admits FLUX.2 klein Q8_0 (text encoder on CPU, offload on, 512 px) and Q4_0.
@@ -2382,7 +2417,7 @@ def test_8gb_12gb_16gb_plans_stay_unchanged():
     assert plan_edit(flux2_q4, gpu_8, 1024).max_dimension == 1024
     assert plan_edit(flux2_q8, gpu_8, 1024).max_dimension == 768
     # Busy 8 GB card keeps the 4 GiB budget floor.
-    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+    with pytest.raises(MemoryError, match="GB free GPU memory"):
         plan_edit(flux2_q4, EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=4 * GIB))
 
     gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=int(10.66 * GIB))
@@ -2417,11 +2452,11 @@ def test_allow_over_minimum_plans_cpu_offload_512_and_keeps_oom_errors(
     gpu_6 = EditMemory(32 * GIB, 24 * GIB, gpu_total=6 * GIB, gpu_free=5 * GIB)
 
     # Refused by default when model minimum exceeds the card.
-    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+    with pytest.raises(MemoryError, match="GB GPU"):
         plan_edit(flux2_q8, gpu_4, 1024)
-    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+    with pytest.raises(MemoryError, match="GB GPU"):
         plan_edit(qwen_q2, gpu_4, 1024)
-    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+    with pytest.raises(MemoryError, match="GB GPU"):
         plan_edit(qwen_q2, gpu_6, 1024)
 
     # Planned with CPU encoders, offload on, and smallest edit size when enabled.
@@ -2445,14 +2480,14 @@ def test_allow_over_minimum_plans_cpu_offload_512_and_keeps_oom_errors(
     # Unified memory ignores allow_over_minimum and still enforces Mac tiers.
     mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
     with caplog.at_level("INFO"):
-        with pytest.raises(MemoryError, match="Choose a smaller editing model for this Mac"):
+        with pytest.raises(MemoryError, match="GB of memory on this Mac"):
             plan_edit(model("Q8_0", "qwen-image-edit-2511"), mac_24, 512, allow_over_minimum=True)
     assert "edit_allow_over_minimum" in caplog.text
 
     # Over-minimum on a 4 GB card still refuses when system RAM cannot hold the offloaded diffusion.
     qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
     gpu_4_16g = EditMemory(16 * GIB, 11 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
-    with pytest.raises(MemoryError, match="available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         plan_edit(qwen_q4, gpu_4_16g, 512, allow_over_minimum=True)
 
     # Request validation checks edit_allow_over_minimum boolean and forwards it to planning.
@@ -2615,7 +2650,7 @@ def test_mage_beside_a_dedicated_gpu_is_admitted_on_system_memory_not_vram():
         32 * GIB, needed_512 + reserve_for(32 * GIB) + GIB, gpu_total=16 * GIB, gpu_free=16 * GIB
     )
     assert plan_edit(mage, tight, 1024).max_dimension == 512
-    with pytest.raises(MemoryError, match="available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         plan_edit(mage, EditMemory(16 * GIB, 6 * GIB, gpu_total=16 * GIB, gpu_free=16 * GIB), 512)
 
 
@@ -3256,3 +3291,254 @@ def test_apply_edit_mask_preserves_transparency_on_palette_la_and_pa_images():
 
     opaque_rgb = Image.new("RGB", (w, h), (10, 20, 30))
     assert image_edit.apply_edit_mask(opaque_rgb, edited_window, mask, box).mode == "RGB"
+
+
+@pytest.mark.parametrize(
+    ("installed", "available", "quantization", "expected"),
+    [(36, 24, "Q6_K", 512), (48, 20, "Q3_K_S", 768), (48, 17, "Q3_K_S", 512)],
+)
+def test_mac_edit_automatic_size_descends_with_live_memory(
+    installed, available, quantization, expected
+):
+    selected = model(quantization, "qwen-image-edit-2511")
+    memory = EditMemory(installed * GIB, available * GIB, unified=True)
+    assert plan_edit(selected, memory, 1024).max_dimension == expected
+
+
+def test_edit_cpu_memory_and_only_cpu_model_can_run(monkeypatch):
+    from localsr.core import edit_memory
+
+    host = EditMemory(16 * GIB, int(11.2 * GIB))
+    monkeypatch.setattr(edit_memory, "read_host_memory", lambda unified: host)
+    assert edit_memory.read_edit_memory("cpu") == host
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    qwen = model("Q6_K", "qwen-image-edit-2511")
+    request = {"device": "cpu", "prompt": "Add snow."}
+    assert image_edit.validate_request({**request, "model_id": mage["model_id"]}) == mage
+    with pytest.raises(ValueError, match="Mage-Flow"):
+        image_edit.validate_request({**request, "model_id": qwen["model_id"]})
+
+
+def test_edit_uses_exact_free_host_bytes_for_pc_reserve():
+    selected = model("Q4_0", "flux2-klein-4b")
+    mem = EditMemory(8 * GIB, int(5.6 * GIB), gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    with pytest.raises(MemoryError, match="Edit needs about 6.6 GB of free RAM"):
+        plan_edit(selected, mem)
+    boundary = EditMemory(8 * GIB, 8 * GIB, gpu_total=mem.gpu_total, gpu_free=mem.gpu_free)
+    plan = plan_edit(selected, boundary)
+    exact = plan.required_ram + 4 * GIB
+    assert (
+        plan_edit(selected, EditMemory(8 * GIB, exact, gpu_total=4 * GIB, gpu_free=mem.gpu_free))
+        == plan
+    )
+    with pytest.raises(MemoryError):
+        plan_edit(
+            selected, EditMemory(8 * GIB, exact - 1, gpu_total=4 * GIB, gpu_free=mem.gpu_free)
+        )
+
+
+def test_edit_preview_checks_the_exact_size_without_loading_weights(monkeypatch):
+    qwen = model("Q6_K", "qwen-image-edit-2511")
+    memory = EditMemory(36 * GIB, 24 * GIB, unified=True)
+    candidates = [{"model_id": qwen["model_id"], "max_dimension": 768}]
+    result = image_edit.preview_edits("mps", candidates, sampler=lambda _: memory)[0]
+    assert result["plan"] is None
+    assert result["smaller_size"] == 512
+    assert result["reason"] == "host_memory"
+    assert "768 px needs more free memory. Use 512 px." in result["message"]
+    candidates[0]["max_dimension"] = 0
+    result = image_edit.preview_edits("mps", candidates, sampler=lambda _: memory)[0]
+    assert result["plan"]["max_dimension"] == 512
+    assert result["ceiling"] == 768
+
+    monkeypatch.setattr(
+        image_edit, "verify_bundle", lambda *_: pytest.fail("The refused edit touched weights.")
+    )
+    request = {
+        "model_id": qwen["model_id"],
+        "device": "mps",
+        "prompt": "Keep the framing.",
+        "max_dimension": 768,
+        "edit_exact_size": True,
+    }
+    with pytest.raises(
+        image_edit.EditPlanChanged, match=r"768 px needs more free memory. Use 512 px."
+    ):
+        image_edit.run_edit_job(
+            request, threading.Event(), lambda _: None, sampler=lambda _: memory
+        )
+    assert request["prompt"] == "Keep the framing." and request["max_dimension"] == 768
+
+
+@pytest.mark.parametrize(
+    ("installed", "available", "size"), [(8, 5.6, None), (16, 11.2, 512), (32, 22.4, 1024)]
+)
+def test_edit_preview_routes_only_mage_to_cpu(installed, available, size):
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    qwen = model("Q6_K", "qwen-image-edit-2511")
+    memory = EditMemory(installed * GIB, int(available * GIB))
+    candidates = [{"model_id": item["model_id"]} for item in (mage, qwen)]
+    results = image_edit.preview_edits("cpu", candidates, sampler=lambda _: memory)
+    by_id = {result["model_id"]: result for result in results}
+    planned = by_id[mage["model_id"]]
+    assert planned["device"] == "cpu"
+    assert (planned["plan"] or {}).get("max_dimension") == size
+    assert by_id[qwen["model_id"]]["reason"] == "unsupported_device"
+    assert by_id[qwen["model_id"]]["plan"] is None
+
+
+def test_vae_tile_overlap_defaults_to_025_and_honors_env_override(monkeypatch, tmp_path):
+    from localsr.core import dereflect, remove_generative
+
+    flux = model("Q4_0", "flux2-klein-4b")
+    plan = plan_edit(flux, EditMemory(64 * GIB, 60 * GIB, gpu_total=16 * GIB, gpu_free=16 * GIB))
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in flux["files"]}
+
+    monkeypatch.delenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", raising=False)
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "cuda:0",
+        4,
+        42,
+        (768, 768),
+    )
+    assert cmd[cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    ws_files = {role: tmp_path / role for role in ("diffusion", "vae", "conditioning")}
+    ws_cmd = dereflect.build_tile_command(
+        tmp_path / "sd-cli", ws_files, tmp_path / "in.png", tmp_path / "out.png", plan, "MTL0"
+    )
+    assert ws_cmd[ws_cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    rem_files = {role: tmp_path / role for role in ("diffusion", "vae", "text_encoder")}
+    rem_cmd = remove_generative.build_command(
+        tmp_path / "sd-cli",
+        "flux2-klein-4b",
+        rem_files,
+        tmp_path / "in.png",
+        tmp_path / "mask.png",
+        tmp_path / "out.png",
+        (768, 768),
+        42,
+        plan,
+        "MTL0",
+    )
+    assert rem_cmd[rem_cmd.index("--vae-tile-overlap") + 1] == "0.25"
+
+    monkeypatch.setenv("LOCALSR_EDIT_VAE_TILE_OVERLAP", "0.5")
+    cmd_half = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        flux,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "cuda:0",
+        4,
+        42,
+        (768, 768),
+    )
+    assert cmd_half[cmd_half.index("--vae-tile-overlap") + 1] == "0.5"
+
+
+def test_mask_window_tightens_crop_for_high_res_budget_and_preserves_unmasked_pixels(monkeypatch):
+    from PIL import Image
+
+    monkeypatch.delenv("LOCALSR_EDIT_TIGHT_MASK_WINDOW", raising=False)
+    mask = np.zeros((1536, 1536), dtype=np.float32)
+    mask[576:960, 576:960] = 1.0  # 384x384 center mask
+
+    box = image_edit.mask_window(mask, 1024)
+    assert box == (480, 480, 1056, 1056)  # 384 + 2*96 = 576x576 instead of 1024x1024
+
+    rng = np.random.default_rng(11)
+    orig_arr = rng.integers(0, 256, (1536, 1536, 3), dtype=np.uint8)
+    orig = Image.fromarray(orig_arr, mode="RGB")
+    edited_crop = Image.new("RGB", (576, 576), (12, 234, 56))
+    composed = np.asarray(image_edit.apply_edit_mask(orig, edited_crop, mask, box), dtype=np.uint8)
+    assert np.array_equal(composed[mask <= 0], orig_arr[mask <= 0])
+    assert np.all(composed[mask >= 1.0] == np.array([12, 234, 56], dtype=np.uint8))
+
+    monkeypatch.setenv("LOCALSR_EDIT_TIGHT_MASK_WINDOW", "0")
+    legacy_box = image_edit.mask_window(mask, 1024)
+    assert legacy_box is not None and (legacy_box[2] - legacy_box[0]) == 1024
+
+
+def test_unified_memory_stages_verified_2d_vae_families_on_gpu_without_raising_required_ram(
+    monkeypatch,
+):
+    mac_16 = EditMemory(16 * GIB, int(13.6 * GIB), unified=True)
+    for model_id in ("flux2_klein_4b_q4_0", "flux2_klein_4b_q8_0", "flux3_image_klein_q4_k_m"):
+        entry = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+        monkeypatch.setenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", "0")
+        cpu_plan = plan_edit(entry, mac_16, 512)
+        assert (cpu_plan.text_encoder, cpu_plan.vae, cpu_plan.offload) == ("cpu", "cpu", True)
+
+        monkeypatch.delenv("LOCALSR_EDIT_UNIFIED_STAGED_GPU", raising=False)
+        staged_plan = plan_edit(entry, mac_16, 512)
+        assert (staged_plan.text_encoder, staged_plan.vae, staged_plan.offload) == (
+            "gpu",
+            "gpu",
+            True,
+        )
+        assert staged_plan.required_ram == cpu_plan.required_ram
+
+    # Qwen 2511 (3D VAE) and Mage-Flow (cpu_only) stay on CPU on unified memory.
+    qwen = next(m for m in image_edit.edit_catalog() if m["model_id"] == "qwen_edit_2511_q2_k")
+    qwen_plan = plan_edit(qwen, EditMemory(24 * GIB, 20 * GIB, unified=True), 512)
+    assert (qwen_plan.text_encoder, qwen_plan.vae, qwen_plan.offload) == ("cpu", "cpu", True)
+
+
+def test_cpu_only_edit_pins_performance_core_threads_on_apple_silicon(monkeypatch, tmp_path):
+    from localsr.core import edit_memory
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    plan = plan_edit(mage, EditMemory(16 * GIB, 14 * GIB, unified=True))
+    files = {entry["role"]: tmp_path / entry["filename"] for entry in mage["files"]}
+
+    monkeypatch.delenv("LOCALSR_EDIT_CPU_THREADS", raising=False)
+    monkeypatch.setattr(image_edit.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        edit_memory,
+        "_sysctl_int",
+        lambda name: 8 if name == "hw.perflevel0.physicalcpu" else 10,
+    )
+    cmd = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        mage,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "mps",
+        4,
+        42,
+        (512, 512),
+    )
+    assert "--threads" in cmd
+    threads_val = int(cmd[cmd.index("--threads") + 1])
+    assert 4 <= threads_val <= 8
+
+    monkeypatch.setenv("LOCALSR_EDIT_CPU_THREADS", "0")
+    cmd_off = image_edit.build_edit_command(
+        tmp_path / "sd-cli",
+        mage,
+        files,
+        tmp_path / "ref.png",
+        tmp_path / "out.png",
+        "Add snow",
+        plan,
+        "mps",
+        4,
+        42,
+        (512, 512),
+    )
+    assert "--threads" not in cmd_off

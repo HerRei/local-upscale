@@ -316,6 +316,7 @@ def colorize_rgb_array(
     input_size: tuple[int, int] | None = None,
     device: torch.device | None = None,
     cancel_event: threading.Event | None = None,
+    compute_output_chroma: bool = True,
 ) -> ColorizeResult:
     """Colorize an RGB image (uint8, uint16, or float32 [0, 1]) via DDColor Lab inference."""
     if rgb.ndim != 3 or rgb.shape[2] != 3:
@@ -335,7 +336,6 @@ def colorize_rgb_array(
 
     height, width = rgb_float.shape[:2]
     orig_lab = rgb_to_lab(rgb_float)
-    orig_l = orig_lab[:, :, :1]
     input_chroma = mean_lab_chroma(orig_lab[:, :, 1:])
     already_colorful = input_chroma > COLORFUL_INPUT_CHROMA_THRESHOLD
     note = ALREADY_COLORFUL_NOTE if already_colorful else None
@@ -347,11 +347,16 @@ def colorize_rgb_array(
         ab_resized = F.interpolate(output_ab_cpu, size=(height, width), mode="nearest")
     else:
         ab_resized = output_ab_cpu
-    ab_hw2 = ab_resized[0].numpy().transpose(1, 2, 0)
-
-    output_lab = np.concatenate((orig_l, ab_hw2), axis=-1)
-    output_rgb_float = lab_to_rgb(output_lab)
-    output_chroma = mean_lab_chroma(rgb_to_lab(output_rgb_float)[:, :, 1:])
+    # Write upsampled ab planes into orig_lab in place instead of allocating another full-res
+    # (H, W, 3) float32 buffer via np.concatenate.
+    orig_lab[:, :, 1] = ab_resized[0, 0].numpy()
+    orig_lab[:, :, 2] = ab_resized[0, 1].numpy()
+    output_rgb_float = lab_to_rgb(orig_lab)
+    output_chroma = (
+        mean_lab_chroma(rgb_to_lab(output_rgb_float)[:, :, 1:])
+        if compute_output_chroma
+        else mean_lab_chroma(output_ab_cpu[0].numpy().transpose(1, 2, 0))
+    )
 
     if orig_dtype == np.uint8:
         output_rgb = np.rint(output_rgb_float * 255.0).clip(0, 255).astype(np.uint8)
@@ -376,10 +381,17 @@ def colorize_tensor(
     device: torch.device | None = None,
     cancel_event: threading.Event | None = None,
     bit_depth: int = 8,
+    compute_output_chroma: bool = True,
 ) -> ColorizeResult:
     """Colorize a (3, H, W) float32 [0, 1] RGB tensor and return uint8 or uint16 (3, H, W)."""
     rgb_hwc = img_tensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy().astype(np.float32)
-    result = colorize_rgb_array(model, rgb_hwc, device=device, cancel_event=cancel_event)
+    result = colorize_rgb_array(
+        model,
+        rgb_hwc,
+        device=device,
+        cancel_event=cancel_event,
+        compute_output_chroma=compute_output_chroma,
+    )
     if bit_depth == 16:
         quantized = np.rint(result.rgb * 65535.0).clip(0, 65535).astype(np.uint16)
     else:

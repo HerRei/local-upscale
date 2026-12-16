@@ -68,6 +68,8 @@ struct DownloadEnv {
     available_space_override: Option<u64>,
     #[cfg(test)]
     retry_clock: Option<&'static dyn RetryClock>,
+    #[cfg(test)]
+    progress_interval: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -104,6 +106,14 @@ impl DownloadEnv {
             return clock.now();
         }
         start.elapsed()
+    }
+
+    fn progress_publish_interval(self) -> Duration {
+        #[cfg(test)]
+        if let Some(interval) = self.progress_interval {
+            return interval;
+        }
+        Duration::from_secs(1)
     }
 
     fn is_allowed_url(self, parsed: &Url) -> bool {
@@ -1442,7 +1452,7 @@ async fn download_attempt<R: tauri::Runtime>(
                 entry.received_bytes = entry.received_bytes.saturating_add(chunk.len() as u64);
             }
         }
-        if last_published_at.elapsed() >= Duration::from_secs(1)
+        if last_published_at.elapsed() >= env.progress_publish_interval()
             || downloaded.saturating_sub(last_published) >= 4 * 1024 * 1024
             || downloaded == expected_size
         {
@@ -2015,7 +2025,7 @@ mod tests {
         let outcome = current_thread_runtime().block_on(until_data(
             std::future::pending::<()>(),
             &cancel,
-            Duration::from_millis(300),
+            Duration::from_millis(60),
         ));
         assert!(
             matches!(outcome, Err(AppError::Download(message)) if message.contains("stopped sending"))
@@ -2028,7 +2038,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             flag.store(true, Ordering::SeqCst);
         });
         let started = std::time::Instant::now();
@@ -2048,7 +2058,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let outcome = current_thread_runtime().block_on(until_data(
             async {
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
                 7
             },
             &cancel,
@@ -2410,12 +2420,19 @@ mod tests {
                                 } else {
                                     Vec::new()
                                 };
+                                let flush_wait = if range.is_empty() {
+                                    Some(Duration::from_millis(10))
+                                } else {
+                                    None
+                                };
                                 let stream = futures_util::stream::once(async move {
                                     Ok::<_, std::io::Error>(bytes)
                                 })
                                 .chain(
-                                    futures_util::stream::once(async {
-                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                    futures_util::stream::once(async move {
+                                        if let Some(wait) = flush_wait {
+                                            tokio::time::sleep(wait).await;
+                                        }
                                         Err::<Vec<u8>, _>(std::io::Error::other(
                                             "connection dropped",
                                         ))
@@ -2455,6 +2472,7 @@ mod tests {
                     allow_local_http: true,
                     available_space_override: Some(10_000_000),
                     retry_clock: Some(clock),
+                    progress_interval: None,
                 };
                 let result = download_model_with_env(
                     state.clone(),
@@ -2532,7 +2550,7 @@ mod tests {
                         if i == 10 {
                             None
                         } else {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            tokio::time::sleep(Duration::from_millis(25)).await;
                             Some((Ok::<_, std::io::Error>(vec![7_u8; 65536]), i + 1))
                         }
                     });
@@ -2555,6 +2573,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: Some(Duration::from_millis(75)),
             };
             download_model_with_env(state, app.handle().clone(), "slow".into(), false, env)
                 .await
@@ -2586,7 +2605,7 @@ mod tests {
                 started < downloading[0].0 && downloading[0].0 < verifying && verifying < completed
             );
             assert!(downloading.windows(2).all(
-                |pair| pair[1].1 .0.duration_since(pair[0].1 .0) <= Duration::from_millis(1500)
+                |pair| pair[1].1 .0.duration_since(pair[0].1 .0) <= Duration::from_millis(500)
             ));
             assert_eq!(changes.load(Ordering::SeqCst), 3);
             server.abort();
@@ -2662,6 +2681,7 @@ mod tests {
                     allow_local_http: true,
                     available_space_override: Some(10_000_000),
                     retry_clock: None,
+                    progress_interval: None,
                 };
                 let result =
                     download_model_with_env(state, app.handle().clone(), "m".into(), false, env)
@@ -2735,6 +2755,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             download_model_with_env(state, app.handle().clone(), "bundle".into(), false, env)
                 .await
@@ -2850,6 +2871,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let mut tasks = Vec::new();
             for i in 1..=3 {
@@ -3050,6 +3072,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_keep1 = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3156,6 +3179,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(1500),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3230,6 +3254,7 @@ mod tests {
             allow_local_http: true,
             available_space_override: Some(1900),
             retry_clock: None,
+            progress_interval: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -3243,6 +3268,7 @@ mod tests {
             allow_local_http: true,
             available_space_override: Some(1800),
             retry_clock: None,
+            progress_interval: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -3266,6 +3292,7 @@ mod tests {
             allow_local_http: true,
             available_space_override: Some(u64::MAX / 2),
             retry_clock: None,
+            progress_interval: None,
         };
         let check = |size: u64| {
             check_summed_disk_space_locked(&HashMap::new(), &[file(size)], directory.path(), env)
@@ -3346,6 +3373,7 @@ mod tests {
         allow_local_http: true,
         available_space_override: Some(10_000_000),
         retry_clock: None,
+        progress_interval: None,
     };
 
     #[test]
@@ -3624,6 +3652,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3744,6 +3773,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let (r1, r_bad, r2) = tokio::join!(
                 download_model_with_env(state.clone(), handle.clone(), "good1".into(), false, env),
@@ -3818,6 +3848,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             download_model_with_env(
                 state.clone(),
@@ -3948,6 +3979,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
 
             let err = download_model_with_env(
@@ -4113,6 +4145,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let dest = state.model_root().join("item.bin");
             let part = partial_path(&dest);
@@ -4276,6 +4309,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let result = download_model_with_env(
                 state.clone(),
@@ -4391,6 +4425,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
 
             let state_first = state.clone();

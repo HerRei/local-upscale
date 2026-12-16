@@ -151,8 +151,8 @@ jobs:
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           "$PYTHON" -m pip install --disable-pip-version-check \
-            "torch==2.13.0" \
-            "torchvision==0.28.0" \
+            "torch==2.15.0" \
+            "torchvision==0.29.2" \
             --index-url https://download.pytorch.org/whl/cpu
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           # The GPU check's tests run the exported graphs on ONNX Runtime's CPU provider;
@@ -219,8 +219,8 @@ jobs:
           & $python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir `
-            "torch==2.13.0" `
-            "torchvision==0.28.0" `
+            "torch==2.15.0" `
+            "torchvision==0.29.2" `
             --index-url https://download.pytorch.org/whl/cpu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
@@ -271,6 +271,7 @@ jobs:
           python3.11 -m venv "$RUNNER_TEMP/venv"
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
+          "$PYTHON" -m pip install --disable-pip-version-check "torch==2.15.0" "torchvision==0.29.2"
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2"
           "$PYTHON" -m pytest tests/ -v

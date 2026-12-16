@@ -4,6 +4,9 @@ LocalSR is an MIT application harness. It does not bundle or relicense model wei
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 
+Desktop model runtimes use edition-specific Torch locks. The runtime licenses and the
+CUDA CCCL build dependency are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
 ## Detector and restoration checkpoints
 
 ### Face Landmarker bundle (`face_landmarker_bundle`)
@@ -580,6 +583,13 @@ The architecture code licence says nothing about a checkpoint's terms: each chec
 author sets those.
 
 ## Video restoration (Labs)
+
+### FlashVSR v1.1 Tiny
+
+- The bundled Triton block-sparse attention kernel is adapted from OpenImagingLab's
+  Apache-2.0 `operators/flashvsr_attn` source at revision
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`. The adaptation uses the existing FlashVSR
+  v1.1 weights. [Upstream source](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/operators/flashvsr_attn)
 
 ### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
 

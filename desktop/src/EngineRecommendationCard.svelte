@@ -1,18 +1,46 @@
 <script lang="ts">
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
+  import * as api from './lib/api';
   import { SingleDownloadLine } from './lib/downloadProgress';
-  import type { EngineOffer } from './lib/engines';
+  import { engineErrorActions, plainEngineError, type EngineOffer } from './lib/engines';
   import type { EngineDownloadStatus } from './lib/types';
 
   export let offer: EngineOffer;
   export let download: EngineDownloadStatus;
   export let processing = false;
-  export let error = '';
+  export let error: unknown = '';
   export let onDownload: () => void;
   export let onCancel: () => void;
   export let onDismiss: () => void;
+  export let onOpenPortableDownload: (url: string) => Promise<void> | void = (url) =>
+    api.openDownloadPage(url);
 
   const downloadLine = new SingleDownloadLine();
+  let hadPartialDownload = false;
+  let wasDownloading = false;
+  let lastBackend = '';
+  let linkError: unknown = null;
+  let lastRawError: unknown = null;
+
+  $: {
+    if (offer.backend !== lastBackend) {
+      lastBackend = offer.backend;
+      hadPartialDownload = false;
+      wasDownloading = false;
+    }
+    const isDownloading = download.backend === offer.backend && download.stage === 'downloading';
+    if (isDownloading && download.downloaded > 0) hadPartialDownload = true;
+    if (
+      !isDownloading &&
+      wasDownloading &&
+      download.stage === 'idle' &&
+      download.downloaded === 0
+    ) {
+      // Keep partial flag across cancel/error so the next attempt reads Resuming… until bytes arrive.
+    }
+    wasDownloading = isDownloading;
+  }
 
   $: activeDownload =
     download.backend === offer.backend &&
@@ -28,10 +56,32 @@
     download.downloaded,
     download.total,
     performance.now() / 1000,
+    hadPartialDownload ? { resumed: true, received: download.downloaded } : undefined,
   );
-  $: displayError =
+  $: downloadResuming = downloadLine.resuming;
+  $: rawError =
     error ||
     (download.stage === 'error' && download.backend === offer.backend ? download.error || '' : '');
+  $: unreachable = engineErrorActions(rawError);
+  $: displayError = unreachable ? '' : rawError ? plainEngineError(rawError) : '';
+  $: if (rawError !== lastRawError) {
+    lastRawError = rawError;
+    linkError = null;
+  }
+
+  function handleTryAgain(): void {
+    linkError = null;
+    onDownload();
+  }
+
+  async function openPortable(url: string): Promise<void> {
+    linkError = null;
+    try {
+      await onOpenPortableDownload(url);
+    } catch (caught) {
+      linkError = caught;
+    }
+  }
 </script>
 
 <div
@@ -49,7 +99,11 @@
   <div class="text">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <span>Downloading {offer.shortName} engine · {percent}%</span>
+        <span
+          >Downloading {offer.shortName} engine · {downloadResuming
+            ? 'Resuming…'
+            : `${percent}%`}</span
+        >
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}
@@ -64,6 +118,14 @@
       {:else}
         <span>Checking {offer.shortName} engine…</span>
       {/if}
+    {:else if unreachable}
+      <div class="engine-unreachable-copy" role="alert">
+        <span class="engine-card-error">{unreachable.headline}</span>
+        <span class="engine-unreachable-detail">{unreachable.detail}</span>
+      </div>
+      {#if linkError}
+        <OpenerFeedback error={linkError} kind="link" />
+      {/if}
     {:else}
       <span>{offer.message}</span>
       {#if displayError}
@@ -76,6 +138,20 @@
       {#if download.stage === 'downloading'}
         <button class="button compact" type="button" on:click={onCancel}>Cancel</button>
       {/if}
+    {:else if unreachable}
+      <button
+        class="button primary compact"
+        type="button"
+        disabled={processing}
+        on:click={handleTryAgain}>Try again</button
+      >
+      <button
+        class="button compact"
+        type="button"
+        title={unreachable.portableTitle}
+        on:click={() => void openPortable(unreachable.portableUrl)}>Portable download</button
+      >
+      <button class="button compact" type="button" on:click={onDismiss}>Not now</button>
     {:else}
       <button
         class="button primary compact"
@@ -135,6 +211,14 @@
   }
   .text .engine-card-error {
     color: var(--danger-text);
+  }
+  .engine-unreachable-copy {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .text .engine-unreachable-detail {
+    color: var(--secondary);
   }
   .buttons {
     display: flex;

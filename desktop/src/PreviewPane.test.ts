@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
@@ -4391,13 +4391,14 @@ describe('stepping through the found marks with N', () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>
     fireEvent.keyDown(document.body, { key, ...init });
 
-  it('N centres on the first mark at 1:1, then the next', async () => {
+  it('N centres on the first mark, raising zoom for a tiny mark, then steps to the next', async () => {
     const { container } = await paneWith();
     await press('n');
     let seen = centre(container);
     expect(seen.x).toBeCloseTo(500, 0);
     expect(seen.y).toBeCloseTo(300, 0);
-    expect(screen.getByRole('button', { name: '1:1' }).classList.contains('active')).toBe(true);
+    expect(seen.zoom).toBeGreaterThan(1);
+    expect(seen.zoom).toBeLessThanOrEqual(4);
     await press('n');
     seen = centre(container);
     expect(seen.x).toBeCloseTo(1420, 0);
@@ -4442,7 +4443,7 @@ describe('stepping through the found marks with N', () => {
     expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
     field.remove();
     // The popover of the bar takes the keys.
-    await fireEvent.click(screen.getByRole('button', { name: /^Find…|found/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /^(Find…|\d+ marks?)/ }));
     expect(container.querySelector('.paint-bar .pop')).not.toBeNull();
     await press('n');
     expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
@@ -4450,7 +4451,7 @@ describe('stepping through the found marks with N', () => {
 
   it('the trigger’s title says N shows the next one, only with marks found', async () => {
     await paneWith({ findFound: 3 });
-    expect(screen.getByRole('button', { name: /found/ }).getAttribute('title')).toBe(
+    expect(screen.getByRole('button', { name: /3 marks/ }).getAttribute('title')).toBe(
       'Looks for dust and scratches by itself · N shows the next one',
     );
     cleanup();
@@ -4846,5 +4847,253 @@ describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
           .querySelectorAll('[role="radio"]'),
       ].map((button) => button.textContent?.trim()),
     ).toEqual(['Original', 'Split', 'Result']);
+  });
+});
+
+describe('W-16 and W-17 paint bar', () => {
+  const photo: MediaItem = {
+    id: 'photo-1',
+    path: '/photo.png',
+    name: 'photo.png',
+    kind: 'image',
+    width: 1600,
+    height: 1200,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,photo',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+
+  it('Find… shows for Remove objects only with the feature', () => {
+    render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'remove' },
+      removeFindOffered: false,
+    });
+    expect(screen.queryByRole('button', { name: 'Find…' })).toBeNull();
+    cleanup();
+
+    render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'remove' },
+      removeFindOffered: true,
+    });
+    const toolbar = screen.getByRole('toolbar', { name: 'Remove objects' });
+    const findBtn = within(toolbar).getByRole('button', { name: 'Find…' });
+    const fillSelect = within(toolbar).getByRole('combobox', { name: 'How the place is filled' });
+    // Find… sits before the Fill list.
+    expect(
+      findBtn.compareDocumentPosition(fillSelect) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('N rings the current mark and says its number', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const marks: [number, number, number, number, number, number][] = [
+      [480, 280, 520, 320, 0, 1600],
+      [900, 600, 940, 640, 0, 1600],
+    ];
+    const { container } = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'repair' },
+      findOffered: true,
+      findFound: 2,
+      foundMarks: marks,
+    });
+    await waitFor(() =>
+      expect(container.querySelector<HTMLElement>('.image-stage')?.style.width).not.toBe('1px'),
+    );
+    expect(container.querySelector('.current-mark-ring')).toBeNull();
+
+    await fireEvent.keyDown(document.body, { key: 'n' });
+    expect(container.querySelector('.current-mark-ring')).not.toBeNull();
+    expect(screen.getByRole('status').textContent?.trim()).toBe('Mark 1 of 2');
+
+    // Another key dismisses the ring.
+    await fireEvent.keyDown(document.body, { key: 'b' });
+    expect(container.querySelector('.current-mark-ring')).toBeNull();
+
+    // Pressing N again moves to mark 2 and restores the ring.
+    await fireEvent.keyDown(document.body, { key: 'n' });
+    expect(container.querySelector('.current-mark-ring')).not.toBeNull();
+    expect(screen.getByRole('status').textContent?.trim()).toBe('Mark 2 of 2');
+
+    // A pointer press dismisses the ring.
+    await fireEvent.pointerDown(window);
+    expect(container.querySelector('.current-mark-ring')).toBeNull();
+  });
+
+  it('the chip and the row show the same count after painting', async () => {
+    const { marksCount } = await import('./lib/foundMarks');
+    const { marksValue } = await import('./lib/fixRows');
+    const strokes = Array.from({ length: 5 }, (_, i) => ({
+      mode: 'paint' as const,
+      size: 12,
+      points: [100 + i * 20, 100],
+    }));
+    const media = { ...photo, repair_found: 4, repair_marks: 9 };
+    render(PreviewPane, {
+      selectedMedia: media,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'repair' },
+      findOffered: true,
+      findFound: 4,
+      paintHistory: { strokes, undone: [], past: [[]] },
+    });
+    const rowText = marksValue(marksCount(media));
+    expect(rowText).toBe('9 marks');
+    const chip = screen.getByRole('button', { name: '9 marks' });
+    expect(chip.textContent?.trim()).toBe(rowText);
+  });
+});
+
+describe('W-20: image sequence playback copy', () => {
+  const sequenceMedia = (overrides: Partial<MediaItem> = {}): MediaItem => ({
+    id: 'seq-1',
+    path: '/shots/frames',
+    name: 'frames',
+    kind: 'video',
+    width: 1280,
+    height: 720,
+    frame_count: 240,
+    fps: 24,
+    duration_seconds: 10,
+    image_sequence: true,
+    sequence_fps: null,
+    preview_data_url: 'data:image/jpeg;base64,firstframe',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+    ...overrides,
+  });
+
+  it('a sequence shows its first frame and the progress of its playback copy', () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'making', progress: 40 },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const img = container.querySelector<HTMLImageElement>('img.source-image');
+    expect(img?.getAttribute('src')).toBe('data:image/jpeg;base64,firstframe');
+    expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(document.getElementById('help-preview')?.textContent).toContain(
+      'LocalSR plays a small copy of the frames. The result is made from the frames themselves.',
+    );
+  });
+
+  it('with the copy ready the transport shows and counts frames', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'ready', progress: 100, url: 'http://127.0.0.1/proxy.mp4' },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const transport = await waitFor(() => {
+      const group = screen.getByRole('group', { name: 'Video playback controls' });
+      return group;
+    });
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'http://127.0.0.1/proxy.mp4',
+    );
+    expect(within(transport).getByText('frame 1 of 240')).toBeTruthy();
+    expect(within(transport).getByText('0:10')).toBeTruthy();
+  });
+
+  it('Stop leaves the first frame and a way to start again', async () => {
+    const onCancelSequenceProxy = vi.fn();
+    const onMakeSequenceProxy = vi.fn();
+    const view = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'making', progress: 40 },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+      onCancelSequenceProxy,
+      onMakeSequenceProxy,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(onCancelSequenceProxy).toHaveBeenCalledWith('seq-1');
+
+    await view.rerender({
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'none', progress: 0 },
+      }),
+      onCancelSequenceProxy,
+      onMakeSequenceProxy,
+    });
+    expect(view.container.querySelector('img.source-image')).toBeTruthy();
+    expect(screen.getByText('Shown by its first frame.')).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Make a playback copy' });
+    expect(retry.classList.contains('link-button')).toBe(true);
+    await fireEvent.click(retry);
+    expect(onMakeSequenceProxy).toHaveBeenCalledWith('seq-1');
+  });
+
+  it('failed playback copy shows the host sentence as title and lets the user retry', () => {
+    render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'failed', progress: 0, message: 'Frame 3 could not be read.' },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const note = screen.getByText('Shown by its first frame.');
+    expect(note.getAttribute('title')).toBe('Frame 3 could not be read.');
+    expect(screen.getByRole('button', { name: 'Make a playback copy' })).toBeTruthy();
+  });
+
+  it('a sequence of fewer than 2 frames shows as a photo without a playback copy bar', () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({ frame_count: 1, proxy: { state: 'none', progress: 0 } }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    expect(container.querySelector('img.source-image')).toBeTruthy();
+    expect(screen.queryByText(/Making a playback copy/)).toBeNull();
+    expect(screen.queryByText('Shown by its first frame.')).toBeNull();
+  });
+});
+
+describe('W-22 #10: VideoTransport end label', () => {
+  it('rounds an 11.6 s clip end label to 0:12', async () => {
+    const { default: VideoTransport } = await import('./VideoTransport.svelte');
+    render(VideoTransport, {
+      currentTime: 0,
+      duration: 11.6,
+      toggle: vi.fn(),
+      seek: vi.fn(),
+      nextRate: vi.fn(),
+    });
+    expect(screen.getByText('0:12')).toBeTruthy();
   });
 });

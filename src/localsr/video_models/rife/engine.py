@@ -107,8 +107,15 @@ class RifeSynthesizer:
             )
         # Practical-RIFE checkpoints also carry the training-only teacher block.
         model.load_state_dict({name: state[name] for name in expected})
-        # FP16 only where the community runs RIFE that way (NVIDIA CUDA); FP32 elsewhere.
-        self.half = self.device.type == "cuda" and torch.version.hip is None
+        # NVIDIA CUDA sm_80+ defaults to FP32 (+16.3% on L4 PyTorch 2.15, 58.3 dB);
+        # Turing (sm_75) and the off-switch keep FP16; non-CUDA/ROCm keep FP32.
+        from localsr.core.cuda_tuning import select_cuda_rife_half
+
+        self.half = (
+            self.device.type == "cuda"
+            and torch.version.hip is None
+            and select_cuda_rife_half(self.device)
+        )
         self.model = model.eval().to(self.device, torch.float16 if self.half else torch.float32)
 
     def _tensor(self, rgb: np.ndarray, padded: tuple[int, int]) -> torch.Tensor:

@@ -257,6 +257,7 @@ _IMAGE_JOB_SPEC = _compile_request_spec(_SCHEMA, "jobRequest")
 _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
+_PHOTO_PLAN_SPEC = _compile_request_spec(_SCHEMA, "photoPlanRequest")
 _PREPARE_SPEC = _compile_request_spec(_SCHEMA, "prepareRequest")
 _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
@@ -508,6 +509,10 @@ def validate_prepare_request(data: Any) -> None:
 
 def validate_model_speeds_request(data: Any) -> None:
     _validate_object(data, _MODEL_SPEEDS_SPEC, "model speeds request")
+
+
+def validate_photo_plan_request(data: Any) -> None:
+    _validate_object(data, _PHOTO_PLAN_SPEC, "photo plan request")
 
 
 def validate_scan_check_request(data: Any) -> None:

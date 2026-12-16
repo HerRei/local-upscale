@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArmNotice from './ArmNotice.svelte';
   import EngineRecommendationCard from './EngineRecommendationCard.svelte';
   import GpuDownloadNotice from './GpuDownloadNotice.svelte';
   import LinuxMenuNotice from './LinuxMenuNotice.svelte';
@@ -7,7 +8,7 @@
   import WelcomeNotice from './WelcomeNotice.svelte';
   import * as api from './lib/api';
   import type { EngineOffer } from './lib/engines';
-  import type { AppSnapshot, UiSettings } from './lib/types';
+  import type { AppSnapshot, FeedUnreachableError, UiSettings } from './lib/types';
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -15,20 +16,32 @@
   export let updateNoticeVisible: boolean;
   export let engineOffer: EngineOffer | null;
   export let engineError: string;
+  export let engineUnreachable: FeedUnreachableError | null = null;
   export let linuxMenuBusy: boolean;
+  export let booting = false;
+  export let setupPending = false;
+  export let setupFinishedInSession = false;
+  export let onOpenHardware: () => void = () => undefined;
   export let downloadEngine: (backend: string) => Promise<void> | void;
   export let cancelEngineDownload: () => Promise<void> | void;
   export let dismissGpuDownloadNotice: () => Promise<void> | void;
   export let acceptLinuxMenu: () => Promise<void> | void;
   export let dismissLinuxMenu: () => Promise<void> | void;
   export let attempt: (title: string, run: () => Promise<unknown>) => Promise<void> | void;
+
+  let welcomeVisible = false;
 </script>
 
 <UpdatePanel processing={busy} portableFolder={snapshot.portable?.folder_name ?? ''} />
-<WelcomeNotice
-  anonymousUpdateCount={settings.anonymous_update_count ?? false}
-  checkAtLaunch={settings.check_updates_at_launch ?? true}
-/>
+{#if !booting}
+  <WelcomeNotice
+    anonymousUpdateCount={settings.anonymous_update_count ?? false}
+    checkAtLaunch={settings.check_updates_at_launch ?? true}
+    {setupPending}
+    {setupFinishedInSession}
+    bind:visible={welcomeVisible}
+  />
+{/if}
 
 <div class="top-notices">
   <UpdateNotice
@@ -48,10 +61,11 @@
           total: 0,
         }}
         processing={busy}
-        error={engineError}
+        error={engineUnreachable ?? engineError}
         onDownload={() => void downloadEngine(engineOffer.backend)}
         onCancel={() => void cancelEngineDownload()}
         onDismiss={() => void dismissGpuDownloadNotice()}
+        onOpenPortableDownload={(url) => api.openDownloadPage(url)}
       />
     {:else if settings.privacy_choice_made !== false && snapshot.gpu_download_notice && !settings.gpu_download_notice_dismissed}
       <GpuDownloadNotice
@@ -59,6 +73,15 @@
         onOpenDownloadPage={() =>
           attempt('Could not open the download page', () => api.openDownloadPage())}
         onDismiss={() => void dismissGpuDownloadNotice()}
+      />
+    {/if}
+    {#if !booting && !setupPending && !welcomeVisible && snapshot.build}
+      <ArmNotice
+        build={snapshot.build}
+        capabilities={snapshot.capabilities}
+        appVersion={snapshot.app_version}
+        {onOpenHardware}
+        onOpenDownloadPage={() => api.openDownloadPage()}
       />
     {/if}
     {#if settings.privacy_choice_made !== false && snapshot.linux_menu_offer && !settings.linux_menu_prompt_dismissed}

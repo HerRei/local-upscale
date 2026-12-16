@@ -15,6 +15,11 @@
   export let onTryAgain: (() => void) | undefined = undefined;
   /** Shows `Try again on CPU` when set. Only for a failure the CPU engine can still run. */
   export let onTryAgainOnCpu: (() => void) | undefined = undefined;
+  /** Optional custom compact action button (e.g. `Show in Finder` for a folder with no Trash). */
+  export let actionLabel = '';
+  export let onAction: (() => void) | undefined = undefined;
+  /** Optional quiet `Details` link (replaces inline `Copy details` when a level-3 dialog shows them). */
+  export let onDetails: (() => void) | undefined = undefined;
   export let busy = false;
 
   let copied = false;
@@ -68,8 +73,13 @@
     {/if}
   </svg>
   <span class="im-text"><slot>{text}</slot></span>
-  {#if onTryAgain || onTryAgainOnCpu || canCopy}
+  {#if onTryAgain || onTryAgainOnCpu || (actionLabel && onAction) || onDetails || canCopy}
     <span class="im-actions">
+      {#if actionLabel && onAction}
+        <button class="button compact" type="button" disabled={busy} on:click={() => onAction?.()}
+          >{actionLabel}</button
+        >
+      {/if}
       {#if onTryAgain}
         <button class="button compact" type="button" disabled={busy} on:click={() => onTryAgain?.()}
           >Try again</button
@@ -83,7 +93,9 @@
           on:click={() => onTryAgainOnCpu?.()}>Try again on CPU</button
         >
       {/if}
-      {#if canCopy}
+      {#if onDetails}
+        <button class="link-button" type="button" on:click={() => onDetails?.()}>Details</button>
+      {:else if canCopy}
         <button class="link-button" type="button" on:click={() => void copyDetails()}
           >{copied ? 'Copied' : 'Copy details'}</button
         >

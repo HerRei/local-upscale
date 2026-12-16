@@ -245,10 +245,83 @@ export function editFamilySummary(family: string): string {
 }
 
 /** Editing runs natively on Apple Silicon (Metal) or a CUDA/ROCm card; never on the CPU. */
-export function editingDevices(capabilities: CapabilityInfo): DeviceInfo[] {
-  return capabilities.devices.filter(
-    (device) => device.id === 'mps' || /^cuda(?::\d+)?$/.test(device.id),
+export function editingDevices(
+  capabilities: CapabilityInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+): DeviceInfo[] {
+  return capabilities.devices.filter((device) =>
+    model?.cpu_only ? device.id === 'cpu' : editGpuDevice(device),
   );
+}
+
+export function editGpuDevice(device: DeviceInfo): boolean {
+  return device.id === 'mps' || (!device.is_integrated && /^cuda(?::\d+)?$/.test(device.id));
+}
+
+export const EDIT_PREVIEW_FEATURE = 'edit_memory_preview';
+
+export interface EditPreviewCandidate {
+  model_id: string;
+  max_dimension: number;
+  speed: EditSpeed;
+  edit_text_encoder: EditExpertState['textEncoder'];
+  edit_vae: EditExpertState['vae'];
+  edit_vram_limit_mb: number;
+  edit_allow_any_size: boolean;
+  edit_allow_over_minimum: boolean;
+}
+
+export interface EditMemoryPreview {
+  model_id: string;
+  device: string;
+  plan: {
+    max_dimension: number;
+    required_ram: number;
+    reserve_ram: number;
+    gpu_budget: number;
+    process_limit?: number;
+    vae_tiling?: boolean;
+    stream_text_encoder?: boolean;
+    stream_dit_blocks?: boolean;
+    use_flash_attention?: boolean;
+    text_encoder: 'cpu' | 'gpu';
+    vae: 'cpu' | 'gpu';
+    offload: boolean;
+    kandinsky_memory_plan?: string | null;
+  } | null;
+  automatic: boolean;
+  reason: string;
+  message: string;
+  required_bytes: number;
+  available_ram: number;
+  available_gpu: number;
+  missing_bytes: number;
+  ceiling: number;
+  smaller_size: number | null;
+  sizes: number[];
+}
+
+export interface EditMemoryPreviewReply {
+  device: string;
+  busy: boolean;
+  results: EditMemoryPreview[];
+}
+
+export function editPreviewChoice(
+  results: readonly EditMemoryPreview[],
+  preferredId: string,
+): EditMemoryPreview | undefined {
+  return preferredId
+    ? results.find((entry) => entry.model_id === preferredId && entry.plan)
+    : results.find((entry) => entry.automatic && entry.plan);
+}
+
+export function editPreviewFit(preview: EditMemoryPreview | null): Fit {
+  return preview?.plan
+    ? 'runs'
+    : preview?.reason === 'unknown_memory' || !preview
+      ? 'unknown'
+      : 'too_heavy';
 }
 
 /** The GPU an edit uses: the chosen hardware when it can edit, otherwise the first that can. */
@@ -324,7 +397,7 @@ export function editModelFits(
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
 ): boolean {
-  if (!device) return false;
+  if (!device || (!editGpuDevice(device) && !editRunsOnCpu(model))) return false;
   const peak = editPeakEstimate(model);
   if (editInHostMemory(model, device) && peak) {
     const total = capabilities.system_ram_total;
@@ -432,7 +505,7 @@ export function editRunsQuick(
  * 64 GB → Q6_K, 96 GB → Q8_0; with Best, 36 GB → Qwen Q3_K_S and 48 GB → Q4_K_M). Qwen at 2 bits
  * is left to an explicit choice: FLUX.2 klein Q8_0 is the faster default there.
  * A dedicated GPU, and a Mac where nothing fits the share, take the preferred
- * family's largest bundle that fits; otherwise the smallest bundle of all.
+ * family's largest compatible bundle, if any. Workers with live admission supply their own order.
  */
 export function recommendAnyEditModel(
   listed: EditModel[],
@@ -440,11 +513,8 @@ export function recommendAnyEditModel(
   device?: DeviceInfo,
   quickFor: (model: EditModel) => boolean = () => false,
 ): EditModel | undefined {
-  // A speed add-on shares the catalog file but is never a model to edit with: as "the
-  // smallest bundle of all" it would win the last fallback below. A size that is an alternative
-  // to another (Qwen Small beside Q2_K) is offered in its place, never started with, and a
-  // bundle gated behind explicit licence terms (FLUX.3 Image Klein) is never selected as a
-  // default.
+  // Keep speed add-ons, Labs, licensed opt-ins and alternatives such as Qwen Small
+  // available for their explicit entry points.
   const models = available(listed).filter(
     (model) =>
       !model.kind &&
@@ -473,9 +543,7 @@ export function recommendAnyEditModel(
       .at(-1);
     if (fit) return fit;
   }
-  const size = (model: EditModel): number =>
-    model.total_size_bytes || model.files.reduce((total, file) => total + file.size_bytes, 0);
-  return [...models].sort((left, right) => size(left) - size(right))[0];
+  return undefined;
 }
 
 /** The engine feature for `speed` and `lightning_lora_path` on an edit job. */
@@ -1020,6 +1088,7 @@ export function editSizeFor(
   recommendedSize: number,
   expert: Pick<EditExpertState, 'allowAnySize'>,
 ): number {
+  if (!savedSize) return recommendedSize;
   return expert.allowAnySize ? savedSize : Math.min(savedSize, recommendedSize);
 }
 
@@ -1101,9 +1170,13 @@ export function editStartNote(params: {
   model: EditModel | undefined;
   capabilities: CapabilityInfo;
   device: DeviceInfo | undefined;
-  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+  expert: Pick<
+    EditExpertState,
+    'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum' | 'allowAnySize'
+  >;
   overMinimum: boolean;
   sizeShown: number;
+  recommendedSize?: number;
   sysState: EditSystemMemoryState | undefined;
 }): EditStartNote | null {
   const {
@@ -1115,6 +1188,7 @@ export function editStartNote(params: {
     expert,
     overMinimum,
     sizeShown,
+    recommendedSize,
     sysState,
   } = params;
   const rules: { when: boolean; note: () => EditStartNote }[] = [
@@ -1143,6 +1217,12 @@ export function editStartNote(params: {
           text: `Larger than this GPU: needs ${need.gb} GB of GPU memory, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
         };
       },
+    },
+    {
+      when: Boolean(expert.allowAnySize && recommendedSize && sizeShown > recommendedSize),
+      note: () => ({
+        text: `${sizeShown} px is above the ${recommendedSize} px LocalSR recommends here. The edit may be very slow or run out of memory.`,
+      }),
     },
   ];
   return rules.find((rule) => rule.when)?.note() ?? null;

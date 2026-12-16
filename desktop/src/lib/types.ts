@@ -167,6 +167,8 @@ export interface EditModel {
   parameters?: string[];
   installed: boolean;
   total_size_bytes: number;
+  /** Bytes still missing on disk for this bundle (excluding shared family files already present). */
+  missing_size_bytes?: number;
 }
 
 export interface CustomEditModel {
@@ -271,6 +273,8 @@ export interface CatalogVideoModel {
   availability?: ModelAvailability;
   expected_size_bytes?: number;
   total_size_bytes: number;
+  /** Bytes still missing on disk for this bundle (excluding shared family files already present). */
+  missing_size_bytes?: number;
   installed: boolean;
   installed_path?: string;
   /** Multi-frame video upscaler that replaces only the upscale step; Scan, Clean up and Frames stay (C7). */
@@ -289,6 +293,8 @@ export interface CatalogVideoModel {
   peak_vram_bytes?: number;
   /** The licence of each part of a bundle whose parts have different ones. */
   licenses?: ComponentLicense[];
+  /** Backends this checkpoint cannot run on (e.g. `['mps']` for FP8 on Apple GPUs). */
+  unsupported_backends?: string[];
 }
 
 /** The licence of one part of a bundle (Kandinsky ImageSR: MIT transformer, Apache-2.0 VAE). */
@@ -297,6 +303,43 @@ export interface ComponentLicense {
   license_name: string;
   holder: string;
   url: string;
+}
+
+export type PhotoPlanReasonCode =
+  | ''
+  | 'runtime_unavailable'
+  | 'unsupported_cpu'
+  | 'unsupported_device'
+  | 'installed_gpu_too_small'
+  | 'installed_mac_too_small'
+  | 'busy_gpu'
+  | 'busy_mac'
+  | 'host_shortage'
+  | 'telemetry_unavailable'
+  | 'device_busy_job';
+
+/** Weight-free worker memory admission verdict for one photo generative bundle. */
+export interface PhotoPlanEntry {
+  model_id: string;
+  admitted: boolean;
+  execution_unit: string;
+  plan: string;
+  runs_in_parts: boolean;
+  uses_host_ram: boolean;
+  may_change_seams: boolean;
+  reason_code: PhotoPlanReasonCode;
+  pool: '' | 'gpu' | 'unified' | 'host';
+  required_bytes: number;
+  available_bytes: number;
+  host_required_bytes: number;
+  host_available_bytes: number;
+}
+
+export interface PhotoPlanPreview {
+  available: boolean;
+  device: string;
+  busy: boolean;
+  models: PhotoPlanEntry[];
 }
 
 export interface CatalogManifest {
@@ -443,6 +486,8 @@ export interface JobRecord {
   planned_output_path?: string;
   error: string;
   created_at: number;
+  /** Authoritative queue order for waiting jobs; missing on older hosts. */
+  queue_position?: number;
   work_key?: string;
   work_units?: number;
   elapsed_seconds?: number;
@@ -470,6 +515,8 @@ export interface DeviceInfo {
   id: string;
   type: string;
   name: string;
+  /** Apple Silicon chip brand string (e.g. `Apple M1 Pro`) when reported by the engine. */
+  chip?: string;
   total_memory: number;
   free_memory: number;
   supports_fp16: boolean;
@@ -477,6 +524,22 @@ export interface DeviceInfo {
   recommended_tile_sizes: number[];
   /** Apple GPU entries: supported models can also run through Core ML on the Neural Engine. */
   neural_engine?: boolean;
+}
+
+/** Weight-free planner preview returned by the worker for one candidate model. */
+export interface VideoPlanPreview {
+  model_id: string;
+  engine_kind: string;
+  execution_unit: string;
+  plan: string;
+  size: number;
+  missing_bytes: number;
+  required_bytes: { gpu: number; host: number };
+  available_bytes: { gpu: number; host: number };
+  admitted: boolean;
+  preset_eligible: boolean;
+  reason_code: string;
+  reason: string;
 }
 
 /** Programs that open and write the formats LocalSR's own runtime omits. */
@@ -1683,7 +1746,10 @@ export interface ResultSummary {
   /** Current file size in bytes, or 0 when unavailable. */
   size_bytes?: number;
   output_duration_seconds?: number;
+  /** Output frame rate when this result is a video. */
   output_fps?: number;
+  /** Low-resolution playback copy for a sequence result (C16). */
+  proxy?: SequenceProxyStatus;
   /** The clip of a run of a part of a video (`StartBatchInput.video_range`): a preview in LocalSR's cache, not a result of the video. The host leaves it out of a media's `completed_count`, `available_count` and `default_result_id`. */
   section?: boolean;
   /** Stopped before the end and kept: a video's first frames, or a photo's finished tiles. */

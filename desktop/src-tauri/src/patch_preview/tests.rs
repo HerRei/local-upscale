@@ -107,6 +107,7 @@ impl Harness {
             input,
             replace: None,
             alternative: None,
+            alternative_offers: None,
             stage_limit: None,
             force: false,
         }
@@ -526,10 +527,13 @@ fn the_setting_decides_whether_a_request_is_refused_waits_or_runs() {
 }
 
 fn measured(harness: &Harness, noise: f64, upscale: f64) {
+    let device = lock(&harness.state.settings).unwrap().device_id.clone();
     let database = lock(&harness.state.database).unwrap();
-    database.record_patch_seconds(NOISE, "cpu", noise).unwrap();
     database
-        .record_patch_seconds(UPSCALER, "cpu", upscale)
+        .record_patch_seconds(NOISE, &device, noise)
+        .unwrap();
+    database
+        .record_patch_seconds(UPSCALER, &device, upscale)
         .unwrap();
 }
 
@@ -1397,6 +1401,7 @@ mod repair {
 }
 
 fn with_dereflect(mut input: StartBatchInput) -> StartBatchInput {
+    input.device = "mps".into();
     input.step_stages = vec![StepStageSelection {
         step: "dereflect".into(),
         model_id: Some("windowseat_q2".into()),
@@ -1410,6 +1415,18 @@ fn with_dereflect(mut input: StartBatchInput) -> StartBatchInput {
 /// files of the catalog's sizes: the host checks sizes, the engine checks contents).
 fn dereflect_harness() -> Harness {
     let harness = Harness::new();
+    lock(&harness.state.settings).unwrap().device_id = "mps".into();
+    lock(&harness.state.capabilities)
+        .unwrap()
+        .devices
+        .push(crate::types::DeviceInfo {
+            id: "mps".into(),
+            device_type: "mps".into(),
+            total_memory: 16 << 30,
+            free_memory: 12 << 30,
+            is_integrated: true,
+            ..Default::default()
+        });
     lock(&harness.state.engine)
         .unwrap()
         .as_mut()

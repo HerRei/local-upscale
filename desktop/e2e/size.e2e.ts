@@ -38,7 +38,7 @@ test.describe('Size decides', () => {
 
     // Noise + Blur aren't installed in `scenario`, so the primary button downloads then restores.
     const start = page.locator('.status-actions button.primary.start');
-    await expect(start).toHaveText(/Restore selected|then restore$/);
+    await expect(start).toHaveText(/^Restore$|then restore$/);
 
     // Click Start (with installed models in a fresh scenario) to check start_jobs payload.
     await openApp(page, {
@@ -54,8 +54,8 @@ test.describe('Size decides', () => {
     await fix(page, 'Noise').click();
     await fix(page, 'Blur').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeVisible();
-    await page.getByRole('button', { name: 'Restore selected' }).click();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
+    await page.getByRole('button', { name: 'Restore' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const { input } = (await hostCalls(page, 'start_jobs'))[0].args as {
       input: { task: string; output_scale: number; fix_stages: { fix: string }[] };
@@ -86,7 +86,7 @@ test.describe('Size decides', () => {
     await expect(
       page.getByText('Nothing to run. Pick what to fix, or choose a larger size.'),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeDisabled();
   });
 
   test('Best and Quick switch fix models and download sizes at Same size', async ({ page }) => {

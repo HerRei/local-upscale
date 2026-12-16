@@ -8,6 +8,7 @@
     isRawName,
     isSequenceName,
     resultActionLabels,
+    trashName,
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
@@ -15,7 +16,29 @@
   import { createAccentController } from './lib/accent';
   import { createThemeController } from './lib/theme';
 
-  import { isShortcutBlockedTarget, radioGroupKeydown, tabFromKey } from './lib/keyboard';
+  import {
+    hasOpenModalDialog,
+    isShortcutBlockedTarget,
+    isTextFieldTarget,
+    radioGroupKeydown,
+    tabFromKey,
+    undoRedoFromKey,
+  } from './lib/keyboard';
+  import {
+    effectiveSettings,
+    enhancePart,
+    hasEnhanceKeys,
+    sharedAgainStatus,
+    splitEnhancePatch,
+  } from './lib/ownSettings';
+  import {
+    createHistory,
+    pruneMedia,
+    push as pushSettingsHistory,
+    redo as redoSettingsHistory,
+    undo as undoSettingsHistory,
+    type SettingsHistory,
+  } from './lib/settingsHistory';
   import {
     buildRecipe,
     picksOfRecipe,
@@ -85,6 +108,14 @@
     photoRuns,
     plainFailureReason,
   } from './lib/rowRun';
+  import {
+    PROGRESS_INDICATOR_DELAY_MS,
+    PROGRESS_NUMBERS_DELAY_MS,
+    SAVING_TITLE_DELAY_MS,
+    afterPaint,
+    isEngineBootingWorker,
+    stripEtaDetail,
+  } from './lib/fastJob';
   import EnhancePanel from './EnhancePanel.svelte';
   import {
     savedPhotoFormat,
@@ -93,12 +124,16 @@
     type EnhancePanelView,
     type PatchStepId,
   } from './lib/enhancePanel';
+  import AboutDialog from './AboutDialog.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import StopPrompt from './StopPrompt.svelte';
+  import FileName from './FileName.svelte';
+  import HelpTip from './HelpTip.svelte';
   import TopNotices from './TopNotices.svelte';
+  import { isNoHandlerError, OPENER_FEEDBACK_MS } from './lib/openers';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SetupScreen from './SetupScreen.svelte';
@@ -114,6 +149,13 @@
     editDimensions,
     editExpert,
     editFitFor,
+    editGpuDevice,
+    editPreviewChoice,
+    editPreviewFit,
+    editRunsOnCpu,
+    EDIT_PREVIEW_FEATURE,
+    type EditMemoryPreview,
+    type EditPreviewCandidate,
     editModelFits,
     editModelOverMinimum,
     editRunsQuick,
@@ -136,6 +178,7 @@
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
+    resolvePlan,
     isSlowMotionResult,
     stageTargets,
     stepStagesReady,
@@ -162,9 +205,9 @@
     startRepairStage,
     withStepStage,
   } from './lib/stepRows';
-  import { searchOf } from './lib/foundMarks';
+  import { marksCount, searchOf } from './lib/foundMarks';
   import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
-  import { textSearchState, textSensitivityOf } from './lib/textLines';
+  import { stampSearchState, textSearchState, textSensitivityOf } from './lib/textLines';
   import {
     generativeTooLargeTitle,
     paintedSteps,
@@ -184,7 +227,12 @@
   } from './lib/maskPaint';
   import { createPaintSession } from './lib/paintSession';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
-  import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
+  import {
+    splitSections,
+    sequenceFps,
+    type FrameRange,
+    type SectionRange,
+  } from './lib/videoSection';
   import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
@@ -222,7 +270,7 @@
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
   import { createEngineManager } from './lib/engineManager';
-  import { setErrorContext } from './lib/errorContext';
+  import { errorContextLines, setErrorContext } from './lib/errorContext';
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
@@ -238,8 +286,16 @@
     videoAvailability,
     videoModelsForJob,
   } from './lib/videoEngines';
-  import { buildStartInput } from './lib/startInput';
+  import {
+    buildChainedUpscaleInput,
+    buildEditStartInput,
+    buildStartInput,
+    chainedUpscaleSettings,
+    editMaskedPhotoIds,
+    thenScaleFor,
+  } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
+  import { combineEstimates } from './lib/timeText';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
@@ -272,6 +328,8 @@
     patchSlotStageFor,
     patchStageLimitFor,
     patchSyncPlanFor,
+    isPlayableSequence,
+    isSequenceProxyReady,
     previewMediaReasonFor,
     sectionDisabledReasonFor,
     squareDisabledReasonFor,
@@ -287,7 +345,9 @@
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
   import { groupedHardware } from './lib/hardwareRoutes';
   import type {
+    AddFolderQuestion,
     AppSnapshot,
+    AutopilotChange,
     AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
@@ -296,6 +356,7 @@
     CatalogVideoModel,
     DeviceInfo,
     EditModel,
+    EnhanceSettings,
     FixKind,
     IntegrationStatus,
     JobRecord,
@@ -317,7 +378,18 @@
     UiSettings,
     WorkerEnvelope,
   } from './lib/types';
-  import { errorMessageText } from './lib/plainError';
+  import { errorMessageText, plainError } from './lib/plainError';
+  import {
+    outputDisplayName,
+    resultTrashBlockReason,
+    TRASH_STATUS_MS,
+    trashErrorMessage,
+    trashMoveAllDialogBody,
+    trashMoveAllDialogTitle,
+    trashMoveAllStatus,
+    trashMoveOneStatus,
+    type TrashErrorState,
+  } from './lib/trashOutputs';
   import * as statusText from './lib/statusText';
   import * as startReasons from './lib/startReasons';
   import {
@@ -435,7 +507,15 @@
     snapshot.jobs.map((j) => [j.id, j.status]),
   ]);
   $: if (desiredBulkKey !== bulkKey) void loadBulkHistories(desiredBulkKey);
-  $: compareGroups = outputGroups(snapshot.media, bulkHistories);
+  $: savingJobIdSet = new Set((snapshot.runtime.saving ?? []).map((entry) => entry.job_id));
+  $: filteredBulkHistories =
+    savingJobIdSet.size === 0
+      ? bulkHistories
+      : bulkHistories.map((entry) => ({
+          ...entry,
+          results: entry.results.filter((row) => !savingJobIdSet.has(row.job_id)),
+        }));
+  $: compareGroups = outputGroups(snapshot.media, filteredBulkHistories);
   $: compareHardware = groupedHardware(hardwareChoices(snapshot.capabilities));
   $: compareItems = comparePicks.map((pick, index): CompareItem => {
     const group = compareGroups.find((entry) => entry.media.id === pick.media_id);
@@ -547,6 +627,24 @@
   }
 
   function appShortcutKeyDown(event: KeyboardEvent): void {
+    const undoRedo = undoRedoFromKey(event, systemPlatform());
+    if (undoRedo) {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        settingsLocked ||
+        paintingRepair ||
+        !settings.task ||
+        settings.task === 'edit' ||
+        isTextFieldTarget(event.target) ||
+        hasOpenModalDialog()
+      ) {
+        return;
+      }
+      const applied = undoRedo === 'undo' ? undoPanel() : redoPanel();
+      if (applied) event.preventDefault();
+      return;
+    }
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
       return;
     }
@@ -675,24 +773,25 @@
     currentSettings: StepNameSettings,
     isVideo: boolean,
   ): void {
-    if (!jobId || steps.length < 2) {
+    const active = steps.filter((step) => !step.skipped_before_start);
+    if (!jobId || active.length < 2) {
       trackedStepJobId = '';
       trackedStepStates = [];
       clearSkippedStepLabel();
       return;
     }
-    const nextStates = steps.map((step) => step.state);
-    if (trackedStepJobId !== jobId || trackedStepStates.length !== steps.length) {
+    const nextStates = active.map((step) => step.state);
+    if (trackedStepJobId !== jobId || trackedStepStates.length !== active.length) {
       trackedStepJobId = jobId;
       trackedStepStates = nextStates;
       clearSkippedStepLabel();
       return;
     }
     // Keep a newly skipped step in the viewer corner for 4 s before the next step's label.
-    for (let index = 0; index < steps.length; index += 1) {
-      if (steps[index].state === 'skipped' && trackedStepStates[index] !== 'skipped') {
-        const name = stepName(steps[index], currentSettings, isVideo);
-        skippedStepLabel = `Step ${index + 1} of ${steps.length} · ${name} skipped`;
+    for (let index = 0; index < active.length; index += 1) {
+      if (active[index].state === 'skipped' && trackedStepStates[index] !== 'skipped') {
+        const name = stepName(active[index], currentSettings, isVideo);
+        skippedStepLabel = `Step ${index + 1} of ${active.length} · ${name} skipped`;
         if (skippedStepTimer) clearTimeout(skippedStepTimer);
         skippedStepTimer = setTimeout(() => {
           skippedStepTimer = undefined;
@@ -727,6 +826,39 @@
       if (modalTitle) closeModal();
     },
   });
+  let aboutOpen = false;
+  let setupFinishedInSession = false;
+  let resultOpenerError: { jobId?: string; path?: string; error: unknown } | null = null;
+  let resultOpenerTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearResultOpenerError(): void {
+    if (resultOpenerTimer) clearTimeout(resultOpenerTimer);
+    resultOpenerTimer = undefined;
+    resultOpenerError = null;
+  }
+
+  async function runResultOpener(
+    title: string,
+    path: string,
+    run: () => Promise<unknown>,
+  ): Promise<void> {
+    clearResultOpenerError();
+    try {
+      await run();
+    } catch (error) {
+      if (isNoHandlerError(error)) {
+        resultOpenerError = {
+          jobId: shownPick?.kind === 'output' ? shownPick.job_id : undefined,
+          path,
+          error,
+        };
+        resultOpenerTimer = setTimeout(clearResultOpenerError, OPENER_FEEDBACK_MS);
+        return;
+      }
+      showModal(title, String(error));
+    }
+  }
+
   let setupAppearance: UiSettings['appearance'] = 'dark';
   let setupColourBlind = false;
   let setupContrast: NonNullable<UiSettings['contrast']> = 'system';
@@ -793,6 +925,7 @@
           crash_reports: choices.crashReports,
         },
       };
+      setupFinishedInSession = true;
       themeForRefresh(snapshot.settings);
       if (choices.checkAtLaunch) {
         void (async () => {
@@ -825,6 +958,9 @@
   let modalTitle = '';
   let modalMessage = '';
   let modalDetails: string[] = [];
+  let modalRawDetails = '';
+  let modalDetailsCopied = false;
+  let modalDetailsCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let modalElement: HTMLElement | undefined;
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
@@ -832,6 +968,8 @@
     run: () => Promise<void>;
     cancel?: () => void;
     primary?: boolean;
+    /** Puts the destructive button first and keeps Cancel last as the default (ADD:273, #248). */
+    cancelLast?: boolean;
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
@@ -843,6 +981,11 @@
     jobId: string;
     fileName: string;
   } | null = null;
+  let folderQuestion: AddFolderQuestion | null = null;
+  let folderQuestionQueue: AddFolderQuestion[] = [];
+  let folderQuestionRemember = false;
+  let folderQuestionDuringRun = false;
+  let queueMutationVersion = 0;
   let stopDontAskAgain = false;
   $: if (stopPrompt && snapshot.runtime.active_job_id !== stopPrompt.jobId) {
     stopPrompt = null;
@@ -899,6 +1042,7 @@
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
   let downloadedNote = '';
   const isMac = typeof navigator !== 'undefined' && systemPlatform() === 'macos';
+  const trashWord = typeof navigator !== 'undefined' ? trashName(systemPlatform()) : 'Trash';
   let libraryOpen = false;
   let libraryContext: {
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try';
@@ -1131,29 +1275,195 @@
    * defaults. A new default in Settings ends the session choice for that setting. */
   let sessionChoice: Partial<Pick<UiSettings, 'device_id' | 'neural_engine' | 'low_priority'>> = {};
   const sessionKeys = ['device_id', 'neural_engine', 'low_priority'] as const;
+  $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
-  $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
-  // Editing bundle, device and capacity checks.
+  $: sharedSettings = withListedDevice(
+    { ...snapshot.settings, ...sessionChoice },
+    snapshot.capabilities,
+  );
+  $: settings = effectiveSettings(sharedSettings, selectedMedia);
+  // The worker owns live edit admission. Keep a blocked preference available for review.
+  let editPreviews: EditMemoryPreview[] = [];
+  let editCheckState: 'checking' | 'ready' | 'unknown' = 'checking';
+  let editCheckedKey = '';
+  let editCheckGeneration = 0;
+  const emptyEditPreviews: EditMemoryPreview[] = [];
   $: editModels = available(snapshot.edit.models);
-  $: editingDevice = editDevice(snapshot.capabilities, settings);
-  $: editModel =
+  $: editFeatures = snapshot.engine?.features ?? [];
+  $: hasEditPreview = editFeatures.includes(EDIT_PREVIEW_FEATURE);
+  $: editPreferredModel =
     settings.edit_model_id === '__custom__'
       ? (snapshot.edit.custom_model ?? undefined)
       : editModels.find((model) => model.model_id === settings.edit_model_id);
-  // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
-  $: editAddon = editSpeedAddon(editModel, snapshot.edit.addons, snapshot.engine?.features ?? []);
-  $: editSpeedNow = editSpeed(settings, editModel, editAddon);
-  // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
-  $: editFit = editModel
-    ? editFitFor(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSpeedNow === 'lightning',
-        editExpertState,
-        editSpeedNow === 'lightning' ? editAddon : undefined,
+  $: selectedEditAdapter = snapshot.capabilities.devices.find(
+    (device) => device.id === settings.device_id,
+  );
+  $: editProbeDevice =
+    selectedEditAdapter?.is_integrated && selectedEditAdapter.id.startsWith('cuda:')
+      ? snapshot.capabilities.devices.find((device) => device.id === 'cpu')
+      : (selectedEditAdapter ??
+        editDevice(snapshot.capabilities, settings) ??
+        snapshot.capabilities.devices.find((device) => device.id === 'cpu'));
+  $: editCandidates = makeEditCandidates(
+    editModels,
+    snapshot.edit.custom_model,
+    editRuntime,
+    settings,
+    editProbeDevice && !editGpuDevice(editProbeDevice) && editProbeDevice.id !== 'cpu'
+      ? undefined
+      : editProbeDevice,
+    snapshot.edit.addons,
+    editFeatures,
+    snapshot.edit.references?.length ?? 0,
+  );
+  $: editRequestKey = editProbeDevice
+    ? JSON.stringify([
+        editProbeDevice.id,
+        editCandidates,
+        settings.edit_model_id,
+        settings.edit_steps,
+        editRuntime,
+      ])
+    : '';
+  $: editMemoryBusy = Boolean(
+    snapshot.runtime.active_job_id ||
+    snapshot.runtime.active_batch_job_ids?.length ||
+    snapshot.jobs.some((job) => job.status === 'starting'),
+  );
+  $: if (
+    hasEditPreview &&
+    !editMemoryBusy &&
+    (settings.task === 'edit' || libraryOpen) &&
+    editRequestKey
+  ) {
+    void refreshEditMemory(editRequestKey);
+  }
+  $: visibleEditPreviews = hasEditPreview
+    ? editCheckedKey === editRequestKey
+      ? editPreviews
+      : emptyEditPreviews
+    : undefined;
+  $: activeEditPreview = editPreviewChoice(visibleEditPreviews ?? [], settings.edit_model_id ?? '');
+  $: preferredEditPreview = visibleEditPreviews?.find(
+    (result) => result.model_id === settings.edit_model_id,
+  );
+  $: nextEditPreview = editPreviewChoice(visibleEditPreviews ?? [], '');
+  $: editModel = !hasEditPreview
+    ? editPreferredModel
+    : activeEditPreview?.model_id === '__custom__'
+      ? editPreferredModel
+      : editModels.find((model) => model.model_id === activeEditPreview?.model_id);
+  $: editingDevice = hasEditPreview
+    ? (snapshot.capabilities.devices.find((device) => device.id === activeEditPreview?.device) ??
+      editProbeDevice)
+    : editDevice(snapshot.capabilities, settings);
+
+  function makeEditCandidates(
+    models: EditModel[],
+    custom: EditModel | null | undefined,
+    runtime: string,
+    current: UiSettings,
+    device: DeviceInfo | undefined,
+    addons: EditModel[] | undefined,
+    features: string[],
+    references: number,
+  ): EditPreviewCandidate[] {
+    return [...models, ...(custom?.installed ? [custom] : [])]
+      .filter(
+        (model) =>
+          (runtime || model.runtime === 'kandinsky5_i2i') &&
+          (model.max_references ?? 0) >= references,
       )
-    : 'unknown';
+      .map((model) => {
+        const expert = editExpert(current, model, device, features);
+        return {
+          model_id: model.model_id,
+          max_dimension: current.edit_max_dimension,
+          speed: editRunsQuick(current, model, addons, features) ? 'lightning' : 'full',
+          edit_text_encoder: expert.textEncoder,
+          edit_vae: expert.vae,
+          edit_vram_limit_mb: expert.vramLimitMb,
+          edit_allow_any_size: expert.allowAnySize && current.edit_max_dimension > 0,
+          edit_allow_over_minimum:
+            expert.allowOverMinimum && model.model_id === current.edit_model_id,
+        };
+      });
+  }
+
+  async function refreshEditMemory(key = editRequestKey): Promise<EditMemoryPreview[] | undefined> {
+    if (!key || !hasEditPreview) return undefined;
+    if (snapshot.runtime.active_job_id || snapshot.runtime.active_batch_job_ids?.length) {
+      return editCheckedKey === key ? editPreviews : undefined;
+    }
+    const generation = ++editCheckGeneration;
+    const [device, candidates] = JSON.parse(key) as [string, EditPreviewCandidate[]];
+    editCheckState = 'checking';
+    try {
+      const reply = await api.previewEditMemory(device, candidates, editRuntime);
+      if (generation !== editCheckGeneration || key !== editRequestKey || reply.device !== device)
+        return undefined;
+      if (reply.busy) {
+        editCheckState = editCheckedKey === key ? 'ready' : 'checking';
+        return editCheckedKey === key ? editPreviews : undefined;
+      }
+      editPreviews = reply.results;
+      editCheckedKey = key;
+      editCheckState = reply.results.length || !candidates.length ? 'ready' : 'unknown';
+      return editPreviews;
+    } catch {
+      if (generation !== editCheckGeneration || key !== editRequestKey) return undefined;
+      editPreviews = [];
+      editCheckedKey = key;
+      editCheckState = 'unknown';
+      return undefined;
+    }
+  }
+
+  $: editSizeAlternative =
+    preferredEditPreview?.smaller_size ??
+    (!editPreferredModel && settings.edit_max_dimension
+      ? visibleEditPreviews?.find((entry) => entry.automatic && entry.smaller_size)?.smaller_size
+      : undefined);
+  $: editAlternativeModel =
+    editPreferredModel && !preferredEditPreview?.plan && !editSizeAlternative
+      ? editModels.find((model) => model.model_id === nextEditPreview?.model_id)
+      : undefined;
+  $: editAlternativeText = editSizeAlternative
+    ? `Use ${editSizeAlternative} px`
+    : editAlternativeModel && nextEditPreview?.plan
+      ? `Use ${editAlternativeModel.name} at ${nextEditPreview.plan.max_dimension} px`
+      : '';
+  function useEditAlternative(): void {
+    if (editSizeAlternative) {
+      updateSettings({ edit_max_dimension: editSizeAlternative });
+    } else if (editAlternativeModel) {
+      useEditModel(editAlternativeModel);
+    }
+  }
+  function useRecommendedEdit(): void {
+    updateSettings({ edit_model_id: '', edit_max_dimension: 0, edit_steps: 0 });
+  }
+  // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
+  $: editQualityModel = editModel ?? editPreferredModel;
+  $: editAddon = editSpeedAddon(
+    editQualityModel,
+    snapshot.edit.addons,
+    snapshot.engine?.features ?? [],
+  );
+  $: editSpeedNow = editSpeed(settings, editQualityModel, editAddon);
+  // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
+  $: editFit = hasEditPreview
+    ? editPreviewFit(activeEditPreview ?? preferredEditPreview ?? null)
+    : editModel
+      ? editFitFor(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSpeedNow === 'lightning',
+          editExpertState,
+          editSpeedNow === 'lightning' ? editAddon : undefined,
+        )
+      : 'unknown';
   $: editExpertState = editExpert(
     settings,
     editModel,
@@ -1173,37 +1483,130 @@
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
   );
-  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState);
-  $: editSysState = editModel
-    ? editSystemMemoryState(
-        editModel,
-        snapshot.capabilities,
-        editingDevice,
-        editSizeShown,
-        editExpertState,
-        editSpeedNow === 'lightning' ? editAddon : undefined,
-        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
-      )
-    : undefined;
+  $: editSizeShown =
+    activeEditPreview?.plan?.max_dimension ??
+    (hasEditPreview && settings.edit_max_dimension
+      ? settings.edit_max_dimension
+      : editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState));
+  $: editSysState =
+    editModel && !hasEditPreview
+      ? editSystemMemoryState(
+          editModel,
+          snapshot.capabilities,
+          editingDevice,
+          editSizeShown,
+          editExpertState,
+          editSpeedNow === 'lightning' ? editAddon : undefined,
+          runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+        )
+      : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
   $: editSupported = snapshot.engine?.features.includes(stepFeature('edit')) === true;
   $: editBlockReason =
     settings.task !== 'edit'
       ? ''
-      : !editingDevice
-        ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
-        : !editSupported
-          ? 'This engine cannot edit yet. Update LocalSR.'
-          : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
-            ? 'The editing runtime is missing from this build.'
-            : !editModel
-              ? 'Choose an editing model.'
-              : settings.edit_model_id === '__custom__' && !editModel.installed
-                ? 'Choose your custom edit model files again under Change….'
-                : (editFit === 'too_heavy' && !editOverMinimum) ||
-                    (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
-                  ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
-                  : '';
+      : hasEditPreview
+        ? liveEditBlockReason(
+            editSupported,
+            editRuntime,
+            editCheckState,
+            editRequestKey,
+            editMemoryBusy,
+            activeEditPreview,
+            preferredEditPreview,
+            visibleEditPreviews,
+            editPreferredModel,
+            editAlternativeText,
+            snapshot.capabilities.system_ram_total,
+          )
+        : !editingDevice
+          ? 'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.'
+          : !editSupported
+            ? 'This engine cannot edit yet. Update LocalSR.'
+            : !editRuntime && editModel?.runtime !== 'kandinsky5_i2i'
+              ? 'The editing runtime is missing from this build.'
+              : !editModel
+                ? 'Choose an editing model.'
+                : settings.edit_model_id === '__custom__' && !editModel.installed
+                  ? 'Choose your custom edit model files again under Change….'
+                  : (editFit === 'too_heavy' && !editOverMinimum) ||
+                      (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
+                    ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
+                    : '';
+  function liveEditBlockReason(
+    supported: boolean,
+    runtime: string,
+    status: typeof editCheckState,
+    requestKey: string,
+    busy: boolean,
+    active: EditMemoryPreview | undefined,
+    preferred: EditMemoryPreview | undefined,
+    previews: EditMemoryPreview[] | undefined,
+    model: EditModel | undefined,
+    alternative: string,
+    totalRam: number,
+  ): string {
+    if (!supported || (!runtime && model?.runtime !== 'kandinsky5_i2i'))
+      return 'Editing isn’t available in this build. Use Fix.';
+    if (model?.model_id === '__custom__' && !model.installed)
+      return 'Choose your custom edit model files again under Change….';
+    if (busy) return active ? '' : 'Checks memory when this job starts';
+    if (!requestKey) return 'Can’t check memory. Use Fix.';
+    if (status === 'checking' || editCheckedKey !== requestKey) return 'Checking memory…';
+    if (active) return '';
+    if (
+      status === 'unknown' ||
+      (previews?.length && previews.every((entry) => entry.reason === 'unknown_memory'))
+    )
+      return 'Can’t check memory. Use Fix.';
+    if (
+      !previews?.length &&
+      model &&
+      (model.max_references ?? 0) < (snapshot.edit.references?.length ?? 0)
+    )
+      return 'Choose an editor that supports these references, or remove the extra references.';
+    const first =
+      preferred ??
+      previews?.find((entry) => entry.automatic && entry.smaller_size) ??
+      previews?.find((entry) => entry.reason === 'host_memory') ??
+      previews?.find((entry) => entry.reason === 'mac_minimum') ??
+      previews?.[0];
+    if (alternative && first?.smaller_size) return first.message;
+    if (alternative && model) return `${model.name} won’t fit right now. ${first?.message ?? ''}`;
+    if (first?.reason === 'runtime') return first.message;
+    if (first?.reason === 'mac_minimum') {
+      const minimum = previews
+        ?.filter((entry) => entry.reason === 'mac_minimum')
+        .reduce((floor, entry) => Math.min(floor, entry.required_bytes), Infinity);
+      if (minimum && Number.isFinite(minimum))
+        return `Edit needs ${minimum / 1024 ** 3} GB of memory on this Mac. Use Fix.`;
+    }
+    if (
+      first?.reason === 'host_memory' &&
+      !first.available_gpu &&
+      first.device === 'cpu' &&
+      first.required_bytes > totalRam
+    )
+      return first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ' Use Fix.');
+    return [first?.message, 'Close other apps and check again, or use Fix.']
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  $: editPlanNote =
+    hasEditPreview && activeEditPreview?.plan
+      ? runBusy
+        ? 'Checks memory when this job starts'
+        : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
+          ? `Using ${editSizeShown} px to fit the memory available.`
+          : editRunsOnCpu(editModel)
+            ? 'This edit runs on the CPU and may take a few minutes.'
+            : activeEditPreview.device.startsWith('cuda') &&
+                activeEditPreview.plan.offload &&
+                editModel?.quantization === 'Q2_K'
+              ? 'Uses RAM as well as GPU memory · slower'
+              : ''
+      : '';
   function editBlockMemoryMessage(
     model: EditModel,
     device: DeviceInfo,
@@ -1234,9 +1637,63 @@
       (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
       editInstructionReady &&
       (!editModel?.terms_acceptance_required || termsAccepted[editModel.model_id]));
-  $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: videoTask = effectiveVideoTask(settings);
   $: restoring = isRestoreTask(settings);
+  // Kandinsky ImageSR / VOSR (Labs): worker-backed weight-free photo memory plan preview.
+  let photoPlans: Record<string, import('./lib/types').PhotoPlanEntry> = {};
+  let photoPlanRequest = 0;
+  let lastPhotoPlanKey = '';
+  let lastPhotoPlanActiveJob = '';
+
+  async function refreshPhotoPlans(deviceId: string): Promise<void> {
+    if (!deviceId || !snapshot.engine?.features.includes('photo_plan_preview')) {
+      photoPlans = {};
+      return;
+    }
+    const seq = ++photoPlanRequest;
+    const scale = Math.max(1, settings.output_scale || 1);
+    const width =
+      selectedMedia?.kind === 'image' && selectedMedia.width > 0
+        ? selectedMedia.width * scale
+        : undefined;
+    const height =
+      selectedMedia?.kind === 'image' && selectedMedia.height > 0
+        ? selectedMedia.height * scale
+        : undefined;
+    const preview =
+      typeof api.photoPlanPreview === 'function'
+        ? await api.photoPlanPreview(deviceId, width, height)
+        : null;
+    if (seq !== photoPlanRequest || settings.device_id !== deviceId) return;
+    if (!preview || preview.device !== deviceId) {
+      photoPlans = {};
+      return;
+    }
+    photoPlans = Object.fromEntries(preview.models.map((entry) => [entry.model_id, entry]));
+  }
+
+  $: {
+    const hasPreview = Boolean(snapshot.engine?.features.includes('photo_plan_preview'));
+    const photoWidth =
+      selectedMedia?.kind === 'image' && selectedMedia.width > 0 ? selectedMedia.width : 0;
+    const photoHeight =
+      selectedMedia?.kind === 'image' && selectedMedia.height > 0 ? selectedMedia.height : 0;
+    const nextKey = hasPreview
+      ? `${settings.device_id}|${settings.precision}|${libraryOpen ? 1 : 0}|${settings.output_scale}|${photoWidth}x${photoHeight}`
+      : '';
+    const activeId = snapshot.runtime.active_job_id;
+    const jobEnded = Boolean(lastPhotoPlanActiveJob && !activeId);
+    lastPhotoPlanActiveJob = activeId;
+    if (nextKey !== lastPhotoPlanKey || (jobEnded && hasPreview)) {
+      lastPhotoPlanKey = nextKey;
+      if (hasPreview) {
+        void refreshPhotoPlans(settings.device_id);
+      } else {
+        photoPlans = {};
+      }
+    }
+  }
+
   // Kandinsky ImageSR (Labs), a photo bundle chosen in Upscale: its stage, and why it cannot
   // run here ('' when it can).
   $: chosenPhotoModel =
@@ -1247,6 +1704,10 @@
         snapshot.engine,
         snapshot.capabilities,
         settings.device_id,
+        {
+          plan: photoPlans[chosenPhotoModel.model_id],
+          liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+        },
       )?.reason ?? '')
     : '';
   // The step names read this: the upscale of a photo bundle at the same size is `Enhance`.
@@ -1404,7 +1865,7 @@
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
   $: if (activeDownloads.length === 0) $cancellingDownloads = false;
   $: downloadNow = downloadClock(activeDownloads, etaSecond);
-  $: downloadRun.observe(activeDownloads, downloadNow);
+  $: downloadRun.observe(activeDownloads, downloadNow, $keptDownloadBytes);
   // Downloads own the status line while no job runs; when a job runs, an extra line names them.
   $: downloadStatus = downloadRun.line(
     downloadNow,
@@ -1560,12 +2021,13 @@
   $: startRepairDownload = startRepairStage({
     model: repairModelEntry,
     ticked: repairTicked,
-    startMarked: queueSelection.some(
-      (media) => media.kind === 'image' && (media.repair_marks ?? 0) > 0,
-    ),
+    startMarked: queueSelection.some((media) => media.kind === 'image' && marksCount(media) > 0),
     plan,
   });
-  $: stepsReady = stepStagesReady(plan) && !startRepairDownload;
+  $: stepsReady =
+    stepStagesReady(plan) &&
+    !startRepairDownload &&
+    chainedUpscaleStages.every((stage) => stage.installed);
   $: fixesReady =
     fixPlanSupported &&
     imageFixes.every((selection) => {
@@ -1698,7 +2160,7 @@
     !cancelling &&
     $planState.status !== 'error' &&
     !($planState.status === 'loading' && $planState.first) &&
-    snapshot.runtime.worker === 'ready' &&
+    (snapshot.runtime.worker === 'ready' || isEngineBootingWorker(snapshot.runtime.worker)) &&
     Boolean(settings.task) &&
     modelReady &&
     hdrModelCompatible &&
@@ -1805,6 +2267,7 @@
     list: string;
     modelId: string;
     mediaIds: string[];
+    thenUpscale?: boolean;
     /** The jobs there were before the batch started; every later edit job of its photos is its. */
     before: Set<string>;
   } | null = null;
@@ -1814,21 +2277,30 @@
         editModel.model_id,
         editSpeedNow ?? 'full',
         editStepsFor(settings, editModel, editSpeedNow, editAddon),
-        editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+        editSizeShown,
         settings.edit_seed,
+        Boolean(settings.then_upscale),
+        settings.then_upscale ? thenScaleFor(settings.then_scale) : 0,
       ])
     : '';
   $: mediaListKey = snapshot.media.map((media) => media.id).join('\n');
   $: editBatchDone = editBatch
     ? new Set(
-        snapshot.jobs
-          .filter(
+        editBatch.mediaIds.filter((mediaId) => {
+          const mine = snapshot.jobs.filter(
+            (job) => job.media_id === mediaId && !editBatch!.before.has(job.id),
+          );
+          if (editBatch!.thenUpscale) {
+            const chained = mine.filter((job) => Boolean(job.chained_from));
+            if (chained.length > 0) return chained.some((job) => job.status === 'completed');
+          }
+          return mine.some(
             (job) =>
               job.status === 'completed' &&
-              !editBatch!.before.has(job.id) &&
+              !job.chained_from &&
               (!job.model_id || job.model_id === editBatch!.modelId),
-          )
-          .map((job) => job.media_id),
+          );
+        }),
       )
     : new Set<string>();
   $: editBatchLeft =
@@ -2016,6 +2488,20 @@
   }
   let addNote = '';
   let addNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  let panelNote = '';
+  let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  function notePanelStatus(text: string): void {
+    panelNote = text;
+    clearTimeout(panelNoteTimer);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+  }
+  let settingsHistory: SettingsHistory = createHistory();
+  $: if (
+    snapshot.runtime.active_job_id &&
+    (settingsHistory.past.length > 0 || settingsHistory.future.length > 0)
+  ) {
+    settingsHistory = createHistory();
+  }
   /** Ctrl+R / ⌘R during a run: add the open file, or name why not for four seconds. */
   async function addFromKeyboard(): Promise<void> {
     if (canAddOpen) {
@@ -2042,9 +2528,163 @@
   $: nextQueueEstimate = [...snapshot.jobs]
     .reverse()
     .find((job) => job.status === 'queued')?.estimate;
-  // Past the last tile only the file is left to write: nothing remains to estimate.
-  $: saving = Boolean(snapshot.runtime.active_job_id) && isSaving(snapshot.runtime.progress);
-  $: runningStatusDetail = withEta(snapshot.runtime.status_detail, saving ? null : shownEta.job);
+  // Fast-job perceived-speed thresholds (FINAL U1, U2, U3):
+  // - 500 ms before showing a progress bar / working indicator
+  // - 1 s before showing % or ETA
+  // - 300 ms from save-start before showing `Saving…` and disabling lone Cancel
+  let showJobProgress = false;
+  let showProgressNumbers = false;
+  let progressShowTimer: ReturnType<typeof setTimeout> | undefined;
+  let numbersShowTimer: ReturnType<typeof setTimeout> | undefined;
+  let runThresholdsArmed = false;
+  let savingShownIds = new Set<string>();
+  const savingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let bootSavingFallbackJobId = '';
+
+  let optimisticRun: { count: number } | null = null;
+  let optimisticCancelled = false;
+  let ignoreCancelUntilMicrotask = false;
+  let unmounted = false;
+
+  type PendingEngineStart =
+    | {
+        kind: 'start';
+        mediaIds?: string[];
+        launchIds: string[];
+        editPromptOverride?: string;
+        chosenFolder?: string;
+        pressedAt?: number;
+      }
+    | { kind: 'scope'; batch: boolean; pressedAt?: number };
+  let pendingEngineStart: PendingEngineStart | null = null;
+  let engineRestartRequested = false;
+
+  function clearRunThresholdTimers(): void {
+    if (progressShowTimer) clearTimeout(progressShowTimer);
+    if (numbersShowTimer) clearTimeout(numbersShowTimer);
+    progressShowTimer = undefined;
+    numbersShowTimer = undefined;
+    runThresholdsArmed = false;
+    showJobProgress = false;
+    showProgressNumbers = false;
+  }
+
+  function armRunThresholds(): void {
+    if (runThresholdsArmed) return;
+    runThresholdsArmed = true;
+    showJobProgress = false;
+    showProgressNumbers = false;
+    if (progressShowTimer) clearTimeout(progressShowTimer);
+    if (numbersShowTimer) clearTimeout(numbersShowTimer);
+    progressShowTimer = setTimeout(() => {
+      progressShowTimer = undefined;
+      showJobProgress = true;
+    }, PROGRESS_INDICATOR_DELAY_MS);
+    numbersShowTimer = setTimeout(() => {
+      numbersShowTimer = undefined;
+      showProgressNumbers = true;
+    }, PROGRESS_NUMBERS_DELAY_MS);
+  }
+
+  function syncSavingTimers(
+    savingEntries: readonly import('./lib/types').SavingResult[] | undefined,
+  ): void {
+    const currentIds = new Set((savingEntries ?? []).map((entry) => entry.job_id));
+    if (bootSavingFallbackJobId) {
+      if (
+        snapshot.runtime.active_job_id === bootSavingFallbackJobId &&
+        isSaving(snapshot.runtime.progress) &&
+        currentIds.size === 0
+      ) {
+        currentIds.add(bootSavingFallbackJobId);
+      } else {
+        bootSavingFallbackJobId = '';
+      }
+    }
+    for (const [id, timer] of savingTimers) {
+      if (!currentIds.has(id)) {
+        clearTimeout(timer);
+        savingTimers.delete(id);
+      }
+    }
+    let changed = false;
+    for (const id of savingShownIds) {
+      if (!currentIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) {
+      savingShownIds = new Set([...savingShownIds].filter((id) => currentIds.has(id)));
+    }
+    for (const id of currentIds) {
+      if (savingShownIds.has(id) || savingTimers.has(id)) continue;
+      savingTimers.set(
+        id,
+        setTimeout(() => {
+          savingTimers.delete(id);
+          savingShownIds = new Set([...savingShownIds, id]);
+        }, SAVING_TITLE_DELAY_MS),
+      );
+    }
+  }
+
+  $: if (!booting) {
+    if (snapshot.runtime.active_job_id || optimisticRun) {
+      armRunThresholds();
+    } else if (!pendingEngineStart) {
+      clearRunThresholdTimers();
+    }
+    syncSavingTimers(snapshot.runtime.saving);
+  }
+
+  $: engineBooting = isEngineBootingWorker(snapshot.runtime.worker);
+  $: startingEngine = engineBooting && (Boolean(pendingEngineStart) || engineRestartRequested);
+  $: if (snapshot.runtime.worker === 'ready' && engineRestartRequested) {
+    engineRestartRequested = false;
+  }
+  $: if (pendingEngineStart && snapshot.runtime.worker === 'ready') {
+    const pending = pendingEngineStart;
+    pendingEngineStart = null;
+    if (pending.kind === 'scope') {
+      void startScope(pending.batch, pending.pressedAt);
+    } else {
+      void start(
+        pending.mediaIds,
+        pending.launchIds,
+        pending.editPromptOverride,
+        undefined,
+        false,
+        pending.chosenFolder,
+        pending.pressedAt,
+      );
+    }
+  } else if (
+    pendingEngineStart &&
+    (snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable')
+  ) {
+    pendingEngineStart = null;
+    optimisticRun = null;
+  }
+
+  // Past the save-start status only the file is left to write: nothing remains to estimate.
+  $: activeSavingEntry = snapshot.runtime.active_job_id
+    ? (snapshot.runtime.saving?.find((entry) => entry.job_id === snapshot.runtime.active_job_id) ??
+      null)
+    : null;
+  $: bootLegacySaving = Boolean(
+    bootSavingFallbackJobId &&
+    snapshot.runtime.active_job_id === bootSavingFallbackJobId &&
+    isSaving(snapshot.runtime.progress),
+  );
+  $: saving = Boolean(activeSavingEntry) || bootLegacySaving;
+  $: savingShown =
+    (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
+    bootLegacySaving;
+  $: runningStatusDetail =
+    saving || !showProgressNumbers
+      ? stripEtaDetail(snapshot.runtime.status_detail)
+      : withEta(snapshot.runtime.status_detail, shownEta.job);
   $: if ((snapshot.runtime.active_job_id || activeDownloads.length > 0) && !etaTimer) {
     etaTimer = setInterval(() => (etaSecond += 1), 1000);
   } else if (!snapshot.runtime.active_job_id && activeDownloads.length === 0 && etaTimer) {
@@ -2164,8 +2804,25 @@
       ? `${againstSide?.label} has a different framing, so it cannot share a split with ${showingSide?.label}.`
       : '';
   $: referenceIsResult = Boolean(pairShown && againstSide && !singleFrame);
-  $: resultPreview =
-    !pairMode || !history
+  $: savingEntryForSelected =
+    selectedImage &&
+    !choice.pinned &&
+    snapshot.runtime.active_job_id &&
+    activeJobMediaId === selectedImage.id
+      ? (snapshot.runtime.saving?.find(
+          (entry) => entry.job_id === snapshot.runtime.active_job_id && Boolean(entry.preview_url),
+        ) ?? null)
+      : null;
+  $: savingShowingLabel = (() => {
+    if (!savingEntryForSelected) return '';
+    const job = snapshot.jobs.find((entry) => entry.id === savingEntryForSelected?.job_id);
+    if (job?.model_name) return job.model_name;
+    if (job?.model_id) return modelDisplayName(snapshot, job.model_id);
+    return 'Result';
+  })();
+  $: resultPreview = savingEntryForSelected
+    ? savingEntryForSelected.preview_url
+    : !pairMode || !history
       ? resultPreviewForSelectedMedia(snapshot)
       : liveRun || !showingSide || showingSide.state !== 'ready'
         ? ''
@@ -2231,11 +2888,21 @@
     referenceLabel: referenceIsResult ? (againstSide?.label ?? 'Original') : 'Original',
     // Without a result list the newest result is shown on its own terms, not as the
     // chosen side, which then still reads Original.
-    showingLabel: pairMode && history ? (showingSide?.label ?? '') : '',
-    showingWidth: showingSide?.width ?? 0,
-    showingHeight: showingSide?.height ?? 0,
-    showingPreviewWidth: showingSide?.previewWidth ?? 0,
-    showingPreviewHeight: showingSide?.previewHeight ?? 0,
+    showingLabel: savingEntryForSelected
+      ? savingShowingLabel
+      : pairMode && history
+        ? (showingSide?.label ?? '')
+        : '',
+    showingWidth: savingEntryForSelected ? savingEntryForSelected.width : (showingSide?.width ?? 0),
+    showingHeight: savingEntryForSelected
+      ? savingEntryForSelected.height
+      : (showingSide?.height ?? 0),
+    showingPreviewWidth: savingEntryForSelected
+      ? savingEntryForSelected.preview_width
+      : (showingSide?.previewWidth ?? 0),
+    showingPreviewHeight: savingEntryForSelected
+      ? savingEntryForSelected.preview_height
+      : (showingSide?.previewHeight ?? 0),
     showingRegion: showingSide?.region ?? null,
     referenceWidth: referenceIsResult ? (againstSide?.width ?? 0) : 0,
     referenceHeight: referenceIsResult ? (againstSide?.height ?? 0) : 0,
@@ -2308,19 +2975,90 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
-  // An image sequence, as the source or as a video's result, is shown by its first frame.
-  $: sequenceNote =
-    selectedMedia?.kind === 'video' &&
-    // While its frames are being worked on, the live frames show instead.
-    ((selectedMedia.image_sequence && !inflightMediaIds.has(selectedMedia.id)) ||
-      (videoChoice.showing !== ORIGINAL && videoResult && isSequenceName(videoResult.output_name)))
-      ? 'An image sequence is shown by its first frame.'
-      : '';
+  // W-20: Opening a playable image sequence starts a background playback copy unless one is ready
+  // or the user stopped it; Clear cache drops the ready copy so it is remade when needed.
+  let stoppedSequenceProxies = new Set<string>();
+  let requestedSequenceProxies = new Set<string>();
+  let readySequenceProxies = new Set<string>();
+  async function requestSequenceProxy(mediaId: string): Promise<void> {
+    if (stoppedSequenceProxies.has(mediaId)) {
+      const next = new Set(stoppedSequenceProxies);
+      next.delete(mediaId);
+      stoppedSequenceProxies = next;
+    }
+    requestedSequenceProxies.add(mediaId);
+    if (!api.isTauri()) return;
+    try {
+      await api.makeSequenceProxy(mediaId);
+    } catch {
+      requestedSequenceProxies.delete(mediaId);
+    }
+  }
+  async function cancelSequenceProxy(mediaId: string): Promise<void> {
+    stoppedSequenceProxies = new Set([...stoppedSequenceProxies, mediaId]);
+    requestedSequenceProxies.delete(mediaId);
+    if (!api.isTauri()) return;
+    try {
+      await api.cancelSequenceProxy(mediaId);
+    } catch {
+      // Host state refresh will settle if the request had already ended.
+    }
+  }
+  $: if (
+    !booting &&
+    selectedMedia &&
+    isPlayableSequence(selectedMedia) &&
+    selectedMedia.probe_status === 'ready'
+  ) {
+    const proxyState = selectedMedia.proxy?.state ?? 'none';
+    if (proxyState === 'ready') {
+      readySequenceProxies.add(selectedMedia.id);
+      if (stoppedSequenceProxies.has(selectedMedia.id)) {
+        const next = new Set(stoppedSequenceProxies);
+        next.delete(selectedMedia.id);
+        stoppedSequenceProxies = next;
+      }
+    } else if (proxyState === 'none' && readySequenceProxies.has(selectedMedia.id)) {
+      readySequenceProxies.delete(selectedMedia.id);
+      requestedSequenceProxies.delete(selectedMedia.id);
+    }
+    if (
+      api.isTauri() &&
+      snapshot.engine?.features.includes('sequence_proxy') &&
+      proxyState === 'none' &&
+      !stoppedSequenceProxies.has(selectedMedia.id) &&
+      !requestedSequenceProxies.has(selectedMedia.id)
+    ) {
+      void requestSequenceProxy(selectedMedia.id);
+    }
+  }
+  $: selectedMediaSaving = Boolean(
+    selectedMedia &&
+    !pairChoices[selectedMedia.id]?.pinned &&
+    snapshot.runtime.saving?.some((entry) => {
+      const job = snapshot.jobs.find((item) => item.id === entry.job_id);
+      return job
+        ? job.media_id === selectedMedia?.id
+        : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
+    }),
+  );
+  $: selectedIsSaving = Boolean(
+    selectedMedia &&
+    selectedInflight <= 1 &&
+    snapshot.runtime.saving?.some((entry) => {
+      if (!savingShownIds.has(entry.job_id)) return false;
+      const job = snapshot.jobs.find((item) => item.id === entry.job_id);
+      return job
+        ? job.media_id === selectedMedia?.id
+        : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
+    }),
+  );
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
   $: resultActionsVisible = Boolean(
     selectedOutputPath &&
     !selectedCancelled &&
     !latestJobFailed &&
+    !selectedMediaSaving &&
     !(
       snapshot.runtime.active_job_id &&
       selectedMedia?.id === activeJobMediaId &&
@@ -2328,16 +3066,14 @@
     ),
   );
   $: canSaveResultAs = Boolean(resultActionsVisible && !isSequenceName(selectedOutputPath));
-  $: selectedOutputPath = (() => {
+  $: selectedOutput = (() => {
     if (selectedMedia?.kind === 'video') {
       return selectedMedia.id === activeJobMediaId && !videoChoice.pinned
-        ? ''
-        : (videoResult?.output_path ?? '');
+        ? null
+        : (videoResult ?? null);
     }
     if (pairShown) {
-      return (
-        resultRows.find((row) => row.job_id === choice.showing && row.available)?.output_path ?? ''
-      );
+      return resultRows.find((row) => row.job_id === choice.showing && row.available) ?? null;
     }
     if (selectedMedia && selectedMedia.id !== activeJobMediaId) {
       const completed = snapshot.jobs.find(
@@ -2348,12 +3084,30 @@
         completed &&
         !history?.results.some((row) => row.job_id === completed.id && !row.available)
       ) {
-        return completed.output_path;
+        return {
+          job_id: completed.id,
+          output_path: completed.output_path,
+          output_name: completed.output_path.split(/[\\/]/).pop() ?? '',
+          model_label: completed.model_label ?? '',
+        };
       }
     }
-    return '';
+    return null;
   })();
+  $: selectedOutputPath = selectedOutput?.output_path ?? '';
+  $: selectedOutputJobId = selectedOutput?.job_id ?? '';
   $: selectedOutputName = selectedOutputPath.split(/[\\/]/).pop() ?? '';
+  $: trashBlockReasonFor = (result: Pick<ResultSummary, 'job_id' | 'output_path'>) =>
+    resultTrashBlockReason(
+      result,
+      snapshot.media,
+      snapshot.jobs,
+      snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds,
+    );
+  $: canTrashResult = Boolean(
+    resultActionsVisible && selectedOutputJobId && !savingJobIdSet.has(selectedOutputJobId),
+  );
+  $: trashResultDisabledReason = selectedOutput ? trashBlockReasonFor(selectedOutput) : '';
   // Try others…: one image in Upscale or Restore with a catalog model; the
   // runs queue behind other work but not beside this image's own.
   $: canTryOthers = Boolean(
@@ -2414,7 +3168,7 @@
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState))).join(' × ')} · edited`
+      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)).join(' × ')} · edited`
       : restoring
         ? `${selectedMedia.width} × ${selectedMedia.height} · original size`
         : sizeTarget &&
@@ -2482,12 +3236,18 @@
     ? queueSelection.some((media) => media.kind === 'image' && isRawName(media.path))
     : Boolean(selectedMedia?.kind === 'image' && isRawName(selectedMedia.path));
   $: planSettings =
-    !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
+    hasEditPreview && settings.task === 'edit'
       ? {
           ...settings,
-          step_stages: settings.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+          edit_model_id: editModel?.model_id ?? '',
+          edit_max_dimension: editSizeShown,
         }
-      : settings;
+      : !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
+        ? {
+            ...settings,
+            step_stages: settings.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+          }
+        : settings;
   $: if (!booting) {
     planClient.request(snapshot, planSettings, {
       has_audio: audioHasSource,
@@ -2497,6 +3257,14 @@
     });
   }
   $: plan = $planState.stages;
+  $: chainedUpscaleStages =
+    settings.task === 'edit' && settings.then_upscale
+      ? resolvePlan(snapshot, chainedUpscaleSettings(settings), {
+          usingTemporalVideo: false,
+          features: snapshot.engine?.features ?? [],
+          stepModels: snapshot.edit.step_models ?? [],
+        })
+      : [];
   $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
   // The host estimates the same whole job Start would enqueue.
   const startEstimate = createStartEstimate();
@@ -2510,24 +3278,39 @@
   $: startWanted =
     !booting &&
     settings.task &&
-    settings.task !== 'edit' &&
+    (settings.task !== 'edit' || Boolean(settings.then_upscale)) &&
     $planState.status === 'ready' &&
     !startingJob &&
     !movingModels &&
     estimateSelection.length > 0 &&
-    estimateSelection.every((media) => media.probe_status === 'ready')
+    estimateSelection.every((media) => media.probe_status === 'ready') &&
+    (settings.task !== 'edit' ||
+      (!editReferenceReason &&
+        editInstructionReady &&
+        Boolean(editModel) &&
+        Boolean(editingDevice) &&
+        estimateSelection.every((media) => media.kind === 'image')))
       ? {
           mediaIds: estimateSelection.map((media) => media.id),
-          input: makeStartInput(
-            estimateSelection.map((media) => media.id),
-            settings.task,
-            settings.batch_mode,
-          ),
-          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${
-            startRepairDownload ? '0' : ''
-          }|${
+          input:
+            settings.task === 'edit'
+              ? buildChainedUpscaleInput(settings, {
+                  mediaIds: estimateSelection.map((media) => media.id),
+                  batchMode: settings.batch_mode,
+                  recipes: snapshot.recipes,
+                  catalog: snapshot.catalog,
+                  capabilities: snapshot.capabilities,
+                })
+              : makeStartInput(
+                  estimateSelection.map((media) => media.id),
+                  settings.task,
+                  settings.batch_mode,
+                ),
+          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${chainedUpscaleStages
+            .map((stage) => (stage.installed ? '1' : '0'))
+            .join('')}${startRepairDownload ? '0' : ''}|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
-          }|${snapshot.runtime.speed_revision ?? 0}`,
+          }|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
         }
       : null;
   $: startEstimate.want(startWanted);
@@ -2536,7 +3319,7 @@
   const editSeconds = editEstimate.seconds;
   const editAnswer = editEstimate.estimate;
   $: editWanted =
-    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
+    (void [editSpeedNow, editAddon, editSizeShown, editExpertState, editRuntime, editReferences],
     !booting) &&
     settings.task === 'edit' &&
     $planState.status === 'ready' &&
@@ -2556,16 +3339,22 @@
             ...makeEditInput(estimateSelection[0].id, editModel, editingDevice.id),
             prompt: 'edit',
           },
-          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}`,
+          stamp: `${snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length}|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
         }
       : null;
   $: editEstimate.want(editWanted);
+  // Keep after both `.want(...)` statements: `.want(null)` clears the estimate store synchronously
+  // during the same reactive flush, so reading `$editAnswer` / `$startAnswer` earlier would miss it.
+  $: effectiveEditAnswer = settings.then_upscale
+    ? combineEstimates($editAnswer, $startAnswer)
+    : $editAnswer;
+  $: effectiveEditSeconds = effectiveEditAnswer?.seconds ?? null;
   $: if ($planState.status === 'error' && !planErrorRecorded) {
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
   }
   $: downloads = pendingDownloads(
-    startRepairDownload ? [...plan, startRepairDownload] : plan,
+    [...plan, ...(startRepairDownload ? [startRepairDownload] : []), ...chainedUpscaleStages],
     $keptDownloadBytes,
   );
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
@@ -2622,6 +3411,15 @@
       return;
     }
     if (!flushTargetSizeDraft()) return;
+    if (hasEditPreview && settings.task === 'edit') {
+      const results = await refreshEditMemory();
+      const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
+      if (
+        checked?.model_id !== editModel?.model_id ||
+        checked?.plan?.max_dimension !== editSizeShown
+      )
+        return;
+    }
     const chosen = await pickStartFolder();
     if (chosen === null) return;
     startAfterFolder = chosen;
@@ -2675,8 +3473,8 @@
       ),
     };
   })();
-  $: planNeedsFile = plan.some((stage) => stage.needsFile);
-  $: planMissing = plan.some((stage) => stage.missing);
+  $: planNeedsFile = [...plan, ...chainedUpscaleStages].some((stage) => stage.needsFile);
+  $: planMissing = [...plan, ...chainedUpscaleStages].some((stage) => stage.missing);
   $: prepareReady =
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -2712,7 +3510,9 @@
     prepareReady && !sizeProblemAll && !removeProblemAll && allReady(queueableMedia);
   $: startVerb =
     settings.task === 'video'
-      ? 'start video'
+      ? restoring
+        ? 'restore'
+        : 'upscale'
       : settings.task === 'denoise' || (chosenPhotoModel && settings.output_scale === 1)
         ? 'restore'
         : settings.task === 'edit'
@@ -2722,9 +3522,31 @@
     (device) => device.id === settings.device_id,
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
+  let seenSectionJobIds = new Set<string>();
+  $: if (sectionRun?.jobId && !seenSectionJobIds.has(sectionRun.jobId)) {
+    seenSectionJobIds = new Set([...seenSectionJobIds, sectionRun.jobId]);
+  }
+  $: sectionJobIds = (() => {
+    const ids = new Set<string>(seenSectionJobIds);
+    for (const list of Object.values(sectionClips)) {
+      for (const row of list) ids.add(row.job_id);
+    }
+    return ids;
+  })();
+  $: sectionOutputPaths = (() => {
+    const paths = new Set<string>();
+    for (const list of Object.values(sectionClips)) {
+      for (const row of list) if (row.output_path) paths.add(row.output_path);
+    }
+    return paths;
+  })();
   let lastCompletedMediaId = '';
   let lastFailureMediaId = '';
-  $: selectedLatestJob = statusText.selectedLatestJob({ selectedMedia, snapshot });
+  $: selectedLatestJob = statusText.selectedLatestJob({
+    selectedMedia,
+    snapshot,
+    excludeJobIds: sectionJobIds,
+  });
   $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
   $: completeBelongsElsewhere = statusText.completeBelongsElsewhere({
     snapshot,
@@ -2784,7 +3606,25 @@
   let savedCopyNote = '';
   let savedCopyContext = '';
   let savedCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let trashNote = '';
+  let trashNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  let trashError: TrashErrorState | null = null;
+  let trashingJobIds = new Set<string>();
+  let trashingAllOutputs = false;
   let prevActiveJobId = '';
+
+  function showTrashNote(text: string): void {
+    if (trashNoteTimer) {
+      clearTimeout(trashNoteTimer);
+      trashNoteTimer = undefined;
+    }
+    trashNote = text;
+    if (!text) return;
+    trashNoteTimer = setTimeout(() => {
+      trashNote = '';
+      trashNoteTimer = undefined;
+    }, TRASH_STATUS_MS);
+  }
 
   function clearSavedCopyNote(): void {
     if (savedCopyTimer) {
@@ -2837,12 +3677,29 @@
     selectedPinned,
     outcomeFromOtherTask,
   });
-  $: statusOutcomeElsewhere = statusText.statusOutcomeElsewhere({
-    completeBelongsElsewhere,
-    snapshot,
-    failureBelongsElsewhere,
-    selectedCancelled,
-  });
+  $: runtimeIsSectionOutcome = Boolean(
+    !snapshot.runtime.active_job_id &&
+    ((snapshot.runtime.last_output_path &&
+      sectionOutputPaths.has(snapshot.runtime.last_output_path)) ||
+      (lastFailureJobId && sectionJobIds.has(lastFailureJobId)) ||
+      (snapshot.runtime.status_title === 'Complete' &&
+        !selectedOutputPath &&
+        selectedMedia &&
+        snapshot.jobs.some(
+          (job) =>
+            job.media_id === selectedMedia.id &&
+            sectionJobIds.has(job.id) &&
+            job.status === 'completed',
+        ))),
+  );
+  $: statusOutcomeElsewhere =
+    statusText.statusOutcomeElsewhere({
+      completeBelongsElsewhere,
+      snapshot,
+      failureBelongsElsewhere,
+      selectedCancelled,
+    }) ||
+    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }));
   $: selectedKeptTitle = statusText.selectedKeptTitle({
     selectedOutputPath,
     outcomeFromOtherTask,
@@ -2851,7 +3708,7 @@
     selectedLatestJob,
   });
   $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot });
-  $: effectiveStatusTitle = statusText.effectiveStatusTitle({
+  $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle({
     selectedCancelled,
     selectedInterrupted,
     selectedFailed,
@@ -2863,7 +3720,7 @@
     statusOutcomeElsewhere,
     selectedOutputPath,
   });
-  $: effectiveStatusDetail = statusText.effectiveStatusDetail({
+  $: rawEffectiveStatusDetail = statusText.effectiveStatusDetail({
     selectedCancelled,
     selectedLatestJob,
     selectedInterrupted,
@@ -2877,8 +3734,30 @@
     statusOutcomeElsewhere,
     showingRow,
     videoResult,
-    effectiveStatusTitle,
+    effectiveStatusTitle: rawEffectiveStatusTitle,
   });
+  $: silentEngineStartup =
+    engineBooting &&
+    !startingEngine &&
+    !snapshot.runtime.active_job_id &&
+    !selectedFailed &&
+    !selectedCancelled &&
+    !selectedInterrupted &&
+    !batchFailureTitle;
+  $: effectiveStatusTitle =
+    silentEngineStartup &&
+    (rawEffectiveStatusTitle === 'Starting engine' ||
+      rawEffectiveStatusTitle === 'Checking engine' ||
+      rawEffectiveStatusTitle === snapshot.runtime.status_title)
+      ? 'Ready'
+      : rawEffectiveStatusTitle;
+  $: effectiveStatusDetail =
+    silentEngineStartup &&
+    (rawEffectiveStatusDetail === 'The inference process is loading.' ||
+      rawEffectiveStatusDetail === 'Negotiating a compatible inference protocol.' ||
+      rawEffectiveStatusDetail === snapshot.runtime.status_detail)
+      ? ''
+      : rawEffectiveStatusDetail;
   // A finished job keeps its own message while its result is selected.
   $: idleSummary = statusText.idleSummary({
     selectedMedia,
@@ -2995,6 +3874,7 @@
     incompatibleNote,
     settings,
     runnableMedia,
+    editPaintedCount: editQueueablePaintedCount,
   });
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
@@ -3156,6 +4036,18 @@
         ) {
           updateSettings({ video_hdr_mode: 'tone_map' });
         }
+        if (snapshot.runtime.active_job_id) {
+          runThresholdsArmed = true;
+          showJobProgress = true;
+          showProgressNumbers = true;
+          const bootSavingIds = (snapshot.runtime.saving ?? []).map((entry) => entry.job_id);
+          if (bootSavingIds.length) {
+            savingShownIds = new Set(bootSavingIds);
+          } else if (isSaving(snapshot.runtime.progress)) {
+            bootSavingFallbackJobId = snapshot.runtime.active_job_id;
+            savingShownIds = new Set([snapshot.runtime.active_job_id]);
+          }
+        }
         booting = false;
         void settlePatchPreferences();
         await subscribe(() => api.listenForWorker(handleWorkerMessage));
@@ -3219,6 +4111,7 @@
 
     return () => {
       disposed = true;
+      unmounted = true;
       stopScrollbarWidth();
       theme.dispose();
       accent.dispose();
@@ -3227,6 +4120,12 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
+      if (panelNoteTimer) clearTimeout(panelNoteTimer);
+      if (trashNoteTimer) clearTimeout(trashNoteTimer);
+      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
+      clearRunThresholdTimers();
+      for (const timer of savingTimers.values()) clearTimeout(timer);
+      savingTimers.clear();
       previewSquare.clearRequestTimers();
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
@@ -3260,11 +4159,13 @@
    *  host's settings from before it, so it keeps the window's settings; the next refresh
    *  brings the saved ones. */
   let settingsWrites = 0;
+  let mediaSettingsWrites = 0;
 
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
+    const mediaWritesBefore = mediaSettingsWrites;
     try {
       // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
       // them, never change them in place.
@@ -3272,6 +4173,12 @@
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
+      if (mediaSettingsWrites !== mediaWritesBefore) {
+        const ownById = new Map(snapshot.media.map((item) => [item.id, item.own_settings]));
+        latest.media = latest.media.map((item) =>
+          ownById.has(item.id) ? { ...item, own_settings: ownById.get(item.id) } : item,
+        );
+      }
       // An answer from before a click must not take its highlight back.
       if (selecting && order <= selecting.before)
         latest.media = withSelected(latest.media, selecting.id);
@@ -3541,6 +4448,8 @@
       message.data.partial
     )
       keptJobIds.add(messageJob);
+    const prevActiveId = snapshot.runtime.active_job_id;
+    const prevActiveMediaId = activeJobMediaId;
     const hadActiveDownloads = Boolean(
       snapshot.runtime.downloads?.length || snapshot.runtime.download_model_id,
     );
@@ -3548,28 +4457,49 @@
     finalizeBatchStatus(message);
     // A pinned pair keeps its zoom, pan and divider while other runs start and finish.
     const pinned = Boolean(selectedMedia && pairChoices[selectedMedia.id]?.pinned);
+    const jobMediaId =
+      snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+      String(message.data.media_id ?? '');
+    const resolvedJobMediaId =
+      jobMediaId || (messageJob && messageJob === prevActiveId ? prevActiveMediaId : '');
+    const isOpenPhoto = Boolean(
+      !offScreen &&
+      !pinned &&
+      mainTab === 'preview' &&
+      selectedMedia &&
+      resolvedJobMediaId === selectedMedia.id,
+    );
     if (message.type === 'job_started') {
       lastCompletedMediaId = '';
       lastFailureMediaId = '';
       modelDownloads.clearRememberedFailures();
       livePreviewWarning = '';
-      if (!pinned) resetView();
       resetProgressivePreview(messageJob);
+    } else if (message.type === 'result_picture_ready' || message.type === 'preview_ready') {
+      if (isOpenPhoto && snapshot.runtime.saving?.some((entry) => entry.job_id === messageJob)) {
+        previewPane?.landInSplit();
+      }
     } else if (
       !offScreen &&
       (message.type === 'job_completed' || message.type === 'video_job_completed')
     ) {
-      lastCompletedMediaId =
-        snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
-        (String(message.data.media_id ?? '') || selectedMedia?.id || '');
+      if (!sectionJobIds.has(messageJob) && sectionRun?.jobId !== messageJob) {
+        lastCompletedMediaId =
+          snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+          (String(message.data.media_id ?? '') || selectedMedia?.id || '');
+      }
       livePreviewWarning = '';
       resetProgressivePreview();
-      if (!pinned) resetView();
+      if (isOpenPhoto) previewPane?.landInSplit();
     } else if (!offScreen && (message.type === 'job_cancelled' || message.type === 'job_failed')) {
       lastCompletedMediaId = '';
       livePreviewWarning = '';
       resetProgressivePreview();
-      if (message.type === 'job_failed') {
+      if (
+        message.type === 'job_failed' &&
+        !sectionJobIds.has(messageJob) &&
+        sectionRun?.jobId !== messageJob
+      ) {
         lastFailureJobId = messageJob;
         lastFailureMediaId =
           snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
@@ -3638,6 +4568,7 @@
 
   /** Keep a valid bundle chosen: the saved one, or the largest that fits this computer. */
   function ensureEditModel(): void {
+    if (!snapshot.engine || snapshot.engine.features.includes(EDIT_PREVIEW_FEATURE)) return;
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
     const availableEdits = available(snapshot.edit.models);
@@ -3707,21 +4638,35 @@
     }
     if (!task || snapshot.settings.selected_model_id) return;
     if (isRestoreTask(snapshot.settings)) return;
-    resolveRecipe({ quality: snapshot.settings.quality || 'quick' }, { keepVideoEngine: true });
+    resolveRecipe(
+      { quality: snapshot.settings.quality || 'quick' },
+      { keepVideoEngine: true, recordHistory: false },
+    );
+  }
+
+  /** Synchronously reads the effective settings for the currently selected item. */
+  function currentEffectiveSettings(): UiSettings {
+    const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+    return effectiveSettings({ ...snapshot.settings, ...sessionChoice }, open);
   }
 
   /**
-   * Resolve the plan for the active recipe from the catalog. Reads
-   * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
-   * can chain it after a task or content change within the same tick.
+   * Resolve the plan for the active recipe from the catalog. Reads the
+   * synchronously updated effective settings so callers can chain it after a
+   * task or content change within the same tick.
    */
   function resolveRecipe(
     patch: Partial<
       Pick<UiSettings, 'quality' | 'content' | 'fixes' | 'fix_stages' | 'video_task' | 'task'>
     >,
-    options: { keepVideoEngine?: boolean; keepScale?: boolean; preserveSize?: boolean } = {},
+    options: {
+      keepVideoEngine?: boolean;
+      keepScale?: boolean;
+      preserveSize?: boolean;
+      recordHistory?: boolean;
+    } = {},
   ): void {
-    const current = { ...snapshot.settings, ...patch };
+    const current = { ...currentEffectiveSettings(), ...patch };
     const task = current.task;
     if (!task || task === 'edit') return;
     const quality = qualitySlot(current.quality);
@@ -3843,7 +4788,7 @@
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
     }
-    updateSettings(patchSettings);
+    applyEnhance(patchSettings, { recordHistory: options.recordHistory });
     termsAccepted = {};
   }
 
@@ -3864,12 +4809,12 @@
       if (guessed === 'astro' && settings.task === 'upscale') {
         resolveRecipe(
           { content: guessed, quality: activeQuality, task: 'denoise' },
-          { keepScale: true, keepVideoEngine: true },
+          { keepScale: true, keepVideoEngine: true, recordHistory: false },
         );
       } else {
         resolveRecipe(
           { content: guessed, quality: activeQuality },
-          { keepScale: true, keepVideoEngine: true },
+          { keepScale: true, keepVideoEngine: true, recordHistory: false },
         );
       }
     }
@@ -4022,7 +4967,7 @@
     const model = available(snapshot.catalog.models).find(
       (entry) => entry.model_id === final.model_id,
     );
-    updateSettings({
+    applyEnhance({
       fix_stages,
       fixes: fix_stages.map((selection) => selection.fix),
       ...(restoring && final.fix !== settings.fix_stages.at(-1)?.fix
@@ -4090,7 +5035,7 @@
       const fix_stages = settings.fix_stages.map((selection) =>
         selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
       );
-      updateSettings({
+      applyEnhance({
         fix_stages,
         ...(restoring && fix_stages.at(-1)?.fix === fix
           ? { selected_model_id: model.model_id, output_scale: 1, halo: model.recommended_halo }
@@ -4127,8 +5072,8 @@
       ...settings.preset_pins,
       [presetSlot(settings.task, settings.content, quality)]: model.model_id,
     };
-    updateSettings({ preset_pins });
-    resolveRecipe({ quality });
+    applyEnhance({ preset_pins });
+    resolveRecipe({ quality }, { recordHistory: false });
     libraryOpen = false;
   }
 
@@ -4177,6 +5122,7 @@
     startingJob = true;
     try {
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await api.startModelTrials(media.id, modelIds, trialBase);
       keepBenchmarkModelsUsed(modelIds);
       unpinResults([media.id]);
@@ -4201,7 +5147,7 @@
     const fix_stages = settings.fix_stages.map((selection) =>
       selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
     );
-    updateSettings({
+    applyEnhance({
       preset_pins,
       fix_stages,
       ...(restoring && fix_stages.at(-1)?.fix === fix
@@ -4217,7 +5163,7 @@
 
   function forgetFixModel(fix: Exclude<FixKind, 'faces'>): void {
     const slot = fixSlot(fix, fixQuality(activeQuality));
-    updateSettings({
+    applyEnhance({
       fix_stages: settings.fix_stages.map((selection) =>
         selection.fix === fix ? { ...selection, model_id: '' } : selection,
       ),
@@ -4226,9 +5172,12 @@
       ),
     });
     // In Restore the model is the fix itself, so the default replaces a hand-picked one too.
-    resolveRecipe({
-      quality: restoring ? fixQuality(activeQuality) : activeQuality,
-    });
+    resolveRecipe(
+      {
+        quality: restoring ? fixQuality(activeQuality) : activeQuality,
+      },
+      { recordHistory: false },
+    );
     libraryOpen = false;
   }
 
@@ -4260,6 +5209,18 @@
     if (settled.status === 'error') return;
     await tick();
     if (!canPrepare) return;
+    if (hasEditPreview && settings.task === 'edit') {
+      const wanted = startIntent();
+      const results = await refreshEditMemory();
+      const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
+      if (
+        !checked?.plan ||
+        wanted !== startIntent() ||
+        checked.model_id !== editModel?.model_id ||
+        checked.plan.max_dimension !== editSizeShown
+      )
+        return;
+    }
     const chosen = await pickStartFolder();
     if (chosen === null) return;
     const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
@@ -4288,6 +5249,15 @@
       settings.task,
       settings.batch_mode,
       queueSelection.map((media) => media.id).sort(),
+      ...(hasEditPreview && settings.task === 'edit'
+        ? [
+            editModel?.model_id,
+            editSizeShown,
+            editSpeedNow,
+            editPrompt,
+            editReferences.map((reference) => reference.id),
+          ]
+        : []),
     ]);
   }
 
@@ -4304,20 +5274,67 @@
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
-  async function startScope(batch: boolean): Promise<void> {
-    const pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined;
+  async function startScope(batch: boolean, pressedAtOverride?: number): Promise<void> {
+    const pressedAt =
+      pressedAtOverride ?? (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
     if (!flushTargetSizeDraft()) return;
-    await tick();
-    const settled = await planClient.settled();
-    if (settled.status === 'error') return;
-    if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
-    await tick();
-    if (settings.batch_mode !== batch) return;
-    const settledAfter = await planClient.settled();
-    if (settledAfter.status === 'error') return;
-    await tick();
-    if (canPrepare) await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
-    else await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
+    const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
+    if (isEngineBootingWorker(snapshot.runtime.worker)) {
+      optimisticRun = {
+        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+      };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      pendingEngineStart = { kind: 'scope', batch, pressedAt };
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+      return;
+    }
+    const immediateSwap =
+      !canPrepare && settings.output_location !== 'ask' && (batch ? canStartAll : canStartOne);
+    if (immediateSwap) {
+      optimisticRun = {
+        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+      };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      armRunThresholds();
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+    }
+    try {
+      await tick();
+      const settled = await planClient.settled();
+      if (settled.status === 'error' || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
+      await tick();
+      if (settings.batch_mode !== batch || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      const settledAfter = await planClient.settled();
+      if (settledAfter.status === 'error' || optimisticCancelled) {
+        optimisticRun = null;
+        return;
+      }
+      await tick();
+      if (canPrepare) {
+        optimisticRun = null;
+        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+      } else {
+        await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
+      }
+    } finally {
+      if (immediateSwap && !startingJob) {
+        optimisticRun = null;
+        optimisticCancelled = false;
+      }
+    }
   }
 
   /** Re-queue only the failed job on CPU, leaving the saved device preference unchanged. */
@@ -4346,8 +5363,104 @@
     await api.saveSettings(snapshot.settings);
   }
 
-  function updateSettings(patch: Partial<UiSettings>): void {
+  interface SettingsUpdateOptions {
+    label?: string;
+    recordHistory?: boolean;
+  }
+
+  function persistMediaSettings(mediaId: string, next: EnhanceSettings | null): void {
+    snapshot = {
+      ...snapshot,
+      media: snapshot.media.map((item) =>
+        item.id === mediaId ? { ...item, own_settings: next } : item,
+      ),
+    };
+    mediaSettingsWrites += 1;
+    if (api.isTauri()) {
+      const saved = api
+        .setMediaSettings(mediaId, next)
+        .catch((error) => showModal('Could not save settings', String(error)));
+      pendingSettingsSaves.add(saved);
+      void saved.then(() => pendingSettingsSaves.delete(saved));
+    }
+  }
+
+  /**
+   * Routes any Enhance panel change to the open item's own settings when it has them
+   * (`set_media_settings`), or to the shared settings (`updateSettings`) otherwise (W-24).
+   */
+  function applyEnhance(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
     if (settingsLocked) return;
+    const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+    if (open?.own_settings && snapshot.settings.task !== 'edit' && hasEnhanceKeys(patch)) {
+      const { enhance } = splitEnhancePatch(patch);
+      const before = enhancePart(effectiveSettings(snapshot.settings, open));
+      const nextOwn = enhancePart({ ...effectiveSettings(snapshot.settings, open), ...enhance });
+      if (options.recordHistory !== false && !booting) {
+        settingsHistory = pushSettingsHistory(settingsHistory, before, nextOwn, {
+          scope: { kind: 'item', mediaId: open.id },
+          label: options.label,
+        });
+      }
+      persistMediaSettings(open.id, nextOwn);
+      return;
+    }
+    updateSettings(patch, options);
+  }
+
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  function setMediaScope(scope: 'all' | 'one'): void {
+    if (settingsLocked || !selectedMedia || !settings.task || settings.task === 'edit') return;
+    if (scope === 'one') {
+      if (selectedMedia.own_settings) return;
+      persistMediaSettings(selectedMedia.id, enhancePart(snapshot.settings));
+      return;
+    }
+    if (!selectedMedia.own_settings) return;
+    settingsHistory = pruneMedia(settingsHistory, selectedMedia.id);
+    persistMediaSettings(selectedMedia.id, null);
+    notePanelStatus(sharedAgainStatus(selectedMedia.name));
+  }
+
+  function stepPanelHistory(direction: 'undo' | 'redo'): boolean {
+    let history = settingsHistory;
+    while (true) {
+      const result =
+        direction === 'undo' ? undoSettingsHistory(history) : redoSettingsHistory(history);
+      if (!result) {
+        settingsHistory = history;
+        return false;
+      }
+      history = result.history;
+      if (result.scope.kind === 'item') {
+        const mediaId = result.scope.mediaId;
+        const target = snapshot.media.find((item) => item.id === mediaId);
+        if (!target) continue;
+        settingsHistory = history;
+        persistMediaSettings(target.id, result.settings);
+      } else {
+        settingsHistory = history;
+        updateSettings(result.settings, { recordHistory: false });
+      }
+      notePanelStatus(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${result.label}`);
+      return true;
+    }
+  }
+
+  function undoPanel(): boolean {
+    return stepPanelHistory('undo');
+  }
+
+  function redoPanel(): boolean {
+    return stepPanelHistory('redo');
+  }
+
+  function updateSettings(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
+    if (settingsLocked) return;
+    const beforeEnhance =
+      options.recordHistory !== false && !booting && hasEnhanceKeys(patch)
+        ? enhancePart(snapshot.settings)
+        : null;
     const next = { ...snapshot.settings, ...patch };
     // Apply the model/output contract for selectors, saved recipes and launch presets.
     if (
@@ -4366,6 +5479,12 @@
     }
     snapshot = { ...snapshot, settings: next };
     settingsWrites += 1;
+    if (beforeEnhance) {
+      settingsHistory = pushSettingsHistory(settingsHistory, beforeEnhance, enhancePart(next), {
+        scope: { kind: 'shared' },
+        label: options.label,
+      });
+    }
     if (api.isTauri()) {
       const saved = api
         .saveSettings(snapshot.settings)
@@ -4403,6 +5522,17 @@
         .catch((error) => showModal('Could not change the priority', String(error)));
     }
     sessionChoice = next;
+    if (
+      hasEditPreview &&
+      settings.task === 'edit' &&
+      editModel &&
+      !settings.edit_model_id &&
+      (rest.edit_allow_over_minimum === true ||
+        (rest.edit_text_encoder && rest.edit_text_encoder !== 'auto') ||
+        (rest.edit_vae && rest.edit_vae !== 'auto'))
+    ) {
+      rest.edit_model_id = editModel.model_id;
+    }
     if (Object.keys(rest).length) updateSettings(rest);
   }
 
@@ -4438,7 +5568,8 @@
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
-      | NonNullable<UiSettings['stopped_job_result']>,
+      | NonNullable<UiSettings['stopped_job_result']>
+      | NonNullable<UiSettings['folder_frames']>,
   ): Promise<void> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
@@ -4479,34 +5610,49 @@
   }
 
   function setSize(scale: 1 | 2 | 3 | 4): void {
-    // A factor replaces a size asked for by its pixels; the scale itself stays as it was.
-    if (settings.target_size) updateSettings({ target_size: null });
+    const clearTarget = settings.target_size ? { target_size: null } : {};
     if (usingTemporalVideo && keepsSteps(selectedVideoModel)) {
-      if (settings.output_scale !== scale || settings.video_target_resolution) {
-        updateSettings({ output_scale: scale, video_target_resolution: 0 });
+      if (
+        settings.output_scale !== scale ||
+        settings.video_target_resolution ||
+        settings.target_size
+      ) {
+        applyEnhance({ ...clearTarget, output_scale: scale, video_target_resolution: 0 });
       }
       return;
     }
     if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
       // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
-      if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
+      if (settings.output_scale !== scale || settings.target_size) {
+        applyEnhance({ ...clearTarget, output_scale: scale });
+      }
       return;
     }
     if (scale === 1) {
+      if (selectedMedia?.own_settings && settings.task !== 'edit' && !restoring) {
+        if (settings.output_scale !== 1 || settings.target_size) {
+          applyEnhance({ ...clearTarget, output_scale: 1 });
+        }
+        return;
+      }
       if (restoring) return;
+      if (settings.target_size) applyEnhance({ target_size: null });
       const remembered = activeQuality === 'custom' ? settings.selected_model_id : '';
       setTask(settings.task === 'video' ? 'video' : 'denoise', 'denoise');
       upscalerBeforeSameSize = remembered;
       return;
     }
     if (restoring) {
+      if (settings.target_size) applyEnhance({ target_size: null });
       setTask(settings.task === 'video' ? 'video' : 'upscale', 'upscale', {
         scale,
         modelId: upscalerBeforeSameSize,
       });
       return;
     }
-    if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
+    if (settings.output_scale !== scale || settings.target_size) {
+      applyEnhance({ ...clearTarget, output_scale: scale });
+    }
   }
 
   function setTask(
@@ -4610,11 +5756,19 @@
 
   let scanMediaId: string | undefined;
   $: if (!booting && selectedMedia?.id) {
-    if (scanMediaId && scanMediaId !== selectedMedia.id && scanChoice(settings) !== 'auto') {
+    if (
+      scanMediaId &&
+      scanMediaId !== selectedMedia.id &&
+      !selectedMedia.own_settings &&
+      scanChoice(settings) !== 'auto'
+    ) {
       if (!settingsLocked) {
-        updateSettings({
-          step_stages: withStepStage(settings.step_stages, SCAN_STEP, null),
-        });
+        updateSettings(
+          {
+            step_stages: withStepStage(settings.step_stages, SCAN_STEP, null),
+          },
+          { recordHistory: false },
+        );
         scanMediaId = selectedMedia.id;
       }
     } else if (!settingsLocked || !scanMediaId) {
@@ -4811,16 +5965,53 @@
       await refresh();
       return;
     }
+    const duringRun = runBusy;
+    const filePaths: string[] = [];
+    const questions: AddFolderQuestion[] = [];
+    let addedFromFolders = false;
     try {
-      await api.addMedia(paths, false);
+      for (const path of paths) {
+        try {
+          const reply = await api.addFolder(path, false);
+          if ('question' in reply && reply.question === 'sequence') {
+            questions.push(reply);
+          } else if ('media_ids' in reply) {
+            addedFromFolders ||= reply.media_ids.length > 0;
+            if (reply.results_left_out) {
+              folderScanNote = `${reply.results_left_out} LocalSR results in this folder were left out.`;
+            }
+          }
+        } catch (folderError) {
+          const text = String(folderError).toLowerCase();
+          if (
+            text.includes('not a directory') ||
+            text.includes('unknown command') ||
+            text.includes('not allowed')
+          ) {
+            filePaths.push(path);
+          } else {
+            throw folderError;
+          }
+        }
+      }
+      if (filePaths.length) {
+        await api.addMedia(filePaths, false);
+      }
     } catch (error) {
       showModal('Could not add dropped files', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
-    await refresh();
-    ensureTaskMatchesSelection();
+    if (questions.length) {
+      openFolderQuestion(questions[0], duringRun, questions.slice(1));
+    }
+    if (filePaths.length || addedFromFolders) {
+      if (!duringRun && !runBusy) {
+        mainTab = 'preview';
+        page = 'preview';
+      }
+      await refresh();
+      if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+    }
   }
 
   async function addFiles(replace = false): Promise<void> {
@@ -4828,6 +6019,7 @@
       showModal('Desktop runtime required', 'Run “npm run tauri dev” to choose local media.');
       return;
     }
+    const duringRun = runBusy;
     try {
       const paths = await api.chooseMediaFiles();
       if (!paths.length) return;
@@ -4836,33 +6028,70 @@
       showModal('Could not add files', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
     await refresh();
-    ensureTaskMatchesSelection();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
 
   let folderScanNote = '';
-  async function addFolder(): Promise<void> {
-    let duringRun = runBusy;
+  function openFolderQuestion(
+    question: AddFolderQuestion,
+    duringRun: boolean,
+    rest: AddFolderQuestion[] = [],
+  ): void {
+    folderQuestion = question;
+    folderQuestionQueue = rest;
+    folderQuestionRemember = false;
+    folderQuestionDuringRun = duringRun;
+  }
+
+  function advanceFolderQuestion(): void {
+    const [next, ...rest] = folderQuestionQueue;
+    if (next) {
+      folderQuestion = next;
+      folderQuestionQueue = rest;
+      folderQuestionRemember = false;
+    } else {
+      folderQuestion = null;
+      folderQuestionQueue = [];
+      folderQuestionRemember = false;
+    }
+  }
+
+  function cancelFolderQuestion(): void {
+    advanceFolderQuestion();
+  }
+
+  function onFolderQuestionKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a')) return;
+    if (!folderQuestion) return;
+    event.preventDefault();
+    void answerFolderQuestion(folderQuestion.count >= 24 ? 'sequence' : 'photos');
+  }
+
+  async function answerFolderQuestion(mode: 'sequence' | 'photos'): Promise<void> {
+    const current = folderQuestion;
+    if (!current) return;
+    const remember = folderQuestionRemember;
+    const duringRun = folderQuestionDuringRun || runBusy;
+    advanceFolderQuestion();
     try {
-      if (!duringRun) await settleSettingsForDestination();
-      const folder = await api.chooseMediaFolder();
-      if (!folder) return;
-      folderScanNote = folder.resultsLeftOut
-        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+      const added = await api.addFolderAs(current.folder, mode, remember);
+      folderScanNote = added.results_left_out
+        ? `${added.results_left_out} LocalSR results in this folder were left out.`
         : '';
-      if (!folder.paths.length) return;
-      duringRun ||= Boolean(folder.queueRunning) || runBusy;
-      await api.addMedia(folder.paths, false);
-      duringRun ||= runBusy;
-      if (!duringRun) {
+      if (mode === 'photos' && added.media_ids.length > 0 && !duringRun && !runBusy) {
         await api.saveSettings(
           {
             ...snapshot.settings,
             batch_mode: true,
-            ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
-              ? { output_directory: folder.outputDirectory }
+            ...((settings.output_location ?? 'folder') === 'folder' && added.output_directory
+              ? { output_directory: added.output_directory }
               : {}),
           },
           true,
@@ -4872,8 +6101,68 @@
       showModal('Could not add the folder', errorMessageText(error));
       return;
     }
-    mainTab = 'preview';
-    page = 'preview';
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
+    await refresh();
+    if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+  }
+
+  async function addFolder(): Promise<void> {
+    let duringRun = runBusy;
+    try {
+      if (!duringRun) await settleSettingsForDestination();
+      const folder = await api.chooseMediaFolder();
+      if (!folder) return;
+      if (folder.question) {
+        openFolderQuestion(folder.question, duringRun || runBusy);
+        return;
+      }
+      folderScanNote = folder.resultsLeftOut
+        ? `${folder.resultsLeftOut} LocalSR results in this folder were left out.`
+        : '';
+      if (folder.mediaIds) {
+        if (!folder.mediaIds.length) return;
+        duringRun ||= Boolean(folder.queueRunning) || runBusy;
+        if (!duringRun && folder.mode !== 'sequence') {
+          await api.saveSettings(
+            {
+              ...snapshot.settings,
+              batch_mode: true,
+              ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+                ? { output_directory: folder.outputDirectory }
+                : {}),
+            },
+            true,
+          );
+        }
+      } else {
+        if (!folder.paths?.length) return;
+        duringRun ||= Boolean(folder.queueRunning) || runBusy;
+        await api.addMedia(folder.paths, false);
+        duringRun ||= runBusy;
+        if (!duringRun) {
+          await api.saveSettings(
+            {
+              ...snapshot.settings,
+              batch_mode: true,
+              ...((settings.output_location ?? 'folder') === 'folder' && folder.outputDirectory
+                ? { output_directory: folder.outputDirectory }
+                : {}),
+            },
+            true,
+          );
+        }
+      }
+    } catch (error) {
+      showModal('Could not add the folder', errorMessageText(error));
+      return;
+    }
+    if (!duringRun && !runBusy) {
+      mainTab = 'preview';
+      page = 'preview';
+    }
     await refresh();
     if (!duringRun && !runBusy) ensureTaskMatchesSelection();
   }
@@ -4963,6 +6252,7 @@
     refreshEngineCatalogList,
     openEngineManager,
     closeEngineManager,
+    clearEngineError,
     downloadEngine,
     cancelEngineDownload,
     activateEngine,
@@ -5038,7 +6328,7 @@
     if (!models.some((model) => model.path === path)) {
       models.push({ path, name: defaultCustomModelName(path) });
     }
-    updateSettings({
+    applyEnhance({
       selected_model_id: '__custom__',
       ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
         ? { selected_video_model_id: 'frame_by_frame' }
@@ -5075,7 +6365,10 @@
   function availablePhotoBundlesForDevice(): CatalogVideoModel[] {
     return listedPhotoModels(snapshot.catalog, 'upscale', snapshot.engine?.features ?? []).filter(
       (bundle) =>
-        !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+        !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id, {
+          plan: photoPlans[bundle.model_id],
+          liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+        }),
     );
   }
 
@@ -5092,6 +6385,7 @@
       availableVideoBundlesForDevice(),
       presetKind,
       presetDevice,
+      snapshot.capabilities.system_ram_total,
     );
     const scales = model.scales?.length ? model.scales : undefined;
     const nextScale = scales
@@ -5099,7 +6393,7 @@
         ? settings.output_scale
         : scales[0]
       : Math.min(4, Math.max(2, settings.output_scale));
-    updateSettings({
+    applyEnhance({
       selected_video_model_id: model.model_id,
       quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
       output_scale: nextScale,
@@ -5119,8 +6413,9 @@
       availablePhotoBundlesForDevice(),
       presetKind,
       presetDevice,
+      snapshot.capabilities.system_ram_total,
     );
-    updateSettings({
+    applyEnhance({
       selected_model_id: model.model_id,
       task: 'upscale',
       quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
@@ -5142,9 +6437,10 @@
           availableVideoBundlesForDevice(),
           targetQuality,
           presetDevice,
+          snapshot.capabilities.system_ram_total,
         );
         if (!bundle) return;
-        updateSettings({
+        applyEnhance({
           video_task: 'upscale',
           selected_video_model_id: bundle.model_id,
           quality: targetQuality,
@@ -5157,9 +6453,10 @@
         availablePhotoBundlesForDevice(),
         targetQuality,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
       if (!bundle) return;
-      updateSettings({
+      applyEnhance({
         selected_model_id: bundle.model_id,
         task: 'upscale',
         quality: targetQuality,
@@ -5185,7 +6482,7 @@
         (entry): entry is Exclude<FixKind, 'faces'> => entry !== 'faces',
       );
       if (fix) {
-        updateSettings({
+        applyEnhance({
           selected_model_id: modelId,
           ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
             ? { selected_video_model_id: 'frame_by_frame' }
@@ -5201,7 +6498,7 @@
         return;
       }
     }
-    updateSettings({
+    applyEnhance({
       selected_model_id: modelId,
       ...(settings.task === 'video' && settings.selected_video_model_id !== 'frame_by_frame'
         ? { selected_video_model_id: 'frame_by_frame' }
@@ -5244,18 +6541,22 @@
     // Every press, also on the pressed segment, forgets the picks.
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
     // In Video AI mode, Quick picks FlashVSR v1.1 and Best picks hardware-sized SeedVR2.
+    // When no temporal video model fits this hardware, fall through to frame-by-frame.
     if (usingTemporalVideo) {
       const bundle = chooseVideoBundleForPreset(
         availableVideoBundlesForDevice(),
         kind,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
-      updateSettings({
-        quality: kind,
-        ...(bundle ? { selected_video_model_id: bundle.model_id } : {}),
-      });
-      termsAccepted = {};
-      return;
+      if (bundle) {
+        applyEnhance({
+          quality: kind,
+          selected_video_model_id: bundle.model_id,
+        });
+        termsAccepted = {};
+        return;
+      }
     }
     // In Redraw · AI (Kandinsky) mode, keep Kandinsky (Q8 vs BF16 by hardware) and update all fix models.
     if (chosenPhotoModel) {
@@ -5263,6 +6564,7 @@
         availablePhotoBundlesForDevice(),
         kind,
         presetDevice,
+        snapshot.capabilities.system_ram_total,
       );
       const appliedSuggestion = snapshot.runtime.autopilot?.applied;
       const selectedPhotoId = snapshot.media.find((media) => media.selected)?.id;
@@ -5281,7 +6583,7 @@
             )?.model_id ?? '',
         };
       });
-      updateSettings({
+      applyEnhance({
         quality: kind,
         ...(bundle ? { selected_model_id: bundle.model_id } : {}),
         fix_stages,
@@ -5294,11 +6596,26 @@
     resolveRecipe({ quality: kind }, { keepScale: true, preserveSize });
   }
 
-  function runDownload(
+  async function runDownload(
     target: CatalogModel | CatalogVideoModel | EditModel | undefined = currentDownloadTarget,
     accepted?: boolean,
     options?: { fromLibrary?: boolean },
   ): Promise<void> {
+    if (
+      hasEditPreview &&
+      target &&
+      editModels.some((model) => model.model_id === target.model_id)
+    ) {
+      const results = await refreshEditMemory();
+      const result = results?.find((entry) => entry.model_id === target.model_id);
+      if (!result?.plan) {
+        showModal(
+          'Could not check the edit download',
+          result?.message || 'Can’t check memory. Use Fix.',
+        );
+        return;
+      }
+    }
     return modelDownloads.runDownload(target, accepted, options);
   }
 
@@ -5372,12 +6689,12 @@
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
     (settings.task === 'upscale' || settings.task === 'denoise' || settings.task === 'video') &&
     !patchSettling;
-  // The host cuts a square from one file; an image sequence is a folder of frames it cannot
-  // cut from, so no square is offered for it.
+  // An image sequence waits for its playback copy before the square on a frame is enabled (W-20).
   $: patchSequence = Boolean(
     patchAvailable &&
     selectedMedia?.kind === 'video' &&
     selectedMedia.image_sequence &&
+    !isSequenceProxyReady(selectedMedia) &&
     settings.task === 'video' &&
     !usingTemporalVideo,
   );
@@ -5498,7 +6815,30 @@
   const startSection = (): Promise<void> => sectionPreview.start();
   const stopSection = (): Promise<void> => sectionPreview.stop();
   const endSection = (): void => sectionPreview.end();
-  $: if (!sectionOn) endSection();
+  let sectionWasOn = false;
+  function restoreStatusAfterPreview(): void {
+    livePreviewWarning = '';
+    panelNote = '';
+    downloadedNote = '';
+    if (
+      !snapshot.runtime.active_job_id &&
+      (snapshot.runtime.status_title === 'Model ready' || runtimeIsSectionOutcome)
+    ) {
+      snapshot = {
+        ...snapshot,
+        runtime: { ...snapshot.runtime, status_title: 'Ready', status_detail: '' },
+      };
+    }
+  }
+  $: if (!sectionOn) {
+    endSection();
+    if (sectionWasOn) {
+      sectionWasOn = false;
+      restoreStatusAfterPreview();
+    }
+  } else {
+    sectionWasOn = true;
+  }
   $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
     sectionOn = false;
   }
@@ -5854,7 +7194,10 @@
     patchCompareEnded = '';
     previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
-    if (wasOn) void queuePatchShown(false);
+    if (wasOn) {
+      restoreStatusAfterPreview();
+      void queuePatchShown(false);
+    }
   }
 
   // The host keeps one saved value for the preview. Writes go one after the other and only the
@@ -5918,11 +7261,51 @@
   }
 
   /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
-  async function previewSuggestion(plan: AutopilotPlan): Promise<void> {
+  async function previewSuggestion(plan: AutopilotPlan, offers?: string[]): Promise<void> {
     if (!patchMedia || !patchAvailable || patchJobBusy) return;
-    if (plan.state !== 'suggest' || !plan.change) return;
-    const place = strongestPlace(plan.regions, plan.change.fix);
-    if (suggestionPick && suggestionPick.planId === plan.plan_id) {
+    const chosenOffers = offers?.filter(Boolean) ?? [];
+    if ((plan.state !== 'suggest' || !plan.change) && chosenOffers.length === 0) return;
+    const baseChange: AutopilotChange = plan.change
+      ? {
+          ...plan.change,
+          fixes: plan.change.fixes ? [...plan.change.fixes] : undefined,
+          steps: plan.change.steps ? [...plan.change.steps] : undefined,
+        }
+      : { fix: '', model_id: '', strength: 1, fixes: [], steps: [] };
+    if (chosenOffers.length > 0) {
+      const fixes = baseChange.fixes
+        ? [...baseChange.fixes]
+        : baseChange.fix && baseChange.model_id
+          ? [
+              {
+                fix: baseChange.fix as Exclude<FixKind, 'faces'>,
+                model_id: baseChange.model_id,
+                strength: baseChange.strength,
+              },
+            ]
+          : [];
+      const steps = baseChange.steps ? [...baseChange.steps] : [];
+      for (const offer of chosenOffers) {
+        if (offer === 'colour' && !fixes.some((entry) => entry.fix === 'colour')) {
+          const colourModel = available(snapshot.catalog.models).find(
+            (entry) => entry.native_scale === 1 && entry.fixes?.includes('colour'),
+          );
+          if (colourModel) {
+            fixes.push({ fix: 'colour', model_id: colourModel.model_id, strength: 1 });
+          }
+        } else if (offer === 'repair' && !steps.some((entry) => entry.step === 'repair')) {
+          steps.push({ step: 'repair' });
+        } else if (offer === 'dereflect' && !steps.some((entry) => entry.step === 'dereflect')) {
+          steps.push({ step: 'dereflect' });
+        }
+      }
+      baseChange.fixes = fixes;
+      baseChange.steps = steps;
+    }
+    const place = strongestPlace(plan.regions, baseChange.fix);
+    const sameOffers =
+      JSON.stringify(suggestionPick?.offers ?? []) === JSON.stringify(chosenOffers);
+    if (suggestionPick && suggestionPick.planId === plan.plan_id && sameOffers) {
       page = 'preview';
       await tick();
       previewPane?.showPatch(place);
@@ -5933,7 +7316,8 @@
     suggestionPick = {
       planId: plan.plan_id,
       mediaId: plan.media_id,
-      change: { ...plan.change },
+      change: baseChange,
+      ...(chosenOffers.length > 0 ? { offers: chosenOffers } : {}),
     };
     patchSide = 'b';
     page = 'preview';
@@ -6016,6 +7400,7 @@
     findSensitivity,
     answeredSearches,
     textLines,
+    stampSearches,
     foundMask,
     foundBoxes,
     foundMaskKey,
@@ -6041,6 +7426,11 @@
     loadFoundMask,
     stopFind,
     clearFound,
+    findStampsOpen,
+    stopFindStamps,
+    toggleStampRegion,
+    clearFoundStamps,
+    paintOverStamps,
     savePaints,
     endPainting,
     showCropGuide,
@@ -6060,6 +7450,8 @@
       removeGenerativeInstalled,
       openPaint,
       removePreviewBlocked,
+      removeFindOffered,
+      removeFindDetectorMissing,
       textEntry,
       textOffered,
       textSensitivity,
@@ -6082,8 +7474,8 @@
   $: photosInQueue = snapshot.media.filter((media) => media.kind === 'image');
   let repairFacts: MediaFacts;
   $: repairFacts = {
-    marks: selectedImage?.repair_marks ?? 0,
-    marked: photosInQueue.filter((media) => (media.repair_marks ?? 0) > 0).length,
+    marks: marksCount(selectedImage),
+    marked: photosInQueue.filter((media) => marksCount(media) > 0).length,
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
@@ -6101,6 +7493,15 @@
       ? stepMarks(EDIT_MASK_STEP, editMaskHistory.strokes) > 0
       : (selectedImage.step_areas?.edit ?? 0) > 0),
   );
+  $: editPaintOverride = (id: string): boolean | undefined => {
+    const history = $paintHistories[paintKey(editMaskTarget, id)];
+    return history ? stepMarks(EDIT_MASK_STEP, history.strokes) > 0 : undefined;
+  };
+  $: editBatchCount = settings.task === 'edit' ? runnableMedia.length : 0;
+  $: editPaintedCount =
+    settings.task === 'edit' ? editMaskedPhotoIds(runnableMedia, editPaintOverride).length : 0;
+  $: editQueueablePaintedCount =
+    settings.task === 'edit' ? editMaskedPhotoIds(queueableMedia, editPaintOverride).length : 0;
   $: editMaskBounds =
     editMasked && selectedImage
       ? paintBounds(editMaskStrokes, {
@@ -6206,6 +7607,22 @@
     : ({ status: 'idle' } as const);
   $: openTextLines = openTextSearch.status === 'found' ? openTextSearch.result.lines : [];
 
+  $: removeFindOffered = Boolean(
+    snapshot.engine?.features.includes('remove_find') &&
+    snapshot.engine?.features.includes(TEXT_DETECT_FEATURE),
+  );
+  $: textDetectorDownload = (snapshot.catalog.step_downloads ?? []).find(
+    (model) => model.model_id === 'ppocrv4_text_detector',
+  );
+  $: removeFindDetectorMissing = Boolean(textDetectorDownload && !textDetectorDownload.installed);
+  $: removeFindDetectorSize = textDetectorDownload?.size_bytes ?? 0;
+  $: openStampSearch = selectedImage
+    ? stampSearchState($stampSearches, selectedImage.id)
+    : ({ status: 'idle' } as const);
+  $: openStampRegions = openStampSearch.status === 'found' ? openStampSearch.result.regions : [];
+  $: openStampOmitted =
+    openStampSearch.status === 'found' ? openStampSearch.omitted : new Set<number>();
+
   // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
   // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
   $: foundKey =
@@ -6263,37 +7680,107 @@
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
   ): Promise<boolean> {
     if (!mediaIds && !flushTargetSizeDraft()) return false;
+    if (!mediaIds && !adding && isEngineBootingWorker(snapshot.runtime.worker)) {
+      optimisticRun = { count: Math.max(1, queueSelection.length) };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      pendingEngineStart = {
+        kind: 'start',
+        mediaIds,
+        launchIds,
+        editPromptOverride,
+        chosenFolder,
+        pressedAt,
+      };
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+      return true;
+    }
+    const ownsOptimistic =
+      !optimisticRun &&
+      !adding &&
+      !mediaIds &&
+      chosenFolder === undefined &&
+      settings.output_location !== 'ask' &&
+      !movingModels &&
+      canQueue &&
+      Boolean(selectedMedia) &&
+      Boolean(settings.task) &&
+      queueSelection.length > 0;
+    if (ownsOptimistic) {
+      optimisticRun = { count: queueSelection.length };
+      optimisticCancelled = false;
+      ignoreCancelUntilMicrotask = true;
+      armRunThresholds();
+      queueMicrotask(() => {
+        ignoreCancelUntilMicrotask = false;
+      });
+    }
+    const releaseOptimistic = () => {
+      if (ownsOptimistic || optimisticRun) {
+        optimisticRun = null;
+        optimisticCancelled = false;
+      }
+    };
     const settled = await planClient.settled();
-    if (settled.status === 'error') return false;
+    if (settled.status === 'error' || optimisticCancelled) {
+      releaseOptimistic();
+      return false;
+    }
     await tick();
     if (
       expectedSettings &&
       JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
     ) {
+      releaseOptimistic();
       return false;
     }
-    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return false;
+    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) {
+      releaseOptimistic();
+      return false;
+    }
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
-    if (!ids.length) return false;
+    if (!ids.length) {
+      releaseOptimistic();
+      return false;
+    }
     if (!mediaIds && !adding && chosenFolder === undefined) {
       const chosen = await pickStartFolder();
-      if (chosen === null) return false;
+      if (chosen === null) {
+        releaseOptimistic();
+        return false;
+      }
       chosenFolder = chosen;
+    }
+    if (optimisticRun) {
+      // Wait until the Cancel swap has painted before invoking the host (FINAL U1 / F-1b).
+      await afterPaint();
+      if (unmounted || optimisticCancelled) {
+        releaseOptimistic();
+        return false;
+      }
     }
     downloadedNote = '';
     resumedQueueNote = '';
     clearSavedCopyNote();
     if (settings.task === 'edit') {
-      return startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
+      const ok = await startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
+      releaseOptimistic();
+      return ok;
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
       ffmpegNotice = { context: 'export', paths: [] };
+      releaseOptimistic();
       return false;
     }
+    const batchMode = mediaIds ? ids.length > 1 : settings.batch_mode;
     const input = makeStartInput(
       ids,
       settings.task,
-      mediaIds ? ids.length > 1 : settings.batch_mode,
+      batchMode,
+      null,
+      batchMode || ids.length > 1 ? sharedSettings : settings,
     );
     if (adding) input.append = true;
     if (launchIds.length) input.launch_ids = launchIds;
@@ -6303,10 +7790,15 @@
     sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
     await savePaints();
+    if (optimisticCancelled) {
+      releaseOptimistic();
+      return false;
+    }
     startingJob = true;
     const key = currentKey;
     try {
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await settleSettingsForDestination();
       if (pressedAt === undefined) await api.startJobs(input);
       else await api.startJobs(input, pressedAt);
@@ -6327,11 +7819,20 @@
       await refresh();
       return true;
     } catch (error) {
-      if (adding) noteAdd(String(error));
-      else showModal('Could not start', String(error));
+      if (adding) {
+        noteAdd(String(error));
+      } else {
+        startingJob = false;
+        releaseOptimistic();
+        await tick();
+        const startButton = settings.batch_mode ? '.button.start:not(.scope-one)' : '.button.start';
+        document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+        showModal('Could not start', String(error));
+      }
       return false;
     } finally {
       startingJob = false;
+      releaseOptimistic();
     }
   }
 
@@ -6342,26 +7843,23 @@
     deviceId: string,
     promptOverride?: string,
   ): StartEditInput {
-    const promptText = promptOverride !== undefined ? promptOverride : editPrompt;
-    return {
-      media_id: mediaId,
-      model_id: model.model_id,
-      prompt: promptText.trim(),
-      runtime_path: editRuntime,
-      device: deviceId,
-      max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+    return buildEditStartInput(settings, {
+      mediaId,
+      modelId: model.model_id,
+      prompt: promptOverride !== undefined ? promptOverride : editPrompt,
+      runtimePath: editRuntime,
+      deviceId,
+      maxDimension: editSizeShown,
       steps: editStepsFor(settings, model, editSpeedNow, editAddon),
       speed: editSpeedNow ?? 'full',
-      seed: settings.edit_seed,
-      accepted_terms: Boolean(termsAccepted[model.model_id]),
-      output_directory: settings.output_directory,
-      edit_text_encoder: editExpertState.textEncoder,
-      edit_vae: editExpertState.vae,
-      edit_vram_limit_mb: editExpertState.vramLimitMb,
-      edit_allow_any_size: editExpertState.allowAnySize,
-      edit_allow_over_minimum: editExpertState.allowOverMinimum,
-      ...(editReferences.length ? { reference_ids: editReferences.map((ref) => ref.id) } : {}),
-    };
+      acceptedTerms: Boolean(termsAccepted[model.model_id]),
+      editTextEncoder: editExpertState.textEncoder,
+      editVae: editExpertState.vae,
+      editVramLimitMb: editExpertState.vramLimitMb,
+      editAllowAnySize: editExpertState.allowAnySize,
+      editAllowOverMinimum: editExpertState.allowOverMinimum,
+      referenceIds: editReferences.map((ref) => ref.id),
+    });
   }
 
   /**
@@ -6377,6 +7875,13 @@
     chosenFolder?: string,
   ): Promise<boolean> {
     if (!editModel || !editingDevice || !ids.length) return false;
+    const modelId = editModel.model_id;
+    const agreedSize = editSizeShown;
+    if (hasEditPreview) {
+      const refreshed = await refreshEditMemory();
+      const checked = editPreviewChoice(refreshed ?? [], settings.edit_model_id ?? '');
+      if (checked?.model_id !== modelId || checked.plan?.max_dimension !== agreedSize) return false;
+    }
     modelDownloads.clearRememberedFailures();
     resumedQueueNote = '';
     clearSavedCopyNote();
@@ -6386,6 +7891,7 @@
     try {
       await savePaints();
       measurementAnnouncement.set('');
+      settingsHistory = createHistory();
       await settleSettingsForDestination();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
@@ -6401,6 +7907,7 @@
                 list: mediaListKey,
                 modelId: editModel.model_id,
                 mediaIds: ids,
+                thenUpscale: Boolean(settings.then_upscale),
                 before,
               }
             : null;
@@ -6596,9 +8103,27 @@
   }
 
   async function cancelWork(): Promise<void> {
-    if (cancelling || stopPrompt) return;
+    if (ignoreCancelUntilMicrotask || cancelling || stopPrompt) return;
+    if (pendingEngineStart) {
+      pendingEngineStart = null;
+      optimisticRun = null;
+      optimisticCancelled = true;
+      return;
+    }
+    if (optimisticRun && !snapshot.runtime.active_job_id) {
+      optimisticCancelled = true;
+      optimisticRun = null;
+      return;
+    }
+    // Once the write has begun on a lone photo, the photo is kept (FINAL U3).
+    if (saving && inflightJobCount <= 1) return;
     // A tile finished since the last pulse counts: it can be kept.
     flushRuntimePulse();
+    // In a queue during a save, Cancel all cancels only the waiting files without partial-keep prompt.
+    if (saving && inflightJobCount > 1) {
+      await performCancelWork(false);
+      return;
+    }
     const activeId = snapshot.runtime.active_job_id;
     const choice = settings.stopped_job_result ?? 'ask';
     if (activeId && activeJobCanKeepPartial() && choice === 'ask') {
@@ -6649,7 +8174,10 @@
     return buildRecipe({
       id,
       name,
-      settings,
+      settings:
+        hasEditPreview && settings.task === 'edit' && editModel
+          ? { ...settings, edit_model_id: editModel.model_id, edit_max_dimension: editSizeShown }
+          : settings,
       catalog: snapshot.catalog,
       videoTask,
       restoring,
@@ -6743,10 +8271,13 @@
     const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = picksOfRecipe({ applied: { ...settings, ...patch }, snapshot, presetDevice });
-    updateSettings({
-      ...patch,
-      recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
-    });
+    applyEnhance(
+      {
+        ...patch,
+        recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
+      },
+      { label: 'Recipe' },
+    );
     termsAccepted = {};
     if (recipe.task === 'edit' && !settingsLocked) setEditPrompt(recipe.edit_prompt ?? '');
   }
@@ -6784,10 +8315,13 @@
     const patch = workflowSettings(workflow, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = NO_PICKS;
-    updateSettings({
-      ...patch,
-      recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
-    });
+    applyEnhance(
+      {
+        ...patch,
+        recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
+      },
+      { label: 'Recipe' },
+    );
     termsAccepted = {};
   }
 
@@ -6870,7 +8404,9 @@
     // A dialog takes the input until it is answered; only Cancel, which ends work, still acts.
     if (
       (modalTitle ||
+        aboutOpen ||
         stopPrompt ||
+        folderQuestion ||
         $reportOpen ||
         settings.privacy_choice_made === false ||
         libraryOpen ||
@@ -6982,6 +8518,9 @@
           break;
         case 'app.updates':
           updateDialogOpen.set(true);
+          break;
+        case 'open_about':
+          aboutOpen = true;
           break;
       }
     } catch (error) {
@@ -7256,6 +8795,8 @@
     modalTitle = title;
     modalMessage = message;
     modalDetails = [];
+    modalRawDetails = '';
+    modalDetailsCopied = false;
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
@@ -7299,6 +8840,7 @@
 
   /** The result on screen becomes an input: it is added (or found) on the host and selected here. */
   async function useResultAsInput(): Promise<void> {
+    if (!resultActionsVisible || !selectedOutputPath) return;
     let id: string;
     try {
       id = await api.useResultAsInput(selectedOutputPath);
@@ -7314,8 +8856,16 @@
 
   async function retryEngine(): Promise<void> {
     retryingEngine = true;
+    engineRestartRequested = true;
     try {
-      await attempt('Could not restart the engine', () => api.retryEngine());
+      await attempt('Could not restart the engine', async () => {
+        try {
+          await api.retryEngine();
+        } catch (error) {
+          engineRestartRequested = false;
+          throw error;
+        }
+      });
     } finally {
       retryingEngine = false;
     }
@@ -7330,6 +8880,12 @@
     modalTitle = '';
     modalMessage = '';
     modalDetails = [];
+    modalRawDetails = '';
+    modalDetailsCopied = false;
+    if (modalDetailsCopyTimer) {
+      clearTimeout(modalDetailsCopyTimer);
+      modalDetailsCopyTimer = undefined;
+    }
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
@@ -7356,6 +8912,27 @@
     });
   }
 
+  async function removeQueuedJob(jobId: string, _mediaId: string): Promise<void> {
+    await attempt('Could not take the item out of the queue', async () => {
+      await api.removeQueued(jobId);
+      queueMutationVersion += 1;
+      await refresh();
+    });
+  }
+
+  async function reorderQueueJobs(jobIds: string[]): Promise<string[]> {
+    try {
+      const order = await api.reorderQueue(jobIds);
+      queueMutationVersion += 1;
+      await refresh();
+      return order;
+    } catch (error) {
+      showModal('Could not reorder the queue', errorMessageText(error));
+      await refresh();
+      return [];
+    }
+  }
+
   /** Clear removes the list entries only, so it asks first and says what stays. */
   function askClearMedia(): void {
     const count = snapshot.media.length;
@@ -7377,6 +8954,269 @@
   }
 
   const outputTotal = () => compareGroups.reduce((n, group) => n + group.outputs.length, 0);
+  const movableOutputTotal = () =>
+    compareGroups.reduce(
+      (n, group) =>
+        n +
+        group.outputs.filter(
+          (entry) => entry.result.available !== false && !trashBlockReasonFor(entry.result),
+        ).length,
+      0,
+    );
+
+  function removeResultLocally(mediaId: string, jobId: string): void {
+    const showingThis =
+      (selectedMedia?.id === mediaId &&
+        (selectedMedia.kind === 'video'
+          ? videoChoice.showing === jobId || selectedOutputJobId === jobId
+          : choice.showing === jobId ||
+            choice.against === jobId ||
+            selectedOutputJobId === jobId)) ||
+      pairChoices[mediaId]?.showing === jobId ||
+      pairChoices[mediaId]?.against === jobId;
+
+    bulkHistories = bulkHistories.map((entry) => {
+      if (entry.media_id !== mediaId) return entry;
+      const results = entry.results.filter((row) => row.job_id !== jobId);
+      const nextDefault = results.find((row) => row.available)?.job_id ?? null;
+      return {
+        ...entry,
+        results,
+        total_count: results.length,
+        completed_count: results.filter((row) => row.status === 'completed').length,
+        available_count: results.filter((row) => row.available).length,
+        default_result_id: nextDefault,
+      };
+    });
+    if (histories[mediaId]) {
+      const results = histories[mediaId].results.filter((row) => row.job_id !== jobId);
+      const nextDefault = results.find((row) => row.available)?.job_id ?? null;
+      histories = {
+        ...histories,
+        [mediaId]: {
+          ...histories[mediaId],
+          results,
+          total_count: results.length,
+          completed_count: results.filter((row) => row.status === 'completed').length,
+          available_count: results.filter((row) => row.available).length,
+          default_result_id: nextDefault,
+        },
+      };
+    }
+    if (comparePicks.some((pick) => pick.kind === 'output' && pick.job_id === jobId)) {
+      setComparePicks(
+        comparePicks.filter((pick) => !(pick.kind === 'output' && pick.job_id === jobId)),
+      );
+    }
+    if (showingThis) {
+      pairChoices = {
+        ...pairChoices,
+        [mediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
+      };
+      if (selectedMedia?.id === mediaId) mainTab = 'preview';
+    }
+  }
+
+  function markResultMissingLocally(mediaId: string, jobId: string): void {
+    const mark = (entry: MediaResults): MediaResults => {
+      if (entry.media_id !== mediaId) return entry;
+      const results = entry.results.map((row) =>
+        row.job_id === jobId ? { ...row, available: false } : row,
+      );
+      return {
+        ...entry,
+        results,
+        available_count: results.filter((row) => row.available).length,
+      };
+    };
+    bulkHistories = bulkHistories.map(mark);
+    if (histories[mediaId]) {
+      histories = { ...histories, [mediaId]: mark(histories[mediaId]) };
+    }
+  }
+
+  async function reloadHistoriesAfterTrash(mediaIds: string[]): Promise<void> {
+    await loadBulkHistories(bulkKey);
+    if (
+      selectedImage &&
+      desiredHistoryKey &&
+      (mediaIds.length === 0 || mediaIds.includes(selectedImage.id))
+    ) {
+      await loadResultHistory(desiredHistoryKey);
+    }
+  }
+
+  function showTrashDetailsModal(err: TrashErrorState): void {
+    const parsed = plainError(err.raw);
+    const payload = [
+      ...errorContextLines(),
+      err.path ? `File: ${err.path}` : '',
+      parsed.details || errorMessageText(err.raw),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    showModal(`Could not move to the ${trashWord}`, trashErrorMessage(err, trashWord));
+    modalRawDetails = payload;
+  }
+
+  async function copyModalRawDetails(): Promise<void> {
+    if (!modalRawDetails) return;
+    try {
+      await navigator.clipboard?.writeText(modalRawDetails);
+      modalDetailsCopied = true;
+      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
+      modalDetailsCopyTimer = setTimeout(() => {
+        modalDetailsCopied = false;
+        modalDetailsCopyTimer = undefined;
+      }, 2000);
+    } catch {
+      // Clipboard unavailable in this environment.
+    }
+  }
+
+  async function hideSingleResult(mediaId: string, result: ResultSummary): Promise<void> {
+    if (trashingJobIds.has(result.job_id)) return;
+    const next = new Set(trashingJobIds);
+    next.add(result.job_id);
+    trashingJobIds = next;
+    if (trashError?.jobId === result.job_id) trashError = null;
+    try {
+      await api.hideResult(result.job_id);
+      removeResultLocally(mediaId, result.job_id);
+      await refresh();
+      await reloadHistoriesAfterTrash([mediaId]);
+    } catch (error) {
+      trashError = {
+        jobId: result.job_id,
+        mediaId,
+        name: outputDisplayName(result),
+        path: result.output_path,
+        kind: 'error',
+        raw: error,
+        source: 'outputs',
+      };
+    } finally {
+      const done = new Set(trashingJobIds);
+      done.delete(result.job_id);
+      trashingJobIds = done;
+    }
+  }
+
+  async function trashSingleResult(
+    mediaId: string,
+    result: Pick<ResultSummary, 'job_id' | 'output_path' | 'output_name' | 'model_label'>,
+    source: 'outputs' | 'statusbar' = 'outputs',
+  ): Promise<void> {
+    if (trashingJobIds.has(result.job_id) || trashBlockReasonFor(result)) return;
+    const name = outputDisplayName(result);
+    const next = new Set(trashingJobIds);
+    next.add(result.job_id);
+    trashingJobIds = next;
+    if (trashError?.jobId === result.job_id) trashError = null;
+    try {
+      const answer = await api.trashResult(result.job_id);
+      if (answer.code === 'moved') {
+        removeResultLocally(mediaId, result.job_id);
+        showTrashNote(trashMoveOneStatus(name, trashWord));
+        await refresh();
+        await reloadHistoriesAfterTrash([mediaId]);
+      } else if (answer.code === 'missing') {
+        markResultMissingLocally(mediaId, result.job_id);
+        await reloadHistoriesAfterTrash([mediaId]);
+      } else if (answer.code === 'no_trash') {
+        trashError = {
+          jobId: result.job_id,
+          mediaId,
+          name,
+          path: result.output_path,
+          kind: 'no_trash',
+          source,
+        };
+      } else if (answer.code === 'in_use') {
+        trashError = {
+          jobId: result.job_id,
+          mediaId,
+          name,
+          path: result.output_path,
+          kind: 'in_use',
+          source,
+        };
+      } else if (answer.code === 'blocked') {
+        await refresh();
+        await reloadHistoriesAfterTrash([mediaId]);
+      }
+    } catch (error) {
+      trashError = {
+        jobId: result.job_id,
+        mediaId,
+        name,
+        path: result.output_path,
+        kind: 'error',
+        raw: error,
+        source,
+      };
+    } finally {
+      const done = new Set(trashingJobIds);
+      done.delete(result.job_id);
+      trashingJobIds = done;
+    }
+  }
+
+  /** Move all eligible listed outputs to the system Trash; confirms with Cancel as default. */
+  function askTrashAllOutputs(): void {
+    const count = movableOutputTotal();
+    if (count === 0 || snapshot.runtime.active_job_id || trashingAllOutputs) return;
+    const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
+    showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
+    modalConfirm = {
+      label: `Move to ${trashWord}`,
+      cancelLast: true,
+      titleFor,
+      countOf: movableOutputTotal,
+      run: async () => {
+        if (trashingAllOutputs) return;
+        trashingAllOutputs = true;
+        trashError = null;
+        const shownMediaId = selectedMedia?.id ?? '';
+        const shownJobId = selectedOutputJobId;
+        try {
+          const summary = await api.trashAllResults();
+          await refresh();
+          await reloadHistoriesAfterTrash([]);
+          const remainingIds = new Set(
+            bulkHistories.flatMap((entry) => entry.results.map((row) => row.job_id)),
+          );
+          const nextPicks = comparePicks.filter(
+            (pick) => pick.kind === 'original' || remainingIds.has(pick.job_id),
+          );
+          if (nextPicks.length !== comparePicks.length) {
+            setComparePicks(nextPicks);
+          }
+          if (shownMediaId && shownJobId && !remainingIds.has(shownJobId)) {
+            pairChoices = {
+              ...pairChoices,
+              [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
+            };
+            mainTab = 'preview';
+          }
+          const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
+          if (line) showTrashNote(line);
+        } catch (error) {
+          trashError = {
+            jobId: '',
+            mediaId: '',
+            name: 'these outputs',
+            path: '',
+            kind: 'error',
+            raw: error,
+            source: 'statusbar',
+          };
+        } finally {
+          trashingAllOutputs = false;
+        }
+      },
+    };
+  }
 
   /** Clear in Outputs empties the list of results only; the files stay where they are. */
   function askClearOutputs(): void {
@@ -7513,11 +9353,47 @@
       attempt('Could not open the download page', () => api.openDownloadPage()),
     retryEngine,
     revealResult: () =>
-      attempt('Could not show the result', () => api.revealResult(selectedOutputPath)),
+      !resultActionsVisible || !selectedOutputPath
+        ? Promise.resolve()
+        : runResultOpener('Could not show the result', selectedOutputPath, () =>
+            api.revealResult(selectedOutputPath),
+          ),
     openResult: () =>
-      attempt('Could not open the result', () => api.openResult(selectedOutputPath)),
+      !resultActionsVisible || !selectedOutputPath
+        ? Promise.resolve()
+        : runResultOpener('Could not open the result', selectedOutputPath, () =>
+            api.openResult(selectedOutputPath),
+          ),
     saveResultAs,
     useResultAsInput,
+    trashResult: () =>
+      !canTrashResult || !selectedOutput || !selectedMedia
+        ? Promise.resolve()
+        : trashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
+    retryTrashError: () => {
+      const err = trashError;
+      if (!err || !err.jobId || !err.mediaId) return Promise.resolve();
+      return trashSingleResult(
+        err.mediaId,
+        {
+          job_id: err.jobId,
+          output_path: err.path,
+          output_name: err.name,
+          model_label: err.name,
+        },
+        err.source ?? 'statusbar',
+      );
+    },
+    revealTrashError: () => {
+      const err = trashError;
+      if (!err?.path) return Promise.resolve();
+      return runResultOpener('Could not show the result', err.path, () =>
+        api.revealResult(err.path),
+      );
+    },
+    showTrashErrorDetails: () => {
+      if (trashError) showTrashDetailsModal(trashError);
+    },
     addToQueue,
     cancelSelectedImage,
     cancelWork,
@@ -7535,7 +9411,8 @@
 
   const enhanceActions: EnhancePanelActions = {
     setTask,
-    updateSettings,
+    setMediaScope,
+    updateSettings: (patch) => applyEnhance(patch),
     openRecipeEditor,
     openRecipesLibrary,
     applyPreset,
@@ -7549,11 +9426,20 @@
     toggleFix,
     checkPhoto: api.requestDiagnosis,
     cancelCheckDownload: cancelDownloadById,
-    useSuggestion: async (planId) => {
+    useSuggestion: async (planId, offers) => {
       usingSuggestion = true;
       patchCompareEnded = '';
+      const before = enhancePart(snapshot.settings);
       try {
-        await api.useSuggestion(planId);
+        if (offers?.length) await api.useSuggestion(planId, offers);
+        else await api.useSuggestion(planId);
+        if (api.isTauri()) await refresh();
+        settingsHistory = pushSettingsHistory(
+          settingsHistory,
+          before,
+          enhancePart(snapshot.settings),
+          { scope: { kind: 'shared' } },
+        );
       } catch (error) {
         if (errorMessageText(error) === 'The photo or the settings changed.') await refresh();
         throw error;
@@ -7561,8 +9447,19 @@
         usingSuggestion = false;
       }
     },
-    undoSuggestion: api.undoSuggestion,
-    previewSuggestion: (plan) => void previewSuggestion(plan),
+    undoSuggestion: async () => {
+      const before = enhancePart(snapshot.settings);
+      await api.undoSuggestion();
+      if (api.isTauri()) await refresh();
+      settingsHistory = pushSettingsHistory(
+        settingsHistory,
+        before,
+        enhancePart(snapshot.settings),
+        { scope: { kind: 'shared' } },
+      );
+    },
+    suggestionCost: api.suggestionCost,
+    previewSuggestion: (plan, offers) => void previewSuggestion(plan, offers),
     dismissSuggestion: () => {
       patchCompareEnded = '';
       suggestionPick = null;
@@ -7606,6 +9503,16 @@
     },
     runDownload,
     retryPlan: () => planClient.retry(),
+    useEditAlternative,
+    useRecommendedEdit,
+    checkEditMemory: () => {
+      if (editRequestKey) void refreshEditMemory();
+      else
+        void api
+          .refreshCapabilities()
+          .then(refresh)
+          .catch(() => undefined);
+    },
     chooseEditRuntime,
     retryOnCpu,
     chooseModelFolder,
@@ -7652,6 +9559,12 @@
     editingDevice,
     editSupported,
     editBlockReason,
+    editPlanNote,
+    editAlternativeText,
+    editPreviews: visibleEditPreviews,
+    editMemoryPreview: hasEditPreview
+      ? (activeEditPreview ?? preferredEditPreview ?? null)
+      : undefined,
     preservingHdr,
     hdrPreservationAvailable,
     hdrModelCompatible,
@@ -7686,6 +9599,7 @@
     removeGenerativeNote,
     chosenPhotoModel,
     photoModelReason,
+    photoPlans,
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -7697,8 +9611,8 @@
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
-    startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
-    startAnswer: settings.task === 'edit' ? $editAnswer : $startAnswer,
+    startSeconds: settings.task === 'edit' ? effectiveEditSeconds : $startSeconds,
+    startAnswer: settings.task === 'edit' ? effectiveEditAnswer : $startAnswer,
     estimateScope:
       settings.task === 'edit' && editWanted
         ? { kind: 'edit', input: { ...editWanted.input, media_ids: editWanted.mediaIds } }
@@ -7714,6 +9628,8 @@
     editMaskPainting: Boolean($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP),
     editMaskBounds,
     editSeveral: queueSelection.length > 1,
+    editBatchCount,
+    editPaintedCount,
     editReferences,
     editDropCount: canDropEditReference ? dropPathsCount : 0,
     editDropping: canDropEditReference && droppingOverComposer,
@@ -7738,6 +9654,13 @@
     booting,
     cancelling,
     saving,
+    savingShown,
+    optimisticRun: Boolean(optimisticRun),
+    optimisticRunCount: optimisticRun?.count ?? 0,
+    startingEngine,
+    showJobProgress,
+    showProgressNumbers,
+    selectedIsSaving,
     activeStepTitle,
     downloadStatus,
     preparing,
@@ -7754,9 +9677,16 @@
     folderScanNote,
     resumedQueueNote,
     addNote,
+    panelNote,
     skippedUnreadableNote,
     allBlockedNote,
     savedCopyNote,
+    trashNote,
+    trashError,
+    trashName: trashWord,
+    canTrashResult,
+    trashingResult: Boolean(selectedOutputJobId && trashingJobIds.has(selectedOutputJobId)),
+    trashResultDisabledReason,
     hardwareNote,
     hardwareHint,
     queueEta,
@@ -7765,6 +9695,7 @@
     livePreviewWarning,
     retryingEngine,
     resultActionsVisible,
+    resultOpenerError: resultOpenerError?.error ?? null,
     selectedOutputName,
     resultActions,
     canSaveResultAs,
@@ -7834,8 +9765,6 @@
   class="app-shell"
   class:booting
   class:mac={isMac}
-  class:queue-timing-visible={Boolean(queueEta)}
-  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
   <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
@@ -7853,7 +9782,12 @@
     bind:updateNoticeVisible
     {engineOffer}
     engineError={$engineError.message}
+    engineUnreachable={$engineError.unreachable ?? null}
     linuxMenuBusy={$linuxMenuBusy}
+    {booting}
+    setupPending={settings.privacy_choice_made === false}
+    {setupFinishedInSession}
+    onOpenHardware={() => openSettings('performance', 'hardware')}
     {downloadEngine}
     {cancelEngineDownload}
     {dismissGpuDownloadNotice}
@@ -7880,6 +9814,15 @@
       togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
+      trashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
+      hideResult={hideSingleResult}
+      trashAllOutputs={askTrashAllOutputs}
+      trashBlockReason={trashBlockReasonFor}
+      {trashError}
+      onShowTrashDetails={showTrashDetailsModal}
+      revealOutput={(path) => api.revealResult(path)}
+      {trashingAllOutputs}
+      {trashingJobIds}
       shown={shownPick}
       {showResult}
       openCompare={() => {
@@ -7893,12 +9836,16 @@
       }}
       compareActive={mainTab === 'compare'}
       historyError={bulkHistoryError}
+      openerError={resultOpenerError}
       items={snapshot.media}
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
       activeProgress={snapshot.runtime.progress}
       {activeJobSteps}
       {stepNameSettings}
+      {showJobProgress}
+      {showProgressNumbers}
+      savingJobIds={savingShownIds}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
@@ -7910,6 +9857,8 @@
       {addFolder}
       locked={settingsLocked}
       {removeMedia}
+      removeQueued={removeQueuedJob}
+      reorderQueue={reorderQueueJobs}
       clearMedia={askClearMedia}
     />
 
@@ -7975,6 +9924,10 @@
           }}
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
+          showOutputs={() => {
+            mediaQueue?.showOutputs();
+            if (compactLayout) page = 'media';
+          }}
           asTab
         >
           <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
@@ -8026,7 +9979,7 @@
           }}
           catalogModels={snapshot.catalog.models}
           stepSettings={settings}
-          updateStepSettings={updateSettings}
+          updateStepSettings={applyEnhance}
           {settingsLocked}
           {activeDevice}
           {removeMethod}
@@ -8037,6 +9990,18 @@
             : ''}
           onRemovePreview={removePreviewOffered ? () => void previewRemoval() : undefined}
           {removePreviewBlocked}
+          {removeFindOffered}
+          removeFindStatus={openStampSearch.status}
+          removeFindRegions={openStampRegions}
+          removeFindOmitted={openStampOmitted}
+          removeFindMessage={openStampSearch.status === 'failed' ? openStampSearch.message : ''}
+          {removeFindDetectorMissing}
+          {removeFindDetectorSize}
+          onFindStamps={(kinds) => void findStampsOpen(kinds)}
+          onStopFindStamps={() => void stopFindStamps()}
+          onToggleStampRegion={toggleStampRegion}
+          onPaintOverStamps={paintOverStamps}
+          onClearFoundStamps={clearFoundStamps}
           repairModel={Boolean(repairModelEntry)}
           repairModelMissing={repairModelEntry && !repairModelEntry.installed
             ? formatBytes(repairModelEntry.size_bytes)
@@ -8082,9 +10047,10 @@
           singleFrame={shownView.singleFrame}
           showingUnfinished={shownView.showingUnfinished}
           referenceUnfinished={shownView.referenceUnfinished}
-          videoFps={(completedVideoOutput && videoResult?.output_fps) || selectedMedia?.fps || 0}
+          videoFps={(completedVideoOutput && videoResult?.output_fps) ||
+            (selectedMedia ? sequenceFps(selectedMedia) : 0)}
           loadingLabel={pairLoadingLabel}
-          comparisonNote={comparisonNote || sequenceNote || videoPatchMotionNote}
+          comparisonNote={comparisonNote || videoPatchMotionNote}
           showLiveTiles={selectedMedia?.kind === 'video' ? !videoChoice.pinned : !choice.pinned}
           comparisonError={selectedComparisonError}
           {completedVideoOutput}
@@ -8092,8 +10058,12 @@
             isSlowMotionResult(videoResult, selectedMedia)}
           {stabilisedVideoResult}
           {videoResultId}
+          videoResultProxy={videoResult?.proxy ?? null}
+          onMakeSequenceProxy={(id) => void requestSequenceProxy(id)}
+          onCancelSequenceProxy={(id) => void cancelSequenceProxy(id)}
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
+          addFolder={() => void addFolder()}
           {openWorkflows}
           dropping={filesDragging && !(canDropEditReference && droppingOverComposer)}
           {sectionOffered}
@@ -8203,6 +10173,8 @@
     usePhotoForJob={usePhotoModelForJob}
     rememberFix={rememberFixModel}
     forgetFix={forgetFixModel}
+    editPreviews={visibleEditPreviews}
+    activeEditModel={editModel}
     {useEditModel}
     setEditSpeed={(speed) => updateSettings({ edit_speed: speed })}
     pin={pinPreset}
@@ -8217,6 +10189,7 @@
     openSource={openAnySource}
     openExampleSource={api.openExampleSource}
     loadSpeeds={api.modelSpeeds}
+    {photoPlans}
     jobPhoto={libraryContext.slot !== 'browse' &&
     selectedMedia?.kind === 'image' &&
     selectedMedia.width > 0 &&
@@ -8362,7 +10335,19 @@
     bind:reportIncludeDiagnostics={$reportIncludeDiagnostics}
     bind:reportHappened={$reportHappened}
     onClose={closeReport}
-    onOpenReport={() => openReport(snapshot.app_version)}
+    onOpenReport={() => openReport(snapshot.app_version, snapshot.build)}
+  />
+{/if}
+
+{#if aboutOpen}
+  <AboutDialog
+    about={snapshot.about}
+    version={snapshot.app_version}
+    portable={snapshot.portable ?? null}
+    build={snapshot.build}
+    onOpenLicences={() => api.openLicencesPage()}
+    onOpenSource={() => api.openSourcePage()}
+    onClose={() => (aboutOpen = false)}
   />
 {/if}
 
@@ -8375,8 +10360,10 @@
     errorMessage={$engineError.message}
     errorBackend={$engineError.backend}
     errorAction={$engineError.action}
+    errorUnreachable={$engineError.unreachable ?? null}
     verifiedBackend={$engineVerifiedBackend}
     onClose={closeEngineManager}
+    onDismissError={clearEngineError}
     onRefreshCatalog={() => void refreshEngineCatalogList()}
     onDownload={(backend) => void downloadEngine(backend)}
     onCancelDownload={() => void cancelEngineDownload()}
@@ -8394,6 +10381,7 @@
     bind:contrast={setupContrast}
     bind:sound={setupSound}
     storeBuild={Boolean($updateState.managed_by_store)}
+    updatesConfigured={Boolean($updateState.configured)}
     bind:checkAtLaunch={setupCheckAtLaunch}
     bind:anonymousCount={setupAnonymousCount}
     bind:crashReports={setupCrashReports}
@@ -8414,6 +10402,54 @@
     onClose={closeStopModal}
     onConfirm={confirmStopModal}
   />
+{/if}
+
+{#if folderQuestion}
+  <div class="modal-backdrop" role="presentation">
+    <div
+      class="modal folder-question-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="folder-question-title"
+      tabindex="-1"
+      use:modal={cancelFolderQuestion}
+      on:keydown={onFolderQuestionKeydown}
+    >
+      <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
+      <p class="modal-message folder-question-range">
+        <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true"
+          >…</span
+        ><FileName name={folderQuestion.last} />
+      </p>
+      <div class="folder-question-remember">
+        <label class="stop-dont-ask">
+          <input type="checkbox" bind:checked={folderQuestionRemember} />
+          <span>Do the same next time</span>
+        </label>
+        <HelpTip
+          label="Folders of numbered pictures"
+          text="You can change this in Settings > General > Folders of numbered pictures."
+        />
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="button" on:click={cancelFolderQuestion}>Cancel</button>
+        <button
+          type="button"
+          class="button"
+          class:primary={folderQuestion.count < 24}
+          data-autofocus={folderQuestion.count < 24 ? '' : undefined}
+          on:click={() => void answerFolderQuestion('photos')}>{folderQuestion.count} photos</button
+        >
+        <button
+          type="button"
+          class="button"
+          class:primary={folderQuestion.count >= 24}
+          data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
+          on:click={() => void answerFolderQuestion('sequence')}>One sequence</button
+        >
+      </div>
+    </div>
+  </div>
 {/if}
 
 {#if modalTitle}
@@ -8477,9 +10513,19 @@
         </p>
       {:else if diagnostics}
         <textarea readonly>{diagnostics}</textarea>
+      {:else if modalRawDetails}
+        <details class="modal-raw-details">
+          <summary>Details</summary>
+          <pre>{modalRawDetails}</pre>
+        </details>
       {/if}
       <div class="modal-actions">
-        {#if modalKind === 'performance'}<button class="button" on:click={showReport}
+        {#if modalRawDetails}<button
+            type="button"
+            class="link-button modal-copy-details"
+            on:click={() => void copyModalRawDetails()}
+            >{modalDetailsCopied ? 'Copied' : 'Copy details'}</button
+          >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
             >Report a problem…</button
           ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
         {#if modalKind === 'integrations' && integration}<button
@@ -8489,11 +10535,19 @@
             >{integration.installed ? 'Remove integrations' : 'Install integrations'}</button
           >{/if}
         {#if modalConfirm}
-          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
-          <button
-            class={modalConfirm.primary ? 'button primary' : 'button danger'}
-            on:click={confirmModal}>{modalConfirm.label}</button
-          >
+          {#if modalConfirm.cancelLast}
+            <button
+              class={modalConfirm.primary ? 'button primary' : 'button danger'}
+              on:click={confirmModal}>{modalConfirm.label}</button
+            >
+            <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          {:else}
+            <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+            <button
+              class={modalConfirm.primary ? 'button primary' : 'button danger'}
+              on:click={confirmModal}>{modalConfirm.label}</button
+            >
+          {/if}
         {:else}
           <button
             class="button primary"

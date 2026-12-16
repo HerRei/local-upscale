@@ -16,6 +16,7 @@
     dereflectModels,
     dereflectNeeds,
     dereflectSizeFit,
+    dereflectDevice,
     dereflectSizeName,
     dereflectTech,
   } from './lib/dereflect';
@@ -33,7 +34,7 @@
     rightsAllowPreset,
     servesStep,
   } from './lib/plan';
-  import { STEPS } from './lib/steps';
+  import { STEPS, type StepDefinition } from './lib/steps';
   import { chooseFixModel, fixQuality, rememberedFixModel } from './lib/fixStages';
   import { formatBytes } from './lib/format';
   import {
@@ -65,7 +66,13 @@
     type SpeedEntry,
     type TimeCell,
   } from './lib/modelTime';
-  import { familyOf, formatFactMemory, type FamilyContext, type SizeLine } from './lib/families';
+  import {
+    familyOf,
+    formatFactMemory,
+    recommendedSizeForFamily,
+    type FamilyContext,
+    type SizeLine,
+  } from './lib/families';
   import ModelSizes from './ModelSizes.svelte';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
@@ -78,6 +85,7 @@
     subjectOfVideo,
     type ExampleSubject,
   } from './lib/examples';
+  import EmptyState from './EmptyState.svelte';
   import HelpTip from './HelpTip.svelte';
   import ImproveEstimate from './ImproveEstimate.svelte';
   import { timeText } from './lib/timeText';
@@ -183,6 +191,8 @@
   export let rememberFix: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
   export let forgetFix: (fix: Exclude<FixKind, 'faces'>) => void;
   export let useEditModel: (model: EditModel) => void;
+  export let editPreviews: import('./lib/editing').EditMemoryPreview[] | undefined = undefined;
+  export let activeEditModel: EditModel | undefined = undefined;
   export let setEditSpeed: ((speed: import('./lib/types').EditSpeed) => void) | undefined =
     undefined;
   export let pin: (model: CatalogModel, quality: 'quick' | 'best') => void;
@@ -211,6 +221,8 @@
   export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
   /** The measured speeds for a device; the library asks on opening and when the hardware changes. */
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
+  /** Weight-free worker photo bundle memory plans for the selected device. */
+  export let photoPlans: Record<string, import('./lib/types').PhotoPlanEntry> = {};
   /** The photo of the job the library was opened from: its own size is the job a time is for. */
   export let jobPhoto: JobPhoto | undefined = undefined;
   export let modelDirectoryMissing = false;
@@ -268,6 +280,82 @@
   onMount(() => {
     listEl?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'center' });
   });
+
+  function libraryRowButtons(container: HTMLElement): HTMLButtonElement[] {
+    return [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'button.row, .installed-row > button.row-select',
+      ),
+    ];
+  }
+
+  function syncLibraryRowTabStops(container: HTMLElement): void {
+    const rows = libraryRowButtons(container);
+    if (!rows.length) return;
+    const active =
+      rows.find((row) => row.closest('.row')?.classList.contains('selected')) ??
+      rows.find((row) => row === document.activeElement) ??
+      rows[0];
+    for (const row of rows) {
+      const isStop = row === active;
+      row.tabIndex = isStop ? 0 : -1;
+      const installedRow = row.closest('.installed-row');
+      if (installedRow) {
+        const removeBtn = installedRow.querySelector<HTMLButtonElement>(
+          'button.link-button.danger',
+        );
+        if (removeBtn) removeBtn.tabIndex = isStop ? 0 : -1;
+      }
+    }
+  }
+
+  function rovingModelList(node: HTMLElement) {
+    syncLibraryRowTabStops(node);
+    const observer =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => syncLibraryRowTabStops(node));
+    observer?.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    return {
+      destroy() {
+        observer?.disconnect();
+      },
+    };
+  }
+
+  function libraryListKeydown(event: KeyboardEvent): void {
+    if (!listEl) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const rows = libraryRowButtons(listEl);
+    if (!rows.length) return;
+    const currentBtn = target.matches('button.row, .installed-row > button.row-select')
+      ? (target as HTMLButtonElement)
+      : (target.closest('.installed-row')?.querySelector<HTMLButtonElement>('button.row-select') ??
+        null);
+    if (!currentBtn) return;
+    const current = rows.indexOf(currentBtn);
+    if (current < 0) return;
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? rows.length - 1
+          : Math.max(0, Math.min(rows.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+    const nextBtn = rows[next];
+    if (!nextBtn) return;
+    for (const row of rows) row.tabIndex = row === nextBtn ? 0 : -1;
+    nextBtn.scrollIntoView?.({ block: 'nearest' });
+    nextBtn.focus();
+    if (next !== current) nextBtn.click();
+  }
   let termsAccepted = false;
   let showHeavyEdit = false;
   let selectedOwnPath = '';
@@ -310,7 +398,10 @@
   $: photoUnavailable = Object.fromEntries(
     photoBundles.map((model) => [
       model.model_id,
-      photoModelUnavailable(model, snapshot.engine, snapshot.capabilities, settings.device_id),
+      photoModelUnavailable(model, snapshot.engine, snapshot.capabilities, settings.device_id, {
+        plan: photoPlans[model.model_id],
+        liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+      }),
     ]),
   );
   $: chosenPhotoId =
@@ -398,7 +489,7 @@
   $: chosenEdit =
     settings.edit_model_id === '__custom__'
       ? undefined
-      : editModels.find((model) => model.model_id === settings.edit_model_id);
+      : (activeEditModel ?? editModels.find((model) => model.model_id === settings.edit_model_id));
   $: chosenAddon = editSpeedAddon(chosenEdit, editAddons, snapshot.engine?.features ?? []);
   $: quickApplies = editSpeed(settings, chosenEdit, chosenAddon) === 'lightning';
   // Reflections' three sizes list as a family under the fix models while the engine has the step.
@@ -430,15 +521,18 @@
   $: runningDownloadCount = downloads.filter((item) => item.status === 'downloading').length;
   $: queuedDownloadCount = downloads.filter((item) => item.status === 'queued').length;
   $: editGpu = editDevice(snapshot.capabilities, settings);
+  $: reflectionDevice = dereflectDevice(snapshot.capabilities, settings.device_id);
   $: editExpertFor = (model: EditModel) =>
     editExpert(settings, model, editGpu, snapshot.engine?.features ?? []);
-  $: editLimit = editRecommendedSize(
-    selectedEdit,
-    snapshot.capabilities,
-    editGpu,
-    editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
-    quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
-  );
+  $: editLimit = editPreviews
+    ? editPreviews.find((entry) => entry.model_id === selectedEdit?.model_id)?.plan?.max_dimension
+    : editRecommendedSize(
+        selectedEdit,
+        snapshot.capabilities,
+        editGpu,
+        editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
+        quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
+      );
   $: editSysStateFor = (model: EditModel) =>
     editSystemMemoryState(
       model,
@@ -453,6 +547,10 @@
     );
   // A model's fit counts the speed add-on's memory when its edits run Quick.
   $: editFit = (model: EditModel) => {
+    if (editPreviews)
+      return editPreviews.some((entry) => entry.model_id === model.model_id && entry.plan)
+        ? 'runs'
+        : 'too_heavy';
     const quick = editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []);
     return editFitFor(
       model,
@@ -467,9 +565,11 @@
     editModelOverMinimum(model, snapshot.capabilities, editGpu, editExpertFor(model));
   $: editBlockedBySystem = (model: EditModel) => editSysStateFor(model).minimumExceedsTotal;
   $: editCannotUse = (model: EditModel) =>
-    editFit(model) === 'too_heavy' && (!editOverMinimum(model) || editBlockedBySystem(model));
+    editFit(model) === 'too_heavy' &&
+    (Boolean(editPreviews) || !editOverMinimum(model) || editBlockedBySystem(model));
   // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle or CPU offload, or a card's.
   $: editNeedsLine = (model: EditModel, tooHeavy: boolean): string => {
+    if (model.cpu_only) return 'Uses system RAM';
     const need = editNeededMemory(model, editGpu, snapshot.capabilities, editExpertFor(model));
     if (need.where === 'gpu') return `Needs ${need.gb} GB of GPU memory`;
     return tooHeavy && need.where === 'unified'
@@ -520,8 +620,9 @@
     const pool = family.fitting.length > 0 ? family.fitting : family.heavy;
     return (
       pool.find((model) => model.model_id === settings.edit_model_id) ??
-      family.members.find((model) => model.model_id === settings.edit_model_id) ??
       pool.find((model) => model.installed) ??
+      recommendedInFamily(family.members) ??
+      family.members.find((model) => model.model_id === settings.edit_model_id) ??
       pool[0]
     );
   }
@@ -606,15 +707,17 @@
     );
     const bundle = photoBundles.some((item) => item.model_id === sorted[0]?.model_id);
     const unavail = bundle ? photoUnavailable : videoUnavailable;
+    const isChosen = (model: CatalogVideoModel) =>
+      bundle
+        ? model.model_id === chosenPhotoId
+        : context.task === 'video' &&
+          !restoring &&
+          model.model_id === settings.selected_video_model_id;
     return (
-      family.members.find((model) =>
-        bundle
-          ? model.model_id === chosenPhotoId
-          : context.task === 'video' &&
-            !restoring &&
-            model.model_id === settings.selected_video_model_id,
-      ) ??
+      family.members.find((model) => isChosen(model) && !unavail[model.model_id]) ??
       sorted.find((model) => model.installed && !unavail[model.model_id]) ??
+      recommendedInFamily(family.members) ??
+      family.members.find(isChosen) ??
       sorted.find((model) => model.installed) ??
       sorted.find((model) => !unavail[model.model_id]) ??
       sorted[0]
@@ -962,8 +1065,7 @@
         rows[0]);
   // What the selected model's row uses it for, when a step does: the warning under Remove.
   // A model several steps use (MI-GAN: Dust & scratches and Remove objects) names a ticked one.
-  $: selectedSteps =
-    selected && isStepModel(selected) ? STEPS.filter((step) => servesStep(selected, step)) : [];
+  $: selectedSteps = selected ? STEPS.filter((step) => servesStep(selected, step)) : [];
   $: selectedStep =
     selectedSteps.find((step) =>
       (settings.step_stages ?? []).some((entry) => entry.step === step.id),
@@ -1178,7 +1280,8 @@
   };
   $: reflectionEstimate = (model: EditModel): BundleEstimate | undefined => {
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
-    if (dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy') return undefined;
+    if (dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) === 'too_heavy')
+      return undefined;
     const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
     const run = runOf(editRuns, model.model_id);
     if (run) {
@@ -1252,7 +1355,8 @@
       const fit = editFit(model);
       return fit === 'too_heavy' && !editCannotUse(model) ? 'over_gpu' : fit;
     },
-    reflectionFit: (model: EditModel) => dereflectSizeFit(model, snapshot.capabilities, editGpu),
+    reflectionFit: (model: EditModel) =>
+      dereflectSizeFit(model, snapshot.capabilities, reflectionDevice),
     reflections: reflectionSizes,
     videoUnavailable,
     photoUnavailable,
@@ -1261,6 +1365,63 @@
     const shown = selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected;
     return shown ? familyOf(shown.model_id, snapshot, familyContext) : [];
   })();
+  $: familyQuickEditFor = (model: EditModel) =>
+    editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []);
+  function recommendedInFamily<T extends { model_id: string }>(
+    members: readonly T[],
+  ): T | undefined {
+    const first = members[0];
+    if (!first || !familyContext) return undefined;
+    const lines = familyOf(first.model_id, snapshot, familyContext);
+    const recId = recommendedSizeForFamily(lines, snapshot, {
+      quality: context.quality === 'quick' ? 'quick' : 'best',
+      device,
+      editDevice: editGpu,
+      quickEditFor: familyQuickEditFor,
+    });
+    return recId ? members.find((model) => model.model_id === recId) : undefined;
+  }
+  $: familyRecommendedId = recommendedSizeForFamily(sizeLines, snapshot, {
+    quality: context.quality === 'quick' ? 'quick' : 'best',
+    device,
+    editDevice: editGpu,
+    quickEditFor: familyQuickEditFor,
+  });
+  $: familyAlternative = ((): string => {
+    if (!sizeLines.length) return '';
+    const kind = sizeLines[0].kind;
+    if (kind === 'video') {
+      const fallback = choosePresetModel(
+        snapshot,
+        'video',
+        context.quality === 'quick' ? 'quick' : 'best',
+        context.content,
+        settings.preset_pins,
+        'upscale',
+        device,
+      );
+      return fallback ? `Per frame with ${displayName(fallback)}` : 'Per frame';
+    }
+    if (kind === 'photo_bundle') {
+      const fallback = choosePresetModel(
+        snapshot,
+        'upscale',
+        context.quality === 'quick' ? 'quick' : 'best',
+        context.content,
+        settings.preset_pins,
+        'upscale',
+        device,
+      );
+      return fallback ? `Faithful with ${displayName(fallback)}` : 'Faithful';
+    }
+    if (kind === 'edit') return 'Fix';
+    return '';
+  })();
+  $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {
+    const line = sizeLines.find((entry) => entry.model_id === modelId);
+    if (!line || line.installed || line.missingBytes === undefined) return totalBytes;
+    return line.missingBytes;
+  };
 
   /** The right end of a size line: the time of that size. */
   $: sizeTime = (line: SizeLine): { text: string; spoken: string } | undefined => {
@@ -1329,15 +1490,18 @@
     (context.slot === 'primary' || context.slot === 'try') &&
     !restoring &&
     canUseForJob(model) &&
-    rightsAllowPreset(model);
+    rightsAllowPreset(model) &&
+    fitOf(model) !== 'too_heavy';
 
   // The slot the library was opened for: a fix's model, or the size step's.
   $: tryOnFix = fixing ?? (context.slot === 'primary' && !restoring ? 'upscale' : '');
   $: tryOnTitle = !tryOnPhotoOpen
     ? 'Open a photo first.'
-    : !selected?.installed
-      ? 'Download the model first.'
-      : undefined;
+    : selected && fitOf(selected) === 'too_heavy'
+      ? (fitLines.get(selected.model_id)?.text ?? 'Too heavy for this computer.')
+      : !selected?.installed
+        ? 'Download the model first.'
+        : undefined;
 
   function selectRow(model: { model_id: string }): void {
     selectedId = model.model_id;
@@ -1451,10 +1615,37 @@
       : `about ${model.vram_estimate_mb} MB`;
   }
 
+  const POLYFORM_SHIELD_TIP =
+    'PolyForm Shield lets you use the model and what it makes, also for paid work. It does not allow building a competing upscaler or restorer with it.';
+
+  const TOO_HEAVY_DOWNLOAD_TITLE =
+    'Too heavy for this computer. You can still download it, for example to move it to another one.';
+
+  function isPolyFormShield(licenseName?: string): boolean {
+    return Boolean(
+      licenseName &&
+      (licenseName.startsWith('PolyForm Shield') || licenseName.startsWith('PolyForm-Shield')),
+    );
+  }
+
+  function stepFinderText(step: StepDefinition | undefined): string {
+    if (!step?.downloads?.length) return '';
+    const bytes = step.downloads.reduce((total, file) => total + file.size_bytes, 0);
+    if (bytes <= 0) return '';
+    const size = formatBytes(bytes, bytes >= 1_000_000 && bytes < 10_000_000 ? 1 : undefined);
+    const kind =
+      step.id === 'faces' ? 'face finder' : step.id === 'text' ? 'text finder' : 'finder';
+    return `${size} ${kind}`;
+  }
+
   function commercialUseLabel(model: {
+    license_name?: string;
     commercial_use_allowed?: boolean | null;
     attribution_required?: boolean;
   }): string {
+    if (isPolyFormShield(model.license_name)) {
+      return 'Allowed, except in a product that competes with LocalSR';
+    }
     return model.commercial_use_allowed === true
       ? model.attribution_required
         ? 'Allowed · attribution kept'
@@ -1462,6 +1653,10 @@
       : model.commercial_use_allowed === false
         ? 'Not allowed'
         : 'Rights unresolved';
+  }
+
+  function commercialUseTip(model: { license_name?: string }): string | undefined {
+    return isPolyFormShield(model.license_name) ? POLYFORM_SHIELD_TIP : undefined;
   }
 
   function ownFileName(path: string): string {
@@ -1736,7 +1931,14 @@
         {/each}
       </nav>
 
-      <section class="list" aria-label="Models" bind:this={listEl}>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <section
+        class="list"
+        aria-label="Models"
+        bind:this={listEl}
+        use:rovingModelList
+        on:keydown={libraryListKeydown}
+      >
         {#snippet timeCellView(cell: TimeCell | undefined)}
           <!-- The figures are drawn; the spoken form carries them with the job instead. -->
           <div class="right time" title={cell?.title}>
@@ -2372,7 +2574,14 @@
               (isReflSelected && selectedEdit ? selectedEdit : undefined) ??
               reflectionChosen ??
               sortedRefl.find(
-                (model) => dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
+                (model) =>
+                  model.installed &&
+                  dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
+              ) ??
+              recommendedInFamily(reflectionShown) ??
+              sortedRefl.find(
+                (model) =>
+                  dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
               ) ??
               sortedRefl[0]}
             {@const anyReflInstalled = reflectionShown.some((model) => model.installed)}
@@ -2402,7 +2611,8 @@
                 <div class="quant-strip" aria-hidden="true">
                   {#each sortedRefl as member (member.model_id)}
                     {@const heavyRefl =
-                      dereflectSizeFit(member, snapshot.capabilities, editGpu) === 'too_heavy'}
+                      dereflectSizeFit(member, snapshot.capabilities, reflectionDevice) ===
+                      'too_heavy'}
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <span
@@ -2588,10 +2798,11 @@
             {/each}
           {/if}
           {#if !hasAvailableInGroup && !soonRows.length}
-            <p class="library-empty">
-              Nothing verified is listed here yet. Import your own file, or suggest a model on the
-              project page.
-            </p>
+            <EmptyState
+              class="library-empty"
+              title="No models match"
+              line="Nothing verified is listed here yet. Import your own file, or suggest a model on the project page."
+            />
           {/if}
           {@render soonSection(soonRows)}
         {/if}
@@ -2624,6 +2835,8 @@
               lines={sizeLines}
               current={(selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected)
                 ?.model_id ?? ''}
+              recommendedId={familyRecommendedId}
+              alternative={familyAlternative}
               timeOf={sizeTime}
               select={(modelId) => void selectSize(modelId)}
             />
@@ -2666,14 +2879,19 @@
             </dd>
           </div>
         {/snippet}
-        {#snippet integrityAndRights(commercialText: string)}
+        {#snippet integrityAndRights(commercialText: string, commercialTip?: string)}
           <div>
             <dt>Integrity</dt>
             <dd>SHA-256 checked before use</dd>
           </div>
-          <div>
-            <dt>Commercial use</dt>
-            <dd>{commercialText}</dd>
+          <div style={commercialTip ? 'position: relative' : undefined}>
+            <dt class:label-with-tip={Boolean(commercialTip)}>
+              Commercial use{#if commercialTip}<HelpTip
+                  label="Commercial use"
+                  text={commercialTip}
+                />{/if}
+            </dt>
+            <dd class:rights-value={Boolean(commercialTip)}>{commercialText}</dd>
           </div>
         {/snippet}
         {#snippet removeAction(model: RemovableModel, warning: string, confirmNote = '')}
@@ -2837,12 +3055,24 @@
           <p class="model-description">{selectedVideo.description}</p>
           {@const videoEst = bundleOrVideoEstimate(selectedVideo)}
           {#if selectedIsBundle}
+            {@const missingPhotoBytes = selectedSizeMissingBytes(
+              selectedVideo.model_id,
+              selectedVideo.total_size_bytes,
+            )}
             <dl class="facts">
               {#if !photoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
-                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                <dd>
+                  {selectedVideo.installed ? 'Installed' : formatBytes(missingPhotoBytes)}
+                </dd>
               </div>
+              {#if !selectedVideo.installed && missingPhotoBytes > 0 && missingPhotoBytes < selectedVideo.total_size_bytes}
+                <div>
+                  <dt>Total size</dt>
+                  <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                </div>
+              {/if}
               <div>
                 <dt>Needs</dt>
                 <dd>{photoModelRequirement(selectedVideo, settings.device_id)}</dd>
@@ -2877,12 +3107,24 @@
               {@render improveModel(selectedVideo.model_id)}
             {/if}
           {:else}
+            {@const missingVideoBytes = selectedSizeMissingBytes(
+              selectedVideo.model_id,
+              selectedVideo.total_size_bytes,
+            )}
             <dl class="facts">
               {#if !videoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
-                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                <dd>
+                  {selectedVideo.installed ? 'Installed' : formatBytes(missingVideoBytes)}
+                </dd>
               </div>
+              {#if !selectedVideo.installed && missingVideoBytes > 0 && missingVideoBytes < selectedVideo.total_size_bytes}
+                <div>
+                  <dt>Total size</dt>
+                  <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+                </div>
+              {/if}
               {#if formatFactMemory(selectedVideo)}
                 <div>
                   <dt>Memory</dt>
@@ -2983,8 +3225,15 @@
                 <dd>{selectedVideo.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedVideo))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedVideo),
+              commercialUseTip(selectedVideo),
+            )}
           </dl>
+          {@const videoUnavail = selectedIsBundle
+            ? photoUnavailable[selectedVideo.model_id]
+            : videoUnavailable[selectedVideo.model_id]}
+          {@const videoTooHeavy = Boolean(videoUnavail?.tag.startsWith('Needs '))}
           <div class="actions pin-main">
             {#if selectedVideo.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
@@ -2993,13 +3242,18 @@
               {#if !selectedVideo.installed && !isComingSoon(selectedVideo)}
                 {@const dl = downloadMap.get(selectedVideo.model_id)}
                 {@const dlError = downloadErrors[selectedVideo.model_id]}
+                {@const missingBytes = selectedSizeMissingBytes(
+                  selectedVideo.model_id,
+                  selectedVideo.total_size_bytes,
+                )}
                 {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedVideo)} />{/if}
                 <button
                   class="button primary"
                   type="button"
-                  disabled={busy || Boolean(dl)}
+                  disabled={busy || Boolean(dl) || (Boolean(videoUnavail) && !videoTooHeavy)}
+                  title={videoTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                   on:click={() => void download(selectedVideo)}
-                  >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
+                  >{downloadButtonLabel(dl, missingBytes)}</button
                 >
               {/if}
               {#if selectedIsBundle && !isComingSoon(selectedVideo)}
@@ -3008,6 +3262,7 @@
                     class="button"
                     type="button"
                     disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
+                    title={photoUnavailable[selectedVideo.model_id]?.reason}
                     on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
                   >
                   {#if tryOnPhoto && tryOnFix === 'upscale'}
@@ -3022,7 +3277,7 @@
                       disabled={busy ||
                         Boolean(bundleTryTitle) ||
                         Boolean(photoUnavailable[selectedVideo.model_id])}
-                      title={bundleTryTitle}
+                      title={bundleTryTitle ?? photoUnavailable[selectedVideo.model_id]?.reason}
                       on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}>{tryOnLabel}</button
                     >
                   {/if}
@@ -3032,6 +3287,7 @@
                   class="button"
                   type="button"
                   disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
+                  title={videoUnavailable[selectedVideo.model_id]?.reason}
                   on:click={() => useVideoForJob(selectedVideo)}>Use for this job</button
                 >
               {/if}
@@ -3103,7 +3359,10 @@
                 <dd>{selectedInterpolation.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedInterpolation))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedInterpolation),
+              commercialUseTip(selectedInterpolation),
+            )}
           </dl>
           <div class="actions pin-main">
             {#if !selectedInterpolation.installed}
@@ -3167,7 +3426,10 @@
                 <dd>{selectedAudio.files.length} files</dd>
               </div>
             {/if}
-            {@render integrityAndRights(commercialUseLabel(selectedAudio))}
+            {@render integrityAndRights(
+              commercialUseLabel(selectedAudio),
+              commercialUseTip(selectedAudio),
+            )}
           </dl>
           <div class="actions pin-main">
             {#if !selectedAudio.installed}
@@ -3191,10 +3453,11 @@
         {:else if selectedEdit && group !== 'own'}
           {@const isReflection = selectedEdit.kind === 'step_model'}
           {@const fit = isReflection
-            ? dereflectSizeFit(selectedEdit, snapshot.capabilities, editGpu)
+            ? dereflectSizeFit(selectedEdit, snapshot.capabilities, reflectionDevice)
             : editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
           {@const isAddon = selectedEdit.kind === 'speed_addon'}
+          {@const memory = editPreviews?.find((entry) => entry.model_id === selectedEdit.model_id)}
           {@const timed = !isCustomEdit && fit !== 'too_heavy'}
           {@const editEst = !timed
             ? undefined
@@ -3257,12 +3520,24 @@
                 </dd>
               </div>
               {#if !isReflection}<div>
-                  <dt>Largest edit here</dt>
-                  <dd>{editLimit} px</dd>
+                  <dt>{editPreviews ? 'Edit size' : 'Largest edit here'}</dt>
+                  <dd>{editLimit ? `${editLimit} px` : '—'}</dd>
                 </div>{/if}
             {/if}
           </dl>
-          {#if fit !== 'unknown' && !isAddon}
+          {#if editPreviews && !isReflection && !isAddon}
+            <div class="fit">
+              <i class:warn={!memory?.plan}></i>
+              {#if memory?.plan}
+                {EDIT_FIT_LABELS.runs} · {memory.device === 'cpu'
+                  ? 'CPU · slower'
+                  : (snapshot.capabilities.devices.find((device) => device.id === memory.device)
+                      ?.name ?? editRuntimeLabel(editGpu, selectedEdit))}
+              {:else}
+                {memory?.message || 'Can’t check memory. Use Fix.'}
+              {/if}
+            </div>
+          {:else if fit !== 'unknown' && !isAddon}
             {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
             {@const sysState = !isReflection ? editSysStateFor(selectedEdit) : undefined}
             {@const systemTooHeavy = Boolean(sysState?.minimumExceedsTotal)}
@@ -3438,6 +3713,7 @@
                       ...selectedEdit,
                       commercial_use_allowed: selectedEdit.commercial_use_allowed ?? true,
                     }),
+                selectedEdit.terms_acceptance_required ? undefined : commercialUseTip(selectedEdit),
               )}
             {/if}
           </dl>
@@ -3492,14 +3768,25 @@
                       raw={dlError}
                       context={modelLine(selectedEdit)}
                     />{/if}
+                  {@const editTooHeavy = isReflection
+                    ? fit === 'too_heavy'
+                    : editCannotUse(selectedEdit)}
                   <button
                     class="button primary"
                     type="button"
                     disabled={busy ||
                       Boolean(dl) ||
+                      (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                       (selectedEdit.terms_acceptance_required && !termsAccepted)}
+                    title={editTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                     on:click={() => void download(selectedEdit, termsAccepted)}
-                    >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
+                    >{downloadButtonLabel(
+                      dl,
+                      selectedSizeMissingBytes(
+                        selectedEdit.model_id,
+                        selectedEdit.total_size_bytes,
+                      ),
+                    )}</button
                   >
                 {/if}
                 {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit') && !isComingSoon(selectedEdit)}
@@ -3507,6 +3794,7 @@
                     class="button"
                     type="button"
                     disabled={busy || editCannotUse(selectedEdit)}
+                    title={editCannotUse(selectedEdit) ? 'Too heavy for this computer.' : undefined}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}
@@ -3557,6 +3845,7 @@
               Legacy — superseded by {leg.replacedBy}. {leg.reason}.
             </p>
           {/if}
+          {@const finderText = stepFinderText(selectedStep)}
           <dl class="facts">
             {#if !selectedStep && fitOf(selected) !== 'too_heavy'}
               <div>
@@ -3584,7 +3873,7 @@
             {/if}
             <div>
               <dt>Download</dt>
-              <dd>{formatBytes(selected.size_bytes)}</dd>
+              <dd>{formatBytes(selected.size_bytes)}{finderText ? ` + ${finderText}` : ''}</dd>
             </div>
             {#if !selectedStep && accelerator(selected)}
               <div>
@@ -3642,8 +3931,9 @@
               <dt>File</dt>
               <dd><FileName name={selected.filename} /></dd>
             </div>
-            {@render integrityAndRights(commercialUseLabel(selected))}
+            {@render integrityAndRights(commercialUseLabel(selected), commercialUseTip(selected))}
           </dl>
+          {@const selectedTooHeavy = fitOf(selected) === 'too_heavy'}
           <div class="actions pin-main">
             {#if selected.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
@@ -3665,6 +3955,7 @@
                   disabled={busy ||
                     Boolean(dl) ||
                     (selected.terms_acceptance_required && !termsAccepted)}
+                  title={selectedTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                   on:click={() => void download(selected, termsAccepted)}
                   >{downloadButtonLabel(dl, selected.size_bytes)}</button
                 >
@@ -3688,7 +3979,10 @@
                     <button
                       class="button"
                       type="button"
-                      disabled={busy}
+                      disabled={busy || selectedTooHeavy}
+                      title={selectedTooHeavy
+                        ? (line?.text ?? 'Too heavy for this computer.')
+                        : undefined}
                       on:click={() => rememberFix(selected, problem)}
                       >Use for {FIX_LABELS[problem]}{context.quality === 'quick'
                         ? ' · Quick'
@@ -3700,7 +3994,7 @@
                       <button
                         class="button"
                         type="button"
-                        disabled={busy || Boolean(tryOnTitle)}
+                        disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                         title={tryOnTitle}
                         on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
                       >
@@ -3720,14 +4014,17 @@
                   <button
                     class="button"
                     type="button"
-                    disabled={busy}
+                    disabled={busy || selectedTooHeavy}
+                    title={selectedTooHeavy
+                      ? (line?.text ?? 'Too heavy for this computer.')
+                      : undefined}
                     on:click={() => useForJob(selected)}>Use for this job</button
                   >
                   {#if tryOnPhoto && tryOnFix}
                     <button
                       class="button"
                       type="button"
-                      disabled={busy || Boolean(tryOnTitle)}
+                      disabled={busy || Boolean(tryOnTitle) || selectedTooHeavy}
                       title={tryOnTitle}
                       on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
                     >
@@ -3736,7 +4033,10 @@
                     <button
                       class="button"
                       type="button"
-                      disabled={busy}
+                      disabled={busy || selectedTooHeavy}
+                      title={selectedTooHeavy
+                        ? (line?.text ?? 'Too heavy for this computer.')
+                        : undefined}
                       on:click={() => pin(selected, context.quality === 'quick' ? 'quick' : 'best')}
                       >Make my {context.quality === 'quick' ? 'Quick' : 'Best'} · {context.content ===
                       'illustration'

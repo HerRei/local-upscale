@@ -25,11 +25,15 @@ develops it the ordinary way.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
+import platform
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -148,6 +152,22 @@ def _phase(padded: np.ndarray, py: int, px: int, taps, rows: int, cols: int) -> 
     return total
 
 
+@functools.cache
+def _malvar_kernels() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def build(taps) -> np.ndarray:
+        kernel = np.zeros((5, 5), dtype=np.float32)
+        for dy, dx, weight in taps:
+            kernel[2 + dy, 2 + dx] = weight / 8.0
+        return kernel
+
+    return (
+        build(_G_AT_RB),
+        build(_RB_AT_G_SIDES),
+        build(_RB_AT_G_ABOVE),
+        build(_RB_AT_BR),
+    )
+
+
 def demosaic_malvar(mosaic: np.ndarray) -> np.ndarray:
     """Demosaic an RGGB mosaic (float32, even height and width) to (H, W, 3).
 
@@ -158,21 +178,59 @@ def demosaic_malvar(mosaic: np.ndarray) -> np.ndarray:
     height, width = mosaic.shape
     if height % 2 or width % 2:
         raise ValueError("The mosaic must have an even height and width.")
+    try:
+        import cv2
+    except ImportError:
+        cv2 = None
+
     result = np.empty((height, width, 3), dtype=np.float32)
     half_cols = width // 2
+    kernels = _malvar_kernels() if cv2 is not None else None
     for top in range(0, height, _BAND):
         bottom = min(top + _BAND, height)
+        bh = bottom - top
         band = mosaic[max(top - 2, 0) : min(bottom + 2, height)]
-        padded = np.pad(
-            band,
-            (
-                (2 if top == 0 else 0, 2 if bottom == height else 0),
-                (2, 2),
+        padded = np.ascontiguousarray(
+            np.pad(
+                band,
+                (
+                    (2 if top == 0 else 0, 2 if bottom == height else 0),
+                    (2, 2),
+                ),
+                mode="reflect",
             ),
-            mode="reflect",
+            dtype=np.float32,
         )
-        rows = (bottom - top) // 2
         out = result[top:bottom]
+        if cv2 is not None and kernels is not None:
+            k_g_rb, k_rb_s, k_rb_a, k_rb_br = kernels
+            g_rb = cv2.filter2D(padded, cv2.CV_32F, k_g_rb, borderType=cv2.BORDER_CONSTANT)[
+                2 : 2 + bh, 2 : 2 + width
+            ]
+            rb_s = cv2.filter2D(padded, cv2.CV_32F, k_rb_s, borderType=cv2.BORDER_CONSTANT)[
+                2 : 2 + bh, 2 : 2 + width
+            ]
+            rb_a = cv2.filter2D(padded, cv2.CV_32F, k_rb_a, borderType=cv2.BORDER_CONSTANT)[
+                2 : 2 + bh, 2 : 2 + width
+            ]
+            rb_br = cv2.filter2D(padded, cv2.CV_32F, k_rb_br, borderType=cv2.BORDER_CONSTANT)[
+                2 : 2 + bh, 2 : 2 + width
+            ]
+            centre = padded[2 : 2 + bh, 2 : 2 + width]
+            out[0::2, 0::2, 0] = centre[0::2, 0::2]
+            out[0::2, 0::2, 1] = g_rb[0::2, 0::2]
+            out[0::2, 0::2, 2] = rb_br[0::2, 0::2]
+            out[0::2, 1::2, 0] = rb_s[0::2, 1::2]
+            out[0::2, 1::2, 1] = centre[0::2, 1::2]
+            out[0::2, 1::2, 2] = rb_a[0::2, 1::2]
+            out[1::2, 0::2, 0] = rb_a[1::2, 0::2]
+            out[1::2, 0::2, 1] = centre[1::2, 0::2]
+            out[1::2, 0::2, 2] = rb_s[1::2, 0::2]
+            out[1::2, 1::2, 0] = rb_br[1::2, 1::2]
+            out[1::2, 1::2, 1] = g_rb[1::2, 1::2]
+            out[1::2, 1::2, 2] = centre[1::2, 1::2]
+            continue
+        rows = bh // 2
         # Photosite phases of an RGGB block: R (0, 0), G1 (0, 1), G2 (1, 0), B (1, 1).
         out[0::2, 0::2, 0] = padded[2::2, 2::2][:rows, :half_cols]
         out[0::2, 0::2, 1] = _phase(padded, 0, 0, _G_AT_RB, rows, half_cols)
@@ -281,39 +339,100 @@ def verified_model_path(model_id: str, model_path: str) -> str:
     return model_path
 
 
+EP_ENV = "LOCALSR_RAW_DENOISE_EP"
+
+
+def _onnx_providers() -> list[Any]:
+    """ONNX Runtime execution providers for TreeNet, with CPU always as fallback.
+
+    Controlled by ``LOCALSR_RAW_DENOISE_EP`` (``auto``/unset, ``cpu``, ``coreml``, ``cuda``,
+    ``rocm``). On Apple Silicon arm64, ``auto`` prefers ``CoreMLExecutionProvider`` (MLProgram
+    targeting ANE/GPU, ~27x faster than CPU on TreeNet-shaped FP16 CNNs) with automatic
+    fallback to ``CPUExecutionProvider`` if session creation or inference fails.
+    """
+    mode = os.environ.get(EP_ENV, "auto").strip().lower() or "auto"
+    if mode == "cpu":
+        return ["CPUExecutionProvider"]
+    try:
+        import onnxruntime as ort
+
+        available = set(ort.get_available_providers())
+    except Exception:  # noqa: BLE001
+        return ["CPUExecutionProvider"]
+
+    if mode in {"auto", "coreml"} and sys.platform == "darwin" and platform.machine() == "arm64":
+        if "CoreMLExecutionProvider" in available:
+            return [
+                (
+                    "CoreMLExecutionProvider",
+                    {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL"},
+                ),
+                "CPUExecutionProvider",
+            ]
+    if mode in {"auto", "cuda"} and "CUDAExecutionProvider" in available:
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    if mode in {"auto", "rocm"} and "ROCMExecutionProvider" in available:
+        return ["ROCMExecutionProvider", "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
+
+
 class _Network:
     """One TreeNet ONNX graph: float16 windows in, float16 windows out."""
 
     def __init__(self, path: str, iso: int | None, conditioned: bool) -> None:
+        self._path = os.fspath(path)
+        self._using_cpu = False
+        providers = _onnx_providers()
+        self._open_session(providers)
+        value = min(int(iso or MIDDLE_ISO), MAX_ISO) / 6400.0 if conditioned else 0.0
+        self.cond = np.array([[value]], dtype=np.float16)
+
+    def _open_session(self, providers: list[Any]) -> None:
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = max(1, min(MODEL_THREADS, os.cpu_count() or 1))
         options.log_severity_level = 3
+        self._using_cpu = providers == ["CPUExecutionProvider"]
         try:
             self.session = ort.InferenceSession(
-                os.fspath(path), sess_options=options, providers=["CPUExecutionProvider"]
+                self._path, sess_options=options, providers=providers
             )
             self.names = {item.name for item in self.session.get_inputs()}
         except InterruptedError:
             raise
         except Exception as error:
+            if not self._using_cpu:
+                self._open_session(["CPUExecutionProvider"])
+                return
             raise Unavailable(f"TreeNet could not open its model: {error}") from error
-        value = min(int(iso or MIDDLE_ISO), MAX_ISO) / 6400.0 if conditioned else 0.0
-        self.cond = np.array([[value]], dtype=np.float16)
 
     def __call__(self, window: np.ndarray) -> np.ndarray:
         batch = np.ascontiguousarray(window.transpose(2, 0, 1)[None], dtype=np.float16)
         feed = {"input": batch, "cond": self.cond}
+        filtered = {name: value for name, value in feed.items() if name in self.names}
         try:
-            (result,) = self.session.run(
-                ["output"], {name: value for name, value in feed.items() if name in self.names}
-            )
+            (result,) = self.session.run(["output"], filtered)
+            arr = np.asarray(result)
+            if not self._using_cpu and not np.isfinite(arr).all():
+                raise ValueError("Accelerator EP returned non-finite pixels.")
         except InterruptedError:
             raise
         except Exception as error:
-            raise Unavailable(f"TreeNet could not denoise a window: {error}") from error
-        return np.ascontiguousarray(np.asarray(result)[0].transpose(1, 2, 0))
+            if not self._using_cpu:
+                self._open_session(["CPUExecutionProvider"])
+                try:
+                    (result,) = self.session.run(["output"], filtered)
+                    arr = np.asarray(result)
+                except InterruptedError:
+                    raise
+                except Exception as cpu_error:
+                    raise Unavailable(f"TreeNet could not denoise a window: {cpu_error}") from (
+                        cpu_error
+                    )
+            else:
+                raise Unavailable(f"TreeNet could not denoise a window: {error}") from error
+        return np.ascontiguousarray(arr[0].transpose(1, 2, 0))
 
 
 def _windows(request: RawDenoiseRequest, network: _Network, picture: np.ndarray) -> np.ndarray:

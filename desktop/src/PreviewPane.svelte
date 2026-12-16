@@ -4,11 +4,13 @@
   import VideoComparison from './VideoComparison.svelte';
   import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
+  import EmptyState from './EmptyState.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import RemoveFill from './RemoveFill.svelte';
+  import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
@@ -22,6 +24,9 @@
   import { claimHoldMHint } from './lib/holdMHint';
   import { radioGroupKeydown } from './lib/keyboard';
   import { isSequenceName } from './lib/outputFormats';
+  import { probeErrorAllowsRetry, probeErrorSentence } from './lib/plainError';
+  import { isPlayableSequence, isSequenceProxyReady } from './lib/previewSquare';
+  import { sequenceFps } from './lib/videoSection';
   import {
     centreRegion,
     clampPatchPan,
@@ -58,8 +63,8 @@
   import SectionBar from './SectionBar.svelte';
   import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
   import type { RemoveMethod } from './lib/fixRows';
-  import { markCentre, nextMark } from './lib/foundMarks';
-  import type { FoundMark } from './lib/types';
+  import { marksCount, nextMark, viewForMark } from './lib/foundMarks';
+  import type { FoundMark, StampKind, StampRegion } from './lib/types';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -100,6 +105,7 @@
     MediaItem,
     PatchRegion,
     PatchState,
+    SequenceProxyStatus,
     UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
@@ -224,6 +230,10 @@
   /** The video result ran Stabilise, which crops and shifts moving edges relative to the source. */
   export let stabilisedVideoResult = false;
   export let videoResultId = '';
+  /** Playback proxy for a completed sequence result when available (W-20). */
+  export let videoResultProxy: SequenceProxyStatus | null = null;
+  export let onMakeSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
+  export let onCancelSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
@@ -257,6 +267,19 @@
   export let removeModelMissing = '';
   export let onRemovePreview: (() => void) | undefined = undefined;
   export let removePreviewBlocked = '';
+  /** Remove objects: `Find…` popover (`remove_find` + `text_detect`, W-16). */
+  export let removeFindOffered = false;
+  export let removeFindStatus: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
+  export let removeFindRegions: readonly StampRegion[] = [];
+  export let removeFindOmitted: ReadonlySet<number> = new Set();
+  export let removeFindMessage = '';
+  export let removeFindDetectorMissing = false;
+  export let removeFindDetectorSize = 0;
+  export let onFindStamps: (kinds: StampKind[]) => void = () => {};
+  export let onStopFindStamps: () => void = () => {};
+  export let onToggleStampRegion: (index: number) => void = () => {};
+  export let onPaintOverStamps: (strokes: RepairStroke[]) => void = () => {};
+  export let onClearFoundStamps: () => void = () => {};
   /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
   export let findOffered = false;
   /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
@@ -306,6 +329,7 @@
   export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
+  export let addFolder: (() => void) | undefined = undefined;
   export let openWorkflows: () => void = () => {};
   export let dropping = false;
   export let photoFocus = false;
@@ -412,10 +436,26 @@
     selectedMedia?.kind === 'video' &&
     (completedVideoOutput || (sectionClipShown && sectionState.kind === 'done')),
   );
+  $: playableSequence = isPlayableSequence(selectedMedia);
+  $: sourceSequenceProxyReady = isSequenceProxyReady(selectedMedia);
+  $: resultIsSequence = Boolean(completedVideoOutput && isSequenceName(completedVideoOutput));
+  $: resultSequenceProxyReady = Boolean(
+    resultIsSequence && videoResultProxy?.state === 'ready' && videoResultProxy.url,
+  );
+  $: activeSequenceProxy = ((): SequenceProxyStatus | null => {
+    if (!selectedMedia || processing || patchBar) return null;
+    if (playableSequence && !sourceSequenceProxyReady) {
+      return selectedMedia.proxy ?? { state: 'none', progress: 0 };
+    }
+    if (resultIsSequence && !sectionClipShown && !resultSequenceProxyReady && videoResultProxy) {
+      return videoResultProxy;
+    }
+    return null;
+  })();
   $: canCompare =
     !loading &&
     (selectedMedia?.kind === 'video'
-      ? selectedMedia.image_sequence
+      ? selectedMedia.image_sequence && !videoComparison?.enhanced_url
         ? Boolean(completedVideoOutput && resultPreview && !singleFrame)
         : Boolean(hasVideoResult && videoComparison?.enhanced_url)
       : Boolean(
@@ -1276,17 +1316,29 @@
     progressiveFrame > 0 &&
     videoSourceFrame !== progressiveFrame;
   // A finished video plays as a comparison; any other video plays alone. While a
-  // job runs, the stage shows its live tiles instead.
+  // job runs, the stage shows its live tiles instead. Image sequences play once
+  // their background playback copy is ready (W-20).
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : sectionClipShown && sectionClip && !processing
-        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
-        : // A folder of frames is no file the player can open: its first frame stands in.
-          selectedMedia.image_sequence
+      : selectedMedia.image_sequence
+        ? !playableSequence || !sourceSequenceProxyReady
           ? ''
+          : sectionClipShown && sectionClip && !processing
+            ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+            : completedVideoOutput
+              ? resultIsSequence
+                ? resultSequenceProxyReady
+                  ? `${selectedMedia.id}:seq-pair:${videoResultId || completedVideoOutput}:${selectedMedia.proxy?.url ?? ''}:${videoResultProxy?.url ?? ''}`
+                  : ''
+                : `${selectedMedia.id}:${completedVideoOutput}`
+              : processing || selectedMedia.probe_status !== 'ready'
+                ? ''
+                : `${selectedMedia.id}:seq-source:${selectedMedia.proxy?.url ?? ''}`
+        : sectionClipShown && sectionClip && !processing
+          ? `${selectedMedia.id}:section:${sectionClip.jobId}`
           : completedVideoOutput
-            ? isSequenceName(completedVideoOutput)
+            ? resultIsSequence
               ? ''
               : `${selectedMedia.id}:${completedVideoOutput}`
             : processing || selectedMedia.probe_status !== 'ready'
@@ -1319,7 +1371,7 @@
     patchVideoReady = false;
     clearScheduledRegions(true);
     resetProgressivePreview();
-    resetView();
+    resetMediaViewport();
     scheduleViewportReset();
   }
 
@@ -1993,38 +2045,52 @@
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
   }
 
-  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  // `N` and `Shift+N` go to the next and the previous found mark and ring the current one.
   let markShown: number | null = null;
-  $: if (!painting || foundMarks.length === 0) markShown = null;
-  $: (foundMarks, (markShown = null));
+  let markRingShown = false;
+  $: if (!painting || foundMarks.length === 0) {
+    markShown = null;
+    markRingShown = false;
+  }
+  $: (foundMarks, (markShown = null), (markRingShown = false));
+  $: activeFoundMark =
+    painting && paintTarget.kind === 'repair' && markRingShown && markShown !== null
+      ? (foundMarks[markShown] ?? null)
+      : null;
+  $: markAnnouncement =
+    activeFoundMark && markShown !== null ? `Mark ${markShown + 1} of ${foundMarks.length}` : '';
+  $: liveRepairMarks =
+    paintHistory.strokes.length > 0 || paintHistory.past.length > 0
+      ? marksCount({
+          repair_marks: findFound + paintMarks(paintHistory.strokes),
+          repair_found: findFound,
+        })
+      : marksCount({
+          repair_marks: Math.max(selectedMedia?.repair_marks ?? 0, findFound),
+          repair_found: findFound,
+        });
 
-  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  /** Brings a mark into view if hidden or tiny, without changing the view otherwise. */
   function showMark(mark: FoundMark): void {
-    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
-    const point = markCentre(mark);
-    const sx = stageWidth / Math.max(1, paintImage.width);
-    const sy = stageHeight / Math.max(1, paintImage.height);
-    const bounds = panBounds(
-      { width: canvasWidth, height: canvasHeight },
-      { width: stageWidth, height: stageHeight },
-      target,
-    );
-    const pan = clampPan(
-      {
-        x: -target * (point.x * sx - stageWidth / 2),
-        y: -target * (point.y * sy - stageHeight / 2),
-      },
-      bounds,
-    );
-    zoom = target;
-    panX = pan.x;
-    panY = pan.y;
+    const next = viewForMark(mark, {
+      canvas: { width: canvasWidth, height: canvasHeight },
+      stage: { width: stageWidth, height: stageHeight },
+      image: paintImage,
+      zoom,
+      pan: { x: panX, y: panY },
+      minZoom,
+      maxZoom,
+    });
+    zoom = next.zoom;
+    panX = next.pan.x;
+    panY = next.pan.y;
   }
 
   function stepMark(direction: 1 | -1): boolean {
     const next = nextMark(foundMarks, markShown, direction);
     if (next === null) return false;
     markShown = next;
+    markRingShown = true;
     showMark(foundMarks[next]);
     return true;
   }
@@ -2090,6 +2156,7 @@
     const target = event.target instanceof Element ? event.target : null;
     if (paintsHere) {
       if (target?.closest('button, input, select, textarea')) return;
+      if (event.button === 0 && !spaceHeld && target?.closest('.found-region-outline')) return;
       if (event.button === 0 && !spaceHeld) {
         maskPaint?.begin(event);
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -2310,6 +2377,13 @@
   }
 
   function windowKeyDown(event: KeyboardEvent): void {
+    if (
+      markRingShown &&
+      event.key.toLowerCase() !== 'n' &&
+      !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)
+    ) {
+      markRingShown = false;
+    }
     if (paintsHere && paintKey(event)) return;
     if (patchKey(event)) return;
     if (sectionKey(event)) return;
@@ -2358,7 +2432,34 @@
     videoPreparationProgress = null;
     videoPreparation = false;
     if (!forceCompatible) playbackFallbackUsed = false;
-    if (!key || !api.isTauri() || !selectedMedia) return;
+    if (!key || !selectedMedia) return;
+    if (
+      key.includes(':seq-source:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url
+    ) {
+      videoComparison = {
+        original_url: selectedMedia.proxy.url,
+        enhanced_url: '',
+        playback_note: '',
+      };
+      return;
+    }
+    if (
+      key.includes(':seq-pair:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url &&
+      videoResultProxy?.state === 'ready' &&
+      videoResultProxy.url
+    ) {
+      videoComparison = {
+        original_url: selectedMedia.proxy.url,
+        enhanced_url: videoResultProxy.url,
+        playback_note: '',
+      };
+      return;
+    }
+    if (!api.isTauri()) return;
     const mediaId = selectedMedia.id;
     const requestId = crypto.randomUUID();
     videoRequestId = requestId;
@@ -2416,9 +2517,15 @@
     videoPreparation = false;
     videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
-      ? 'Playback conversion cancelled.'
-      : 'Playback conversion cancelled. Your saved export is still available.';
+      ? 'Stopped making the playback copy.'
+      : 'Stopped making the playback copy. The saved file is not affected.';
     if (request) void api.cancelVideoComparison(request).catch(() => {});
+  }
+
+  /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
+  function resetMediaViewport(): void {
+    comparisonView = 'split';
+    fitView();
   }
 
   /** New media or a new result: fit it and return to a centred split. */
@@ -2426,6 +2533,11 @@
     compare = 50;
     comparisonView = 'split';
     fitView();
+  }
+
+  /** Land in Split when the open photo's result arrives, keeping pan, zoom and the last divider. */
+  export function landInSplit(): void {
+    if (!slowResult) comparisonView = 'split';
   }
 
   /** Fit keeps the divider where it was put. */
@@ -2448,7 +2560,7 @@
     }
     previewNaturalWidth = Math.max(1, image.naturalWidth);
     previewNaturalHeight = Math.max(1, image.naturalHeight);
-    if (processing || patchBar) {
+    if (processing || patchBar || zoom !== 1 || panX !== 0 || panY !== 0) {
       updateViewport(false);
       return;
     }
@@ -2539,6 +2651,9 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointerdown={() => {
+    markRingShown = false;
+  }}
   on:pointermove={(event) => {
     if (!pointerOverCanvas || !canvasWell) return;
     const rect = canvasWell.getBoundingClientRect();
@@ -2707,7 +2822,9 @@
         <HelpTip
           label="Preview"
           text={selectedMedia.kind === 'video'
-            ? 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
+            ? playableSequence
+              ? 'LocalSR plays a small copy of the frames. The result is made from the frames themselves.'
+              : 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
             : 'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.'}
         />
       </span>
@@ -2798,7 +2915,13 @@
             enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
             cropGuide={processing ? null : cropGuide}
-            fps={sectionClipShown ? selectedMedia.fps : videoFps}
+            fps={sectionClipShown
+              ? sequenceFps(selectedMedia)
+              : playableSequence && !completedVideoOutput
+                ? sequenceFps(selectedMedia)
+                : videoFps}
+            sequence={playableSequence}
+            sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -2807,7 +2930,7 @@
               : 0}
             bind:compare
             section={sectionPressed && !sectionClipShown ? sectionRange : null}
-            sectionFps={selectedMedia.fps}
+            sectionFps={sequenceFps(selectedMedia)}
             onSectionChange={setRange}
             startTime={returnTo?.time ?? 0}
             startRate={returnTo?.rate ?? 1}
@@ -2942,6 +3065,10 @@
             strokes={paintHistory.strokes}
             {found}
             textLines={paintTarget.kind === 'text' ? textLines : []}
+            foundRegions={paintTarget.kind === 'remove' ? removeFindRegions : []}
+            omittedRegions={paintTarget.kind === 'remove' ? removeFindOmitted : new Set()}
+            onToggleRegion={onToggleStampRegion}
+            currentMark={activeFoundMark}
             size={brush}
             mode={paintMode}
             allowExclude={paintTarget.kind === 'text'}
@@ -3000,6 +3127,7 @@
               <FindMarks
                 found={findFound}
                 painted={paintMarks(paintHistory.strokes)}
+                total={liveRepairMarks}
                 status={findStatus}
                 many={findMany}
                 searched={findSearched}
@@ -3018,6 +3146,21 @@
               />
             {/if}
             {#if paintTarget.kind === 'remove'}
+              {#if removeFindOffered}
+                <RemoveFind
+                  status={removeFindStatus}
+                  regions={removeFindRegions}
+                  omitted={removeFindOmitted}
+                  message={removeFindMessage}
+                  detectorMissing={removeFindDetectorMissing}
+                  detectorSizeBytes={removeFindDetectorSize}
+                  image={paintImage}
+                  find={onFindStamps}
+                  stop={onStopFindStamps}
+                  paintOver={onPaintOverStamps}
+                  clearFound={onClearFoundStamps}
+                />
+              {/if}
               <RemoveFill
                 method={removeMethod}
                 blocked={removeBlocked}
@@ -3026,6 +3169,9 @@
               />
             {/if}
           </PaintBar>
+          {#if paintTarget.kind === 'repair'}
+            <span class="visually-hidden" role="status">{markAnnouncement}</span>
+          {/if}
         {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}
           <div class="mask-peek" class:on={peekMask} aria-hidden="true">
             <MaskPaint
@@ -3063,6 +3209,7 @@
               frames={patchMaxFrame + 1}
               frame={patchScrubFrame}
               seekFrame={(index) => commitPatchFrame(index)}
+              sequence={playableSequence}
             />
             <ViewerHud
               placement="bar"
@@ -3121,30 +3268,41 @@
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="status">
-              This preview needs the engine, which is busy with the video. It will load when the
-              video is done.
-            </p>
+            <EmptyState
+              title="Preview unavailable"
+              line="This preview needs the engine, which is busy with the video. It will load when the video is done."
+              status
+            >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {:else if selectedMedia.probe_status === 'pending'}
           {#key selectedMedia.id}<PreviewActivity media={selectedMedia} />{/key}
         {:else}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="alert">
-              {selectedMedia.error ||
+            <EmptyState
+              title={`Can't open ${selectedMedia.name}`}
+              line={probeErrorSentence(selectedMedia) ||
                 'No preview could be created. Try again or choose another file.'}
-            </p>
-            <button
-              class="button"
-              on:click={() => {
-                previewRetryMediaId = '';
-                void repairSelectedPreview();
-              }}>Try again</button
+              tone="error"
+              actions={probeErrorAllowsRetry(selectedMedia)
+                ? [
+                    {
+                      label: 'Try again',
+                      onClick: () => {
+                        previewRetryMediaId = '';
+                        void repairSelectedPreview();
+                      },
+                    },
+                  ]
+                : []}
             >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {/if}
         {@render patchView()}
@@ -3211,6 +3369,14 @@
           <span class="activity-dot"></span><span>{stepLabel}</span>
         </div>
       {/if}
+      {#if activeSequenceProxy && selectedMedia}
+        <PreviewActivity
+          media={selectedMedia}
+          sequenceProxy={activeSequenceProxy}
+          onStop={() => onCancelSequenceProxy?.(selectedMedia.id)}
+          onMake={() => onMakeSequenceProxy?.(selectedMedia.id)}
+        />
+      {/if}
       {#if videoPreparation}
         <div
           class="viewer-banner playback-preparation"
@@ -3256,7 +3422,7 @@
         </p>
       {/if}
     {:else}
-      <EmptyStage {addFiles} {dropping} {openWorkflows} />
+      <EmptyStage {addFiles} {addFolder} {dropping} {openWorkflows} />
     {/if}
   </div>
 </section>

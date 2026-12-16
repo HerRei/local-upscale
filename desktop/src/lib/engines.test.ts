@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
   engineDisplayName,
+  engineErrorActions,
   engineListRows,
   engineShortName,
   engineUsable,
@@ -290,5 +291,86 @@ describe('engine helpers', () => {
     expect(engineListRows(engines).find((row) => row.backend === 'cuda')?.installedEntry?.id).toBe(
       'new',
     );
+  });
+
+  it('qnn reads Snapdragon (QNN)', () => {
+    expect(engineDisplayName('qnn')).toBe('Snapdragon (QNN)');
+    expect(engineShortName('qnn')).toBe('Snapdragon');
+  });
+
+  it('no engine offer on a one-engine build', () => {
+    const snapshot = demoSnapshot({ armQnn: true });
+    const qnnEngines = {
+      supported: true,
+      managed_by_store: false,
+      configured: true,
+      active_backend: 'qnn',
+      active_engine_id: 'windows-arm64-qnn-080',
+      bundled_backend: 'qnn',
+      installed: [
+        {
+          id: 'windows-arm64-qnn-080',
+          backend: 'qnn',
+          bundled: true,
+          active: true,
+          path: '/engines/qnn',
+        },
+      ],
+      recommendation: { backend: 'qnn', adapter_name: 'Snapdragon X Elite NPU' },
+      catalog: [],
+      download: { stage: 'idle', backend: '', engine_id: '', downloaded: 0, total: 0 },
+    };
+    expect(recommendedEngineOffer(qnnEngines, snapshot.settings)).toBeNull();
+    expect(engineListRows(qnnEngines).map((row) => row.label)).toEqual(['Snapdragon (QNN)']);
+  });
+
+  it('an unreachable error names both hosts', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com', 'github.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(plainEngineError(JSON.stringify(coded))).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com or github.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks them.',
+      hosts: ['localsr.com', 'github.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('one host', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com. Check your connection, or a firewall or antivirus that blocks it.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks it.',
+      hosts: ['localsr.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('an uncoded error keeps the old sentence', () => {
+    expect(plainEngineError('network error: error sending request for url (https://x)')).toBe(
+      'Could not reach the download server. Check your internet connection and try again.',
+    );
+    expect(
+      engineErrorActions('network error: error sending request for url (https://x)'),
+    ).toBeNull();
   });
 });

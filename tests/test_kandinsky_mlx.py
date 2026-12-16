@@ -217,7 +217,7 @@ def test_threaded_load_and_runtime_failure_use_the_same_latent(tmp_path, monkeyp
     [
         (Q8, "mps", 12, "1", True, True, True),
         (Q8, "mps", 12, "0", True, True, False),
-        (Q8, "mps", 4, "1", True, True, False),
+        (Q8, "mps", 6, "1", True, True, False),
         (Q8, "mps", 12, "1", False, True, False),
         (Q8, "mps", 12, "1", True, False, False),
         (Q8, "cuda", 12, "1", True, True, False),

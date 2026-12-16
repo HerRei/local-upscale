@@ -10,6 +10,7 @@ import type {
   MediaItem,
   ModelDownloadStatus,
   RuntimeStatus,
+  SavingResult,
   WorkerEnvelope,
 } from './types';
 
@@ -164,6 +165,65 @@ export function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): 
 
 const TERMINAL_JOB_EVENTS = ['job_completed', 'job_failed', 'job_cancelled'];
 
+function upsertSaving(
+  runtime: RuntimeStatus,
+  jobId: string,
+  patch: Partial<Omit<SavingResult, 'job_id'>> = {},
+): void {
+  if (!jobId) return;
+  const list = runtime.saving ?? [];
+  const index = list.findIndex((entry) => entry.job_id === jobId);
+  if (index >= 0) {
+    const current = list[index];
+    const updated: SavingResult = {
+      ...current,
+      ...patch,
+      width: patch.width !== undefined && patch.width > 0 ? patch.width : current.width,
+      height: patch.height !== undefined && patch.height > 0 ? patch.height : current.height,
+    };
+    runtime.saving = list.map((entry, i) => (i === index ? updated : entry));
+    return;
+  }
+  runtime.saving = [
+    ...list,
+    {
+      job_id: jobId,
+      width: patch.width ?? 0,
+      height: patch.height ?? 0,
+      preview_url: patch.preview_url ?? '',
+      preview_width: patch.preview_width ?? 0,
+      preview_height: patch.preview_height ?? 0,
+    },
+  ];
+}
+
+function updateSavingPreview(
+  runtime: RuntimeStatus,
+  jobId: string,
+  patch: Partial<Omit<SavingResult, 'job_id'>>,
+): boolean {
+  const list = runtime.saving ?? [];
+  const index = list.findIndex((entry) => entry.job_id === jobId);
+  if (index < 0) return false;
+  const current = list[index];
+  const updated: SavingResult = {
+    ...current,
+    ...patch,
+    width: patch.width !== undefined && patch.width > 0 ? patch.width : current.width,
+    height: patch.height !== undefined && patch.height > 0 ? patch.height : current.height,
+  };
+  runtime.saving = list.map((entry, i) => (i === index ? updated : entry));
+  return true;
+}
+
+function removeSaving(runtime: RuntimeStatus, jobId: string): SavingResult | undefined {
+  if (!jobId || !runtime.saving?.length) return undefined;
+  const ended = runtime.saving.find((entry) => entry.job_id === jobId);
+  if (!ended) return undefined;
+  runtime.saving = runtime.saving.filter((entry) => entry.job_id !== jobId);
+  return ended;
+}
+
 /**
  * A photo batch is one queue item for the engine but several jobs here. The window
  * shows the photo that started last; the others (saving, or not started yet) only
@@ -176,8 +236,42 @@ export function applyWorkerEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvel
   const terminal = TERMINAL_JOB_EVENTS.includes(envelope.type);
   let next: AppSnapshot;
   if (id !== snapshot.runtime.active_job_id && envelope.type !== 'job_started') {
+    if (envelope.type === 'engine_status' && envelope.data.saving === true) {
+      next = { ...snapshot, runtime: { ...snapshot.runtime } };
+      upsertSaving(next.runtime, id);
+      return next;
+    }
+    if (envelope.type === 'result_picture_ready') {
+      next = { ...snapshot, runtime: { ...snapshot.runtime } };
+      upsertSaving(next.runtime, id, {
+        width: Number(envelope.data.width ?? 0),
+        height: Number(envelope.data.height ?? 0),
+      });
+      return next;
+    }
+    if (envelope.type === 'preview_ready' || envelope.type === 'preview_failed') {
+      if (!snapshot.runtime.saving?.some((entry) => entry.job_id === id)) return snapshot;
+      next = { ...snapshot, runtime: { ...snapshot.runtime } };
+      if (envelope.type === 'preview_ready') {
+        updateSavingPreview(next.runtime, id, {
+          width: Number(envelope.data.width ?? 0),
+          height: Number(envelope.data.height ?? 0),
+          preview_url: previewUrlFromData(envelope.data),
+          preview_width: Number(envelope.data.preview_width ?? 0),
+          preview_height: Number(envelope.data.preview_height ?? 0),
+        });
+      } else {
+        updateSavingPreview(next.runtime, id, {
+          preview_url: '',
+          preview_width: 0,
+          preview_height: 0,
+        });
+      }
+      return next;
+    }
     if (!terminal) return snapshot;
     next = { ...snapshot, runtime: { ...snapshot.runtime } };
+    removeSaving(next.runtime, id);
     if (envelope.type === 'job_completed') {
       // The result shown after the batch belongs to last_output_path.
       next.runtime.last_output_path = String(envelope.data.output_path ?? '');
@@ -334,8 +428,6 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
   switch (envelope.type) {
     case 'worker_ready':
       next.runtime.worker = 'negotiating';
-      next.runtime.status_title = 'Checking engine';
-      next.runtime.status_detail = 'Negotiating a compatible inference protocol.';
       break;
     case 'engine_info':
       next.engine = data as unknown as AppSnapshot['engine'];
@@ -489,16 +581,20 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       // Editing names its phase; most of an edit happens outside the steps. A named phase (such
       // as writing the result) keeps its countdown too.
       {
-        const remaining = Number(data.estimated_remaining_seconds ?? 0);
+        const detail = data.detail ? String(data.detail) : '';
+        const isSavingDetail = /^saving the result\b/i.test(detail);
+        const remaining = isSavingDetail ? 0 : Number(data.estimated_remaining_seconds ?? 0);
         const eta = remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : '';
-        next.runtime.status_detail = data.detail
-          ? eta
-            ? `${String(data.detail).replace(/\.$/, '')}${eta}`
-            : String(data.detail)
-          : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+        next.runtime.status_detail = isSavingDetail
+          ? 'Saving the result…'
+          : detail
+            ? eta
+              ? `${detail.replace(/\.$/, '')}${eta}`
+              : detail
+            : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+        next.runtime.estimated_remaining_seconds = remaining;
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
-      next.runtime.estimated_remaining_seconds = Number(data.estimated_remaining_seconds ?? 0);
       next.runtime.throughput =
         next.runtime.elapsed_seconds > 0
           ? Number(data.completed_tiles ?? 0) / next.runtime.elapsed_seconds
@@ -593,8 +689,13 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
             : chunkText;
         next.runtime.throughput_unit = '';
       } else {
-        if (data.stage === 'saving')
-          next.runtime.status_detail = 'Finalizing video timing and audio…';
+        if (data.stage === 'saving') {
+          next.runtime.estimated_remaining_seconds = 0;
+          next.runtime.status_detail = 'Saving the result…';
+        } else if (data.stage === 'partial_finalizing') {
+          next.runtime.estimated_remaining_seconds = 0;
+          next.runtime.status_detail = 'Saving the finished part…';
+        }
         next.runtime.throughput_unit = 'frames/s';
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
@@ -750,8 +851,39 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = 'Benchmark failed';
       next.runtime.status_detail = String(data.error_message ?? 'The benchmark could not finish.');
       break;
+    case 'result_picture_ready': {
+      if (!eventJobId || eventJobId !== next.runtime.active_job_id) return snapshot;
+      upsertSaving(next.runtime, eventJobId, {
+        width: Number(data.width ?? 0),
+        height: Number(data.height ?? 0),
+      });
+      break;
+    }
+    case 'preview_ready': {
+      if (!eventJobId) return snapshot;
+      const updated = updateSavingPreview(next.runtime, eventJobId, {
+        width: Number(data.width ?? 0),
+        height: Number(data.height ?? 0),
+        preview_url: previewUrlFromData(data),
+        preview_width: Number(data.preview_width ?? 0),
+        preview_height: Number(data.preview_height ?? 0),
+      });
+      if (!updated) return snapshot;
+      break;
+    }
+    case 'preview_failed': {
+      if (!eventJobId) return snapshot;
+      const updated = updateSavingPreview(next.runtime, eventJobId, {
+        preview_url: '',
+        preview_width: 0,
+        preview_height: 0,
+      });
+      if (!updated) return snapshot;
+      break;
+    }
     case 'job_completed':
-    case 'video_job_completed':
+    case 'video_job_completed': {
+      const endedSaving = removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -761,9 +893,13 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.can_keep_partial = undefined;
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
-      // Drop a live video-frame thumbnail while the host decodes the final
-      // output. This prevents a transient comparison slider over one frame.
-      next.runtime.result_preview_data_url = '';
+      // Carry the saving picture across job_completed (for complete non-partial photos) so
+      // there is no blank flash before the saved file's preview replaces it; otherwise drop
+      // live thumbnails so video frames never act as a completed split result.
+      next.runtime.result_preview_data_url =
+        envelope.type === 'job_completed' && !data.partial && endedSaving?.preview_url
+          ? endedSaving.preview_url
+          : '';
       next.runtime.progress = 100;
       if (data.partial) {
         next.runtime.status_title = `Stopped, kept ${keptPart(next, envelope) || 'the finished part'}`;
@@ -778,7 +914,9 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       );
       next.runtime.estimated_remaining_seconds = 0;
       break;
+    }
     case 'job_cancelled':
+      removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -789,10 +927,12 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
       next.runtime.last_steps = null;
+      next.runtime.result_preview_data_url = '';
       next.runtime.status_title = 'Cancelled';
       next.runtime.status_detail = 'Temporary output was cleaned up.';
       break;
     case 'job_failed':
+      removeSaving(next.runtime, eventJobId || snapshot.runtime.active_job_id);
       next.runtime.active_job_id = '';
       next.runtime.frames_processed = 0;
       next.runtime.total_frames = 0;
@@ -803,6 +943,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
       next.runtime.last_steps = null;
+      next.runtime.result_preview_data_url = '';
       next.runtime.status_title = 'Could not finish';
       next.runtime.status_detail = String(data.error_message ?? 'Unknown worker error.');
       break;
@@ -816,7 +957,12 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       break;
     }
     case 'engine_status': {
-      if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
+      if (!next.runtime.active_job_id || String(data.job_id ?? '') !== next.runtime.active_job_id) {
+        break;
+      }
+      if (data.saving === true) {
+        upsertSaving(next.runtime, String(data.job_id ?? ''));
+      }
       const formatted = formatEngineStatus(String(data.message ?? ''), next);
       if (formatted === null) break;
       next.runtime.status_detail = formatted;
@@ -825,7 +971,9 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       }
       // The next progress tick replaces the detail line; the route note (a check, a GPU
       // slower than the CPU, part of a model on the CPU) stays until the job ends.
-      next.runtime.hardware_note = next.runtime.status_detail;
+      if (data.saving !== true) {
+        next.runtime.hardware_note = next.runtime.status_detail;
+      }
       break;
     }
     case 'warning':
