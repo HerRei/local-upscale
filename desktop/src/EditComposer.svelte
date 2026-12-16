@@ -12,6 +12,8 @@
   export let limit = 0;
   export let photo: MediaItem | undefined = undefined;
   export let several = false;
+  export let batchCount = 0;
+  export let paintedCount = 0;
   export let masked = false;
   export let painting = false;
   export let locked = false;
@@ -40,9 +42,11 @@
     ? 'Finish painting · Esc'
     : !photo
       ? 'Open a photo first.'
-      : masked
-        ? 'Change the mask'
-        : 'Paint where the edit applies';
+      : batchCount > 1 && paintedCount > 0
+        ? `Painted on ${paintedCount} of ${batchCount} photos. Each of those changes only inside its paint; the others are edited whole.`
+        : masked
+          ? 'Change the mask'
+          : 'Paint where the edit applies';
 
   function syncPromptHeight(): void {
     const el = field;

@@ -5,6 +5,7 @@
   import { tabFromKey } from './lib/keyboard';
   import {
     CANNOT_REMOVE,
+    CHAINED_EDIT_FAILED,
     EMPTY_QUEUE_ROW,
     followAllowed,
     interruptedReason,
@@ -754,7 +755,8 @@
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
-          class:several={run.lines.length > 1}
+          class:several={run.lines.length > 1 ||
+            Boolean(!inflight.has(media.id) && state.failed && state.chainedFailed)}
           class:dragging={draggingMediaId === media.id}
           class:drop-before={dropTarget?.mediaId === media.id && dropTarget.edge === 'before'}
           class:drop-after={dropTarget?.mediaId === media.id && dropTarget.edge === 'after'}
@@ -808,8 +810,17 @@
                   class="queue-state failed"
                   title={jobFailureSentence(state.failed.error_code, { name: media.name }) ||
                     plainFailureReason(state.failed.error) ||
-                    undefined}>Could not finish</small
-                >{:else if !inflight.has(media.id) && state.interrupted}<small
+                    undefined}
+                  >{state.failed.chained_from && state.failed.error === CHAINED_EDIT_FAILED
+                    ? CHAINED_EDIT_FAILED
+                    : 'Could not finish'}</small
+                >{#if state.chainedFailed}<small
+                    class="queue-state failed"
+                    title={plainFailureReason(state.chainedFailed.error) || CHAINED_EDIT_FAILED}
+                    >{state.chainedFailed.error === CHAINED_EDIT_FAILED
+                      ? CHAINED_EDIT_FAILED
+                      : 'Could not finish'}</small
+                  >{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
                 >{:else if !inflight.has(media.id) && state.cancelled}<small

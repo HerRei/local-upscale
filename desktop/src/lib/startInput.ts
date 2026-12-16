@@ -3,19 +3,24 @@ import {
   activeStepStages,
   effectiveVideoTask,
   isRestoreTask,
+  NOT_RAW_FORMAT,
   outputBitDepthFor,
   outputFormatKeepingAlpha,
   slowMotionApplies,
 } from './plan';
 import { recipeMatches } from './recipes';
-import type { StepDefinition } from './steps';
+import { STEPS, type StepDefinition } from './steps';
 import { hidesVideoSteps, takesTuning } from './videoEngines';
 import type {
   CapabilityInfo,
   CatalogManifest,
+  EditPlacement,
+  EditSpeed,
   FixStageSelection,
+  MediaItem,
   Recipe,
   StartBatchInput,
+  StartEditInput,
   TaskKind,
   UiSettings,
   VideoRange,
@@ -195,4 +200,121 @@ export function buildStartInput(
       ? { photo_bit_depth: settings.photo_bit_depth }
       : {}),
   };
+}
+
+/** Valid scale for a chained upscale after an edit (`2`, `3`, or `4`; defaults to `2`). */
+export function thenScaleFor(scale: number | undefined): 2 | 3 | 4 {
+  return scale === 3 || scale === 4 ? scale : 2;
+}
+
+/** Which photos in a batch carry stored Edit paint (`step_areas.edit`), with optional live overrides. */
+export function editMaskedPhotoIds(
+  media: readonly MediaItem[],
+  hasPaint?: (id: string) => boolean | undefined,
+): string[] {
+  return media
+    .filter((item) => {
+      const override = hasPaint?.(item.id);
+      if (override !== undefined) return override;
+      return (item.step_areas?.edit ?? 0) > 0;
+    })
+    .map((item) => item.id);
+}
+
+export interface BuildEditStartInputOptions {
+  mediaId?: string;
+  mediaIds?: string[];
+  modelId: string;
+  prompt: string;
+  runtimePath: string;
+  deviceId: string;
+  maxDimension: number;
+  steps: number;
+  speed?: EditSpeed;
+  acceptedTerms: boolean;
+  editTextEncoder?: EditPlacement;
+  editVae?: EditPlacement;
+  editVramLimitMb?: number;
+  editAllowAnySize?: boolean;
+  editAllowOverMinimum?: boolean;
+  referenceIds?: string[];
+  askOutputDirectory?: string;
+  launchIds?: string[];
+}
+
+/** Pure builder for the `StartEditInput` payload sent to `start_edit` and `estimate_edit`. */
+export function buildEditStartInput(
+  settings: UiSettings,
+  options: BuildEditStartInputOptions,
+): StartEditInput {
+  const ids = options.mediaIds?.length ? options.mediaIds : undefined;
+  const mediaId = options.mediaId ?? ids?.[0] ?? '';
+  const thenUpscale = Boolean(settings.then_upscale);
+  return {
+    media_id: mediaId,
+    ...(ids ? { media_ids: ids } : {}),
+    ...(thenUpscale ? { then_upscale: true, then_scale: thenScaleFor(settings.then_scale) } : {}),
+    model_id: options.modelId,
+    prompt: options.prompt.trim(),
+    runtime_path: options.runtimePath,
+    device: options.deviceId,
+    max_dimension: options.maxDimension,
+    steps: options.steps,
+    speed: options.speed ?? 'full',
+    seed: settings.edit_seed,
+    accepted_terms: options.acceptedTerms,
+    output_directory: settings.output_directory,
+    ...(options.askOutputDirectory ? { ask_output_directory: options.askOutputDirectory } : {}),
+    ...(options.launchIds?.length ? { launch_ids: options.launchIds } : {}),
+    ...(options.editTextEncoder !== undefined
+      ? { edit_text_encoder: options.editTextEncoder }
+      : {}),
+    ...(options.editVae !== undefined ? { edit_vae: options.editVae } : {}),
+    ...(options.editVramLimitMb !== undefined
+      ? { edit_vram_limit_mb: options.editVramLimitMb }
+      : {}),
+    ...(options.editAllowAnySize !== undefined
+      ? { edit_allow_any_size: options.editAllowAnySize }
+      : {}),
+    ...(options.editAllowOverMinimum !== undefined
+      ? { edit_allow_over_minimum: options.editAllowOverMinimum }
+      : {}),
+    ...(options.referenceIds?.length ? { reference_ids: options.referenceIds } : {}),
+  };
+}
+
+/**
+ * Stored Enhance settings adapted for the upscale chained after an edit: uses `then_scale`,
+ * clears `target_size`, drops mask-requiring steps (`remove`, `repair`) and `raw_denoise`,
+ * strips source-photo `mask_path`s, and converts DNG/FITS to 16-bit TIFF (mirrors host C10).
+ */
+export function chainedUpscaleSettings(
+  settings: UiSettings,
+  steps: readonly StepDefinition[] = STEPS,
+): UiSettings {
+  const maskRequired = new Set(steps.filter((step) => step.requires_mask).map((step) => step.id));
+  const rawFormat = settings.output_format === 'dng' || settings.output_format === 'fits';
+  return {
+    ...settings,
+    task: 'upscale',
+    output_scale: thenScaleFor(settings.then_scale),
+    target_size: null,
+    output_format: rawFormat ? NOT_RAW_FORMAT : settings.output_format,
+    output_bit_depth: rawFormat ? 16 : settings.output_bit_depth,
+    fix_stages: settings.fix_stages.map(({ mask_path: _mask, ...stage }) => stage),
+    step_stages: (settings.step_stages ?? [])
+      .filter((stage) => stage.step !== 'raw_denoise' && !maskRequired.has(stage.step))
+      .map(({ mask_path: _mask, ...stage }) => stage),
+  };
+}
+
+/** Pure builder for the chained upscale `StartBatchInput` used for time estimates. */
+export function buildChainedUpscaleInput(
+  rawSettings: UiSettings,
+  options: Omit<BuildStartInputOptions, 'task'>,
+): StartBatchInput {
+  return buildStartInput(chainedUpscaleSettings(rawSettings, options.steps), {
+    ...options,
+    task: 'upscale',
+  });
 }

@@ -155,6 +155,7 @@
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
+    resolvePlan,
     isSlowMotionResult,
     stageTargets,
     stepStagesReady,
@@ -257,8 +258,16 @@
     videoAvailability,
     videoModelsForJob,
   } from './lib/videoEngines';
-  import { buildStartInput } from './lib/startInput';
+  import {
+    buildChainedUpscaleInput,
+    buildEditStartInput,
+    buildStartInput,
+    chainedUpscaleSettings,
+    editMaskedPhotoIds,
+    thenScaleFor,
+  } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
+  import { combineEstimates } from './lib/timeText';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
@@ -1945,7 +1954,10 @@
     startMarked: queueSelection.some((media) => media.kind === 'image' && marksCount(media) > 0),
     plan,
   });
-  $: stepsReady = stepStagesReady(plan) && !startRepairDownload;
+  $: stepsReady =
+    stepStagesReady(plan) &&
+    !startRepairDownload &&
+    chainedUpscaleStages.every((stage) => stage.installed);
   $: fixesReady =
     fixPlanSupported &&
     imageFixes.every((selection) => {
@@ -2185,6 +2197,7 @@
     list: string;
     modelId: string;
     mediaIds: string[];
+    thenUpscale?: boolean;
     /** The jobs there were before the batch started; every later edit job of its photos is its. */
     before: Set<string>;
   } | null = null;
@@ -2196,19 +2209,28 @@
         editStepsFor(settings, editModel, editSpeedNow, editAddon),
         editSizeShown,
         settings.edit_seed,
+        Boolean(settings.then_upscale),
+        settings.then_upscale ? thenScaleFor(settings.then_scale) : 0,
       ])
     : '';
   $: mediaListKey = snapshot.media.map((media) => media.id).join('\n');
   $: editBatchDone = editBatch
     ? new Set(
-        snapshot.jobs
-          .filter(
+        editBatch.mediaIds.filter((mediaId) => {
+          const mine = snapshot.jobs.filter(
+            (job) => job.media_id === mediaId && !editBatch!.before.has(job.id),
+          );
+          if (editBatch!.thenUpscale) {
+            const chained = mine.filter((job) => Boolean(job.chained_from));
+            if (chained.length > 0) return chained.some((job) => job.status === 'completed');
+          }
+          return mine.some(
             (job) =>
               job.status === 'completed' &&
-              !editBatch!.before.has(job.id) &&
+              !job.chained_from &&
               (!job.model_id || job.model_id === editBatch!.modelId),
-          )
-          .map((job) => job.media_id),
+          );
+        }),
       )
     : new Set<string>();
   $: editBatchLeft =
@@ -3086,6 +3108,14 @@
     });
   }
   $: plan = $planState.stages;
+  $: chainedUpscaleStages =
+    settings.task === 'edit' && settings.then_upscale
+      ? resolvePlan(snapshot, chainedUpscaleSettings(settings), {
+          usingTemporalVideo: false,
+          features: snapshot.engine?.features ?? [],
+          stepModels: snapshot.edit.step_models ?? [],
+        })
+      : [];
   $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
   // The host estimates the same whole job Start would enqueue.
   const startEstimate = createStartEstimate();
@@ -3099,22 +3129,37 @@
   $: startWanted =
     !booting &&
     settings.task &&
-    settings.task !== 'edit' &&
+    (settings.task !== 'edit' || Boolean(settings.then_upscale)) &&
     $planState.status === 'ready' &&
     !startingJob &&
     !movingModels &&
     estimateSelection.length > 0 &&
-    estimateSelection.every((media) => media.probe_status === 'ready')
+    estimateSelection.every((media) => media.probe_status === 'ready') &&
+    (settings.task !== 'edit' ||
+      (!editReferenceReason &&
+        editInstructionReady &&
+        Boolean(editModel) &&
+        Boolean(editingDevice) &&
+        estimateSelection.every((media) => media.kind === 'image')))
       ? {
           mediaIds: estimateSelection.map((media) => media.id),
-          input: makeStartInput(
-            estimateSelection.map((media) => media.id),
-            settings.task,
-            settings.batch_mode,
-          ),
-          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${
-            startRepairDownload ? '0' : ''
-          }|${
+          input:
+            settings.task === 'edit'
+              ? buildChainedUpscaleInput(settings, {
+                  mediaIds: estimateSelection.map((media) => media.id),
+                  batchMode: settings.batch_mode,
+                  recipes: snapshot.recipes,
+                  catalog: snapshot.catalog,
+                  capabilities: snapshot.capabilities,
+                })
+              : makeStartInput(
+                  estimateSelection.map((media) => media.id),
+                  settings.task,
+                  settings.batch_mode,
+                ),
+          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${chainedUpscaleStages
+            .map((stage) => (stage.installed ? '1' : '0'))
+            .join('')}${startRepairDownload ? '0' : ''}|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
           }|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
         }
@@ -3149,12 +3194,18 @@
         }
       : null;
   $: editEstimate.want(editWanted);
+  // Keep after both `.want(...)` statements: `.want(null)` clears the estimate store synchronously
+  // during the same reactive flush, so reading `$editAnswer` / `$startAnswer` earlier would miss it.
+  $: effectiveEditAnswer = settings.then_upscale
+    ? combineEstimates($editAnswer, $startAnswer)
+    : $editAnswer;
+  $: effectiveEditSeconds = effectiveEditAnswer?.seconds ?? null;
   $: if ($planState.status === 'error' && !planErrorRecorded) {
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
   }
   $: downloads = pendingDownloads(
-    startRepairDownload ? [...plan, startRepairDownload] : plan,
+    [...plan, ...(startRepairDownload ? [startRepairDownload] : []), ...chainedUpscaleStages],
     $keptDownloadBytes,
   );
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
@@ -3273,8 +3324,8 @@
       ),
     };
   })();
-  $: planNeedsFile = plan.some((stage) => stage.needsFile);
-  $: planMissing = plan.some((stage) => stage.missing);
+  $: planNeedsFile = [...plan, ...chainedUpscaleStages].some((stage) => stage.needsFile);
+  $: planMissing = [...plan, ...chainedUpscaleStages].some((stage) => stage.missing);
   $: prepareReady =
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -3617,6 +3668,7 @@
     incompatibleNote,
     settings,
     runnableMedia,
+    editPaintedCount: editQueueablePaintedCount,
   });
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
@@ -4985,8 +5037,11 @@
     const pressedAt =
       pressedAtOverride ?? (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
     if (!flushTargetSizeDraft()) return;
+    const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
     if (isEngineBootingWorker(snapshot.runtime.worker)) {
-      optimisticRun = { count: batch ? Math.max(2, queueableMedia.length) : 1 };
+      optimisticRun = {
+        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+      };
       optimisticCancelled = false;
       ignoreCancelUntilMicrotask = true;
       pendingEngineStart = { kind: 'scope', batch, pressedAt };
@@ -4998,7 +5053,9 @@
     const immediateSwap =
       !canPrepare && settings.output_location !== 'ask' && (batch ? canStartAll : canStartOne);
     if (immediateSwap) {
-      optimisticRun = { count: batch ? Math.max(2, queueableMedia.length) : 1 };
+      optimisticRun = {
+        count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+      };
       optimisticCancelled = false;
       ignoreCancelUntilMicrotask = true;
       armRunThresholds();
@@ -7044,6 +7101,15 @@
       ? stepMarks(EDIT_MASK_STEP, editMaskHistory.strokes) > 0
       : (selectedImage.step_areas?.edit ?? 0) > 0),
   );
+  $: editPaintOverride = (id: string): boolean | undefined => {
+    const history = $paintHistories[paintKey(editMaskTarget, id)];
+    return history ? stepMarks(EDIT_MASK_STEP, history.strokes) > 0 : undefined;
+  };
+  $: editBatchCount = settings.task === 'edit' ? runnableMedia.length : 0;
+  $: editPaintedCount =
+    settings.task === 'edit' ? editMaskedPhotoIds(runnableMedia, editPaintOverride).length : 0;
+  $: editQueueablePaintedCount =
+    settings.task === 'edit' ? editMaskedPhotoIds(queueableMedia, editPaintOverride).length : 0;
   $: editMaskBounds =
     editMasked && selectedImage
       ? paintBounds(editMaskStrokes, {
@@ -7381,26 +7447,23 @@
     deviceId: string,
     promptOverride?: string,
   ): StartEditInput {
-    const promptText = promptOverride !== undefined ? promptOverride : editPrompt;
-    return {
-      media_id: mediaId,
-      model_id: model.model_id,
-      prompt: promptText.trim(),
-      runtime_path: editRuntime,
-      device: deviceId,
-      max_dimension: editSizeShown,
+    return buildEditStartInput(settings, {
+      mediaId,
+      modelId: model.model_id,
+      prompt: promptOverride !== undefined ? promptOverride : editPrompt,
+      runtimePath: editRuntime,
+      deviceId,
+      maxDimension: editSizeShown,
       steps: editStepsFor(settings, model, editSpeedNow, editAddon),
       speed: editSpeedNow ?? 'full',
-      seed: settings.edit_seed,
-      accepted_terms: Boolean(termsAccepted[model.model_id]),
-      output_directory: settings.output_directory,
-      edit_text_encoder: editExpertState.textEncoder,
-      edit_vae: editExpertState.vae,
-      edit_vram_limit_mb: editExpertState.vramLimitMb,
-      edit_allow_any_size: editExpertState.allowAnySize,
-      edit_allow_over_minimum: editExpertState.allowOverMinimum,
-      ...(editReferences.length ? { reference_ids: editReferences.map((ref) => ref.id) } : {}),
-    };
+      acceptedTerms: Boolean(termsAccepted[model.model_id]),
+      editTextEncoder: editExpertState.textEncoder,
+      editVae: editExpertState.vae,
+      editVramLimitMb: editExpertState.vramLimitMb,
+      editAllowAnySize: editExpertState.allowAnySize,
+      editAllowOverMinimum: editExpertState.allowOverMinimum,
+      referenceIds: editReferences.map((ref) => ref.id),
+    });
   }
 
   /**
@@ -7447,6 +7510,7 @@
                 list: mediaListKey,
                 modelId: editModel.model_id,
                 mediaIds: ids,
+                thenUpscale: Boolean(settings.then_upscale),
                 before,
               }
             : null;
@@ -8826,8 +8890,8 @@
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
-    startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
-    startAnswer: settings.task === 'edit' ? $editAnswer : $startAnswer,
+    startSeconds: settings.task === 'edit' ? effectiveEditSeconds : $startSeconds,
+    startAnswer: settings.task === 'edit' ? effectiveEditAnswer : $startAnswer,
     estimateScope:
       settings.task === 'edit' && editWanted
         ? { kind: 'edit', input: { ...editWanted.input, media_ids: editWanted.mediaIds } }
@@ -8843,6 +8907,8 @@
     editMaskPainting: Boolean($paintTarget && targetStep($paintTarget) === EDIT_MASK_STEP),
     editMaskBounds,
     editSeveral: queueSelection.length > 1,
+    editBatchCount,
+    editPaintedCount,
     editReferences,
     editDropCount: canDropEditReference ? dropPathsCount : 0,
     editDropping: canDropEditReference && droppingOverComposer,

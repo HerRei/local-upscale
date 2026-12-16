@@ -1842,6 +1842,19 @@ describe('Edit Lightning toggle', () => {
     );
   });
 
+  it('clears the edit cost line when Lightning is turned off and the full-speed edit has no estimate', async () => {
+    api.estimateEdit.mockImplementation(async (input) =>
+      input.speed === 'lightning' ? 140 : null,
+    );
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.settings.edit_speed = 'lightning';
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await user.click(lightningSwitch());
+    await waitFor(() => expect(document.querySelector('.foot-cost')).toBeNull(), { timeout: 3000 });
+  });
+
   it('opens the licence and source of the Lightning add-on through the edit link command', async () => {
     const user = await mountWith(qualitySnapshot(16, ['model', 'file']));
     await chooseMenuItem('view.models');
@@ -5148,6 +5161,126 @@ describe('LocalSR desktop interface', () => {
         (api.listenForStateChange.mock.calls[0][0] as () => void)();
         await waitFor(() =>
           expect(screen.queryByRole('button', { name: /^Edit the other/ })).toBeNull(),
+        );
+      });
+
+      it('adds chained upscale time and downloads, and keeps then_upscale on Edit the other N', async () => {
+        api.estimateEdit.mockImplementation(
+          async (input: StartEditInput) => 120 * (input.media_ids?.length ?? 1),
+        );
+        api.estimateStart.mockImplementation(async (mediaIds: string[]) => 60 * mediaIds.length);
+        const photos = [1, 2, 3].map((n) => ({
+          ...image(`p${n}`, n === 1),
+          ...(n === 1 ? { step_areas: { edit: 1 } } : {}),
+        }));
+        const snapshot = batch(photos);
+        snapshot.settings.batch_mode = true;
+        snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+        const upscaler = snapshot.catalog.models.find(
+          (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+        )!;
+        upscaler.installed = false;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+
+        // Before ticking Upscale the result, the Start button needs no upscale download and the time is edit-only.
+        await waitFor(() => expect(footCost()).toBe('about 6 min for 3 edits'), { timeout: 4000 });
+        expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
+        expect(startButtons()[1].getAttribute('title')).toBe(
+          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+        );
+
+        // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
+        await user.click(screen.getByRole('checkbox', { name: 'Upscale the result' }));
+        await waitFor(() => expect(footCost()).toBe('about 9 min for 3 edits'), { timeout: 4000 });
+        expect(startButtons()[1].textContent?.trim()).toMatch(
+          /^Download [\d.]+ MB, then edit all 3$/,
+        );
+
+        // Once installed, Edit all 3 sends then_upscale and then_scale, and Edit the other 2 keeps them.
+        upscaler.installed = true;
+        const stopped = structuredClone(snapshot);
+        stopped.settings.then_upscale = true;
+        stopped.settings.then_scale = 2;
+        stopped.catalog.models.find(
+          (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+        )!.installed = true;
+        api.refreshSnapshot.mockResolvedValueOnce(structuredClone(stopped));
+        (api.listenForStateChange.mock.calls[0][0] as () => void)();
+        await waitFor(() => expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3'));
+
+        const afterStop = structuredClone(stopped);
+        afterStop.jobs = [
+          {
+            id: 'up-1',
+            chained_from: 'ed-1',
+            media_id: 'p1',
+            media_name: 'p1.png',
+            media_kind: 'image',
+            status: 'completed',
+            progress: 100,
+            output_path: '/out/p1_up.png',
+            error: '',
+            created_at: 1,
+            model_id: 'realplksr_nomoswebphoto_x4',
+          },
+          {
+            id: 'ed-1',
+            media_id: 'p1',
+            media_name: 'p1.png',
+            media_kind: 'image',
+            status: 'completed',
+            progress: 100,
+            output_path: '/out/p1_ed.png',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+          {
+            id: 'ed-2',
+            media_id: 'p2',
+            media_name: 'p2.png',
+            media_kind: 'image',
+            status: 'cancelled',
+            progress: 0,
+            output_path: '',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+          {
+            id: 'ed-3',
+            media_id: 'p3',
+            media_name: 'p3.png',
+            media_kind: 'image',
+            status: 'cancelled',
+            progress: 0,
+            output_path: '',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+        ];
+        api.refreshSnapshot.mockResolvedValue(structuredClone(afterStop));
+        await user.click(screen.getByRole('button', { name: 'Edit all 3' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p1', 'p2', 'p3'],
+            then_upscale: true,
+            then_scale: 2,
+          }),
+        );
+
+        const rest = await screen.findByRole('button', { name: 'Edit the other 2' });
+        await user.click(rest);
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p2', 'p3'],
+            then_upscale: true,
+            then_scale: 2,
+          }),
         );
       });
     });

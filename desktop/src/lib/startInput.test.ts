@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import * as startInput from './startInput';
 import { buildStartInput } from './startInput';
-import type { UiSettings } from './types';
+import type { MediaItem, UiSettings } from './types';
 
 const settings = (): UiSettings => ({ ...demoSnapshot().settings, task: 'video' });
 
@@ -85,5 +86,114 @@ describe('the photo bit depth of a photo start', () => {
     expect('photo_bit_depth' in start({ photo_bit_depth: undefined })).toBe(false);
     expect(start({ photo_bit_depth: '8' }).photo_bit_depth).toBe('8');
     expect(start({ photo_bit_depth: '16' }).photo_bit_depth).toBe('16');
+  });
+});
+
+describe('W-13 batch edit and chained upscale start input', () => {
+  const photo = (id: string, extra: Partial<MediaItem> = {}): MediaItem => ({
+    id,
+    path: `/photos/${id}.jpg`,
+    name: `${id}.jpg`,
+    kind: 'image',
+    width: 1600,
+    height: 1200,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: '',
+    probe_status: 'ready',
+    error: '',
+    selected: id === 'a',
+    ...extra,
+  });
+
+  it("Edit all sends each photo's own mask and none for the unpainted", () => {
+    const mod = startInput as unknown as Record<string, (...args: unknown[]) => unknown>;
+    expect(typeof mod.editMaskedPhotoIds).toBe('function');
+    expect(typeof mod.buildEditStartInput).toBe('function');
+    expect(typeof mod.buildChainedUpscaleInput).toBe('function');
+
+    const media = [
+      photo('a', { step_areas: { edit: 2 }, remove_marks: 1 }),
+      photo('b', { remove_marks: 3, repair_marks: 2, step_areas: { text: 1 } }),
+      photo('c', { step_areas: { edit: 1 } }),
+    ];
+    expect(mod.editMaskedPhotoIds(media)).toEqual(['a', 'c']);
+
+    const snap = demoSnapshot();
+    const baseSettings: UiSettings = {
+      ...snap.settings,
+      task: 'edit',
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_seed: 42,
+      then_upscale: true,
+      then_scale: 3,
+      selected_model_id: 'hat_s_x4',
+      output_scale: 4,
+      target_size: { kind: 'long_edge', pixels: 4000 },
+      fix_stages: [{ fix: 'noise', model_id: 'scunet_color_real_psnr', mask_path: '/tmp/n.png' }],
+      step_stages: [
+        { step: 'remove', params: { remove_method: 'migan' }, mask_path: '/tmp/rm.png' },
+        { step: 'repair', mask_path: '/tmp/rp.png' },
+        { step: 'text', mask_path: '/tmp/txt.png' },
+        { step: 'sharpen', params: { amount: 0.4 }, mask_path: '/tmp/sh.png' },
+      ],
+    };
+
+    const editPayload = mod.buildEditStartInput(baseSettings, {
+      mediaIds: ['a', 'b', 'c'],
+      modelId: 'qwen_edit_2511_q2_k',
+      prompt: 'Remove the cable',
+      runtimePath: '/fixture/sd-cli',
+      deviceId: 'mps',
+      maxDimension: 512,
+      steps: 4,
+      speed: 'lightning',
+      acceptedTerms: true,
+    }) as Record<string, unknown>;
+    expect(editPayload).toMatchObject({
+      media_id: 'a',
+      media_ids: ['a', 'b', 'c'],
+      then_upscale: true,
+      then_scale: 3,
+    });
+
+    const plainPayload = mod.buildEditStartInput(
+      { ...baseSettings, then_upscale: false },
+      {
+        mediaIds: ['a', 'b', 'c'],
+        modelId: 'qwen_edit_2511_q2_k',
+        prompt: 'Remove the cable',
+        runtimePath: '/fixture/sd-cli',
+        deviceId: 'mps',
+        maxDimension: 512,
+        steps: 4,
+        speed: 'lightning',
+        acceptedTerms: true,
+      },
+    ) as Record<string, unknown>;
+    expect(plainPayload.then_upscale).toBeFalsy();
+    expect(plainPayload.then_scale).toBeUndefined();
+
+    // Chained upscale uses stored Enhance settings except Size, and drops source photo masks.
+    const chained = mod.buildChainedUpscaleInput(baseSettings, {
+      mediaIds: ['a', 'b', 'c'],
+      batchMode: true,
+      catalog: snap.catalog,
+      capabilities: snap.capabilities,
+    }) as Record<string, unknown>;
+    expect(chained.task).toBe('upscale');
+    expect(chained.output_scale).toBe(3);
+    expect('target_size' in chained).toBe(false);
+    expect(chained.fix_stages).toEqual([{ fix: 'noise', model_id: 'scunet_color_real_psnr' }]);
+    const stepNames = ((chained.step_stages as { step: string; mask_path?: string }[]) ?? []).map(
+      (s) => s.step,
+    );
+    expect(stepNames).not.toContain('remove');
+    expect(stepNames).not.toContain('repair');
+    expect(stepNames).toContain('sharpen');
+    for (const stage of (chained.step_stages as { mask_path?: string }[]) ?? []) {
+      expect(stage.mask_path).toBeUndefined();
+    }
   });
 });

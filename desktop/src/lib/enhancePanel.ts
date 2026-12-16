@@ -408,6 +408,8 @@ export interface EnhancePanelView {
   editMaskPainting?: boolean;
   editMaskBounds?: PaintBounds | null;
   editSeveral?: boolean;
+  editBatchCount?: number;
+  editPaintedCount?: number;
   editReferences?: readonly EditReference[];
   editDropCount?: number;
   editDropping?: boolean;

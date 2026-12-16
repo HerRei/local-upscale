@@ -2988,10 +2988,16 @@ function hostScript(scenario: Scenario): void {
               throw 'This edit is already in the queue.';
             }
           }
-          const added = ids.map((id) => {
+          const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+          const upscaleModel = snapshot.catalog.models.find(
+            (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+          );
+          const added: Json[] = [];
+          for (const id of ids) {
             const media = snapshot.media.find((item: Json) => item.id === id);
-            return {
-              id: `job-queued-${++appended}`,
+            const editId = `job-queued-${++appended}`;
+            added.push({
+              id: editId,
               media_id: id,
               media_name: media?.name ?? id,
               media_kind: 'image',
@@ -3006,8 +3012,27 @@ function hostScript(scenario: Scenario): void {
               kind: 'edit',
               label: editLabel(input.prompt),
               request_key: key,
-            };
-          });
+            });
+            if (input.then_upscale) {
+              added.push({
+                id: `job-queued-${++appended}`,
+                chained_from: editId,
+                media_id: id,
+                media_name: media?.name ?? id,
+                media_kind: 'image',
+                status: 'queued',
+                progress: 0,
+                elapsed_seconds: 0,
+                output_path: '',
+                error: '',
+                model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+                model_label: upscaleModel?.name ?? 'HAT-S ×4',
+                created_at: 1794160000 + appended,
+                kind: 'upscale',
+                label: `Upscale ${thenScale}×`,
+              });
+            }
+          }
           snapshot.jobs = [...added.reverse(), ...snapshot.jobs];
           emit('state-changed', null);
           return null;
@@ -3018,12 +3043,18 @@ function hostScript(scenario: Scenario): void {
         const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
         const run = ++editRuns;
         const list: Json[] = snapshot.media;
-        const jobs = ids.map((id, index) => {
+        const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+        const upscaleModel = snapshot.catalog.models.find(
+          (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+        );
+        const jobs: Json[] = [];
+        ids.forEach((id, index) => {
           const row = rows[index + 1];
           const status = row?.status ?? 'queued';
           const media = list.find((item: Json) => item.id === id);
-          return {
-            id: `job-edit-${run}-${index + 1}`,
+          const editId = `job-edit-${run}-${index + 1}`;
+          jobs.push({
+            id: editId,
             media_id: id,
             media_name: media?.name ?? id,
             media_kind: 'image',
@@ -3048,7 +3079,26 @@ function hostScript(scenario: Scenario): void {
                   seconds_per_unit: scenario.estimateEditSeconds,
                 }
               : {}),
-          };
+          });
+          if (input.then_upscale) {
+            jobs.push({
+              id: `job-upscale-${run}-${index + 1}`,
+              chained_from: editId,
+              media_id: id,
+              media_name: media?.name ?? id,
+              media_kind: 'image',
+              status: status === 'failed' ? 'failed' : 'queued',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: status === 'failed' ? 'Not started: the edit failed.' : '',
+              model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+              model_label: upscaleModel?.name ?? 'HAT-S ×4',
+              kind: 'upscale',
+              label: `Upscale ${thenScale}×`,
+              created_at: 1794170000 + run,
+            });
+          }
         });
         // The host lists the newest job first, and the jobs of one Start share its time.
         snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];

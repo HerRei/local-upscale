@@ -68,10 +68,20 @@ export function waitingOrder(jobs: JobRecord[]): Map<string, { i: number; n: num
   return new Map(waiting.map(({ job }, k) => [job.id, { i: k + 1, n: waiting.length }]));
 }
 
-/** What a job is called inside a row: `Edit "label"` always for an edit; an upscale or a restore
- *  only when its file has another job, so a plain queue reads as it always did. */
+/** Host failure text for a chained upscale skipped because its edit failed (C10 / W-13). */
+export const CHAINED_EDIT_FAILED = 'Not started: the edit failed.';
+
+/** Short row label for a chained upscale job (`Upscale 2× · after the edit`). */
+export function chainedUpscaleLabel(job: JobRecord): string {
+  return `${job.label || 'Upscale'} · after the edit`;
+}
+
+/** What a job is called inside a row: `Edit "label"` always for an edit; a chained upscale always
+ *  names its edit; an upscale or a restore only when its file has another job, so a plain queue
+ *  reads as it always did. */
 function kindMarker(job: JobRecord, several: boolean): string {
   if (job.kind === 'edit') return job.label ? `Edit "${job.label}"` : 'Edit';
+  if (job.chained_from) return chainedUpscaleLabel(job);
   if (!several) return '';
   if (job.kind === 'restore') return job.label || 'Restore';
   if (job.kind === 'upscale') return job.label || 'Upscale';
@@ -185,7 +195,11 @@ function rowRunFor(
       return {
         text: marker ? `${head} · ${marker}` : head,
         title: [
-          job.kind === 'edit' ? `${head} · Edit: ${job.label ?? ''}` : baseTitle,
+          job.kind === 'edit'
+            ? `${head} · Edit: ${job.label ?? ''}`
+            : job.chained_from
+              ? `${head} · ${chainedUpscaleLabel(job)}`
+              : baseTitle,
           job.estimate ? timeText(job.estimate, { form: 'line' }).title : '',
         ]
           .filter(Boolean)
@@ -242,6 +256,10 @@ function rowRunFor(
       const text = ['Edit', pctText, words].filter(Boolean).join(' · ');
       return withLines({ kind: 'running', progress, text, title });
     }
+    if (running.chained_from) {
+      const text = [chainedUpscaleLabel(running), pctText].filter(Boolean).join(' · ');
+      return withLines({ kind: 'running', progress, text, title });
+    }
     return withLines({
       kind: 'running',
       progress,
@@ -278,6 +296,7 @@ export interface QueueRowState {
   run: RowRun;
   worked: boolean;
   failed: JobRecord | undefined;
+  chainedFailed?: JobRecord | undefined;
   interrupted: JobRecord | undefined;
   cancelled: JobRecord | undefined;
 }
@@ -286,6 +305,7 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   run: idle,
   worked: false,
   failed: undefined,
+  chainedFailed: undefined,
   interrupted: undefined,
   cancelled: undefined,
 };
@@ -344,6 +364,17 @@ export function queueRowStates(
   for (const [id, own] of groups) {
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
+    let failed = latest?.status === 'failed' ? latest : undefined;
+    let chainedFailed: JobRecord | undefined;
+    if (failed?.chained_from) {
+      const parent = own.find((job) => job.id === failed!.chained_from && job.status === 'failed');
+      if (parent) {
+        chainedFailed = failed;
+        failed = parent;
+      }
+    } else if (failed) {
+      chainedFailed = own.find((job) => job.chained_from === failed!.id && job.status === 'failed');
+    }
     rows.set(id, {
       run: rowRunFor(own, id, activeJobId, order, hasRecentWork, live, multiJob),
       worked: own.some(
@@ -351,7 +382,8 @@ export function queueRowStates(
           ['starting', 'running', 'cancelling'].includes(job.status) ||
           (engineIds.has(job.id) && INFLIGHT.includes(job.status)),
       ),
-      failed: latest?.status === 'failed' ? latest : undefined,
+      failed,
+      chainedFailed,
       interrupted: latest?.status === 'interrupted' ? latest : undefined,
       cancelled: latest?.status === 'cancelled' ? latest : undefined,
     });
@@ -403,6 +435,7 @@ export function keepSameRows(
       before &&
       before.worked === row.worked &&
       before.failed === row.failed &&
+      before.chainedFailed === row.chainedFailed &&
       before.interrupted === row.interrupted &&
       before.cancelled === row.cancelled &&
       sameRun(before.run, row.run)
