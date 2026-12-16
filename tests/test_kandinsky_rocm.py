@@ -630,11 +630,16 @@ def test_pread_reader_peak_rss_stays_far_below_1gb_synthetic_file(tmp_path):
     file_size = path.stat().st_size
     assert file_size >= 1024 * 1024 * 1024
 
+    # Linux getrusage can carry the pytest parent's high-water mark across exec.
     code = (
         "import json, resource, sys\n"
         "from localsr.image_models.kandinsky_sr.safetensors_pread import iter_safetensors_pread\n"
         f"path = {str(path)!r}\n"
         "def rss_bytes():\n"
+        "    if sys.platform == 'linux':\n"
+        "        with open('/proc/self/status', encoding='utf-8') as status:\n"
+        "            high_water_mark = next(line for line in status if line.startswith('VmHWM:'))\n"
+        "        return int(high_water_mark.split()[1]) * 1024\n"
         "    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
         "    return rss if sys.platform == 'darwin' else rss * 1024\n"
         "before = rss_bytes()\n"
