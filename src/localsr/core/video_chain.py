@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import threading
 from collections import deque
@@ -806,7 +807,12 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
 def _native_scale_sdr_rgb(chw: np.ndarray) -> np.ndarray:
     # The tiled video engine writes into an interleaved allocation. Use that
     # allocation directly when handing the native-size frame to the encoder.
-    if chw.ndim == 3 and chw.dtype == np.uint8 and chw.shape[0] == 3:
+    if (
+        os.environ.get("LOCALSR_DISABLE_NATIVE_RGB_VIEW") != "1"
+        and chw.ndim == 3
+        and chw.dtype == np.uint8
+        and chw.shape[0] == 3
+    ):
         rgb = chw.transpose(1, 2, 0)
         if rgb.flags.c_contiguous:
             return rgb

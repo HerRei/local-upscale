@@ -18,8 +18,10 @@ import torch.nn.functional as F
 logger = logging.getLogger(__name__)
 
 DISABLE_ENV = "LOCALSR_DISABLE_FAST_CNN"
+DISABLE_ARCHS_ENV = "LOCALSR_DISABLE_FAST_CNN_ARCHS"
 DISABLE_PLKSR_FFT_ENV = "LOCALSR_DISABLE_PLKSR_FFT"
 DISABLE_METAL_KERNELS_ENV = "LOCALSR_DISABLE_FAST_CNN_METAL"
+ENABLE_SPAN_CONV_CAT_SPLIT_ENV = "LOCALSR_ENABLE_SPAN_CONV_CAT_SPLIT"
 
 _PLKSR_FFT_BSIZE = 64
 
@@ -432,7 +434,12 @@ def _optimize_span(network: torch.nn.Module) -> None:
         w = self.conv_cat.weight
         b = self.conv_cat.bias
         c = out_feature.shape[1]
-        if w.shape[1] == 4 * c and w.shape[2] == 1 and w.shape[3] == 1:
+        if (
+            os.environ.get(ENABLE_SPAN_CONV_CAT_SPLIT_ENV) == "1"
+            and w.shape[1] == 4 * c
+            and w.shape[2] == 1
+            and w.shape[3] == 1
+        ):
             key = (w.data_ptr(), w.device, w.dtype)
             cache = self.__dict__["_lsr_cat_weights"]
             parts = cache.get(key)
@@ -1001,6 +1008,14 @@ def _optimize_swinir_and_hat(network: torch.nn.Module) -> None:
             module.forward = types.MethodType(_fast_ocab, module)
 
 
+def _arch_disabled(arch: str) -> bool:
+    raw = os.environ.get(DISABLE_ARCHS_ENV, "")
+    if not raw:
+        return False
+    disabled = {item.strip().lower() for item in raw.split(",") if item.strip()}
+    return arch in disabled
+
+
 def optimize_model(model, architecture: str) -> None:
     """Apply inference-only graph/kernel optimizations to a loaded PyTorch SR model."""
     if _disabled():
@@ -1009,13 +1024,21 @@ def optimize_model(model, architecture: str) -> None:
     if not isinstance(network, torch.nn.Module):
         return
     arch = architecture.lower()
+    if _arch_disabled(arch):
+        return
     if arch in {"esrgan", "realesrgan"}:
+        if _arch_disabled("esrgan") or _arch_disabled("realesrgan") or _arch_disabled("rrdb"):
+            return
         _optimize_rrdb(network)
-    elif arch == "compact":
+    elif arch in {"compact", "realesrgan compact", "srvggnetcompact"}:
+        if _arch_disabled("compact") or _arch_disabled("realesrgan compact"):
+            return
         _optimize_compact(network)
     elif arch == "span":
         _optimize_span(network)
     elif arch in {"plksr", "realplksr"}:
+        if _arch_disabled("plksr") or _arch_disabled("realplksr"):
+            return
         _optimize_plksr(network)
     elif arch == "dat":
         _optimize_dat(network)

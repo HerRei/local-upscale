@@ -6,10 +6,18 @@ shuffle, added to a fixed Magic Kernel Sharp upscale of the input. Only torch is
 """
 
 import math
+import os
 
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+
+def _pulse_fast_disabled() -> bool:
+    return (
+        os.environ.get("LOCALSR_DISABLE_PULSE_FAST") == "1"
+        or os.environ.get("LOCALSR_DISABLE_FAST_CNN") == "1"
+    )
 
 
 def mks(x):
@@ -55,7 +63,12 @@ class PulseBlock(nn.Module):
         self.conv2 = nn.Conv2d(dim, dim, 3, padding=1, bias=False)
 
     def forward(self, x):
-        if self.training or torch.jit.is_tracing() or torch.onnx.is_in_onnx_export():
+        if (
+            self.training
+            or _pulse_fast_disabled()
+            or torch.jit.is_tracing()
+            or torch.onnx.is_in_onnx_export()
+        ):
             return x + self.conv2(F.relu(self.conv1(x)))
         return self.conv2(F.relu(self.conv1(x), inplace=True)).add_(x)
 
@@ -91,7 +104,12 @@ class PULSE(nn.Module):
 
     def forward(self, x):
         feat = self.stem(x)
-        if self.training or torch.jit.is_tracing() or torch.onnx.is_in_onnx_export():
+        if (
+            self.training
+            or _pulse_fast_disabled()
+            or torch.jit.is_tracing()
+            or torch.onnx.is_in_onnx_export()
+        ):
             feat = feat + self.body(feat)
             return self.base(x) + self.head(feat)
         feat = self.body(feat).add_(feat)

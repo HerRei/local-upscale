@@ -85,27 +85,31 @@ def test_compact_optimization_removes_hr_nearest_upsample_and_is_bit_exact(monke
     monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
     torch.manual_seed(148)
     ref = Compact(num_in_ch=3, num_out_ch=3, num_feat=16, num_conv=4, upscale=4).eval()
-    opt = copy.deepcopy(ref).eval()
-    fast_cnn.optimize_model(opt, "Compact")
-
     x = torch.rand(1, 3, 24, 28)
     with torch.no_grad():
         expected = ref(x)
-        counter = _OpCounter()
-        with counter:
-            actual = opt(x)
 
-    assert counter.counts["aten.upsample_nearest2d.vec"] == 0
-    assert counter.counts["aten.upsample_nearest2d.default"] == 0
-    assert torch.equal(actual, expected)
+    for arch_name in ("Compact", "RealESRGAN Compact"):
+        opt = copy.deepcopy(ref).eval()
+        fast_cnn.optimize_model(opt, arch_name)
+
+        with torch.no_grad():
+            counter = _OpCounter()
+            with counter:
+                actual = opt(x)
+
+        assert counter.counts["aten.upsample_nearest2d.vec"] == 0
+        assert counter.counts["aten.upsample_nearest2d.default"] == 0
+        assert torch.equal(actual, expected)
 
 
-def test_span_optimization_removes_concatenation_and_matches_reference(monkeypatch):
+def test_span_optimization_keeps_conv_cat_by_default_and_supports_opt_in_split(monkeypatch):
     from spandrel.architectures.SPAN import SPAN
 
     from localsr.core import fast_cnn
 
     monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(fast_cnn.ENABLE_SPAN_CONV_CAT_SPLIT_ENV, raising=False)
     torch.manual_seed(148)
     ref = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=16, upscale=2).eval()
     inference._fuse_span_once(ref)
@@ -115,12 +119,24 @@ def test_span_optimization_removes_concatenation_and_matches_reference(monkeypat
     x = torch.rand(1, 3, 24, 28)
     with torch.no_grad():
         expected = ref(x)
-        counter = _OpCounter()
-        with counter:
-            actual = opt(x)
+        counter_default = _OpCounter()
+        with counter_default:
+            actual_default = opt(x)
 
-    assert counter.counts["aten.cat.default"] == 0
-    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+    # Default on torch 2.15 keeps conv_cat intact (4x split regresses -1.86% on 2.15)
+    assert counter_default.counts["aten.cat.default"] == 1
+    assert hasattr(opt.block_1, "_lsr_orig_forward")
+    torch.testing.assert_close(actual_default, expected, rtol=1e-5, atol=1e-5)
+
+    # Opt-in switch enables zero-cat 4x 1x1 conv_cat split
+    monkeypatch.setenv(fast_cnn.ENABLE_SPAN_CONV_CAT_SPLIT_ENV, "1")
+    with torch.no_grad():
+        counter_split = _OpCounter()
+        with counter_split:
+            actual_split = opt(x)
+
+    assert counter_split.counts["aten.cat.default"] == 0
+    torch.testing.assert_close(actual_split, expected, rtol=1e-5, atol=1e-5)
 
 
 def test_plksr_overlap_save_fft_matches_direct_conv_and_preserves_group_norm_hooks(monkeypatch):
@@ -274,6 +290,44 @@ def test_disable_env_skips_fast_cnn(monkeypatch):
     with torch.no_grad(), counter:
         _ = model(x)
     assert counter.counts["aten.cat.default"] > 0
+
+
+def test_independent_switches_control_pulse_native_rgb_view_and_per_arch(monkeypatch):
+    from spandrel.architectures.ESRGAN import ESRGAN
+
+    from localsr.core import fast_cnn
+
+    # 1. PULSE fast forward disable switches
+    torch.manual_seed(148)
+    pulse = PULSE(dim=16, scale=4, n_blocks=2).eval()
+    x = torch.rand(1, 3, 16, 16)
+    for env_var in ("LOCALSR_DISABLE_PULSE_FAST", fast_cnn.DISABLE_ENV):
+        monkeypatch.delenv("LOCALSR_DISABLE_PULSE_FAST", raising=False)
+        monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+        monkeypatch.setenv(env_var, "1")
+        counter = _OpCounter()
+        with torch.no_grad(), counter:
+            _ = pulse(x)
+        assert counter.counts["aten.pixel_shuffle.default"] == 2
+
+    # 2. Native-scale SDR RGB zero-copy view disable switch
+    rng = np.random.default_rng(148)
+    hwc = rng.integers(0, 256, (12, 20, 3), dtype=np.uint8)
+    chw = hwc.transpose(2, 0, 1)
+    monkeypatch.setenv("LOCALSR_DISABLE_NATIVE_RGB_VIEW", "1")
+    copied = video_chain._native_scale_sdr_rgb(chw)
+    np.testing.assert_array_equal(copied, hwc)
+    assert not np.shares_memory(copied, hwc)
+
+    # 3. Per-architecture disable switch in fast_cnn
+    monkeypatch.delenv(fast_cnn.DISABLE_ENV, raising=False)
+    monkeypatch.setenv(fast_cnn.DISABLE_ARCHS_ENV, "esrgan,span")
+    rrdb = ESRGAN(num_filters=16, num_blocks=1, scale=2).eval()
+    fast_cnn.optimize_model(rrdb, "ESRGAN")
+    counter_rrdb = _OpCounter()
+    with torch.no_grad(), counter_rrdb:
+        _ = rrdb(x)
+    assert counter_rrdb.counts["aten.cat.default"] > 0
 
 
 def test_rgb_to_tensor_matches_reference_and_uses_inplace_scaling():
