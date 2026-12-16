@@ -304,3 +304,6 @@ media_id
 
 # On-demand MLX component runtime inspection helper (localsr.core.mlx_runtime, FIX-PLAN P6).
 describe_mlx_runtime
+
+# Post-download / prepare-on-select progress field serialized via asdict (protocol/messages.py).
+install_prepare

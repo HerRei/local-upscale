@@ -12179,19 +12179,23 @@ fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<Str
     if !features.iter().any(|feature| feature == "model_prepare") {
         return Ok(None);
     }
+    let extended = features
+        .iter()
+        .any(|feature| feature == "model_prepare_extended");
     let settings = lock(&state.settings)?.clone();
     let task = if settings.task.is_empty() {
         "upscale"
     } else {
         settings.task.as_str()
     };
-    if settings.safe_memory || matches!(task, "video" | "edit") {
+    if settings.safe_memory || task == "edit" || (task == "video" && !extended) {
         return Ok(None);
     }
     let mut input = preview_batch_input(state, &settings, None, task)?;
     if !input.fix_stages.is_empty()
         || cleanup_uses_native_runtime(state, &features, &input.step_stages)
-        || crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some()
+        || (!extended
+            && crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some())
     {
         return Ok(None);
     }
@@ -12221,39 +12225,207 @@ fn prepare_request_for(
     mut input: StartBatchInput,
     features: &[String],
 ) -> AppResult<Option<Value>> {
+    let extended = features
+        .iter()
+        .any(|feature| feature == "model_prepare_extended");
     // Settings a job would refuse leave nothing to prepare.
     let Ok(selection) = resolve_model_selection(state, &input) else {
         return Ok(None);
     };
-    let ModelSelection::Image {
-        path,
-        approved_checkpoint_sha256,
-        skip_upscale,
-        preprocess,
-        ..
-    } = &selection
-    else {
-        return Ok(None);
-    };
-    if *skip_upscale || path.is_empty() || !preprocess.is_empty() || Path::new(path).is_dir() {
-        return Ok(None);
-    }
-    apply_effective_tile_size(state, &mut input, &selection)?;
     let precision = if input.precision == "auto" && !features.iter().any(|f| f == "precision_auto")
     {
         "fp32".to_owned()
     } else {
         input.precision.clone()
     };
+    match &selection {
+        ModelSelection::Image {
+            model_id,
+            path,
+            approved_checkpoint_sha256,
+            skip_upscale,
+            preprocess,
+            ..
+        } => {
+            if *skip_upscale || path.is_empty() || !preprocess.is_empty() {
+                return Ok(None);
+            }
+            if Path::new(path).is_dir() {
+                if !extended {
+                    return Ok(None);
+                }
+                let kind = {
+                    let catalog = lock(&state.catalog)?;
+                    crate::catalog::photo_model(&catalog, model_id).map(|m| m.engine_kind.clone())
+                };
+                let Some(model_kind) = kind else {
+                    return Ok(None);
+                };
+                return Ok(Some(json!({"type": "prepare_request", "data": {
+                    "model_path": path,
+                    "bundle_dir": path,
+                    "model_id": model_id,
+                    "model_kind": model_kind,
+                    "device": input.device,
+                    "precision": precision,
+                    "tile_size": input.tile_size,
+                    "halo": input.halo,
+                    "neural_engine": input.neural_engine,
+                    "approved_checkpoint_sha256": approved_checkpoint_sha256,
+                }})));
+            }
+            apply_effective_tile_size(state, &mut input, &selection)?;
+            let mut data = json!({
+                "model_path": path,
+                "device": input.device,
+                "precision": precision,
+                "tile_size": input.tile_size,
+                "halo": input.halo,
+                "neural_engine": input.neural_engine,
+                "approved_checkpoint_sha256": approved_checkpoint_sha256,
+            });
+            if extended && !model_id.is_empty() {
+                data["model_id"] = json!(model_id);
+                data["model_kind"] = json!("spandrel_image");
+            }
+            Ok(Some(json!({"type": "prepare_request", "data": data})))
+        }
+        ModelSelection::Temporal {
+            model_id,
+            engine_kind,
+            bundle_dir,
+            ..
+        } => {
+            if !extended || bundle_dir.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(json!({"type": "prepare_request", "data": {
+                "model_path": bundle_dir,
+                "bundle_dir": bundle_dir,
+                "model_id": model_id,
+                "model_kind": engine_kind,
+                "device": input.device,
+                "precision": precision,
+                "tile_size": input.tile_size,
+                "halo": input.halo,
+                "neural_engine": input.neural_engine,
+                "approved_checkpoint_sha256": null,
+            }})))
+        }
+    }
+}
+
+/// One-time post-download preparation request (Core ML compile or MLX weight conversion) for
+/// a freshly downloaded catalog model, or None when no one-time Mac preparation applies.
+pub(crate) fn install_prepare_request(
+    state: &AppState,
+    model_id: &str,
+) -> AppResult<Option<Value>> {
+    if std::env::var("LOCALSR_POST_DOWNLOAD_PREPARE")
+        .ok()
+        .is_some_and(|v| v.trim() == "0")
+    {
+        return Ok(None);
+    }
+    let has_feature = lock(&state.engine)?.as_ref().is_some_and(|info| {
+        info.features
+            .iter()
+            .any(|feature| feature == "model_install_prepare")
+    });
+    if !has_feature {
+        return Ok(None);
+    }
+    let has_mps = lock(&state.capabilities)?
+        .devices
+        .iter()
+        .any(|d| d.device_type == "mps");
+    if !has_mps {
+        return Ok(None);
+    }
+    let catalog = lock(&state.catalog)?.clone();
+    if let Some(bundle) = crate::catalog::bundles(&catalog).find(|b| b.model_id == model_id) {
+        if matches!(bundle.engine_kind.as_str(), "kandinsky_sr" | "flashvsr") && bundle.installed {
+            let bundle_dir = state.model_root().join(&bundle.family);
+            return Ok(Some(json!({"type": "prepare_request", "data": {
+                "model_path": bundle_dir.to_string_lossy(),
+                "bundle_dir": bundle_dir.to_string_lossy(),
+                "model_id": model_id,
+                "model_kind": bundle.engine_kind,
+                "device": "mps",
+                "precision": "auto",
+                "tile_size": 256,
+                "halo": 32,
+                "neural_engine": true,
+                "approved_checkpoint_sha256": null,
+                "install_prepare": true,
+            }})));
+        }
+        return Ok(None);
+    }
+    let Some(model) = catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .find(|m| m.model_id == model_id && m.installed)
+    else {
+        return Ok(None);
+    };
+    let coreml_eligible = crate::estimate::supports_neural_engine(model)
+        || model.architecture == "PLKSR"
+        || model.model_id == "localsr_faces_x1";
+    if !coreml_eligible {
+        return Ok(None);
+    }
+    let model_path = model.installed_path.clone().unwrap_or_else(|| {
+        state
+            .model_root()
+            .join(&model.filename)
+            .to_string_lossy()
+            .into_owned()
+    });
+    let tile_size = if model.model_id == "localsr_faces_x1" {
+        512
+    } else {
+        DEFAULT_TILE_SIZE
+    };
+    let halo = if model.model_id == "localsr_faces_x1" {
+        0
+    } else {
+        model.recommended_halo.max(16)
+    };
     Ok(Some(json!({"type": "prepare_request", "data": {
-        "model_path": path,
-        "device": input.device,
-        "precision": precision,
-        "tile_size": input.tile_size,
-        "halo": input.halo,
-        "neural_engine": input.neural_engine,
-        "approved_checkpoint_sha256": approved_checkpoint_sha256,
+        "model_path": model_path,
+        "model_id": model_id,
+        "model_kind": "spandrel_image",
+        "device": "mps",
+        "precision": "auto",
+        "tile_size": tile_size,
+        "halo": halo,
+        "neural_engine": true,
+        "approved_checkpoint_sha256": null,
+        "install_prepare": true,
     }})))
+}
+
+/// Trigger one-time post-download preparation when the engine is idle, and clear any stale
+/// `last_prepare` dedupe slot so selecting the freshly installed model prepares immediately.
+pub(crate) fn trigger_post_download_prepare(state: &AppState, model_id: &str) {
+    if let Ok(mut last) = state.worker.last_prepare.lock() {
+        *last = None;
+    }
+    let idle = lock(&state.runtime)
+        .ok()
+        .is_some_and(|rt| rt.active_job_id.is_empty())
+        && lock(&state.database)
+            .ok()
+            .and_then(|db| db.has_inflight_jobs().ok())
+            .is_some_and(|inflight| !inflight);
+    if !idle {
+        return;
+    }
+    if let Ok(Some(request)) = install_prepare_request(state, model_id) {
+        let _ = crate::worker::send(state, &request);
+    }
 }
 
 /// The same settings ask again only after this long: many photos added at once ask once, and
@@ -12278,18 +12450,19 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     let settings = serde_json::to_value(&input)?;
     let now = std::time::Instant::now();
     {
-        let mut last = lock(&state.worker.last_prepare)?;
+        let last = lock(&state.worker.last_prepare)?;
         if last.as_ref().is_some_and(|(sent, at)| {
             *sent == settings && now.duration_since(*at) < PREPARE_AGAIN_AFTER
         }) {
             return Ok(());
         }
-        *last = Some((settings, now));
     }
     let Some(request) = prepare_request_for(state, input, &features)? else {
         return Ok(());
     };
-    crate::worker::send(state, &request)
+    crate::worker::send(state, &request)?;
+    *lock(&state.worker.last_prepare)? = Some((settings, now));
+    Ok(())
 }
 
 const DEFAULT_TILE_SIZE: u32 = 256;

@@ -165,6 +165,8 @@ class PreadSafetensorsReader:
         self._buffer = bytearray()
 
     def keys(self) -> list[str]:
+        if os.environ.get("LOCALSR_SAFETENSORS_COALESCE_MB", "16").strip() != "0":
+            return [name for name, _ in sorted(self._entries.items(), key=lambda item: item[1][2])]
         return list(self._entries.keys())
 
     def get_tensor(self, name: str, *, clone: bool = True) -> torch.Tensor:

@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from threading import Event
 
 import torch
 from torch import nn
 
-from localsr.image_models.kandinsky_sr.engine import _assign
 from localsr.image_models.kandinsky_sr.safetensors_pread import (
+    assign_module_tensor,
     iter_safetensors_pread,
     read_safetensors_header,
 )
+
+if os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() == "0":
+    from localsr.image_models.kandinsky_sr.engine import _assign
+else:
+    _assign = assign_module_tensor
 
 
 def load_safetensors(

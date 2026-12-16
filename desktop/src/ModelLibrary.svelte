@@ -1425,7 +1425,19 @@
 
   function downloadButtonLabel(entry: ModelDownloadStatus | undefined, sizeBytes: number): string {
     if (!entry) return `Download ${formatBytes(sizeBytes)}`;
+    if (entry.phase === 'preparing') return 'Preparing for this Mac, once';
     return entry.status === 'queued' ? 'Waiting…' : 'Downloading…';
+  }
+
+  function downloadRowStatus(entry: ModelDownloadStatus | undefined): string {
+    if (!entry) return '';
+    if (entry.phase === 'preparing') {
+      const pct = Math.round(entry.progress ?? 0);
+      return pct > 0 && pct < 100
+        ? `Preparing for this Mac, once · ${pct}%`
+        : 'Preparing for this Mac, once';
+    }
+    return entry.status === 'queued' ? 'Waiting' : 'Downloading';
   }
 
   function rightsLabel(model: CatalogModel): string {
@@ -1780,8 +1792,7 @@
             {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
             <div class="right">
               <b>{formatBytes(model.total_size_bytes)}</b>{#if dl}<span
-                  class:downloading={dl.status === 'downloading'}
-                  >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                  class:downloading={dl.status === 'downloading'}>{downloadRowStatus(dl)}</span
                 >{:else if dlError}<span class="error">Failed</span>{:else if model.installed}<span
                   class="ok">Installed</span
                 >{:else}<span>Not downloaded</span>{/if}
@@ -1888,8 +1899,7 @@
             {@render timeCellView(interpolationEstimate(model)?.cell)}
             <div class="right">
               <b>{formatBytes(model.total_size_bytes)}</b>{#if dl}<span
-                  class:downloading={dl.status === 'downloading'}
-                  >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                  class:downloading={dl.status === 'downloading'}>{downloadRowStatus(dl)}</span
                 >{:else if dlError}<span class="error">Failed</span>{:else if model.installed}<span
                   class="ok">Installed</span
                 >{:else}<span>Not downloaded</span>{/if}
@@ -1941,8 +1951,7 @@
             <div class="right">
               <b>{formatBytes(model.size_bytes)}</b>{#if downloadMap.get(model.model_id)}
                 {@const dl = downloadMap.get(model.model_id)}<span
-                  class:downloading={dl?.status === 'downloading'}
-                  >{dl?.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                  class:downloading={dl?.status === 'downloading'}>{downloadRowStatus(dl)}</span
                 >{:else if downloadErrors[model.model_id]}<span class="error">Failed</span
                 >{:else if model.installed}<span class="ok">Installed</span
                 >{:else if !model.automated_download_allowed}<span>Your file</span>{/if}

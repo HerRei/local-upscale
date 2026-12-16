@@ -1,6 +1,6 @@
 import { formatBytes } from './format';
 
-export type DownloadPhase = 'waiting' | 'downloading' | 'verifying';
+export type DownloadPhase = 'waiting' | 'downloading' | 'verifying' | 'preparing';
 
 const WINDOW_SECONDS = 10;
 const MIN_SAMPLE_GAP_SECONDS = 0.5;
@@ -164,6 +164,9 @@ export class DownloadDetail {
     if (this.phase === null) return '';
     if (this.phase === 'waiting') {
       return this.total > 0 ? formatBytes(this.total) : '';
+    }
+    if (this.phase === 'preparing') {
+      return 'Preparing for this Mac, once';
     }
     const size = progressBytes(this.done, this.total);
     if (this.phase === 'verifying') {

@@ -849,7 +849,7 @@ export interface ModelDownloadStatus {
   downloaded_bytes?: number;
   total_bytes?: number;
   /** Sent by 0.7.0 hosts; older hosts leave it out. */
-  phase?: 'downloading' | 'verifying';
+  phase?: 'downloading' | 'verifying' | 'preparing';
   /** Bytes that arrived over the network in this run, without a resumed part. */
   received_bytes?: number;
 }

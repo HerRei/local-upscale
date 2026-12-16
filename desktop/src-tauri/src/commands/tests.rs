@@ -17154,6 +17154,89 @@ fn sending_a_job_clears_last_prepare_so_selecting_again_prepares_again() {
     assert_eq!(receiver.try_iter().count(), 1);
 }
 
+#[test]
+fn failed_prepare_request_resolution_does_not_poison_last_prepare() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    // Mark the selected model uninstalled so prepare_request_for returns None.
+    let model_id = lock(&state.settings).unwrap().selected_model_id.clone();
+    let saved_path = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == model_id)
+            .unwrap();
+        model.installed = false;
+        model.installed_path.take()
+    };
+
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+    assert!(
+        lock(&state.worker.last_prepare).unwrap().is_none(),
+        "a prepare attempt that sent nothing must not poison the 60 s dedupe slot"
+    );
+
+    // Restoring the model (simulating a finished download) must prepare immediately.
+    {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == model_id)
+            .unwrap();
+        model.installed = true;
+        model.installed_path = saved_path;
+    }
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
+
+#[test]
+fn extended_prepare_supports_video_and_generative_photo_bundles() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("model_prepare_extended".into());
+    lock(&state.settings).unwrap().task = "video".into();
+    let video_req = prepare_request(&state).unwrap();
+    assert!(
+        video_req.is_some(),
+        "engine with model_prepare_extended should prepare video models"
+    );
+
+    // Post-download install_prepare builds a Core ML install-prepare request on Apple Silicon.
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("model_install_prepare".into());
+    let model_id = lock(&state.settings).unwrap().selected_model_id.clone();
+    {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == model_id)
+            .unwrap();
+        model.architecture = "SPAN".into();
+        model.shared_tile_statistics = false;
+    }
+    let install_req = install_prepare_request(&state, &model_id).unwrap();
+    assert!(
+        install_req
+            .as_ref()
+            .is_some_and(|req| req["data"]["install_prepare"] == true),
+        "expected install_prepare request for Core ML eligible checkpoint"
+    );
+}
+
 mod own_settings_and_queue_end {
     use super::*;
     use crate::types::EnhanceSettings;

@@ -195,23 +195,29 @@ class FlashVSRTinyPipeline:
                 raise FileNotFoundError(f"Missing model file: {p}")
 
         dit = WanModel(**WAN_1_3B_CONFIG)
-        load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
-
         lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
-        load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
-        dit.LQ_proj_in = lq_proj
-
         tcdecoder = build_tcdecoder(
             new_channels=(512, 256, 128, 128),
             dtype=target,
             new_latent_channels=16 + 768,
         )
-        tcd_sd = load_checkpoint_state_dict(tcd_path)
-        tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
-        load_torch_state_dict(tcdecoder, tcd_sd, dtype=target, strict=False)
-        del tcd_sd
-        gc.collect()
-        mx.clear_cache()
+
+        from .. import mlx_cache
+
+        loaded_from_cache = False
+        if mlx_cache.cache_enabled() and target == mx.bfloat16:
+            loaded_from_cache = mlx_cache.load_cached_into_modules(root, dit, lq_proj, tcdecoder)
+        if not loaded_from_cache:
+            load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
+            load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
+            tcd_sd = load_checkpoint_state_dict(tcd_path)
+            tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
+            load_torch_state_dict(tcdecoder, tcd_sd, dtype=target, strict=False)
+            del tcd_sd
+            gc.collect()
+            mx.clear_cache()
+
+        dit.LQ_proj_in = lq_proj
 
         pipe = cls(dit=dit, tcdecoder=tcdecoder, dtype=target)
         if init_cross_kv:

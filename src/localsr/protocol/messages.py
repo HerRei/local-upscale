@@ -652,6 +652,23 @@ class EngineStatus:
 
 
 @dataclass
+class ModelPrepareProgress:
+    """Progress and readiness of background model preparation (post-download or prepare-on-select)."""
+
+    model_id: str
+    phase: str  # "preparing" | "ready" | "skipped" | "failed"
+    progress: float = 0.0
+    message: str = ""
+    device: str = ""
+    precision: str = ""
+    neural_engine: bool = True
+    install_prepare: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_prepare_progress", "data": asdict(self)})
+
+
+@dataclass
 class JobCompleted:
     job_id: str
     elapsed_seconds: float = 0.0

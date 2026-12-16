@@ -475,11 +475,18 @@ def chunk_vae_attention(vae: nn.Module, chunk: int = VAE_ATTENTION_CHUNK) -> Non
 
 def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.Module:
     """The FLUX.1-schnell AutoencoderKL of the bundle."""
+    import os
+
     from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
     from safetensors.torch import load_file
 
-    vae = AutoencoderKL(**VAE_CONFIG)
-    vae.load_state_dict(load_file(str(path), device="cpu"), strict=True)
+    if os.environ.get("LOCALSR_META_INIT_LOAD", "1").strip() != "0":
+        with torch.device("meta"):
+            vae = AutoencoderKL(**VAE_CONFIG)
+        vae.load_state_dict(load_file(str(path), device="cpu"), strict=True, assign=True)
+    else:
+        vae = AutoencoderKL(**VAE_CONFIG)
+        vae.load_state_dict(load_file(str(path), device="cpu"), strict=True)
     # The same result as the release's attention, with a quarter of its score matrix at a time:
     # on an M1 Pro this took the peak of a 1024 px tile from 13.3 to 11.5 GB.
     chunk_vae_attention(vae)

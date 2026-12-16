@@ -5,6 +5,7 @@ Adapted from the Apache-2.0 VOSR reference inference by cswry/VOSR.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -15,7 +16,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from localsr.image_models.kandinsky_sr.engine import _release_cached
+if os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() == "0":
+    from localsr.image_models.kandinsky_sr.engine import _release_cached
+else:
+    from localsr.image_models.kandinsky_sr.safetensors_pread import (
+        release_device_cache as _release_cached,
+    )
 
 from .dino import DinoVisionTransformer
 from .dit import LightningDiT

@@ -72,6 +72,11 @@ pub struct WorkerControl {
     /// The settings the last prepare_request was made for and when, so adding many photos
     /// asks once (`commands::prepare_next_photo_job`).
     pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
+    /// Models currently loaded/prepared in the running worker `(model_id, device, precision,
+    /// neural_engine)` so `estimate::for_jobs` omits cold-load overhead when already warm.
+    pub warm_models: Mutex<HashSet<(String, String, String, bool)>>,
+    /// Models currently running post-download one-time preparation (`model_id -> (progress, message)`).
+    pub preparing_models: Mutex<HashMap<String, (f64, String)>>,
 }
 
 impl Default for WorkerControl {
@@ -99,6 +104,8 @@ impl Default for WorkerControl {
             run_job_ids: Mutex::new(Vec::new()),
             timed_stages: Mutex::new(HashMap::new()),
             last_prepare: Mutex::new(None),
+            warm_models: Mutex::new(HashSet::new()),
+            preparing_models: Mutex::new(HashMap::new()),
         }
     }
 }

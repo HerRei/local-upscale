@@ -336,3 +336,63 @@ fn apxh_11_mixed_whole_job_delta_keeps_the_weakest_source() {
     assert_eq!(delta.low, 0.0);
     assert!(delta.high > delta.seconds);
 }
+
+#[test]
+fn cold_load_overhead_is_omitted_once_model_is_warm_in_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    lock(&state.database)
+        .unwrap()
+        .insert_media("photo", "/in.png", "in.png", "image")
+        .unwrap();
+    let request = photo_request();
+    let catalog = lock(&state.catalog).unwrap().clone();
+    let work = &work_for(&catalog, &request, &photo())[0];
+    let mut measured = sample(&catalog, work, MeasuredSource::Job, speeds::now());
+    measured.point.seconds = 0.25;
+    measured.point.load_seconds = Some(6.0);
+    lock(&state.database)
+        .unwrap()
+        .record_speed(&measured)
+        .unwrap();
+
+    let cold = for_jobs(&state, &[(request.clone(), &photo())], false)
+        .unwrap()
+        .unwrap();
+    // Simulate a finished stage on this worker so the model is now resident/warm.
+    lock(&state.database)
+        .unwrap()
+        .insert_job("warm-1", "photo", &request.to_string())
+        .unwrap();
+    speeds::stage_started(
+        &state,
+        &json!({"job_id": "warm-1", "stage_index": 0, "model_id": "span_photo_x4"}),
+    );
+    speeds::stage_completed(
+        &state,
+        &json!({
+            "job_id": "warm-1",
+            "stage_index": 0,
+            "stage_kind": "upscale",
+            "timing": {
+                "seconds": 4.0,
+                "units": 16.0,
+                "unit": "out_mp",
+                "backend": "cpu",
+                "precision": "fp32",
+                "load_seconds": 6.0
+            }
+        }),
+    )
+    .unwrap();
+
+    let warm = for_jobs(&state, &[(request, &photo())], false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        cold.seconds - warm.seconds >= 5.0,
+        "expected warm estimate ({:.2}s) to omit cold load overhead from cold estimate ({:.2}s)",
+        warm.seconds,
+        cold.seconds
+    );
+}

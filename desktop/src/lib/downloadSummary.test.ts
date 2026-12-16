@@ -245,4 +245,24 @@ describe('DownloadRun', () => {
       ),
     );
   });
+
+  it('shows Preparing for this Mac, once while a downloaded model is preparing', () => {
+    const run = new DownloadRun();
+    run.observe(
+      [
+        {
+          model_id: 'noise',
+          status: 'downloading',
+          phase: 'preparing',
+          progress: 50,
+          downloaded_bytes: 30_000_000,
+          total_bytes: 30_000_000,
+        },
+      ],
+      2,
+    );
+    const line = run.line(2, name, size)!;
+    expect(line.detail).toContain('Preparing for this Mac, once');
+    expect(run.detail('noise', 2)).toContain('Preparing for this Mac, once');
+  });
 });

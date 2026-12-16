@@ -10,7 +10,7 @@ export interface DownloadLine {
 }
 
 type DownloadStatusInput = ModelDownloadStatus & {
-  phase?: 'downloading' | 'verifying';
+  phase?: 'downloading' | 'verifying' | 'preparing';
   received_bytes?: number;
 };
 
@@ -89,9 +89,11 @@ export class DownloadRun {
       const phase: DownloadPhase =
         item.status === 'queued'
           ? 'waiting'
-          : item.phase === 'verifying'
-            ? 'verifying'
-            : 'downloading';
+          : item.phase === 'preparing'
+            ? 'preparing'
+            : item.phase === 'verifying'
+              ? 'verifying'
+              : 'downloading';
       const done = itemDoneBytes(item, entry.totalBytes);
       const received =
         item.status === 'queued' ? 0 : (item.received_bytes ?? item.downloaded_bytes ?? done);
@@ -101,16 +103,24 @@ export class DownloadRun {
 
     const active = [...this.entries.values()].filter((entry) => entry.present && !entry.completed);
     const hasReceiving = active.some(
-      (entry) => entry.status.status === 'downloading' && entry.status.phase !== 'verifying',
+      (entry) =>
+        entry.status.status === 'downloading' &&
+        entry.status.phase !== 'verifying' &&
+        entry.status.phase !== 'preparing',
+    );
+    const hasPreparing = active.some(
+      (entry) => entry.status.status === 'downloading' && entry.status.phase === 'preparing',
     );
     const hasVerifying = active.some(
       (entry) => entry.status.status === 'downloading' && entry.status.phase === 'verifying',
     );
     const runPhase: DownloadPhase = hasReceiving
       ? 'downloading'
-      : hasVerifying
-        ? 'verifying'
-        : 'waiting';
+      : hasPreparing
+        ? 'preparing'
+        : hasVerifying
+          ? 'verifying'
+          : 'waiting';
 
     let runDone = 0;
     let runTotal = 0;
@@ -211,6 +221,7 @@ export class DownloadRun {
         const label = name(entry.modelId);
         if (entry.completed) return `${label} · 100%`;
         if (entry.status.status === 'queued') return `${label} · waiting`;
+        if (entry.status.phase === 'preparing') return `${label} · Preparing for this Mac, once`;
         if (entry.status.phase === 'verifying') return `${label} · verifying`;
         const entryPercent =
           entry.totalBytes > 0

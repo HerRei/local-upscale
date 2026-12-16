@@ -438,6 +438,18 @@ collection = COLLECT(
     name="engine",
 )
 
+# Precompile raw .py trees bundled in datas (e.g. seedvr2, flashvsr) so release
+# workers do not parse and compile source files on first cold start.
+import compileall  # noqa: E402
+
+_internal_dir = Path(DISTPATH) / "engine" / "_internal"
+for _raw_py_tree in (
+    _internal_dir / "localsr" / "video_models" / "seedvr2",
+    _internal_dir / "localsr" / "video_models" / "flashvsr",
+):
+    if _raw_py_tree.is_dir():
+        compileall.compile_dir(str(_raw_py_tree), optimize=1, quiet=1)
+
 # PyInstaller also copies OpenVINO's own libraries (libopenvino, its ONNX frontend, oneTBB)
 # to the top level when it assembles the folder. The frozen worker puts the top level first
 # on the library path, so the plugin would load that copy, and OpenVINO, which finds its
