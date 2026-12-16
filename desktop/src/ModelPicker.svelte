@@ -198,6 +198,10 @@
   .picker-option.chosen {
     background: var(--row-selected);
   }
+  /* On the selected row the muted preset pills need the full text colour to stay readable. */
+  .picker-option.chosen .pill {
+    color: var(--text);
+  }
   .picker-option:hover:not(:disabled) {
     background: var(--hover);
   }
