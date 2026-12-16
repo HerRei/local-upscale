@@ -6,6 +6,7 @@ import { systemPlatform } from './platform';
 import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AddFolderAdded,
+  AddFolderQuestion,
   AddFolderResponse,
   AppSnapshot,
   AutopilotPlanCost,
@@ -95,22 +96,37 @@ export async function chooseMediaFiles(): Promise<string[]> {
   return invoke<string[]>('choose_media_files');
 }
 
-export async function chooseMediaFolder(): Promise<{
-  paths: string[];
+export interface ChosenMediaFolder {
+  paths?: string[];
+  mediaIds?: string[];
+  mode?: 'sequence' | 'photos' | string;
   outputDirectory?: string;
   resultsLeftOut?: number;
   queueRunning?: boolean;
-} | null> {
+  question?: AddFolderQuestion;
+}
+
+export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   if (!isTauri()) return null;
   const selection = await invoke<string | null>('choose_media_folder');
   if (!selection) return null;
-  const result = await invoke<string[] | FolderScan>('scan_media_folder', {
-    path: selection,
-    withDetails: true,
+  const result = await invoke<AddFolderResponse | string[] | FolderScan>('add_folder', {
+    folder: selection,
   });
-  // Older hosts answer with the original array and have the original folder behaviour.
+  // Older hosts answer with the original array or FolderScan and have the original folder behaviour.
   if (Array.isArray(result))
     return { paths: result, outputDirectory: await join(selection, 'LocalSR Results') };
+  if ('question' in result) {
+    return { question: result };
+  }
+  if ('media_ids' in result) {
+    return {
+      mediaIds: result.media_ids,
+      mode: result.mode,
+      outputDirectory: result.output_directory,
+      resultsLeftOut: result.results_left_out,
+    };
+  }
   return {
     paths: result.paths,
     outputDirectory: result.output_directory,
@@ -433,6 +449,12 @@ export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<v
 export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
   invoke('reorder_queue', { jobIds });
 export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
+export const previewEditMemory = (
+  device: string,
+  candidates: import('./editing').EditPreviewCandidate[],
+  runtimePath: string,
+): Promise<import('./editing').EditMemoryPreviewReply> =>
+  invoke('preview_edit_memory', { device, candidates, runtimePath });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
 export interface AddEditReferencesResult {
   added: number;
@@ -549,9 +571,9 @@ export async function openUserGuide(): Promise<void> {
   if (isTauri()) await invoke('open_user_guide');
 }
 
-/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm). */
-export async function openDownloadPage(): Promise<void> {
-  if (isTauri()) await invoke('open_download_page');
+/** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm), or a C23 portable download URL. */
+export async function openDownloadPage(url?: string): Promise<void> {
+  if (isTauri()) await invoke('open_download_page', url ? { url } : undefined);
 }
 
 /** A portable copy's data folder in the system's file manager; the host knows the folder. */

@@ -15,6 +15,7 @@
     { "$ref": "#/$defs/jobRequest" },
     { "$ref": "#/$defs/imageBatchRequest" },
     { "$ref": "#/$defs/editJobRequest" },
+    { "$ref": "#/$defs/editMemoryPreviewRequest" },
     { "$ref": "#/$defs/videoJobRequest" },
     { "$ref": "#/$defs/benchmarkRequest" },
     { "$ref": "#/$defs/cancelRequest" },
@@ -44,6 +45,25 @@
               "description": "Queued photos sharing one model and every setting; each keeps its own job_id, paths and terminal message. Sent only to engines that list the image_batch_v1 feature.",
               "items": { "$ref": "#/$defs/jobRequest/allOf/1/properties/data" }
             }},
+            "additionalProperties": false
+          }
+        }}
+      ]
+    },
+    "editMemoryPreviewRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        { "properties": {
+          "type": { "const": "edit_memory_preview_request" },
+          "data": {
+            "type": "object",
+            "required": ["request_id", "device", "candidates"],
+            "properties": {
+              "request_id": { "type": "string", "minLength": 1 },
+              "device": { "type": "string", "minLength": 1 },
+              "runtime_path": { "type": ["string", "null"] },
+              "candidates": { "type": "array", "items": { "type": "object" } }
+            },
             "additionalProperties": false
           }
         }}
@@ -94,6 +114,7 @@
               "edit_vram_limit_mb": { "type": "integer", "minimum": 0, "default": 0 },
               "edit_allow_any_size": { "type": "boolean", "default": false },
               "edit_allow_over_minimum": { "type": "boolean", "default": false },
+              "edit_exact_size": { "type": "boolean", "default": false },
               "speed": {
                 "enum": ["full", "lightning"], "default": "full",
                 "description": "lightning applies the model family's 4-step LoRA with its own steps and guidance; sent only to engines that list the edit_lightning feature."
@@ -850,6 +871,7 @@
                 "preview_failed",
                 "model_speeds",
                 "photo_plan",
+                "edit_memory_preview",
                 "speed_probe_item",
                 "speed_probe_done",
                 "scan_check",

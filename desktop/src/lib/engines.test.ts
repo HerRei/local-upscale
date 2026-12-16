@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
   engineDisplayName,
+  engineErrorActions,
   engineListRows,
   engineShortName,
   engineUsable,
@@ -321,5 +322,55 @@ describe('engine helpers', () => {
     };
     expect(recommendedEngineOffer(qnnEngines, snapshot.settings)).toBeNull();
     expect(engineListRows(qnnEngines).map((row) => row.label)).toEqual(['Snapdragon (QNN)']);
+  });
+
+  it('an unreachable error names both hosts', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com', 'github.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(plainEngineError(JSON.stringify(coded))).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com or github.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks them.',
+      hosts: ['localsr.com', 'github.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('one host', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com. Check your connection, or a firewall or antivirus that blocks it.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks it.',
+      hosts: ['localsr.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('an uncoded error keeps the old sentence', () => {
+    expect(plainEngineError('network error: error sending request for url (https://x)')).toBe(
+      'Could not reach the download server. Check your internet connection and try again.',
+    );
+    expect(
+      engineErrorActions('network error: error sending request for url (https://x)'),
+    ).toBeNull();
   });
 });

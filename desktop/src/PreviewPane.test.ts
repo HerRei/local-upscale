@@ -4970,3 +4970,130 @@ describe('W-16 and W-17 paint bar', () => {
     expect(chip.textContent?.trim()).toBe(rowText);
   });
 });
+
+describe('W-20: image sequence playback copy', () => {
+  const sequenceMedia = (overrides: Partial<MediaItem> = {}): MediaItem => ({
+    id: 'seq-1',
+    path: '/shots/frames',
+    name: 'frames',
+    kind: 'video',
+    width: 1280,
+    height: 720,
+    frame_count: 240,
+    fps: 24,
+    duration_seconds: 10,
+    image_sequence: true,
+    sequence_fps: null,
+    preview_data_url: 'data:image/jpeg;base64,firstframe',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+    ...overrides,
+  });
+
+  it('a sequence shows its first frame and the progress of its playback copy', () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'making', progress: 40 },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const img = container.querySelector<HTMLImageElement>('img.source-image');
+    expect(img?.getAttribute('src')).toBe('data:image/jpeg;base64,firstframe');
+    expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(document.getElementById('help-preview')?.textContent).toContain(
+      'LocalSR plays a small copy of the frames. The result is made from the frames themselves.',
+    );
+  });
+
+  it('with the copy ready the transport shows and counts frames', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'ready', progress: 100, url: 'http://127.0.0.1/proxy.mp4' },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const transport = await waitFor(() => {
+      const group = screen.getByRole('group', { name: 'Video playback controls' });
+      return group;
+    });
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'http://127.0.0.1/proxy.mp4',
+    );
+    expect(within(transport).getByText('frame 1 of 240')).toBeTruthy();
+    expect(within(transport).getByText('0:10')).toBeTruthy();
+  });
+
+  it('Stop leaves the first frame and a way to start again', async () => {
+    const onCancelSequenceProxy = vi.fn();
+    const onMakeSequenceProxy = vi.fn();
+    const view = render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'making', progress: 40 },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+      onCancelSequenceProxy,
+      onMakeSequenceProxy,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(onCancelSequenceProxy).toHaveBeenCalledWith('seq-1');
+
+    await view.rerender({
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'none', progress: 0 },
+      }),
+      onCancelSequenceProxy,
+      onMakeSequenceProxy,
+    });
+    expect(view.container.querySelector('img.source-image')).toBeTruthy();
+    expect(screen.getByText('Shown by its first frame.')).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Make a playback copy' });
+    expect(retry.classList.contains('link-button')).toBe(true);
+    await fireEvent.click(retry);
+    expect(onMakeSequenceProxy).toHaveBeenCalledWith('seq-1');
+  });
+
+  it('failed playback copy shows the host sentence as title and lets the user retry', () => {
+    render(PreviewPane, {
+      selectedMedia: sequenceMedia({
+        proxy: { state: 'failed', progress: 0, message: 'Frame 3 could not be read.' },
+      }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    const note = screen.getByText('Shown by its first frame.');
+    expect(note.getAttribute('title')).toBe('Frame 3 could not be read.');
+    expect(screen.getByRole('button', { name: 'Make a playback copy' })).toBeTruthy();
+  });
+
+  it('a sequence of fewer than 2 frames shows as a photo without a playback copy bar', () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: sequenceMedia({ frame_count: 1, proxy: { state: 'none', progress: 0 } }),
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    expect(container.querySelector('img.source-image')).toBeTruthy();
+    expect(screen.queryByText(/Making a playback copy/)).toBeNull();
+    expect(screen.queryByText('Shown by its first frame.')).toBeNull();
+  });
+});
+
+describe('W-22 #10: VideoTransport end label', () => {
+  it('rounds an 11.6 s clip end label to 0:12', async () => {
+    const { default: VideoTransport } = await import('./VideoTransport.svelte');
+    render(VideoTransport, {
+      currentTime: 0,
+      duration: 11.6,
+      toggle: vi.fn(),
+      seek: vi.fn(),
+      nextRate: vi.fn(),
+    });
+    expect(screen.getByText('0:12')).toBeTruthy();
+  });
+});

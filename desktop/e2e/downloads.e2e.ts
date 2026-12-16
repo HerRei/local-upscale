@@ -446,4 +446,44 @@ test.describe('downloads', () => {
       ).toBeGreaterThanOrEqual(4.5);
     });
   }
+
+  test('engine download with both hosts down', async ({ page }) => {
+    const portableUrl = 'https://localsr.com/download/#portable';
+    await openApp(page, {
+      ...ready,
+      unreachableHosts: {
+        hosts: ['localsr.com', 'github.com'],
+        portableUrl,
+      },
+    });
+
+    const card = page.locator('.engine-recommendation-card');
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'Download' }).click();
+
+    await expect(card).toContainText('Could not reach localsr.com or github.com.');
+    await expect(card).toContainText(
+      'Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    const tryAgain = card.getByRole('button', { name: 'Try again' });
+    const portable = card.getByRole('button', { name: 'Portable download' });
+    const notNow = card.getByRole('button', { name: 'Not now' });
+    await expect(tryAgain).toBeVisible();
+    await expect(portable).toBeVisible();
+    await expect(portable).toHaveAttribute(
+      'title',
+      'Opens the download page for the portable copy, which has its engine inside.',
+    );
+    await expect(notNow).toBeVisible();
+
+    await tryAgain.click();
+    await expect.poll(async () => (await hostCalls(page, 'install_engine')).length).toBe(2);
+
+    await portable.click();
+    await expect.poll(async () => (await hostCalls(page, 'open_download_page')).length).toBe(1);
+    expect((await hostCalls(page, 'open_download_page'))[0].args).toEqual({ url: portableUrl });
+
+    await notNow.click();
+    await expect(card).toHaveCount(0);
+  });
 });

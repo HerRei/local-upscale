@@ -14,6 +14,7 @@
     DEREFLECT_STEP,
     dereflectChosen,
     dereflectDefault,
+    dereflectDevice,
     dereflectDownload,
     dereflectMissing,
     dereflectFit,
@@ -24,7 +25,7 @@
     dereflectSizeName,
     dereflectStage,
   } from './lib/dereflect';
-  import { EDIT_FIT_LABELS, editDevice } from './lib/editing';
+  import { EDIT_FIT_LABELS } from './lib/editing';
   import {
     displayName,
     fitFor,
@@ -236,7 +237,7 @@
     (selection) => selection.step === DEREFLECT_STEP,
   );
   $: reflectionListed = features.includes(DEREFLECT_FEATURE);
-  $: reflectionDevice = editDevice(capabilities, settings);
+  $: reflectionDevice = dereflectDevice(capabilities, settings.device_id);
   $: reflectionFits = dereflectFit(reflectionSizes, capabilities, reflectionDevice) === 'some';
   $: reflectionNeed = dereflectNeed(reflectionSizes, reflectionDevice);
   $: reflectionChosen = dereflectChosen(reflectionSizes, reflectionEntry);
@@ -1369,6 +1370,8 @@
               <button
                 class="link-button"
                 type="button"
+                disabled={settingsLocked}
+                title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
                 on:click={() => {
                   close(true);
                   if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);

@@ -185,6 +185,7 @@
       };
     }
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
+    if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
       return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
     if (view.folderScanNote)
@@ -322,7 +323,7 @@
           });
           items.push({
             id: 'preview-section',
-            label: 'A few seconds of video',
+            label: 'Preview section',
             shortcut: '⇧P',
             disabled: view.sectionDisabled,
             title: view.sectionDisabledReason || undefined,
@@ -550,7 +551,7 @@
                   void actions.openSectionPreview();
                 }}
               >
-                <span>A few seconds of video</span>
+                <span>Preview section</span>
                 <kbd>⇧P</kbd>
               </button>
             </div>

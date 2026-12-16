@@ -1,3 +1,4 @@
+import editMemoryCases from '../../tests/fixtures/edit_memory_cases.json';
 // @vitest-environment jsdom
 
 import { emptyUpdateStatus, updateDialogOpen, updateState } from './lib/updates';
@@ -138,6 +139,28 @@ const api = vi.hoisted(() => ({
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
   addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
+  addFolder: vi.fn(
+    async (
+      _folder: string,
+      _replace?: boolean,
+    ): ReturnType<typeof import('./lib/api').addFolder> => {
+      throw 'selected path is not a directory';
+    },
+  ),
+  addFolderAs: vi.fn(
+    async (
+      _folder: string,
+      _mode: 'sequence' | 'photos',
+      _remember: boolean,
+      _replace?: boolean,
+    ): ReturnType<typeof import('./lib/api').addFolderAs> => ({
+      media_ids: [],
+      mode: 'photos',
+      results_left_out: 0,
+    }),
+  ),
+  reorderQueue: vi.fn(async (jobIds: string[]): Promise<string[]> => jobIds),
+  removeQueued: vi.fn(async (_jobId: string): Promise<void> => undefined),
   addRequestMedia: vi.fn(async (_paths: string[], _launchId?: string): Promise<string[]> => []),
   approveUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<string[]> => []),
   dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
@@ -257,6 +280,15 @@ const api = vi.hoisted(() => ({
     async (_mediaIds: string[], _input: StartBatchInput): Promise<number | null> => null,
   ),
   estimateEdit: vi.fn(async (_input: StartEditInput): Promise<number | null> => null),
+  previewEditMemory:
+    vi.fn<
+      (
+        device: string,
+        candidates: import('./lib/editing').EditPreviewCandidate[],
+        runtimePath: string,
+      ) => Promise<import('./lib/editing').EditMemoryPreviewReply>
+    >(),
+
   modelTimes: vi.fn(async () => []),
   improveEstimate: vi.fn(async () => 'speed-probe-test'),
   cancelImproveEstimate: vi.fn(async () => undefined),
@@ -350,6 +382,8 @@ const api = vi.hoisted(() => ({
   ),
   cancelTextDetect: vi.fn(async () => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
+  makeSequenceProxy: vi.fn(async (_mediaId: string) => ({ state: 'making' as const, progress: 0 })),
+  cancelSequenceProxy: vi.fn(async (_mediaId: string) => undefined),
   openUserGuide: vi.fn(async () => undefined),
   openLicencesPage: vi.fn(async () => undefined),
   openSourcePage: vi.fn(async () => undefined),
@@ -870,6 +904,82 @@ describe('Update switches', () => {
 });
 
 describe('Edit task', () => {
+  it('keeps the prompt and an explicit size when live memory drops below that size', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.settings.edit_model_id = 'qwen_edit_2511_q6_k';
+    snapshot.settings.edit_speed = 'full';
+    snapshot.settings.edit_max_dimension = 768;
+    snapshot.capabilities.system_ram_available = 24 * 1024 ** 3;
+    snapshot.engine!.features.push('edit_memory_preview');
+    const refused: import('./lib/editing').EditMemoryPreview = {
+      model_id: 'qwen_edit_2511_q6_k',
+      device: 'mps',
+      plan: null,
+      automatic: true,
+      reason: 'host_memory',
+      message: '768 px needs more free memory. Use 512 px.',
+      required_bytes: 26 * 1024 ** 3,
+      available_ram: 24 * 1024 ** 3,
+      available_gpu: 0,
+      missing_bytes: 0,
+      ceiling: 768,
+      smaller_size: 512,
+      sizes: [512],
+    };
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: [
+        candidates[0]?.max_dimension === 512
+          ? {
+              ...refused,
+              reason: '',
+              message: '',
+              smaller_size: null,
+              plan: {
+                max_dimension: 512,
+                required_ram: 20 * 1024 ** 3,
+                reserve_ram: 4 * 1024 ** 3,
+                gpu_budget: 20 * 1024 ** 3,
+                text_encoder: 'cpu',
+                vae: 'cpu',
+                offload: true,
+              },
+            }
+          : refused,
+      ],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    const prompt = screen.getByLabelText('What to change');
+    await user.type(prompt, 'Keep the framing.');
+    await waitFor(() =>
+      expect(screen.getByText(/768 px needs more free memory. Use 512 px./)).toBeTruthy(),
+    );
+    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((prompt as HTMLTextAreaElement).value).toBe('Keep the framing.');
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_max_dimension: 512 }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Use 512 px' }));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          max_dimension: 512,
+          model_id: 'qwen_edit_2511_q6_k',
+          prompt: 'Keep the framing.',
+        }),
+      ),
+    );
+  });
+
   it('sits beside Upscale & restore, takes a prompt and sends one editing job', async () => {
     // 36 GB: the Qwen editor fits within the share of memory a default may use.
     const user = await mountWith(editSnapshot(36));
@@ -959,14 +1069,62 @@ describe('Edit task', () => {
     );
   });
 
-  it('says plainly when no bundle fits this computer', async () => {
-    const user = await mountWith(editSnapshot(8));
+  it('leaves the editor unselected on an 8 GB Mac', async () => {
+    const snapshot = editSnapshot(8);
+    snapshot.engine!.features.push('edit_memory_preview');
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'Mac 8')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ')).toContain(
-      'FLUX.2 klein 4B · Q4_0 needs 16 GB of unified memory and this Mac has 8 GB of unified memory. No listed model fits this computer yet.',
+      'Edit needs 16 GB of memory on this Mac. Use Fix.',
     );
     expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_model_id: 'flux2_klein_4b_q4_0' }),
+    );
+  });
+
+  it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'dml:0')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device: 'cpu',
+          model_id: 'mage_flow_edit_turbo_q6_k',
+          max_dimension: 512,
+        }),
+      ),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'cpu' }),
+    );
   });
 
   it('allows small edit models on a 4 GB GPU and lets over-minimum models run with a warning when enabled', async () => {
@@ -1690,6 +1848,19 @@ describe('Edit Lightning toggle', () => {
     );
   });
 
+  it('clears the edit cost line when Lightning is turned off and the full-speed edit has no estimate', async () => {
+    api.estimateEdit.mockImplementation(async (input) =>
+      input.speed === 'lightning' ? 140 : null,
+    );
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.settings.edit_speed = 'lightning';
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() => expect(footCost()?.trim()).toBe('about 2 min'), { timeout: 4000 });
+    await user.click(lightningSwitch());
+    await waitFor(() => expect(document.querySelector('.foot-cost')).toBeNull(), { timeout: 3000 });
+  });
+
   it('opens the licence and source of the Lightning add-on through the edit link command', async () => {
     const user = await mountWith(qualitySnapshot(16, ['model', 'file']));
     await chooseMenuItem('view.models');
@@ -1770,6 +1941,14 @@ beforeEach(() => {
   api.listenForFileDrops.mockResolvedValue(() => undefined);
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
+  api.addFolder.mockReset().mockRejectedValue('selected path is not a directory');
+  api.addFolderAs.mockReset().mockResolvedValue({
+    media_ids: [],
+    mode: 'photos',
+    results_left_out: 0,
+  });
+  api.reorderQueue.mockReset().mockImplementation(async (jobIds: string[]) => jobIds);
+  api.removeQueued.mockReset().mockResolvedValue(undefined);
   api.chooseOutputDirectory.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.textDetect.mockReset().mockResolvedValue({ lines: [], width: 640, height: 480 });
@@ -1779,6 +1958,8 @@ beforeEach(() => {
   api.getFoundMarks.mockReset().mockResolvedValue([]);
   api.clearFoundMarks.mockReset().mockResolvedValue(undefined);
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
+  api.makeSequenceProxy.mockReset().mockResolvedValue({ state: 'making', progress: 0 });
+  api.cancelSequenceProxy.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
   api.listAllMediaResults.mockReset().mockResolvedValue([]);
@@ -4988,6 +5169,126 @@ describe('LocalSR desktop interface', () => {
         (api.listenForStateChange.mock.calls[0][0] as () => void)();
         await waitFor(() =>
           expect(screen.queryByRole('button', { name: /^Edit the other/ })).toBeNull(),
+        );
+      });
+
+      it('adds chained upscale time and downloads, and keeps then_upscale on Edit the other N', async () => {
+        api.estimateEdit.mockImplementation(
+          async (input: StartEditInput) => 120 * (input.media_ids?.length ?? 1),
+        );
+        api.estimateStart.mockImplementation(async (mediaIds: string[]) => 60 * mediaIds.length);
+        const photos = [1, 2, 3].map((n) => ({
+          ...image(`p${n}`, n === 1),
+          ...(n === 1 ? { step_areas: { edit: 1 } } : {}),
+        }));
+        const snapshot = batch(photos);
+        snapshot.settings.batch_mode = true;
+        snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
+        const upscaler = snapshot.catalog.models.find(
+          (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+        )!;
+        upscaler.installed = false;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+
+        // Before ticking Upscale the result, the Start button needs no upscale download and the time is edit-only.
+        await waitFor(() => expect(footCost()).toBe('about 6 min for 3 edits'), { timeout: 4000 });
+        expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
+        expect(startButtons()[1].getAttribute('title')).toBe(
+          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+        );
+
+        // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
+        await user.click(screen.getByRole('checkbox', { name: 'Upscale the result' }));
+        await waitFor(() => expect(footCost()).toBe('about 9 min for 3 edits'), { timeout: 4000 });
+        expect(startButtons()[1].textContent?.trim()).toMatch(
+          /^Download [\d.]+ MB, then edit all 3$/,
+        );
+
+        // Once installed, Edit all 3 sends then_upscale and then_scale, and Edit the other 2 keeps them.
+        upscaler.installed = true;
+        const stopped = structuredClone(snapshot);
+        stopped.settings.then_upscale = true;
+        stopped.settings.then_scale = 2;
+        stopped.catalog.models.find(
+          (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
+        )!.installed = true;
+        api.refreshSnapshot.mockResolvedValueOnce(structuredClone(stopped));
+        (api.listenForStateChange.mock.calls[0][0] as () => void)();
+        await waitFor(() => expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3'));
+
+        const afterStop = structuredClone(stopped);
+        afterStop.jobs = [
+          {
+            id: 'up-1',
+            chained_from: 'ed-1',
+            media_id: 'p1',
+            media_name: 'p1.png',
+            media_kind: 'image',
+            status: 'completed',
+            progress: 100,
+            output_path: '/out/p1_up.png',
+            error: '',
+            created_at: 1,
+            model_id: 'realplksr_nomoswebphoto_x4',
+          },
+          {
+            id: 'ed-1',
+            media_id: 'p1',
+            media_name: 'p1.png',
+            media_kind: 'image',
+            status: 'completed',
+            progress: 100,
+            output_path: '/out/p1_ed.png',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+          {
+            id: 'ed-2',
+            media_id: 'p2',
+            media_name: 'p2.png',
+            media_kind: 'image',
+            status: 'cancelled',
+            progress: 0,
+            output_path: '',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+          {
+            id: 'ed-3',
+            media_id: 'p3',
+            media_name: 'p3.png',
+            media_kind: 'image',
+            status: 'cancelled',
+            progress: 0,
+            output_path: '',
+            error: '',
+            created_at: 1,
+            model_id: 'qwen_edit_2511_q2_k',
+          },
+        ];
+        api.refreshSnapshot.mockResolvedValue(structuredClone(afterStop));
+        await user.click(screen.getByRole('button', { name: 'Edit all 3' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p1', 'p2', 'p3'],
+            then_upscale: true,
+            then_scale: 2,
+          }),
+        );
+
+        const rest = await screen.findByRole('button', { name: 'Edit the other 2' });
+        await user.click(rest);
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p2', 'p3'],
+            then_upscale: true,
+            then_scale: 2,
+          }),
         );
       });
     });
@@ -8589,9 +8890,7 @@ describe('Comparing saved results', () => {
       expect(api.openResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
       await user.click(reveal);
       expect(api.revealResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
-      expect(document.querySelector('.comparison-note')?.textContent?.trim()).toBe(
-        'An image sequence is shown by its first frame.',
-      );
+      expect(document.querySelector('.comparison-note')).toBeNull();
     });
 
     it('a file result keeps Open and Reveal and has no sequence note', async () => {
@@ -21801,7 +22100,7 @@ describe('The section preview of a video', () => {
     const items = within(menu).getAllByRole('menuitem');
     expect(items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       'Square on this frame P',
-      'A few seconds of video ⇧P',
+      'Preview section ⇧P',
     ]);
     await user.click(items[1]);
     await waitFor(() => expect(bar()).not.toBeNull());
@@ -22856,7 +23155,7 @@ describe('Square request answers', () => {
       ];
     });
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     await user.click(
       within(screen.getByRole('group', { name: 'Preview section' })).getByRole('button', {
         name: 'Preview',
@@ -22875,13 +23174,13 @@ describe('Square request answers', () => {
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     const row = screen.getByRole('menuitem', { name: /Square on this frame/ }) as HTMLButtonElement;
     expect(row.disabled).toBe(true);
-    expect(row.getAttribute('title')).toBe('Not available for an image sequence.');
-    // A section is chosen in the player, and a folder of frames does not play.
+    expect(row.getAttribute('title')).toBe('Available when the playback copy is ready.');
+    // A section is chosen in the player, and waits until the playback copy is ready.
     const section = screen.getByRole('menuitem', {
-      name: /A few seconds of video/,
+      name: /Preview section/,
     }) as HTMLButtonElement;
     expect(section.disabled).toBe(true);
-    expect(section.getAttribute('title')).toBe('Not available for an image sequence.');
+    expect(section.getAttribute('title')).toBe('Available when the playback copy is ready.');
   });
 
   it('P on an image sequence does not open a square', async () => {
@@ -22903,7 +23202,7 @@ describe('Square request answers', () => {
     snapshot.catalog.interpolation_models.forEach((model) => (model.installed = false));
     const user = await mountWith(snapshot);
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar).getByRole('button', { name: 'Download 25 MB, then preview' }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('rife_4_26', false));
@@ -22917,7 +23216,7 @@ describe('Square request answers', () => {
     const user = await mountWith(snapshot);
     api.startJobs.mockRejectedValueOnce(new Error('download and verify the selected model first'));
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar).getByRole('button', { name: 'Preview' }));
     await within(bar).findByText('download and verify the selected model first');
@@ -22946,7 +23245,7 @@ describe('Square request answers', () => {
       stateChanged();
     });
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = () => screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar()).getByRole('button', { name: 'Preview' }));
     await pause(400);
@@ -26195,5 +26494,297 @@ describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)',
     await mountRunning(multi);
     expect(document.querySelector('.status-copy strong')?.textContent).toContain('41%');
     expect(document.querySelector('.media-row .queue-state')?.textContent).toContain('41%');
+  });
+});
+
+describe('W-21 numbered frames folder question', () => {
+  it('a folder of numbered frames asks, and One sequence adds one item', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    api.chooseMediaFolder.mockResolvedValueOnce({
+      question: {
+        question: 'sequence',
+        count: 240,
+        first: 'shot_0001.png',
+        last: 'shot_0240.png',
+        folder: '/renders/shot',
+      },
+    } as never);
+    api.addFolderAs.mockImplementationOnce(async () => {
+      const after = structuredClone(snapshot);
+      after.media.push({
+        ...video('seq-1'),
+        name: 'shot',
+        path: '/renders/shot',
+        image_sequence: true,
+        frame_count: 240,
+      });
+      api.refreshSnapshot.mockResolvedValue(after);
+      return { media_ids: ['seq-1'], mode: 'sequence', results_left_out: 0 };
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: '240 numbered pictures' })).toBeTruthy();
+    expect(dialog.textContent).toContain('shot_0001.png');
+    expect(dialog.textContent).toContain('shot_0240.png');
+    const oneSeq = within(dialog).getByRole('button', { name: 'One sequence' });
+    expect(oneSeq.classList.contains('primary')).toBe(true);
+    expect(
+      within(dialog).getByRole('button', { name: '240 photos' }).classList.contains('primary'),
+    ).toBe(false);
+
+    await user.click(oneSeq);
+    await waitFor(() =>
+      expect(api.addFolderAs).toHaveBeenCalledWith('/renders/shot', 'sequence', false),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('below 24 frames the photos button is the primary one', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    api.chooseMediaFolder.mockResolvedValueOnce({
+      question: {
+        question: 'sequence',
+        count: 12,
+        first: 'frame_001.png',
+        last: 'frame_012.png',
+        folder: '/renders/short',
+      },
+    } as never);
+
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    const dialog = await screen.findByRole('dialog');
+    const photosBtn = within(dialog).getByRole('button', { name: '12 photos' });
+    const seqBtn = within(dialog).getByRole('button', { name: 'One sequence' });
+    expect(photosBtn.classList.contains('primary')).toBe(true);
+    expect(seqBtn.classList.contains('primary')).toBe(false);
+    expect(document.activeElement).toBe(photosBtn);
+  });
+
+  it('Do the same next time stores the answer; Cancel does not', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    const question = {
+      question: 'sequence' as const,
+      count: 48,
+      first: 'img_0001.png',
+      last: 'img_0048.png',
+      folder: '/renders/clip',
+    };
+
+    // Tick + Cancel never stores.
+    api.chooseMediaFolder.mockResolvedValueOnce({ question } as never);
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    let dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Do the same next time' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.addFolderAs).not.toHaveBeenCalled();
+    expect(api.setPreference).not.toHaveBeenCalledWith('folder_frames', expect.anything());
+
+    // Tick + answer passes remember: true to addFolderAs.
+    api.chooseMediaFolder.mockResolvedValueOnce({ question } as never);
+    await user.click(screen.getByRole('button', { name: 'Add folder…' }));
+    dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Do the same next time' }));
+    await user.click(within(dialog).getByRole('button', { name: '48 photos' }));
+    await waitFor(() =>
+      expect(api.addFolderAs).toHaveBeenCalledWith('/renders/clip', 'photos', true),
+    );
+  });
+});
+
+describe('W-23 queue add while running', () => {
+  it('files added during a run can be queued behind it', async () => {
+    const snapshot = readySnapshot([image('p1', true), image('p2')]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.runtime.active_job_id = 'j1';
+    snapshot.runtime.progress = 35;
+    snapshot.jobs = [
+      {
+        id: 'j1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 35,
+        output_path: '',
+        error: '',
+        created_at: 1001,
+      },
+      {
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1002,
+      },
+    ];
+    const user = await mountWith(snapshot);
+    const afterAdd = structuredClone(snapshot);
+    afterAdd.media.push(image('p3'));
+    api.addMedia.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(afterAdd);
+      return ['p3'];
+    });
+    api.chooseMediaFiles.mockResolvedValueOnce(['/tmp/p3.png']);
+
+    await user.click(screen.getByRole('button', { name: 'Add files…' }));
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/tmp/p3.png'], false));
+    // Nothing queues without pressing the status bar button.
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+
+    const addBtn = screen.getByRole('button', { name: 'Add 1 to queue' }) as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(false);
+    await user.click(addBtn);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    expect(api.startJobs.mock.calls[0][0]).toMatchObject({
+      media_ids: ['p3'],
+      append: true,
+    });
+  });
+});
+
+describe('W-20 and W-22 in App', () => {
+  it('the sequence line is gone after switching to an MP4', async () => {
+    const seq: MediaItem = {
+      id: 'seq-1',
+      path: '/shots/frames',
+      name: 'frames',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 120,
+      fps: 24,
+      duration_seconds: 5,
+      image_sequence: true,
+      sequence_fps: null,
+      proxy: { state: 'making', progress: 40 },
+      preview_data_url: 'data:image/jpeg;base64,seq',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const mp4: MediaItem = {
+      id: 'mp4-1',
+      path: '/shots/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 120,
+      fps: 24,
+      duration_seconds: 5,
+      preview_data_url: 'data:image/jpeg;base64,mp4',
+      probe_status: 'ready',
+      error: '',
+      selected: false,
+    };
+    const snap = readySnapshot([seq, mp4]);
+    snap.settings.task = 'video';
+    snap.engine = {
+      ...snap.engine!,
+      features: [...(snap.engine?.features ?? []), 'sequence_proxy'],
+    };
+    api.selectMedia.mockImplementation(async (id: string) => {
+      for (const item of snap.media) item.selected = item.id === id;
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snap));
+    });
+
+    const user = await mountWith(snap);
+    await waitFor(() => expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy());
+    expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
+
+    await user.click(
+      document.querySelector<HTMLButtonElement>('[data-media-id="mp4-1"] .media-select')!,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/Making a playback copy/)).toBeNull();
+      expect(screen.queryByText('Shown by its first frame.')).toBeNull();
+      expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
+    });
+  });
+
+  it('W-22 #8: closing a section preview puts the status bar back to the selected video status', async () => {
+    const clip: MediaItem = {
+      id: 'vid-1',
+      path: '/shots/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 240,
+      fps: 24,
+      duration_seconds: 10,
+      preview_data_url: 'data:image/jpeg;base64,vid',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const snap = readySnapshot([clip]);
+    snap.settings.task = 'video';
+    snap.jobs = [
+      {
+        id: 'job-section-1',
+        media_id: 'vid-1',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/cache/section.mp4',
+        error: '',
+        created_at: 2,
+      },
+    ];
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.status_detail = 'The output was written successfully.';
+    snap.runtime.last_output_path = '/cache/section.mp4';
+    api.listAllMediaResults.mockResolvedValue([
+      {
+        media_id: 'vid-1',
+        total_count: 0,
+        completed_count: 0,
+        available_count: 0,
+        default_result_id: '',
+        next_before: null,
+        results: [
+          {
+            job_id: 'job-section-1',
+            completed_at: 2,
+            status: 'completed',
+            kind: 'video',
+            output_path: '/cache/section.mp4',
+            output_name: 'section.mp4',
+            available: true,
+            section: true,
+            model_id: 'span_photo_x4',
+            model_label: 'SPAN ×4',
+            scale: 2,
+            prompt: '',
+            max_dimension: 0,
+            stages: [],
+            notes: '',
+            elapsed_seconds: 2,
+            ui: null,
+          },
+        ],
+      },
+    ]);
+
+    await mountWith(snap);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
   });
 });

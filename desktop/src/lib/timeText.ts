@@ -27,6 +27,45 @@ export function asEstimate(value: Estimate | number | null | undefined): Estimat
   return value && Number.isFinite(value.seconds) && value.seconds >= 0 ? value : null;
 }
 
+const ESTIMATE_SOURCE_RANK: Record<Estimate['source'], number> = {
+  job: 0,
+  probe: 1,
+  benchmark: 1,
+  anchor: 2,
+  shared: 3,
+  catalog: 4,
+};
+
+/** Combine two sequential estimates (e.g. an edit and its chained upscale) into one total. */
+export function combineEstimates(
+  first: Estimate | null | undefined,
+  second: Estimate | null | undefined,
+): Estimate | null {
+  if (!first) return null;
+  if (!second) return first;
+  const source =
+    ESTIMATE_SOURCE_RANK[second.source] > ESTIMATE_SOURCE_RANK[first.source]
+      ? second.source
+      : first.source;
+  const measuredAt =
+    first.measured_at != null && second.measured_at != null
+      ? Math.min(first.measured_at, second.measured_at)
+      : (first.measured_at ?? second.measured_at ?? null);
+  return {
+    seconds: first.seconds + second.seconds,
+    low: first.low + second.low,
+    high: first.high + second.high,
+    source,
+    measured_at: measuredAt,
+    parts: [...(first.parts ?? []), ...(second.parts ?? [])],
+    whole_job: Boolean(first.whole_job && second.whole_job),
+    device_name: first.device_name || second.device_name,
+    class_name: first.class_name || second.class_name,
+    shared_count: first.shared_count ?? second.shared_count,
+    improve: first.improve ?? second.improve,
+  };
+}
+
 function dateText(seconds: number | null | undefined, spoken = false): string {
   if (!seconds || !Number.isFinite(seconds)) return '';
   const date = new Date(seconds * 1000);

@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import * as api from './api';
+import { extractFeedUnreachableError } from './engines';
 
 export const emptyUpdateStatus: api.UpdateStatus = {
   configured: false,
@@ -19,7 +20,11 @@ export const emptyUpdateStatus: api.UpdateStatus = {
 /** The one update state shared by the launch notice, the app menu and the update dialog. */
 export const updateState = writable<api.UpdateStatus>(emptyUpdateStatus);
 export const updateDialogOpen = writable(false);
-export const updateError = writable('');
+export const updateError = writable<unknown>('');
+
+export function normalizeUpdateError(error: unknown): unknown {
+  return extractFeedUnreachableError(error) ?? String(error);
+}
 
 let dismissed = '';
 export function dismissedVersion(): string {
@@ -79,7 +84,7 @@ export async function updateNow(processing: boolean): Promise<void> {
       await api.installUpdate();
     }
   } catch (error) {
-    updateError.set(String(error));
+    updateError.set(normalizeUpdateError(error));
     await refreshUpdateStatus().catch(() => undefined);
   }
 }

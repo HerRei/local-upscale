@@ -14,6 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from localsr.core.disk_space import format_size
+from localsr.core.kandinsky_i2i_memory import (
+    HOST_STREAM_LIMIT_BYTES,
+    HOST_STREAM_NEED_BYTES,
+    default_discrete_backend,
+    resident_stream_text,
+)
+from localsr.core.kandinsky_i2i_memory import (
+    choose_plan as choose_i2i_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +43,7 @@ class EditMemory:
     pressure: str = "unknown"
     # macOS's own free level (kern.memorystatus_level) as bytes: what the system can
     # hand out without pressure, counting reclaimable file cache and compression.
-    obtainable_ram: int = 0
+    obtainable_ram: int | None = None
     # Free space on the system volume, where macOS swaps to, and the part of it that
     # must stay free. 0 and 0 when unknown, which never stops an edit.
     disk_free: int = 0
@@ -57,7 +66,7 @@ class EditMemory:
         The macOS kernel's free level includes reclaimable memory, while
         psutil reports free and inactive pages.
         """
-        return self.obtainable_ram or self.available_ram
+        return self.available_ram if self.obtainable_ram is None else self.obtainable_ram
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,7 @@ class EditPlan:
     stream_text_encoder: bool = False
     stream_dit_blocks: bool = False
     use_flash_attention: bool = False
+    kandinsky_memory_plan: str | None = None
 
 
 PLACEMENT_CHOICES = ("auto", "gpu", "cpu")
@@ -304,7 +314,7 @@ def read_host_memory(unified: bool = False) -> EditMemory:
     ram = psutil.virtual_memory()
     swap = psutil.swap_memory()
     pressure = "unknown"
-    obtainable = 0
+    obtainable = None
     if unified:
         level = _sysctl_int("kern.memorystatus_vm_pressure_level")
         free_percent = _sysctl_int("kern.memorystatus_level")
@@ -340,12 +350,14 @@ def read_host_memory(unified: bool = False) -> EditMemory:
 def read_edit_memory(device: str) -> EditMemory:
     from dataclasses import replace
 
-    memory = read_host_memory(device == "mps")
-    if device == "mps":
+    memory = read_host_memory(device == "mps" or (device == "cpu" and sys.platform == "darwin"))
+    if device in {"mps", "cpu"}:
         return memory
     if device.startswith("cuda"):
         import torch
 
+        if getattr(torch.cuda.get_device_properties(device), "is_integrated", False):
+            raise ValueError("Editing on this device needs a CPU model. Use Mage-Flow or use Fix.")
         free, total = torch.cuda.mem_get_info(device)
         return replace(memory, gpu_total=int(total), gpu_free=int(free))
     raise ValueError("Editing requires Apple Silicon Metal or a CUDA/ROCm GPU.")
@@ -460,6 +472,49 @@ def _choose_discrete_placement(
     return te_place, vae_place, offload
 
 
+class EditAdmissionError(MemoryError):
+    def __init__(self, reason: str, message: str, required_bytes: int = 0):
+        super().__init__(message)
+        self.reason = reason
+        self.required_bytes = required_bytes
+
+
+def _memory_label(amount: int, *, up: bool) -> str:
+    # Tolerate the fractional byte lost when a reading is expressed as whole bytes.
+    tenths = (amount * 10 + (GIB - 1 if up else 9)) // GIB
+    return f"{tenths / 10:.1f}"
+
+
+def _require_host_memory(model: dict, memory: EditMemory, reserve: int, required: int) -> None:
+    needed = required + reserve
+    if memory.free_ram >= needed:
+        return
+    pool = "free on this Mac" if memory.unified else "of free RAM"
+    name = "Mage-Flow" if runs_on_cpu(model) else "Edit"
+    raise EditAdmissionError(
+        "host_memory",
+        f"{name} needs about {_memory_label(needed, up=True)} GB {pool}. "
+        f"About {_memory_label(memory.free_ram, up=False)} GB is free now.",
+        needed,
+    )
+
+
+def edit_ceiling(model: dict, memory: EditMemory) -> int:
+    if memory.unified:
+        return 512 if memory.total_ram < 36 * GIB else 768 if memory.total_ram < 48 * GIB else 1024
+    if runs_on_cpu(model):
+        reserve = reserve_for(memory.total_ram)
+        return next(
+            (
+                edge
+                for edge in ALLOWED_EDIT_DIMENSIONS
+                if (estimate_edit_memory(model, True, edge) + reserve) * 3 <= memory.total_ram * 2
+            ),
+            512,
+        )
+    return 512
+
+
 def _plan_discrete_for_limit(
     model: dict,
     memory: EditMemory,
@@ -486,13 +541,7 @@ def _plan_discrete_for_limit(
         vae,
     )
     required = estimate_edit_memory(model, False, limit, text_encoder=te_place, vae=vae_place)
-    if memory.free_ram - reserve < required:
-        raise MemoryError(
-            f"Editing needs about {required / GIB:.1f} GiB available plus "
-            f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-            f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-            "Close apps or choose a smaller model or edit size, and retry."
-        )
+    _require_host_memory(model, memory, reserve, required)
     return EditPlan(required, reserve, budget, limit, process_limit, te_place, vae_place, offload)
 
 
@@ -518,16 +567,65 @@ def _plan_on_host(
         required = estimate_edit_memory(model, True, limit)
         if memory.free_ram - reserve >= required or limit == candidates[-1]:
             break
-    if memory.free_ram - reserve < required:
-        raise MemoryError(
-            f"Editing needs about {required / GIB:.1f} GiB available plus "
-            f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-            f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-            "Close apps or choose a smaller model or edit size, and retry."
-        )
+    _require_host_memory(model, memory, reserve, required)
     process_limit = int(total_bytes * 1.1 + activation_memory(True, limit))
     budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
     return EditPlan(required, reserve, budget, limit, process_limit, "cpu", "cpu", True)
+
+
+def _plan_unified_for_limit(
+    model: dict,
+    memory: EditMemory,
+    reserve: int,
+    limit: int,
+    diffusion_bytes: int,
+    vae_bytes: int,
+    encoder_bytes: int,
+    total_bytes: int,
+    text_encoder: str,
+    vae: str,
+) -> EditPlan:
+    activations = activation_memory(True, limit)
+    if is_kandinsky_i2i(model):
+        required = estimate_edit_memory(model, True, limit)
+        process_limit = max(required, int(required * 1.15))
+        budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
+        _require_host_memory(model, memory, reserve, required)
+        return EditPlan(
+            required,
+            reserve,
+            budget,
+            limit,
+            process_limit,
+            text_encoder="gpu",
+            vae="gpu",
+            offload=False,
+            vae_tiling=True,
+            stream_text_encoder=True,
+            stream_dit_blocks=False,
+            use_flash_attention=False,
+        )
+    # The supervisor watches the real numbers while the model runs. Its process limit
+    # allows every mapped file to stay resident, which is normal when memory is plentiful.
+    process_limit = int(total_bytes * 1.1 + activations)
+    te_place, vae_place, offload, required = _choose_unified_placement(
+        model,
+        memory,
+        reserve,
+        limit,
+        diffusion_bytes,
+        vae_bytes,
+        encoder_bytes,
+        activations,
+        total_bytes,
+        text_encoder,
+        vae,
+    )
+    # Metal may wire well over half of unified memory; stay under Apple's
+    # recommended working set with room for the encoders and the OS.
+    budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
+    _require_host_memory(model, memory, reserve, required)
+    return EditPlan(required, reserve, budget, limit, process_limit, te_place, vae_place, offload)
 
 
 def plan_edit(
@@ -540,19 +638,28 @@ def plan_edit(
     vram_limit_mb: int = 0,
     allow_any_size: bool = False,
     allow_over_minimum: bool = False,
+    exact_size: bool = False,
 ) -> EditPlan:
     text_encoder = _validate_placement("edit_text_encoder", text_encoder)
     vae = _validate_placement("edit_vae", vae)
     vram_limit_mb = _validate_vram_limit_mb(vram_limit_mb)
     cpu_only = runs_on_cpu(model)
+    if (
+        memory.total_ram <= 0
+        or memory.free_ram <= 0
+        or (not memory.unified and not cpu_only and (memory.gpu_total <= 0 or memory.gpu_free <= 0))
+    ):
+        raise EditAdmissionError("unknown_memory", "Can’t check memory. Use Fix.")
     if cpu_only and "gpu" in (text_encoder, vae):
         logger.info("%s runs on the CPU; ignoring the GPU placement.", model.get("name", "It"))
     if cpu_only:
         text_encoder = vae = "cpu"
     if memory.pressure in {"critical", "high"} or (
-        not memory.unified and memory.pressure == "warning"
+        not memory.unified and (memory.pressure == "warning" or memory_stalled(memory))
     ):
-        raise MemoryError("Memory pressure is high. Close other apps before editing.")
+        raise EditAdmissionError(
+            "pressure", "Memory pressure is high. Close other apps and check again, or use Fix."
+        )
     reserve = reserve_for(memory.total_ram, memory.unified)
     requested_limit = min(1024, max_dimension)
     sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
@@ -572,80 +679,83 @@ def plan_edit(
         if memory.total_ram < min_unified * GIB:
             if is_kandinsky_i2i(model):
                 peak_gb = estimate_edit_memory(model, True, 512) / GIB
-                raise MemoryError(
+                raise EditAdmissionError(
+                    "mac_minimum",
                     f"Kandinsky 5.0 I2I Lite (INT8) needs at least {min_unified} GB of unified "
                     f"memory (about {peak_gb:.1f} GiB for the INT8 transformer, VAE and working "
                     f"buffers exceeds a {memory.total_ram // GIB} GB Mac's headroom). "
-                    "Choose a smaller editing model for this Mac."
+                    "Choose a smaller editing model for this Mac.",
+                    min_unified * GIB,
                 )
-            raise MemoryError("Choose a smaller editing model for this Mac.")
-        limit = requested_limit
-        # An oversized edit in unified memory swaps the whole Mac instead of failing
-        # cleanly, so the Mac limits hold even when any size is allowed.
-        if allow_any_size:
-            logger.info("Ignoring edit_allow_any_size on unified memory.")
-        if memory.total_ram < 36 * GIB:
-            limit = min(limit, 512)
-        elif memory.total_ram < 48 * GIB:
-            limit = min(limit, 768)
-        activations = activation_memory(True, limit)
-        if is_kandinsky_i2i(model):
-            required = estimate_edit_memory(model, True, limit)
-            process_limit = max(required, int(required * 1.15))
-            budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
-            if memory.free_ram - reserve < required:
-                raise MemoryError(
-                    f"Editing needs about {required / GIB:.1f} GiB available plus "
-                    f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-                    f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-                    "Close apps or choose a smaller model or edit size, and retry."
+            raise EditAdmissionError(
+                "mac_minimum",
+                f"Edit needs {min_unified} GB of memory on this Mac.",
+                min_unified * GIB,
+            )
+        ceiling = edit_ceiling(model, memory)
+        if exact_size and max_dimension > ceiling:
+            raise EditAdmissionError(
+                "size_limit", f"{max_dimension} px needs more memory on this Mac."
+            )
+        requested = min(ceiling, requested_limit)
+        candidates = [requested]
+        if not exact_size:
+            candidates.extend(edge for edge in ALLOWED_EDIT_DIMENSIONS if edge < requested)
+        for limit in candidates:
+            try:
+                return _plan_unified_for_limit(
+                    model,
+                    memory,
+                    reserve,
+                    limit,
+                    diffusion_bytes,
+                    vae_bytes,
+                    encoder_bytes,
+                    total_bytes,
+                    text_encoder,
+                    vae,
                 )
-            return EditPlan(
-                required,
-                reserve,
-                budget,
-                limit,
-                process_limit,
-                text_encoder="gpu",
-                vae="gpu",
-                offload=False,
-                vae_tiling=True,
-                stream_text_encoder=True,
-                stream_dit_blocks=False,
-                use_flash_attention=False,
-            )
-        # The supervisor watches the real numbers while the model runs. Its process limit
-        # allows every mapped file to stay resident, which is normal when memory is plentiful.
-        process_limit = int(total_bytes * 1.1 + activations)
-        te_place, vae_place, offload, required = _choose_unified_placement(
-            model,
-            memory,
-            reserve,
-            limit,
-            diffusion_bytes,
-            vae_bytes,
-            encoder_bytes,
-            activations,
-            total_bytes,
-            text_encoder,
-            vae,
-        )
-        # Metal may wire well over half of unified memory; stay under Apple's
-        # recommended working set with room for the encoders and the OS.
-        budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
-        if memory.free_ram - reserve < required:
-            raise MemoryError(
-                f"Editing needs about {required / GIB:.1f} GiB available plus "
-                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-                "Close apps or choose a smaller model or edit size, and retry."
-            )
-        return EditPlan(
-            required, reserve, budget, limit, process_limit, te_place, vae_place, offload
-        )
+            except MemoryError:
+                if limit == candidates[-1]:
+                    raise
 
     if cpu_only:
-        return _plan_on_host(model, memory, reserve, requested_limit, total_bytes, allow_any_size)
+        return _plan_on_host(
+            model, memory, reserve, requested_limit, total_bytes, allow_any_size or exact_size
+        )
+
+    if is_kandinsky_i2i(model):
+        budget = memory.gpu_free
+        if vram_limit_mb:
+            max_vram_mb = memory.gpu_total // (1024**2)
+            if vram_limit_mb > max_vram_mb:
+                raise ValueError(
+                    f"edit_vram_limit_mb must be at most {max_vram_mb} MiB for this GPU."
+                )
+            budget = min(budget, vram_limit_mb * 1024**2)
+        runtime = choose_i2i_plan(budget, requested_limit, backend=default_discrete_backend())
+        required = (
+            HOST_STREAM_NEED_BYTES
+            if runtime.block_slots
+            else estimate_edit_memory(model, False, requested_limit)
+        )
+        _require_host_memory(model, memory, reserve, required)
+        return EditPlan(
+            required,
+            reserve,
+            budget,
+            requested_limit,
+            HOST_STREAM_LIMIT_BYTES,
+            text_encoder="gpu",
+            vae="gpu",
+            offload=False,
+            vae_tiling=bool(runtime.vae_tile_for(requested_limit)),
+            stream_text_encoder=bool(runtime.block_slots)
+            or resident_stream_text(memory.gpu_free, memory.gpu_total, vram_limit_mb * 1024**2),
+            stream_dit_blocks=bool(runtime.block_slots),
+            use_flash_attention=bool(model.get("use_flash_attention", True)),
+            kandinsky_memory_plan=runtime.name,
+        )
 
     # Drivers may report a little less than the card's nominal capacity.
     capacity = memory.gpu_total + 256 * 1024**2
@@ -654,12 +764,18 @@ def plan_edit(
         min_vram = minimum_vram_gb(model)
     over_minimum = capacity < min_vram * GIB
     if over_minimum and not allow_over_minimum:
-        raise MemoryError("Choose a smaller editing model for this GPU.")
+        raise EditAdmissionError("gpu_minimum", f"Needs {min_vram} GB GPU.", min_vram * GIB)
     if vram_limit_mb:
         max_vram_mb = memory.gpu_total // (1024**2)
         if vram_limit_mb > max_vram_mb:
             raise ValueError(f"edit_vram_limit_mb must be at most {max_vram_mb} MiB for this GPU.")
-        budget = vram_limit_mb * 1024**2
+        gpu_reserve = max(GIB, int(memory.gpu_total * 0.08))
+        budget = min(vram_limit_mb * 1024**2, memory.gpu_free - gpu_reserve)
+        if budget <= 0:
+            raise EditAdmissionError(
+                "gpu_memory", "Too little VRAM is free. Close GPU apps and check again."
+            )
+
     else:
         gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
         budget = min(int(memory.gpu_total * 0.90), memory.gpu_free - gpu_reserve)
@@ -670,57 +786,35 @@ def plan_edit(
         else:
             min_budget = max(1 * GIB, int(memory.gpu_total * 0.50))
         if budget < min_budget:
-            raise MemoryError("Too little VRAM is free. Close GPU apps before editing.")
-
-    if is_kandinsky_i2i(model):
-        limit = ALLOWED_EDIT_DIMENSIONS[-1] if over_minimum else requested_limit
-        required = estimate_edit_memory(model, False, limit, text_encoder="gpu", vae="gpu")
-        if memory.free_ram - reserve < required:
-            raise MemoryError(
-                f"Editing needs about {required / GIB:.1f} GiB available plus "
-                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-                "Close apps or choose a smaller model or edit size, and retry."
+            raise EditAdmissionError(
+                "gpu_memory",
+                f"Needs {_memory_label(min_budget + gpu_reserve, up=True)} GB free GPU memory. "
+                f"About {_memory_label(memory.gpu_free, up=False)} GB is free now.",
+                min_budget + gpu_reserve,
             )
-        # Host RSS guard limit: pread streaming holds <= 3.3 GiB on 16 GB cards; allow extra
-        # host room when DiT blocks stream from RAM on an over-minimum override.
-        host_cap = (
-            KANDINSKY_I2I_INT8_RESIDENT_BYTES + required
-            if over_minimum
-            else max(6 * GIB, int(required * 1.6))
-        )
-        return EditPlan(
-            required,
-            reserve,
-            budget,
-            limit,
-            host_cap,
-            text_encoder="gpu",
-            vae="gpu",
-            offload=False,
-            vae_tiling=over_minimum,
-            stream_text_encoder=over_minimum or budget < int(13.0 * GIB),
-            stream_dit_blocks=over_minimum,
-            use_flash_attention=bool(model.get("use_flash_attention", True)),
-        )
 
     if over_minimum:
+        if exact_size and requested_limit != 512:
+            raise EditAdmissionError("size_limit", "This staged plan supports 512 px.")
         limit = ALLOWED_EDIT_DIMENSIONS[-1]
         activations = activation_memory(False, limit)
         process_limit = int(total_bytes * 1.1 + activations)
         # When diffusion weights exceed the GPU's minimum, --offload-to-cpu stages the
         # transformer in system memory alongside the CPU VAE and working buffers.
         required = int(max(encoder_bytes, diffusion_bytes + vae_bytes + activations) * 1.1)
-        if memory.free_ram - reserve < required:
-            raise MemoryError(
-                f"Editing needs about {required / GIB:.1f} GiB available plus "
-                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
-                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
-                "Close apps or choose a smaller model or edit size, and retry."
-            )
+        _require_host_memory(model, memory, reserve, required)
         return EditPlan(required, reserve, budget, limit, process_limit, "cpu", "cpu", True)
 
-    if allow_any_size:
+    if exact_size and not allow_any_size and requested_limit > 512:
+        need = diffusion_bytes + activation_memory(False, requested_limit)
+        if need > budget:
+            gpu_reserve = max(GIB, int(memory.gpu_total * 0.08))
+            raise EditAdmissionError(
+                "gpu_memory",
+                f"Needs {_memory_label(need + gpu_reserve, up=True)} GB free GPU memory.",
+                need + gpu_reserve,
+            )
+    if allow_any_size or exact_size:
         return _plan_discrete_for_limit(
             model,
             memory,

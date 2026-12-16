@@ -4,6 +4,9 @@ LocalSR is an MIT application harness. It does not bundle or relicense model wei
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 
+Desktop model runtimes use edition-specific Torch locks. The runtime licenses and the
+CUDA CCCL build dependency are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
+
 ## Detector and restoration checkpoints
 
 ### Face Landmarker bundle (`face_landmarker_bundle`)

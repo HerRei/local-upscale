@@ -23,6 +23,9 @@
 
   export let settings: UiSettings;
   export let editModel: EditModel | undefined = undefined;
+  export let editMemoryPreview: import('./lib/editing').EditMemoryPreview | null | undefined =
+    undefined;
+  export let editingDevice: import('./lib/types').DeviceInfo | undefined = undefined;
   /** The speed an edit runs, null when the Quality row is not offered. */
   export let speed: EditSpeed | null = null;
   /** The speed add-on of the chosen model; its steps are what Quick runs. */
@@ -55,15 +58,15 @@
   let expertDone: HTMLButtonElement | undefined;
   let textEncoderGroup: HTMLDivElement | undefined;
 
-  $: editingDevice = editDevice(capabilities, settings);
-  $: expert = editExpert(settings, editModel, editingDevice, features);
+  $: device = editingDevice ?? editDevice(capabilities, settings);
+  $: expert = editExpert(settings, editModel, device, features);
   $: expertChanges = editExpertChanges(expert);
   $: quick = speed === 'lightning' && Boolean(addon);
   $: quickSteps = addon?.default_steps ?? 4;
   $: editRecommended = editRecommendedSize(
     editModel,
     capabilities,
-    editingDevice,
+    device,
     expert,
     quick ? addon : undefined,
   );
@@ -72,19 +75,19 @@
     editSizeAssessment(
       editModel,
       capabilities,
-      editingDevice,
+      device,
       size,
       expert,
       quick ? addon : undefined,
       liveAvailableRam,
     ),
   );
-  $: hasPlacement = Boolean(editingDevice) && features.includes('edit_placement');
-  $: hasExpert = Boolean(editingDevice) && features.includes('edit_expert');
-  $: isMac = editingDevice?.id === 'mps';
+  $: hasPlacement = Boolean(device) && features.includes('edit_placement');
+  $: hasExpert = Boolean(device) && features.includes('edit_expert');
+  $: isMac = device?.id === 'mps';
   // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
   $: cpuOnly = editRunsOnCpu(editModel);
-  $: vramOptions = editVramOptions(editingDevice);
+  $: vramOptions = editVramOptions(device);
   $: displayedTextEncoder = cpuOnly ? ('cpu' as const) : expert.textEncoder;
   $: displayedVae = cpuOnly ? ('cpu' as const) : expert.vae;
   $: expertSummary = cpuOnly
@@ -174,15 +177,31 @@
           /></span
         ><select
           id="edit-size"
-          value={editSizeShown}
+          value={editMemoryPreview !== undefined ? settings.edit_max_dimension : editSizeShown}
           on:change={(event) =>
             updateSettings({ edit_max_dimension: Number(event.currentTarget.value) })}
-          >{#each sizeAssessments as item (item.size)}<option
-              value={item.size}
-              disabled={!expert.allowAnySize && item.size > editRecommended}
-              >{item.size} px{editSizeEnding(item)}</option
-            >{/each}</select
         >
+          {#if editMemoryPreview !== undefined}
+            <option value={0}
+              >Automatic{editMemoryPreview?.plan && !settings.edit_max_dimension
+                ? ` · ${editMemoryPreview.plan.max_dimension} px`
+                : ''}</option
+            >
+            {#each [512, 768, 1024] as size (size)}
+              <option
+                value={size}
+                disabled={size !== settings.edit_max_dimension &&
+                  !editMemoryPreview?.sizes.includes(size)}>{size} px</option
+              >
+            {/each}
+          {:else}
+            {#each sizeAssessments as item (item.size)}<option
+                value={item.size}
+                disabled={!expert.allowAnySize && item.size > editRecommended}
+                >{item.size} px{editSizeEnding(item)}</option
+              >{/each}
+          {/if}
+        </select>
       </div>
       <div class="field-grid">
         <div>
@@ -244,6 +263,7 @@
       />
       <RunSettings
         {settings}
+        cpuEditModel={editMemoryPreview?.plan && cpuOnly ? editModel : undefined}
         selectedModel={undefined}
         {capabilities}
         usingTemporalVideo={false}

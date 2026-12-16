@@ -448,3 +448,44 @@ test.describe('list keyboard navigation (B-2)', () => {
     await expect(libRows.first()).toBeFocused();
   });
 });
+
+test.describe('Enhance panel Undo/Redo (W-09)', () => {
+  test('Ctrl+Z unticks a fix that was just ticked, and leaves a text field alone', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+
+    const noise = page
+      .getByRole('group', { name: 'Clean up' })
+      .getByRole('checkbox', { name: 'Noise', exact: true });
+    await expect(noise).not.toBeChecked();
+    await noise.check();
+    await expect(noise).toBeChecked();
+
+    // Open a text field (Save current as recipe), type into it, and press Ctrl+Z there:
+    // the panel fix must stay ticked because the text field owns its own Undo.
+    await page.getByRole('button', { name: 'Recipes' }).click();
+    await page.getByRole('button', { name: 'Save current as recipe…' }).click();
+    const nameInput = page.locator('.enhance-pane .recipe-input input');
+    await expect(nameInput).toBeVisible();
+    await nameInput.click();
+    await page.keyboard.type('Night sky');
+    await page.keyboard.press('Control+z');
+    await expect(noise).toBeChecked();
+    await page.keyboard.press('Escape');
+    // Close the Recipes popover before testing panel Undo.
+    await page.keyboard.press('Escape');
+
+    // Outside text fields, Ctrl+Z unticks Noise and announces Undone: Noise.
+    await noise.focus();
+    await page.keyboard.press('Control+z');
+    await expect(noise).not.toBeChecked();
+    await expect(page.locator('.status-bar [role="status"]')).toContainText('Undone: Noise');
+
+    // Ctrl+Shift+Z re-ticks Noise and announces Redone: Noise.
+    await page.keyboard.press('Control+Shift+Z');
+    await expect(noise).toBeChecked();
+    await expect(page.locator('.status-bar [role="status"]')).toContainText('Redone: Noise');
+  });
+});

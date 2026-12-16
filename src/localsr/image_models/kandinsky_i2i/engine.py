@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from diffusers.models import AutoencoderKL
 from diffusers.models.transformers import Kandinsky5Transformer3DModel
 from diffusers.models.transformers.transformer_kandinsky import (
@@ -33,6 +34,16 @@ from diffusers.models.transformers.transformer_kandinsky import (
 from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
 from PIL import Image
 
+from localsr.core.disk_space import require_room
+from localsr.core.kandinsky_i2i_memory import (
+    GIB,
+    HOST_STREAM_NEED_BYTES,
+    VAE_MID_ATTENTION_CHUNK,
+    I2IMemoryPlan,
+    choose_plan,
+    plan_ladder,
+    resident_stream_text,
+)
 from localsr.core.kandinsky_sr import empty_device_cache
 from localsr.core.rocm_env import (
     ROCM_AOTRITON_ENV,
@@ -44,6 +55,7 @@ from localsr.core.rocm_env import (
     should_use_rocm_flash_attention,
 )
 
+from .block_stream import StreamedVisualBlocks
 from .pread_loader import (
     Q8_BLOCK,
     PreadSafetensorsReader,
@@ -172,14 +184,35 @@ def sdpa_attention_context(
     torch_module: Any = None,
     supported_arches: Iterable[str] | None = None,
 ) -> Iterator[bool]:
-    """Select SDPA backend on ROCm; no-op on CUDA, MPS and CPU.
+    """Select SDPA backend on ROCm and CUDA; no-op on MPS and CPU.
 
-    Yields whether ROCm AOTriton flash attention is active for this scope.
-    By default (``use_flash_attention=None``), follows lane 56's ROCm AOTriton rule
-    (flash on AOTriton arches, math on ``gfx906`` and unsupported arches, user env wins).
+    Yields whether flash attention is active for this scope.
+    - On ROCm: by default (``use_flash_attention=None``), follows lane 56's ROCm AOTriton rule
+      (flash on AOTriton arches, math on ``gfx906`` and unsupported arches, user env wins).
+    - On CUDA: ``use_flash_attention=False`` pins ``SDPBackend.MATH``;
+      ``use_flash_attention=True`` prioritizes ``SDPBackend.FLASH_ATTENTION`` with fallback to
+      efficient/math (required for ``head_dim=512`` VAE mid-block and ``sm_75`` Turing);
+      ``use_flash_attention=None`` keeps PyTorch's default CUDA SDPA dispatch.
     """
     mod = torch if torch_module is None else torch_module
-    if _device_backend(device, torch_module=mod) != "rocm":
+    backend = _device_backend(device, torch_module=mod)
+    if backend == "cuda":
+        if use_flash_attention is None:
+            yield False
+            return
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        if use_flash_attention is False:
+            with sdpa_kernel(SDPBackend.MATH):
+                yield False
+            return
+        with sdpa_kernel(
+            [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+            set_priority=True,
+        ):
+            yield True
+        return
+    if backend != "rocm":
         yield False
         return
     target_env = os.environ if env is None else env
@@ -291,6 +324,8 @@ def _choose_compute_dtype(device: torch.device) -> torch.dtype:
     if device.type == "cpu":
         return torch.float32
     if device.type == "cuda":
+        # TODO(lane-157): switch to the shared native-bf16 helper once lane 157 lands so
+        # GPUs without native bf16 (e.g. Turing sm_75, gfx906) do not pick emulated bf16.
         with torch.cuda.device(device):
             if torch.cuda.is_bf16_supported():
                 return torch.bfloat16
@@ -300,6 +335,98 @@ def _choose_compute_dtype(device: torch.device) -> torch.dtype:
     return torch.float32
 
 
+def validate_text_rope_length(seq_len: int, max_pos: int, label: str = "prompt") -> None:
+    """Fail with a clear error before indexing past Kandinsky5RoPE1D's position table."""
+    if seq_len > max_pos:
+        raise ValueError(
+            f"Kandinsky I2I {label} conditioning length {seq_len} exceeds the transformer's "
+            f"{max_pos}-position text RoPE table."
+        )
+
+
+class ChunkedVaeMidAttention:
+    """Query-chunked Attention processor for FLUX VAE mid-block self-attention (math SDPA safe)."""
+
+    def __init__(self, query_chunk: int = VAE_MID_ATTENTION_CHUNK) -> None:
+        if query_chunk < 1:
+            raise ValueError("VAE mid-block attention query_chunk must be at least 1.")
+        self.query_chunk = query_chunk
+
+    def __call__(
+        self,
+        attn: Any,
+        hidden_states: torch.Tensor,
+        encoder_hidden_states: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        temb: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        residual = hidden_states
+        if attn.spatial_norm is not None:
+            hidden_states = attn.spatial_norm(hidden_states, temb)
+        input_ndim = hidden_states.ndim
+        if input_ndim == 4:
+            batch_size, channel, height, width = hidden_states.shape
+            hidden_states = hidden_states.view(batch_size, channel, height * width).transpose(1, 2)
+        batch_size, sequence_length, _ = (
+            hidden_states.shape if encoder_hidden_states is None else encoder_hidden_states.shape
+        )
+        if attention_mask is not None:
+            attention_mask = attn.prepare_attention_mask(
+                attention_mask, sequence_length, batch_size
+            )
+            attention_mask = attention_mask.view(
+                batch_size, attn.heads, -1, attention_mask.shape[-1]
+            )
+        if attn.group_norm is not None:
+            hidden_states = attn.group_norm(hidden_states.transpose(1, 2)).transpose(1, 2)
+        query = attn.to_q(hidden_states)
+        if encoder_hidden_states is None:
+            encoder_hidden_states = hidden_states
+        elif attn.norm_cross:
+            encoder_hidden_states = attn.norm_encoder_hidden_states(encoder_hidden_states)
+        key = attn.to_k(encoder_hidden_states)
+        value = attn.to_v(encoder_hidden_states)
+        head_dim = key.shape[-1] // attn.heads
+        query = query.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        key = key.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        value = value.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
+        if attn.norm_q is not None:
+            query = attn.norm_q(query)
+        if attn.norm_k is not None:
+            key = attn.norm_k(key)
+        if attention_mask is None and query.shape[2] > self.query_chunk:
+            parts = [
+                F.scaled_dot_product_attention(q_chunk, key, value, dropout_p=0.0, is_causal=False)
+                for q_chunk in query.split(self.query_chunk, dim=2)
+            ]
+            hidden_states = torch.cat(parts, dim=2)
+        else:
+            hidden_states = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
+            )
+        hidden_states = hidden_states.transpose(1, 2).reshape(batch_size, -1, attn.heads * head_dim)
+        hidden_states = hidden_states.to(query.dtype)
+        hidden_states = attn.to_out[1](attn.to_out[0](hidden_states))
+        if input_ndim == 4:
+            hidden_states = hidden_states.transpose(-1, -2).reshape(
+                batch_size, channel, height, width
+            )
+        if attn.residual_connection:
+            hidden_states = hidden_states + residual
+        return hidden_states / attn.rescale_output_factor
+
+
+def _chunk_vae_mid_attention(
+    vae: AutoencoderKL, query_chunk: int = VAE_MID_ATTENTION_CHUNK
+) -> None:
+    processor = ChunkedVaeMidAttention(query_chunk)
+    for half in (vae.encoder, vae.decoder):
+        mid = getattr(half, "mid_block", None)
+        for attn in getattr(mid, "attentions", None) or ():
+            if attn is not None:
+                attn.set_processor(processor)
+
+
 def load_kandinsky_dit(
     path: str | Path,
     device: torch.device,
@@ -307,6 +434,9 @@ def load_kandinsky_dit(
     *,
     quantize_int8: bool = True,
     stream_blocks: bool = False,
+    block_slots: int = 2,
+    attention_queries: int = 0,
+    scratch_dir: Path | None = None,
     config: dict[str, Any] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Kandinsky5Transformer3DModel:
@@ -315,28 +445,27 @@ def load_kandinsky_dit(
     with torch.device("meta"):
         model = Kandinsky5Transformer3DModel(**cfg)
 
-    load_device = torch.device("cpu") if stream_blocks else device
     with PreadSafetensorsReader(path) as reader:
-        for name in reader.keys():
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Editing cancelled while loading Kandinsky DiT.")
-            tensor = reader.get_tensor(name, clone=False)
-            if (
-                quantize_int8
-                and should_quantize_dit_linear(name)
-                and tensor.ndim == 2
-                and tensor.shape[1] % Q8_BLOCK == 0
-            ):
-                replace_linear_with_q8(
-                    model,
-                    name,
-                    tensor,
-                    device=load_device,
-                    compute_dtype=compute_dtype,
-                )
-            else:
-                target_dtype = torch.float32 if dit_keeps_fp32(name) else compute_dtype
-                assign_tensor(model, name, tensor.to(device=load_device, dtype=target_dtype))
+        names = reader.keys()
+        for name in names:
+            if stream_blocks and name.startswith("visual_transformer_blocks."):
+                continue
+            _load_dit_tensor(
+                model, reader, name, name, device, compute_dtype, quantize_int8, cancel_event
+            )
+
+        if stream_blocks:
+            _spill_visual_blocks(
+                model,
+                reader,
+                names,
+                device,
+                compute_dtype,
+                quantize_int8,
+                block_slots,
+                scratch_dir or Path(path).parent,
+                cancel_event,
+            )
 
     # Rebuild non-persistent frequency tables and RoPE buffers on the execution device.
     head_dim = sum(cfg["axes_dims"])
@@ -346,11 +475,72 @@ def load_kandinsky_dit(
     assert_no_meta_tensors(model, "Kandinsky 5.0 DiT")
     model.requires_grad_(False).eval()
 
-    if stream_blocks and device.type != "cpu":
-        from localsr.image_models.kandinsky_sr.lowmem import stream_transformer_blocks
+    if attention_queries:
+        from localsr.image_models.kandinsky_sr.lowmem import chunk_transformer_attention
 
-        stream_transformer_blocks(model, device)
+        chunk_transformer_attention(model, attention_queries, cross_attention=True)
     return model
+
+
+def _load_dit_tensor(model, reader, key, name, device, compute_dtype, quantize_int8, cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Editing cancelled while loading Kandinsky DiT.")
+    tensor = reader.get_tensor(key, clone=False)
+    if (
+        quantize_int8
+        and should_quantize_dit_linear(key)
+        and tensor.ndim == 2
+        and tensor.shape[1] % Q8_BLOCK == 0
+    ):
+        replace_linear_with_q8(model, name, tensor, device=device, compute_dtype=compute_dtype)
+    else:
+        dtype = torch.float32 if dit_keeps_fp32(key) else compute_dtype
+        assign_tensor(model, name, tensor.to(device=device, dtype=dtype, copy=device.type == "cpu"))
+
+
+def _spill_visual_blocks(
+    model, reader, names, device, compute_dtype, quantize_int8, slots, scratch_dir, cancel_event
+):
+    groups: list[list[tuple[str, str]]] = [[] for _ in model.visual_transformer_blocks]
+    nbytes = 0
+    for name in names:
+        if name.startswith("visual_transformer_blocks."):
+            _, index, key = name.split(".", 2)
+            groups[int(index)].append((name, key))
+            shape = reader.tensor_shape(name)
+            elements = int(np.prod(shape))
+            if (
+                quantize_int8
+                and len(shape) == 2
+                and shape[1] % Q8_BLOCK == 0
+                and should_quantize_dit_linear(name)
+            ):
+                nbytes += elements + 2 * (elements // Q8_BLOCK)
+            else:
+                dtype = torch.float32 if dit_keeps_fp32(name) else compute_dtype
+                nbytes += elements * torch.empty((), dtype=dtype, device="meta").element_size()
+    require_room([(scratch_dir, nbytes)])
+    blocks = StreamedVisualBlocks(device, slots, scratch_dir)
+    try:
+        for index, keys in enumerate(groups):
+            block = model.visual_transformer_blocks[index]
+            for name, key in keys:
+                _load_dit_tensor(
+                    block, reader, name, key, device, compute_dtype, quantize_int8, cancel_event
+                )
+            assert_no_meta_tensors(block, "Kandinsky visual block")
+            blocks.append(block)
+            block.to("meta")
+    except BaseException:
+        blocks.close()
+        raise
+    model.visual_transformer_blocks = blocks
+
+
+def _close_dit_spill(transformer: Kandinsky5Transformer3DModel | None) -> None:
+    blocks = getattr(transformer, "visual_transformer_blocks", None)
+    if isinstance(blocks, StreamedVisualBlocks):
+        blocks.close()
 
 
 def load_flux_vae(
@@ -368,7 +558,9 @@ def load_flux_vae(
     with PreadSafetensorsReader(path) as reader:
         for name in reader.keys():
             tensor = reader.get_tensor(name, clone=False)
-            assign_tensor(vae, name, tensor.to(device=device, dtype=dtype))
+            assign_tensor(
+                vae, name, tensor.to(device=device, dtype=dtype, copy=device.type == "cpu")
+            )
     assert_no_meta_tensors(vae, "FLUX.1-schnell VAE")
     vae.requires_grad_(False).eval()
     if tiling:
@@ -394,6 +586,8 @@ def _preprocess_vae_image(image: Image.Image, width: int, height: int) -> torch.
 
 
 def _postprocess_vae_image(tensor: torch.Tensor) -> Image.Image:
+    if not torch.isfinite(tensor).all():
+        raise ValueError("Kandinsky I2I decoded non-finite output pixels.")
     pixels = (tensor[0].detach().float().cpu().clamp(-1.0, 1.0) + 1.0) * 0.5
     arr = np.rint(pixels.permute(1, 2, 0).numpy() * 255.0).clip(0, 255).astype(np.uint8)
     return Image.fromarray(arr, mode="RGB")
@@ -470,6 +664,9 @@ def run_two_phase_edit(
     stream_text_encoder: bool = False,
     stream_dit_blocks: bool = False,
     vae_tiling: bool = False,
+    memory_plan: str | None = None,
+    allocator_budget_bytes: int = 0,
+    scratch_dir: str | Path | None = None,
     use_flash_attention: bool | None = None,
     cancel_event: threading.Event | None = None,
     on_log: Callable[[str], None] | None = None,
@@ -484,14 +681,70 @@ def run_two_phase_edit(
     torch_device = torch.device(device)
     compute_dtype = _choose_compute_dtype(torch_device)
     started = time.monotonic()
+    selected_plan: I2IMemoryPlan | None = None
+    cuda_cap_fraction: float | None = None
+    applied_cuda_cap = False
+    edge = max(width, height)
+    backend = _device_backend(torch_device)
+    effective_plan = "auto" if memory_plan is None and allocator_budget_bytes > 0 else memory_plan
+    if effective_plan == "auto":
+        if torch_device.type == "cuda":
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
+            if allocator_budget_bytes:
+                cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
+                available = min(available, allocator_budget_bytes)
+        elif allocator_budget_bytes:
+            available = allocator_budget_bytes
+        else:
+            raise ValueError(
+                "Automatic Kandinsky I2I memory planning requires a measured GPU budget."
+            )
+        selected_plan = choose_plan(available, edge, backend=backend)
+        if torch_device.type == "cuda" and selected_plan.block_slots:
+            from localsr.core.edit_memory import read_host_memory, reserve_for
 
-    # Resolve ROCm flash attention via lane 56's rule before touching env so user values win.
-    flash_enabled = resolve_i2i_flash_attention(
-        torch_device, use_flash_attention=use_flash_attention
+            host = read_host_memory(False)
+            available_host = max(0, host.free_ram - reserve_for(host.total_ram))
+            if available_host < HOST_STREAM_NEED_BYTES:
+                raise MemoryError(
+                    f"Only {available_host / GIB:.2f} GiB host RAM is available for editing after "
+                    f"the system reserve. Kandinsky I2I needs {HOST_STREAM_NEED_BYTES / GIB:.2f} GiB."
+                )
+    elif effective_plan is not None:
+        selected_plan = next((plan for plan in plan_ladder() if plan.name == effective_plan), None)
+        if selected_plan is None:
+            raise ValueError(f"Unknown Kandinsky I2I memory plan {effective_plan!r}.")
+        if torch_device.type == "cuda" and allocator_budget_bytes:
+            available, total = torch.cuda.mem_get_info(torch_device)
+            stream_text_encoder = stream_text_encoder or resident_stream_text(
+                available, total, allocator_budget_bytes
+            )
+            cuda_cap_fraction = min(1.0, allocator_budget_bytes / total)
+    if selected_plan is not None:
+        stream_dit_blocks = stream_dit_blocks or bool(selected_plan.block_slots)
+        vae_tiling = False
+        if stream_dit_blocks:
+            stream_text_encoder = True
+        log(f"Kandinsky I2I memory plan: {selected_plan.name}")
+    tight_text = bool(selected_plan and selected_plan.tight_text)
+    vae_tile_edge = selected_plan.vae_tile_for(edge) if selected_plan else 0
+    vae_band_rows = (
+        selected_plan.vae_band_rows if selected_plan and not vae_tile_edge and edge >= 512 else 0
     )
+
+    # Resolve attention backend: ROCm uses lane 56's AOTriton rule; CUDA honors explicit
+    # math (False) and flash (True) while keeping PyTorch default dispatch on None.
     flash_fallback_reason: str | None = None
     added_rocm_env: dict[str, str] = {}
-    if _device_backend(torch_device) == "rocm":
+    sdpa_use_flash: bool | None
+    if backend == "rocm":
+        flash_enabled = resolve_i2i_flash_attention(
+            torch_device, use_flash_attention=use_flash_attention
+        )
+        sdpa_use_flash = True if flash_enabled else False
         added_rocm_env = configure_rocm_env_for_device(torch_device.type, torch_device.index)
         arch = rocm_gfx_arch(torch_device.index, torch_module=torch)
         if flash_enabled:
@@ -503,7 +756,20 @@ def run_two_phase_edit(
                 env={ROCM_AOTRITON_ENV: "0"},
                 torch_module=torch,
             )
+    elif backend == "cuda":
+        sdpa_use_flash = use_flash_attention
+        flash_enabled = use_flash_attention is True
+        if use_flash_attention is False:
+            attention_kernel = "cuda-sdpa-math"
+        elif use_flash_attention is True:
+            attention_kernel = "cuda-sdpa-flash"
+        else:
+            attention_kernel = rocm_sdpa_kernel_name(
+                torch_device.type, torch_device.index, torch_module=torch
+            )
     else:
+        flash_enabled = False
+        sdpa_use_flash = None
         attention_kernel = rocm_sdpa_kernel_name(
             torch_device.type, torch_device.index, torch_module=torch
         )
@@ -539,10 +805,10 @@ def run_two_phase_edit(
     cleaned_up = False
 
     def _run_sdpa_op(fn: Callable[[], Any]) -> Any:
-        nonlocal flash_enabled, flash_fallback_reason, attention_kernel
+        nonlocal flash_enabled, sdpa_use_flash, flash_fallback_reason, attention_kernel
         fallback_reason: str | None = None
         with sdpa_attention_context(
-            torch_device, use_flash_attention=True if flash_enabled else False
+            torch_device, use_flash_attention=sdpa_use_flash
         ) as using_flash:
             try:
                 return fn()
@@ -552,12 +818,17 @@ def run_two_phase_edit(
                 fallback_reason = f"{type(error).__name__}: {error}"
         # Outside the except block so error/__traceback__ frames do not pin GPU tensors.
         flash_enabled = False
+        sdpa_use_flash = False
         flash_fallback_reason = fallback_reason
-        attention_kernel = rocm_sdpa_kernel_name(
-            torch_device.type, torch_device.index, force_math=True, torch_module=torch
-        )
+        if backend == "rocm":
+            attention_kernel = rocm_sdpa_kernel_name(
+                torch_device.type, torch_device.index, force_math=True, torch_module=torch
+            )
+        else:
+            attention_kernel = "cuda-sdpa-math (fallback)"
+        label = "ROCm" if backend == "rocm" else "CUDA"
         log(
-            f"ROCm flash attention kernel failed ({fallback_reason}); "
+            f"{label} flash attention kernel failed ({fallback_reason}); "
             "falling back to math SDPA for this job."
         )
         gc.collect()
@@ -566,8 +837,15 @@ def run_two_phase_edit(
             return fn()
 
     try:
+        if cuda_cap_fraction is not None:
+            torch.cuda.set_per_process_memory_fraction(cuda_cap_fraction, torch_device)
+            applied_cuda_cap = True
         with Image.open(image_path) as src:
             source_image = src.convert("RGB")
+        if source_image.size != (width, height):
+            resized = source_image.resize((width, height), Image.Resampling.LANCZOS)
+            source_image.close()
+            source_image = resized
 
         # ------------------------------------------------------------------
         # Phase 1: Qwen2.5-VL + CLIP-L text encoders -> CPU embeddings -> free
@@ -576,22 +854,26 @@ def run_two_phase_edit(
             raise InterruptedError("Editing cancelled.")
         t_p1 = time.monotonic()
         qwen_shards = [Path(p) for p in files["text_encoder_shards"]]
-        embeds = encode_prompts_phase1(
-            image=source_image,
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            guidance_scale=cfg_scale,
-            qwen_shards=qwen_shards,
-            qwen_vocab=Path(files["qwen_vocab"]),
-            qwen_merges=Path(files["qwen_merges"]),
-            clip_path=Path(files["clip_text_encoder"]),
-            clip_vocab=Path(files["clip_vocab"]),
-            clip_merges=Path(files["clip_merges"]),
-            device=torch_device,
-            compute_dtype=compute_dtype,
-            stream_text_encoder=stream_text_encoder,
-            qwen_config=qwen_config,
-            clip_config=clip_config,
+        embeds = _run_sdpa_op(
+            lambda: encode_prompts_phase1(
+                image=source_image,
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                guidance_scale=cfg_scale,
+                qwen_shards=qwen_shards,
+                qwen_vocab=Path(files["qwen_vocab"]),
+                qwen_merges=Path(files["qwen_merges"]),
+                clip_path=Path(files["clip_text_encoder"]),
+                clip_vocab=Path(files["clip_vocab"]),
+                clip_merges=Path(files["clip_merges"]),
+                device=torch_device,
+                compute_dtype=compute_dtype,
+                stream_text_encoder=stream_text_encoder,
+                stream_int8=bool(selected_plan and selected_plan.block_slots),
+                tight_memory=tight_text,
+                qwen_config=qwen_config,
+                clip_config=clip_config,
+            )
         )
         phase1_seconds = time.monotonic() - t_p1
         gc.collect()
@@ -614,6 +896,16 @@ def run_two_phase_edit(
             tiling=bool(vae_tiling),
             config=vae_config,
         )
+        if vae_band_rows:
+            from localsr.image_models.kandinsky_sr.lowmem import use_banded_vae
+
+            use_banded_vae(vae, vae_band_rows)
+            _chunk_vae_mid_attention(vae, VAE_MID_ATTENTION_CHUNK)
+        if vae_tile_edge:
+            log(f"Enabling VAE tiling with overlapping {vae_tile_edge} px tiles.")
+            vae.tile_sample_min_size = vae_tile_edge
+            vae.tile_latent_min_size = vae_tile_edge // 8
+            vae.enable_tiling()
         # Encode source image to conditioning latents (Kandinsky5I2IPipeline.prepare_latents).
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
         image_tensor = _preprocess_vae_image(source_image, width, height).to(
@@ -637,6 +929,9 @@ def run_two_phase_edit(
             compute_dtype=compute_dtype,
             quantize_int8=quantize_dit_int8,
             stream_blocks=stream_dit_blocks,
+            block_slots=selected_plan.block_slots if selected_plan else 2,
+            attention_queries=selected_plan.attention_queries if selected_plan else 0,
+            scratch_dir=Path(scratch_dir) if scratch_dir else Path(output_path).parent,
             config=dit_config,
             cancel_event=cancel_event,
         )
@@ -688,12 +983,18 @@ def run_two_phase_edit(
             torch.arange(latent_h // patch_h, device=torch_device),
             torch.arange(latent_w // patch_w, device=torch_device),
         ]
-        text_rope_pos = torch.arange(int(prompt_cu.diff().max().item()), device=torch_device)
-        neg_text_rope_pos = (
-            torch.arange(int(neg_cu.diff().max().item()), device=torch_device)
-            if neg_cu is not None
-            else None
-        )
+        text_rope = getattr(transformer, "text_rope_embeddings", None)
+        text_rope_args = getattr(text_rope, "args", None)
+        max_text_rope = int(text_rope_args.shape[0]) if text_rope_args is not None else 1024
+        pos_len = int(prompt_cu.diff().max().item())
+        validate_text_rope_length(pos_len, max_text_rope, "prompt")
+        text_rope_pos = torch.arange(pos_len, device=torch_device)
+        if neg_cu is not None:
+            neg_len = int(neg_cu.diff().max().item())
+            validate_text_rope_length(neg_len, max_text_rope, "negative prompt")
+            neg_text_rope_pos = torch.arange(neg_len, device=torch_device)
+        else:
+            neg_text_rope_pos = None
 
         step_times: list[float] = []
         log("sampling started:")
@@ -744,6 +1045,7 @@ def run_two_phase_edit(
             .to(vae.dtype)
             / float(vae.config.scaling_factor)
         ).contiguous()
+        _close_dit_spill(transformer)
         transformer = None
         latents = None
         prompt_qwen = prompt_clip = prompt_cu = None
@@ -754,12 +1056,19 @@ def run_two_phase_edit(
         _flush_cache(device, "before_vae_decode", on_empty_cache)
 
         before_vae_stats = _cuda_memory_stats(torch_device)
-        vae_tiled = bool(vae_tiling) or should_tile_vae_after_release(
-            torch_device,
-            width,
-            height,
-            forced_tiling=bool(vae_tiling),
-            free_bytes=before_vae_stats["free_bytes"],
+        vae_tiled = (
+            bool(vae_tile_edge and max(width, height) > vae_tile_edge)
+            or bool(vae_tiling)
+            or (
+                not (vae_band_rows or vae_tile_edge)
+                and should_tile_vae_after_release(
+                    torch_device,
+                    width,
+                    height,
+                    forced_tiling=bool(vae_tiling),
+                    free_bytes=before_vae_stats["free_bytes"],
+                )
+            )
         )
         if vae_tiled and not getattr(vae, "use_tiling", False):
             vae.enable_tiling()
@@ -801,7 +1110,10 @@ def run_two_phase_edit(
             "used_flash_attention": bool(flash_enabled),
             "attention_kernel": attention_kernel,
             "flash_fallback_reason": flash_fallback_reason,
+            "memory_plan": selected_plan.name if selected_plan else None,
             "vae_tiled": bool(vae_tiled),
+            "vae_band_rows": vae_band_rows,
+            "vae_tile_edge": vae_tile_edge,
             "peak_vram_bytes": peak_vram_bytes,
             "peak_reserved_vram_bytes": peak_reserved_vram_bytes,
             "memory_allocated_before_vae_bytes": before_vae_stats["allocated_bytes"],
@@ -815,6 +1127,7 @@ def run_two_phase_edit(
             source_image.close()
         if not cleaned_up:
             embeds = None
+            _close_dit_spill(transformer)
             vae = transformer = None
             image_tensor = latent_dist = noise_sample = image_latents = noise_latents = None
             latents = final_latents = decoded = None
@@ -824,5 +1137,8 @@ def run_two_phase_edit(
             scheduler = timesteps = t = timestep = pred_velocity = None
             gc.collect()
             _flush_cache(device, "after_edit", on_empty_cache)
+        if applied_cuda_cap:
+            with contextlib.suppress(RuntimeError, AssertionError, AttributeError, TypeError):
+                torch.cuda.set_per_process_memory_fraction(1.0, torch_device)
         if ROCM_AOTRITON_ENV in added_rocm_env:
             os.environ.pop(ROCM_AOTRITON_ENV, None)

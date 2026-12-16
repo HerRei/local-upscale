@@ -201,15 +201,46 @@ def test_busy_mac_16_at_6gb_picks_mapped_whole_vae_and_below_4_5gb_refuses(tmp_p
     assert len(calls) == 1
     assert calls[0]["plan"] == MAPPED_WHOLE_VAE
 
-    # 4.0 GiB available (< 4.5 GiB) -> refused (no forced smallest plan).
+    # 4.0 GiB available (< 4.5 GiB, >= 4.0 GiB) -> mapped 64-row banded plan (small).
     monkeypatch.setattr(
         psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=4 * GIB)
+    )
+    adm_small = kandinsky_sr.admit(Q8, "mps", "auto")
+    kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm_small)
+    assert len(calls) == 2
+    assert calls[1]["plan"] == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        vae_band_rows=64,
+        direct_q8=True,
+        mapped=True,
+    )
+
+    # 3.6 GiB available (< 4.0 GiB, >= 3.5 GiB) -> proactive 512 px tiled-VAE + staged-VAE plan.
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=int(3.6 * GIB))
+    )
+    adm_tiled = kandinsky_sr.admit(Q8, "mps", "auto")
+    kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm_tiled)
+    assert len(calls) == 3
+    assert calls[2]["plan"] == lowmem.LowMemoryPlan(
+        stream_blocks=True,
+        attention_chunk=512,
+        direct_q8=True,
+        mapped=True,
+        vae_tile=512,
+        stage_vae=True,
+    )
+
+    # 3.0 GiB available (< 3.5 GiB) -> refused (no forced smallest plan).
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=3 * GIB)
     )
     with pytest.raises(kandinsky_sr.KandinskyRefused, match=r"free memory on this Mac"):
         kandinsky_sr.admit(Q8, "mps", "auto")
     with pytest.raises(kandinsky_sr.KandinskyRefused, match=r"free memory on this Mac"):
         kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm)
-    assert len(calls) == 1
+    assert len(calls) == 3
 
 
 def test_unknown_free_memory_refuses_instead_of_assuming_resident(monkeypatch):
@@ -287,10 +318,11 @@ def test_cached_load_and_changing_reading_on_mac(tmp_path, monkeypatch):
     assert third is not first and len(loads) == 2
     assert loads[1]["plan"] == MAPPED_WHOLE_VAE
 
-    # Mapped whole_vae holds only ~0.3 GiB on Metal; if available drops to 3.5 GiB -> refused (< 4.5 GiB).
+    # Mapped whole_vae holds only ~0.3 GiB on Metal; if available drops to 3.0 GiB (3.3 GiB
+    # reusable < 3.5 GiB tiled floor) -> refused.
     state["driver"] = int(0.3 * GIB)
     state["held"] = int(0.3 * GIB)
-    state["available"] = int(3.5 * GIB)
+    state["available"] = int(3.0 * GIB)
     with pytest.raises(kandinsky_sr.KandinskyRefused):
         kandinsky_sr.load(engine, Q8, bundle_dir, adm)
     assert len(loads) == 2
@@ -570,9 +602,10 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     assert entries_3_8["vosr_2"]["reason_code"] == "installed_gpu_too_small"
     assert entries_3_8["kandinsky_imagesr_2_q8"]["reason_code"] == "installed_gpu_too_small"
 
-    # Busy 16 GB Mac: 6 GiB free admits Q8 mapped whole_vae (and VOSR resident); 5 GiB free blocks VOSR with
-    # required > available (host offload need, not 2.9 GiB); 2.5 GiB free blocks VOSR with MPS's 2.90 GiB GPU floor;
-    # 4 GiB free blocks Q8 with busy_mac.
+    # Busy 16 GB Mac: 6 GiB free admits Q8 mapped whole_vae and VOSR resident; 5 GiB free
+    # steps VOSR down to lossless mapped (4096² needs 4.45 GiB); 4.1 GiB steps VOSR down to
+    # mapped_compact (4096² needs 4.00 GiB); 3.6 GiB steps Q8 down to tiled and blocks VOSR at
+    # 4096²; 3 GiB blocks both with busy_mac.
     entries_mac_6 = {
         row["model_id"]: row
         for row in kandinsky_sr.preview_photo_plans(
@@ -598,9 +631,10 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
             device_free=int(11.84 * GIB),
         )
     }
-    assert entries_mac_5["vosr_2"]["admitted"] is False
-    assert entries_mac_5["vosr_2"]["reason_code"] == "busy_mac"
-    assert entries_mac_5["vosr_2"]["required_bytes"] > entries_mac_5["vosr_2"]["available_bytes"]
+    assert entries_mac_5["vosr_2"]["admitted"] is True
+    assert entries_mac_5["vosr_2"]["plan"] == "mapped"
+    assert entries_mac_5["vosr_2"]["runs_in_parts"] is True
+    assert entries_mac_5["vosr_2"]["may_change_seams"] is False
 
     entries_mac_2_5 = {
         row["model_id"]: row
@@ -613,19 +647,52 @@ def test_preview_photo_plans_matches_worker_planners_weight_free(monkeypatch):
     }
     assert entries_mac_2_5["vosr_2"]["admitted"] is False
     assert entries_mac_2_5["vosr_2"]["reason_code"] == "busy_mac"
-    assert entries_mac_2_5["vosr_2"]["required_bytes"] == int(2.90 * GIB)
+    assert entries_mac_2_5["vosr_2"]["required_bytes"] == 4 * GIB
 
-    entries_mac_4 = {
+    entries_mac_4_1 = {
         row["model_id"]: row
         for row in kandinsky_sr.preview_photo_plans(
             "mps",
             total_ram=16 * GIB,
-            ram_free=4 * GIB,
-            device_free=4 * GIB,
+            ram_free=int(4.1 * GIB),
+            device_free=int(4.1 * GIB),
         )
     }
-    assert entries_mac_4["kandinsky_imagesr_2_q8"]["admitted"] is False
-    assert entries_mac_4["kandinsky_imagesr_2_q8"]["reason_code"] == "busy_mac"
+    assert entries_mac_4_1["vosr_2"]["admitted"] is True
+    assert entries_mac_4_1["vosr_2"]["plan"] == "mapped_compact"
+    assert entries_mac_4_1["vosr_2"]["may_change_seams"] is True
+
+    entries_mac_3_6 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "mps",
+            total_ram=16 * GIB,
+            ram_free=int(3.6 * GIB),
+            device_free=int(3.6 * GIB),
+        )
+    }
+    assert entries_mac_3_6["kandinsky_imagesr_2_q8"]["admitted"] is True
+    assert entries_mac_3_6["kandinsky_imagesr_2_q8"]["runs_in_parts"] is True
+    assert entries_mac_3_6["kandinsky_imagesr_2_q8"]["may_change_seams"] is True
+    assert entries_mac_3_6["vosr_2"]["admitted"] is False
+    assert entries_mac_3_6["vosr_2"]["reason_code"] == "busy_mac"
+    assert (
+        entries_mac_3_6["vosr_2"]["required_bytes"] > entries_mac_3_6["vosr_2"]["available_bytes"]
+    )
+
+    entries_mac_3 = {
+        row["model_id"]: row
+        for row in kandinsky_sr.preview_photo_plans(
+            "mps",
+            total_ram=16 * GIB,
+            ram_free=3 * GIB,
+            device_free=3 * GIB,
+        )
+    }
+    assert entries_mac_3["kandinsky_imagesr_2_q8"]["admitted"] is False
+    assert entries_mac_3["kandinsky_imagesr_2_q8"]["reason_code"] == "busy_mac"
+    assert entries_mac_3["vosr_2"]["admitted"] is False
+    assert entries_mac_3["vosr_2"]["reason_code"] == "busy_mac"
 
     # Active job owning the device -> ignore temporary dip, show device_busy_job.
     entries_busy_job = {

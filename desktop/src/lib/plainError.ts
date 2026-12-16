@@ -131,3 +131,24 @@ export function jobFailureSentence(
       return '';
   }
 }
+
+/** Plain sentence for a file that failed to probe, using the host's C20 code when present (W-22 #7, #14). */
+export function probeErrorSentence(media: {
+  name: string;
+  error?: string;
+  probe_error_code?: string;
+}): string {
+  switch (media.probe_error_code) {
+    case 'no_video':
+      return `${media.name} has no picture, only sound.`;
+    case 'video_as_image':
+      return `${media.name} is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.`;
+    default:
+      return media.error || '';
+  }
+}
+
+/** Whether retrying probe makes sense for this failure (false for audio-only or renamed video files). */
+export function probeErrorAllowsRetry(media: { probe_error_code?: string }): boolean {
+  return media.probe_error_code !== 'no_video' && media.probe_error_code !== 'video_as_image';
+}

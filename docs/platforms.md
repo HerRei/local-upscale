@@ -46,9 +46,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   every file name they appear as (every library that uses them is link-checked with
   `ldd -r`), and its source bundle carries their Ubuntu sources. AMD's aqlprofile is MIT-licensed in
   [ROCm/rocm-systems](https://github.com/ROCm/rocm-systems).
-- **DirectML** moved from `torch-directml` (Torch 2.4.1) to ONNX Runtime
-  DirectML 1.24.4 on Torch 2.13. The worker passed its source-level checks on the UHD 620
-  PC, and a user confirmed it on an RTX 5070 (#150). On the UHD 620, NAFNet SIDD photo
+- **DirectML** executes graphs through ONNX Runtime DirectML 1.24.4. CPU Torch 2.15
+  loads checkpoints and exports the graphs. The ONNX Runtime route passed its earlier
+  source-level checks on the UHD 620 PC, and a user confirmed it on an RTX 5070 (#150).
+  On the UHD 620, NAFNet SIDD photo
   comparisons stayed outside the fixed GPU tolerance; the GPU check below catches such a
   model and stops with a message to use the CPU. A working start does not prove that a
   card runs every model: some operators run on the CPU (for example `aten::roll` on
@@ -209,9 +210,15 @@ the usual engine selection applies. The last check that worked is kept in
 `gpu-verdict.json` (next to `settings.json`), keyed by the NVIDIA cards Windows or
 `lspci` lists, and answers when `nvidia-smi` is too slow or fails at a later start; it
 is never used for a different set of cards, and only the verdict about the cards is
-kept, not one about the driver. A driver older than 580 (CUDA 13's minimum, from the
-CUDA 13.0 release notes) gets an "update your NVIDIA driver" message and the same
-fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommends ROCm.
+kept, not one about the driver. The PyTorch 2.15 CUDA 13.2 engine requires driver branch
+580 or newer under CUDA 13.x minor version compatibility. Older drivers get an "update
+your NVIDIA driver" message and the same fallback engine. With an AMD card beside only
+older NVIDIA cards, Linux recommends ROCm. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+
+The Linux ROCm engine uses the ROCm 7.2 wheels. PyTorch 2.15 targets ROCm 7.14, which
+puts architecture-specific libraries in separate distributions. The Windows ARM64 QNN
+engine uses Torch 2.13 and TorchVision 0.28 because the TorchVision 0.29.2 CPU index
+has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the

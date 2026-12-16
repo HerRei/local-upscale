@@ -109,6 +109,18 @@ datas += collect_data_files(
     "cv2",
     includes=["data/haarcascade_frontalface_default.xml", "data/haarcascade_frontalface_alt2.xml"],
 )
+# CUDA 13 Linux wheels use nvidia/cu13/lib, and some dependencies still use
+# component directories. Keep each native library where Torch's loader looks.
+# PyInstaller's torch hook only infers the older nvidia.<component> imports.
+if sys.platform == "linux" and "+cu132" in metadata.version("torch"):
+    for dist in metadata.distributions():
+        if not dist.name.startswith("nvidia-"):
+            continue
+        for file in dist.files or ():
+            if file.parts[0] == "nvidia" and ".so" in file.suffixes:
+                spandrel_binaries.append((str(dist.locate_file(file)), file.parent.as_posix()))
+        datas += copy_metadata(dist.name)
+
 onnx_hidden = []
 if find_spec("onnxruntime") is not None:
     # Runtime graph conversion (DirectML/OpenVINO) needs onnx as well; audio cleanup
@@ -361,9 +373,8 @@ analysis.binaries = TOC(
     for entry in analysis.binaries
     if not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")
 )
-# PyTorch's Windows CUDA wheel also carries multi-GPU cuSOLVER and NVRTC's alternate
-# build, which the CUDA Toolkit EULA's Attachment A does not list as distributable
-# (packaging/nvidia/redistributables.json). PyTorch loads neither.
+# The CUDA wheels contain optional profiling libraries, the NVBLAS drop-in, and
+# alternate builds outside the redistribution list in the CUDA Toolkit EULA's Attachment A.
 # PyTorch wheels also bundle standalone C++ protoc binaries (~8 MB in torch/bin/protoc*)
 # that are never invoked at runtime (torch_shm_manager stays), and hf_xet/dSYM artifacts
 # are excluded from release bundles.
@@ -391,7 +402,12 @@ analysis.binaries = TOC(
     entry
     for entry in analysis.binaries
     if not (
-        Path(entry[0]).name.lower().startswith(("cusolvermg", "libcusolvermg"))
+        Path(entry[0]).name.lower().startswith(
+            (
+                "cusolvermg", "libcusolvermg", "nvperf_", "libnvperf_",
+                "libcheckpoint.so", "libpcsamplingutil.so", "libnvblas.so",
+            )
+        )
         or Path(entry[0]).name.lower().endswith(".alt.dll")
         or _is_unused_bundle_entry(entry[0])
     )

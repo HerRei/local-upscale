@@ -689,33 +689,36 @@ def _preview_vosr_model(
             budget,
             host_free,
             total_ram=total_ram,
+            min_unified_memory_gb=model.min_unified_memory_gb,
             output_shape=output_shape,
             backend=resolved_backend,
         )
     except vosr_sr.VosrRefused:
         ladder = vosr_sr.plan_ladder(output_shape=output_shape, backend=resolved_backend)
-        min_gpu = int(min(item.need_bytes for item in ladder))
-        if budget < min_gpu:
-            return _preview_entry(
-                model.model_id,
-                admitted=False,
-                execution_unit=kind,
-                reason_code="busy_mac" if kind == "mps" else "busy_gpu",
-                pool="unified" if kind == "mps" else "gpu",
-                required_bytes=min_gpu,
-                available_bytes=budget,
-                host_available_bytes=host_free,
-            )
+        min_need = min(item.need_bytes for item in ladder)
         if kind == "mps":
+            min_need = vosr_sr.minimum_unified_need(ladder, host_need)
+            available = min(budget, host_free)
             return _preview_entry(
                 model.model_id,
                 admitted=False,
                 execution_unit=kind,
                 reason_code="busy_mac",
                 pool="unified",
-                required_bytes=host_need,
-                available_bytes=host_free,
-                host_required_bytes=host_need,
+                required_bytes=min_need,
+                available_bytes=available,
+                host_required_bytes=min_need,
+                host_available_bytes=host_free,
+            )
+        if budget < min_need:
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_gpu",
+                pool="gpu",
+                required_bytes=min_need,
+                available_bytes=budget,
                 host_available_bytes=host_free,
             )
         return _preview_entry(
@@ -730,7 +733,7 @@ def _preview_vosr_model(
             host_available_bytes=host_free,
         )
     uses_host_ram = bool(kind == "cuda" and plan.offload)
-    runs_in_parts = bool(plan.stream_blocks or plan.offload)
+    runs_in_parts = bool(plan.stream_blocks or plan.offload or plan.stage_from_disk)
     may_change_seams = bool(
         not plan.lossless or (plan.vae_tile and plan.vae_tile < vosr_sr.DEFAULT_VAE_TILE)
     )
@@ -743,8 +746,10 @@ def _preview_vosr_model(
         uses_host_ram=uses_host_ram,
         may_change_seams=may_change_seams,
         required_bytes=plan.need_bytes,
-        available_bytes=budget,
-        host_required_bytes=host_need if plan.offload else 0,
+        available_bytes=min(budget, host_free) if kind == "mps" else budget,
+        host_required_bytes=plan.need_bytes
+        if plan.stage_from_disk
+        else (host_need if plan.offload else 0),
         host_available_bytes=host_free,
     )
 
@@ -935,7 +940,9 @@ def preview_photo_plans(
         use_mlx = compute_name == "bf16" and _use_mlx(model, device, budget)
         uses_host_ram = bool(kind == "cuda" and plan.stream_blocks)
         runs_in_parts = bool(plan.stream_blocks and not use_mlx)
-        may_change_seams = bool(plan.vae_band_rows and not use_mlx)
+        may_change_seams = bool(
+            (plan.vae_band_rows or plan.vae_decode_band_rows or plan.vae_tile) and not use_mlx
+        )
         host_req = stream_host_need_bytes(quantized=model.quantized) if uses_host_ram else 0
         results.append(
             _preview_entry(

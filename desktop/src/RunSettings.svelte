@@ -9,11 +9,18 @@
   } from './lib/hardwareRoutes';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform } from './lib/platform';
-  import { editingDevices, editDevice } from './lib/editing';
-  import type { AppSnapshot, CapabilityInfo, CatalogModel, UiSettings } from './lib/types';
+  import { editingDevices, editDevice, editRunsOnCpu } from './lib/editing';
+  import type {
+    AppSnapshot,
+    CapabilityInfo,
+    CatalogModel,
+    EditModel,
+    UiSettings,
+  } from './lib/types';
 
   export let settings: UiSettings;
   export let selectedModel: CatalogModel | undefined;
+  export let cpuEditModel: EditModel | undefined = undefined;
   export let capabilities: CapabilityInfo;
   export let build: AppSnapshot['build'] = undefined;
   export let usingTemporalVideo: boolean;
@@ -44,35 +51,40 @@
     npuSelected &&
     selectedHardware(settings, capabilities, selectedModel?.architecture) === settings.device_id;
 
-  function hardwareGroupsFor(choice: UiSettings) {
+  function hardwareGroupsFor(choice: UiSettings, model?: EditModel) {
     return groupedHardware(
       choice.task === 'edit'
-        ? editingDevices(capabilities)
+        ? editingDevices(capabilities, model)
         : ownEngine
           ? capabilities.devices
           : hardwareChoices(capabilities, selectedModel?.architecture),
     );
   }
 
-  function hardwareValueFor(choice: UiSettings): string {
+  function hardwareValueFor(choice: UiSettings, model?: EditModel): string {
     return choice.task === 'edit'
-      ? (editDevice(capabilities, choice)?.id ?? '')
+      ? ((editRunsOnCpu(model)
+          ? editingDevices(capabilities, model)[0]
+          : editDevice(capabilities, choice)
+        )?.id ?? '')
       : ownEngine
         ? choice.device_id
         : selectedHardware(choice, capabilities, selectedModel?.architecture);
   }
 
-  $: hardwareGroups = hardwareGroupsFor(settings);
-  $: hardwareValue = hardwareValueFor(settings);
+  $: hardwareGroups = hardwareGroupsFor(settings, cpuEditModel);
+  $: hardwareValue = hardwareValueFor(settings, cpuEditModel);
   // A long entry (a GPU with its route) takes the row's full width, so the closed menu shows
   // the whole name and route instead of cutting them.
   $: hardwareStacked = hardwareGroups.some((group) =>
     group.options.some((option) => option.label.length > 22),
   );
   $: defaultHardware = defaults
-    ? optionLabel(hardwareGroups, hardwareValueFor(defaults)) || hardwareValueFor(defaults)
+    ? optionLabel(hardwareGroups, hardwareValueFor(defaults, cpuEditModel)) ||
+      hardwareValueFor(defaults, cpuEditModel)
     : '';
-  $: hardwareDiffers = Boolean(defaults) && hardwareValueFor(defaults!) !== hardwareValue;
+  $: hardwareDiffers =
+    Boolean(defaults) && hardwareValueFor(defaults!, cpuEditModel) !== hardwareValue;
   $: priorityDiffers =
     Boolean(defaults) && Boolean(defaults!.low_priority) !== Boolean(settings.low_priority);
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, build);
@@ -107,7 +119,7 @@
       ><label for="device">Hardware</label><HelpTip label="Hardware" text={hardwareHelpTip} /></span
     ><select
       id="device"
-      {disabled}
+      disabled={disabled || Boolean(cpuEditModel)}
       title={cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
       value={hardwareValue}
       on:change={(event) => {

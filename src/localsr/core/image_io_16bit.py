@@ -5,12 +5,17 @@ from __future__ import annotations
 import io
 import struct
 import zlib
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import cv2
 import numpy as np
 import tifffile
+
+from localsr.core import png_writer
 
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _PNG_CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}
@@ -124,30 +129,11 @@ def _png_chunk(tag: bytes, payload: bytes) -> bytes:
     )
 
 
-def write_png_16(
-    destination: Path | BinaryIO,
-    pixels: np.ndarray,
-    *,
+def _build_png_ancillary_chunks(
     icc_profile: bytes | None = None,
     exif_bytes: bytes | None = None,
     ppi: int | None = None,
-) -> None:
-    """Write a 16-bit PNG (grey, RGB, or RGBA) via OpenCV with optional iCCP, eXIf and pHYs."""
-    arr = np.asarray(pixels, dtype=np.uint16)
-    if arr.ndim == 2:
-        encode_input = np.ascontiguousarray(arr)
-    elif arr.ndim == 3 and arr.shape[2] == 3:
-        encode_input = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_RGB2BGR)
-    elif arr.ndim == 3 and arr.shape[2] == 4:
-        encode_input = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_RGBA2BGRA)
-    else:
-        raise ValueError(f"Unsupported 16-bit PNG array shape: {arr.shape}")
-
-    ok, encoded = cv2.imencode(".png", encode_input)
-    if not ok:
-        raise OSError("OpenCV could not encode 16-bit PNG.")
-    png_bytes = encoded.tobytes()
-
+) -> bytes:
     extra = bytearray()
     if ppi is not None:
         # Pixels per metre; the unit byte 1 says so.
@@ -159,6 +145,91 @@ def write_png_16(
         raw_exif = exif_bytes[6:] if exif_bytes.startswith(b"Exif\x00\x00") else exif_bytes
         if raw_exif:
             extra.extend(_png_chunk(b"eXIf", raw_exif))
+    return bytes(extra)
+
+
+def write_png_16_strips(
+    destination: Path | BinaryIO,
+    size: tuple[int, int],
+    rows: Callable[[int, int], np.ndarray],
+    *,
+    color_type: int,
+    icc_profile: bytes | None = None,
+    exif_bytes: bytes | None = None,
+    ppi: int | None = None,
+    level: int = 2,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Write a 16-bit PNG in strips on several cores with Pillow's zlib-ng (or Python zlib)."""
+    extra = _build_png_ancillary_chunks(icc_profile=icc_profile, exif_bytes=exif_bytes, ppi=ppi)
+
+    def _emit(file_obj: BinaryIO) -> None:
+        png_writer.write_png(
+            file_obj,
+            size,
+            rows,
+            level=level,
+            bit_depth=16,
+            color_type=color_type,
+            filter_mode="sub",
+            raw_chunks=extra,
+            cancelled=cancelled,
+        )
+
+    if hasattr(destination, "write"):
+        _emit(destination)
+        return
+    with open(destination, "wb") as file:
+        _emit(file)
+
+
+def write_png_16(
+    destination: Path | BinaryIO,
+    pixels: np.ndarray,
+    *,
+    icc_profile: bytes | None = None,
+    exif_bytes: bytes | None = None,
+    ppi: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Write a 16-bit PNG (grey, RGB, or RGBA) with optional iCCP, eXIf and pHYs."""
+    arr = np.asarray(pixels, dtype=np.uint16)
+    if arr.ndim == 2:
+        color_type = 0
+    elif arr.ndim == 3 and arr.shape[2] == 3:
+        color_type = 2
+    elif arr.ndim == 3 and arr.shape[2] == 4:
+        color_type = 6
+    else:
+        raise ValueError(f"Unsupported 16-bit PNG array shape: {arr.shape}")
+
+    if png_writer.fast_export_enabled("LOCALSR_PNG16_FAST"):
+        height, width = int(arr.shape[0]), int(arr.shape[1])
+        write_png_16_strips(
+            destination,
+            (width, height),
+            lambda top, bottom: arr[top:bottom],
+            color_type=color_type,
+            icc_profile=icc_profile,
+            exif_bytes=exif_bytes,
+            ppi=ppi,
+            cancelled=cancelled,
+        )
+        return
+
+    if color_type == 0:
+        encode_input = np.ascontiguousarray(arr)
+    elif color_type == 2:
+        encode_input = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_RGB2BGR)
+    else:
+        encode_input = cv2.cvtColor(np.ascontiguousarray(arr), cv2.COLOR_RGBA2BGRA)
+
+    ok, encoded = cv2.imencode(".png", encode_input)
+    if not ok:
+        raise OSError("OpenCV could not encode 16-bit PNG.")
+    png_bytes = encoded.tobytes()
+
+    extra = _build_png_ancillary_chunks(icc_profile=icc_profile, exif_bytes=exif_bytes, ppi=ppi)
 
     def _emit(file_obj) -> None:
         if extra:
@@ -215,17 +286,9 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int = 16) -> np.ndarra
     return arr
 
 
-def write_tiff_16(
-    destination: Path | BinaryIO,
-    pixels: np.ndarray,
-    *,
-    icc_profile: bytes | None = None,
-    exif_dict: dict[int, Any] | None = None,
-    ppi: int | None = None,
-) -> None:
-    """Write a 16-bit RGB or RGBA deflated TIFF with optional ICC, allow-listed EXIF and PPI."""
-    arr = np.ascontiguousarray(pixels, dtype=np.uint16)
-    has_alpha = arr.ndim == 3 and arr.shape[2] == 4
+def _tiff_extratags(
+    exif_dict: dict[int, Any] | None,
+) -> list[tuple[int, int | str, int, Any, bool]]:
     extratags: list[tuple[int, int | str, int, Any, bool]] = []
     if exif_dict:
         for tag, value in exif_dict.items():
@@ -236,6 +299,155 @@ def write_tiff_16(
             elif tag in (306, 315, 33432):
                 ascii_text = str(value).encode("ascii", "replace").decode("ascii")
                 extratags.append((tag, "s", 0, ascii_text, False))
+    return extratags
+
+
+def _tiff_compress_strip(
+    rows: Callable[[int, int], np.ndarray],
+    top: int,
+    bottom: int,
+    dtype: Any,
+    predictor: int | None,
+    level: int,
+) -> bytes:
+    strip = np.ascontiguousarray(rows(top, bottom), dtype=dtype)
+    if predictor == 2:
+        diff = np.empty_like(strip)
+        diff[:, 0] = strip[:, 0]
+        if strip.shape[1] > 1:
+            np.subtract(strip[:, 1:], strip[:, :-1], out=diff[:, 1:])
+        raw = diff.tobytes()
+    else:
+        raw = strip.tobytes()
+    return png_writer.zlib_compress(raw, level)
+
+
+def write_tiff_strips(
+    destination: Path | BinaryIO,
+    size: tuple[int, int],
+    channels: int,
+    dtype: Any,
+    rows: Callable[[int, int], np.ndarray],
+    *,
+    icc_profile: bytes | None = None,
+    exif_dict: dict[int, Any] | None = None,
+    ppi: int | None = None,
+    level: int = 3,
+    predictor: int | None = 2,
+    rowsperstrip: int = 64,
+    threads: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Write an 8- or 16-bit RGB/RGBA deflated TIFF in parallel strips using zlib-ng."""
+    width, height = size
+    has_alpha = channels == 4
+    extratags = _tiff_extratags(exif_dict)
+    # os.fdopen() handles from open_owned_temporary_verified have an int .name, which
+    # tifffile's unnamed FileHandle passes to os.path.split().
+    target: Path | str | tifffile.FileHandle = (
+        tifffile.FileHandle(destination, mode="wb", name="image.tif")
+        if hasattr(destination, "write") and not isinstance(destination, tifffile.FileHandle)
+        else destination
+    )
+    tops = list(range(0, height, rowsperstrip))
+    worker_count = threads or png_writer.workers()
+
+    def _write_with_iter(strip_iter) -> None:
+        tifffile.imwrite(
+            target,
+            strip_iter,
+            shape=(height, width, channels),
+            dtype=dtype,
+            photometric="rgb",
+            extrasamples=(["unassalpha"] if has_alpha else None),
+            compression="adobe_deflate",
+            predictor=predictor,
+            rowsperstrip=rowsperstrip,
+            metadata=None,
+            software=False,
+            iccprofile=icc_profile or None,
+            extratags=extratags or None,
+            **({"resolution": (ppi, ppi), "resolutionunit": "INCH"} if ppi is not None else {}),
+        )
+
+    if len(tops) <= 1 or worker_count <= 1:
+
+        def _inline_strips():
+            for top in tops:
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Cancelled during image export.")
+                yield _tiff_compress_strip(
+                    rows, top, min(height, top + rowsperstrip), dtype, predictor, level
+                )
+
+        _write_with_iter(_inline_strips())
+        return
+
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="tiff") as pool:
+        in_flight: deque = deque()
+
+        def _parallel_strips():
+            try:
+                for top in tops:
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError("Cancelled during image export.")
+                    in_flight.append(
+                        pool.submit(
+                            _tiff_compress_strip,
+                            rows,
+                            top,
+                            min(height, top + rowsperstrip),
+                            dtype,
+                            predictor,
+                            level,
+                        )
+                    )
+                    while len(in_flight) > 2 * worker_count:
+                        yield in_flight.popleft().result()
+                while in_flight:
+                    yield in_flight.popleft().result()
+            finally:
+                for future in in_flight:
+                    future.cancel()
+
+        _write_with_iter(_parallel_strips())
+
+
+def write_tiff_16(
+    destination: Path | BinaryIO,
+    pixels: np.ndarray,
+    *,
+    icc_profile: bytes | None = None,
+    exif_dict: dict[int, Any] | None = None,
+    ppi: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Write a 16-bit RGB or RGBA deflated TIFF with optional ICC, allow-listed EXIF and PPI."""
+    arr = np.ascontiguousarray(pixels, dtype=np.uint16)
+    has_alpha = arr.ndim == 3 and arr.shape[2] == 4
+    if (
+        png_writer.fast_export_enabled("LOCALSR_TIFF_FAST")
+        and arr.ndim == 3
+        and arr.shape[2] in (3, 4)
+    ):
+        height, width, channels = int(arr.shape[0]), int(arr.shape[1]), int(arr.shape[2])
+        write_tiff_strips(
+            destination,
+            (width, height),
+            channels,
+            np.uint16,
+            lambda top, bottom: arr[top:bottom],
+            icc_profile=icc_profile,
+            exif_dict=exif_dict,
+            ppi=ppi,
+            level=2,
+            predictor=2,
+            rowsperstrip=64,
+            cancelled=cancelled,
+        )
+        return
+
+    extratags = _tiff_extratags(exif_dict)
     # os.fdopen() handles from open_owned_temporary_verified have an int .name, which
     # tifffile's unnamed FileHandle passes to os.path.split().
     target: Path | str | tifffile.FileHandle = (

@@ -16,6 +16,7 @@
     dereflectModels,
     dereflectNeeds,
     dereflectSizeFit,
+    dereflectDevice,
     dereflectSizeName,
     dereflectTech,
   } from './lib/dereflect';
@@ -190,6 +191,8 @@
   export let rememberFix: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
   export let forgetFix: (fix: Exclude<FixKind, 'faces'>) => void;
   export let useEditModel: (model: EditModel) => void;
+  export let editPreviews: import('./lib/editing').EditMemoryPreview[] | undefined = undefined;
+  export let activeEditModel: EditModel | undefined = undefined;
   export let setEditSpeed: ((speed: import('./lib/types').EditSpeed) => void) | undefined =
     undefined;
   export let pin: (model: CatalogModel, quality: 'quick' | 'best') => void;
@@ -486,7 +489,7 @@
   $: chosenEdit =
     settings.edit_model_id === '__custom__'
       ? undefined
-      : editModels.find((model) => model.model_id === settings.edit_model_id);
+      : (activeEditModel ?? editModels.find((model) => model.model_id === settings.edit_model_id));
   $: chosenAddon = editSpeedAddon(chosenEdit, editAddons, snapshot.engine?.features ?? []);
   $: quickApplies = editSpeed(settings, chosenEdit, chosenAddon) === 'lightning';
   // Reflections' three sizes list as a family under the fix models while the engine has the step.
@@ -518,15 +521,18 @@
   $: runningDownloadCount = downloads.filter((item) => item.status === 'downloading').length;
   $: queuedDownloadCount = downloads.filter((item) => item.status === 'queued').length;
   $: editGpu = editDevice(snapshot.capabilities, settings);
+  $: reflectionDevice = dereflectDevice(snapshot.capabilities, settings.device_id);
   $: editExpertFor = (model: EditModel) =>
     editExpert(settings, model, editGpu, snapshot.engine?.features ?? []);
-  $: editLimit = editRecommendedSize(
-    selectedEdit,
-    snapshot.capabilities,
-    editGpu,
-    editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
-    quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
-  );
+  $: editLimit = editPreviews
+    ? editPreviews.find((entry) => entry.model_id === selectedEdit?.model_id)?.plan?.max_dimension
+    : editRecommendedSize(
+        selectedEdit,
+        snapshot.capabilities,
+        editGpu,
+        editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
+        quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
+      );
   $: editSysStateFor = (model: EditModel) =>
     editSystemMemoryState(
       model,
@@ -541,6 +547,10 @@
     );
   // A model's fit counts the speed add-on's memory when its edits run Quick.
   $: editFit = (model: EditModel) => {
+    if (editPreviews)
+      return editPreviews.some((entry) => entry.model_id === model.model_id && entry.plan)
+        ? 'runs'
+        : 'too_heavy';
     const quick = editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []);
     return editFitFor(
       model,
@@ -555,9 +565,11 @@
     editModelOverMinimum(model, snapshot.capabilities, editGpu, editExpertFor(model));
   $: editBlockedBySystem = (model: EditModel) => editSysStateFor(model).minimumExceedsTotal;
   $: editCannotUse = (model: EditModel) =>
-    editFit(model) === 'too_heavy' && (!editOverMinimum(model) || editBlockedBySystem(model));
+    editFit(model) === 'too_heavy' &&
+    (Boolean(editPreviews) || !editOverMinimum(model) || editBlockedBySystem(model));
   // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle or CPU offload, or a card's.
   $: editNeedsLine = (model: EditModel, tooHeavy: boolean): string => {
+    if (model.cpu_only) return 'Uses system RAM';
     const need = editNeededMemory(model, editGpu, snapshot.capabilities, editExpertFor(model));
     if (need.where === 'gpu') return `Needs ${need.gb} GB of GPU memory`;
     return tooHeavy && need.where === 'unified'
@@ -1268,7 +1280,8 @@
   };
   $: reflectionEstimate = (model: EditModel): BundleEstimate | undefined => {
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null);
-    if (dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy') return undefined;
+    if (dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) === 'too_heavy')
+      return undefined;
     const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
     const run = runOf(editRuns, model.model_id);
     if (run) {
@@ -1342,7 +1355,8 @@
       const fit = editFit(model);
       return fit === 'too_heavy' && !editCannotUse(model) ? 'over_gpu' : fit;
     },
-    reflectionFit: (model: EditModel) => dereflectSizeFit(model, snapshot.capabilities, editGpu),
+    reflectionFit: (model: EditModel) =>
+      dereflectSizeFit(model, snapshot.capabilities, reflectionDevice),
     reflections: reflectionSizes,
     videoUnavailable,
     photoUnavailable,
@@ -2562,11 +2576,12 @@
               sortedRefl.find(
                 (model) =>
                   model.installed &&
-                  dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
+                  dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
               ) ??
               recommendedInFamily(reflectionShown) ??
               sortedRefl.find(
-                (model) => dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
+                (model) =>
+                  dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
               ) ??
               sortedRefl[0]}
             {@const anyReflInstalled = reflectionShown.some((model) => model.installed)}
@@ -2596,7 +2611,8 @@
                 <div class="quant-strip" aria-hidden="true">
                   {#each sortedRefl as member (member.model_id)}
                     {@const heavyRefl =
-                      dereflectSizeFit(member, snapshot.capabilities, editGpu) === 'too_heavy'}
+                      dereflectSizeFit(member, snapshot.capabilities, reflectionDevice) ===
+                      'too_heavy'}
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <span
@@ -3437,10 +3453,11 @@
         {:else if selectedEdit && group !== 'own'}
           {@const isReflection = selectedEdit.kind === 'step_model'}
           {@const fit = isReflection
-            ? dereflectSizeFit(selectedEdit, snapshot.capabilities, editGpu)
+            ? dereflectSizeFit(selectedEdit, snapshot.capabilities, reflectionDevice)
             : editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
           {@const isAddon = selectedEdit.kind === 'speed_addon'}
+          {@const memory = editPreviews?.find((entry) => entry.model_id === selectedEdit.model_id)}
           {@const timed = !isCustomEdit && fit !== 'too_heavy'}
           {@const editEst = !timed
             ? undefined
@@ -3503,12 +3520,24 @@
                 </dd>
               </div>
               {#if !isReflection}<div>
-                  <dt>Largest edit here</dt>
-                  <dd>{editLimit} px</dd>
+                  <dt>{editPreviews ? 'Edit size' : 'Largest edit here'}</dt>
+                  <dd>{editLimit ? `${editLimit} px` : '—'}</dd>
                 </div>{/if}
             {/if}
           </dl>
-          {#if fit !== 'unknown' && !isAddon}
+          {#if editPreviews && !isReflection && !isAddon}
+            <div class="fit">
+              <i class:warn={!memory?.plan}></i>
+              {#if memory?.plan}
+                {EDIT_FIT_LABELS.runs} · {memory.device === 'cpu'
+                  ? 'CPU · slower'
+                  : (snapshot.capabilities.devices.find((device) => device.id === memory.device)
+                      ?.name ?? editRuntimeLabel(editGpu, selectedEdit))}
+              {:else}
+                {memory?.message || 'Can’t check memory. Use Fix.'}
+              {/if}
+            </div>
+          {:else if fit !== 'unknown' && !isAddon}
             {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
             {@const sysState = !isReflection ? editSysStateFor(selectedEdit) : undefined}
             {@const systemTooHeavy = Boolean(sysState?.minimumExceedsTotal)}
@@ -3747,6 +3776,7 @@
                     type="button"
                     disabled={busy ||
                       Boolean(dl) ||
+                      (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                       (selectedEdit.terms_acceptance_required && !termsAccepted)}
                     title={editTooHeavy ? TOO_HEAVY_DOWNLOAD_TITLE : undefined}
                     on:click={() => void download(selectedEdit, termsAccepted)}

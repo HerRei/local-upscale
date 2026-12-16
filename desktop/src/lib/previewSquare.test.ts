@@ -944,7 +944,7 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
 
     expect(isSquareDisabled({ ...enabled, patchSequence: true, patchPlan: [] })).toBe(true);
     expect(squareDisabledReasonFor({ ...enabled, patchSequence: true, patchPlan: [] })).toBe(
-      'Not available for an image sequence.',
+      'Available when the playback copy is ready.',
     );
 
     expect(
@@ -987,7 +987,7 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
 
     expect(
       sectionDisabledReasonFor({ ...enabled, sectionSequence: true, previewVideoReady: false }),
-    ).toBe('Not available for an image sequence.');
+    ).toBe('Available when the playback copy is ready.');
 
     expect(
       sectionDisabledReasonFor({
@@ -1127,7 +1127,7 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
         squareDisabled: true,
         patchSequence: true,
       }),
-    ).toBe('Not available for an image sequence.');
+    ).toBe('Available when the playback copy is ready.');
     expect(
       footPreviewTitleFor({
         ...baseTitle,

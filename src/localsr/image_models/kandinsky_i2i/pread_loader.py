@@ -167,11 +167,30 @@ class PreadSafetensorsReader:
     def keys(self) -> list[str]:
         return list(self._entries.keys())
 
+    def tensor_shape(self, name: str) -> tuple[int, ...]:
+        return self._entries[name][1]
+
+    def get_rows(self, name: str, indices: torch.Tensor) -> torch.Tensor:
+        """Read selected rows of a 2-D tensor, preserving the order and duplicates."""
+        if self._fd is None:
+            raise RuntimeError("PreadSafetensorsReader is closed.")
+        dtype, (rows, width), start, _ = self._entries[name]
+        unique, inverse = indices.cpu().unique(return_inverse=True)
+        if torch.any((unique < 0) | (unique >= rows)):
+            raise IndexError(f"Row index is outside {name!r}.")
+        values = torch.empty((len(unique), width), dtype=dtype, device="cpu")
+        raw = memoryview(values.view(torch.uint8).numpy()).cast("B")
+        row_bytes = width * values.element_size()
+        for index, row in enumerate(unique.tolist()):
+            offset = self._data_offset + start + row * row_bytes
+            _read_exact_at(self._fd, raw[index * row_bytes : (index + 1) * row_bytes], offset)
+        return values[inverse]
+
     def get_tensor(self, name: str, *, clone: bool = True) -> torch.Tensor:
         """Read ``name`` into the reused buffer and return a CPU tensor.
 
-        Pass ``clone=False`` only when the caller immediately copies the returned tensor to a
-        device (``.to(device)``) before calling ``get_tensor`` again.
+        Pass ``clone=False`` only when the caller copies the tensor into independent storage
+        before calling ``get_tensor`` again. A same-device, same-dtype ``.to()`` needs ``copy=True``.
         """
         if self._fd is None:
             raise RuntimeError("PreadSafetensorsReader is closed.")

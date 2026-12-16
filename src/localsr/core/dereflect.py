@@ -646,8 +646,10 @@ def run_tiles(
     lines when a tile fails. Returns the results by index and the seconds each tile took.
     """
     from localsr.core.edit_memory import read_edit_memory
-    from localsr.core.image_edit import resolve_edit_gpu, verify_bundle
+    from localsr.core.image_edit import edit_device_supports, resolve_edit_gpu, verify_bundle
 
+    if not edit_device_supports(device, {}):
+        raise ValueError("Reflections needs Apple silicon or a CUDA or ROCm graphics card.")
     sample = sampler or read_edit_memory
     model = bundle_entry(model_id)
     try:

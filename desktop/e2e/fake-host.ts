@@ -2,6 +2,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import type { EditMemoryPreview } from '../src/lib/editing';
 import type {
   AppSnapshot,
   AutopilotAlternative,
@@ -98,6 +99,7 @@ export interface Scenario {
   editKinds?: EditKindRule[];
   platform?: string;
   editRuntime?: string;
+  editMemoryPreviews?: EditMemoryPreview[];
   /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
   memoryGb?: number;
   /** Override total system RAM in GB (independent of discrete GPU `memoryGb`). */
@@ -176,6 +178,13 @@ export interface Scenario {
     keptFrames?: number;
     keptSeconds?: number;
     sequence?: boolean;
+    /** Optional playback copy state for a sequence result (C16). */
+    proxy?: {
+      state?: 'none' | 'making' | 'ready' | 'failed';
+      progress?: number;
+      url?: string;
+      message?: string;
+    };
   }[];
   /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
   routeFiles?: Record<string, string>;
@@ -1731,6 +1740,7 @@ function hostScript(scenario: Scenario): void {
         output_path: '',
         error: '',
         created_at: 1794160000, // one enqueue: a batch's jobs are created together
+        queue_position: index + 1,
         ...(scenario.jobKind && index === 0
           ? {
               kind: scenario.jobKind,
@@ -2057,6 +2067,16 @@ function hostScript(scenario: Scenario): void {
                       kept_seconds: entry.keptSeconds ?? entry.duration,
                     }
                   : {}),
+                ...(entry.proxy
+                  ? {
+                      proxy: {
+                        state: entry.proxy.state ?? 'ready',
+                        progress: entry.proxy.progress ?? 100,
+                        ...(entry.proxy.url ? { url: entry.proxy.url } : {}),
+                        ...(entry.proxy.message ? { message: entry.proxy.message } : {}),
+                      },
+                    }
+                  : {}),
                 ui: null,
               })),
               total_count: scenario.videoResults.length,
@@ -2067,7 +2087,7 @@ function hostScript(scenario: Scenario): void {
             },
           ]
         : []),
-      ...(scenario.videoSyncCompare
+      ...(scenario.videoSyncCompare && !scenario.videoResults
         ? [
             {
               media_id: 'video-1',
@@ -2934,6 +2954,8 @@ function hostScript(scenario: Scenario): void {
           seconds: null,
           estimate: scenario.trialEstimate ?? null,
         }));
+      case 'preview_edit_memory':
+        return { device: args.device, busy: false, results: scenario.editMemoryPreviews ?? [] };
       case 'estimate_edit': {
         if (args.estimateV1 && scenario.editEstimate !== undefined) return scenario.editEstimate;
         const same = (call: HostCall) => {
@@ -2983,10 +3005,16 @@ function hostScript(scenario: Scenario): void {
               throw 'This edit is already in the queue.';
             }
           }
-          const added = ids.map((id) => {
+          const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+          const upscaleModel = snapshot.catalog.models.find(
+            (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+          );
+          const added: Json[] = [];
+          for (const id of ids) {
             const media = snapshot.media.find((item: Json) => item.id === id);
-            return {
-              id: `job-queued-${++appended}`,
+            const editId = `job-queued-${++appended}`;
+            added.push({
+              id: editId,
               media_id: id,
               media_name: media?.name ?? id,
               media_kind: 'image',
@@ -3001,8 +3029,27 @@ function hostScript(scenario: Scenario): void {
               kind: 'edit',
               label: editLabel(input.prompt),
               request_key: key,
-            };
-          });
+            });
+            if (input.then_upscale) {
+              added.push({
+                id: `job-queued-${++appended}`,
+                chained_from: editId,
+                media_id: id,
+                media_name: media?.name ?? id,
+                media_kind: 'image',
+                status: 'queued',
+                progress: 0,
+                elapsed_seconds: 0,
+                output_path: '',
+                error: '',
+                model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+                model_label: upscaleModel?.name ?? 'HAT-S ×4',
+                created_at: 1794160000 + appended,
+                kind: 'upscale',
+                label: `Upscale ${thenScale}×`,
+              });
+            }
+          }
           snapshot.jobs = [...added.reverse(), ...snapshot.jobs];
           emit('state-changed', null);
           return null;
@@ -3013,12 +3060,18 @@ function hostScript(scenario: Scenario): void {
         const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
         const run = ++editRuns;
         const list: Json[] = snapshot.media;
-        const jobs = ids.map((id, index) => {
+        const thenScale = input.then_scale === 3 || input.then_scale === 4 ? input.then_scale : 2;
+        const upscaleModel = snapshot.catalog.models.find(
+          (entry: Json) => entry.model_id === snapshot.settings.selected_model_id,
+        );
+        const jobs: Json[] = [];
+        ids.forEach((id, index) => {
           const row = rows[index + 1];
           const status = row?.status ?? 'queued';
           const media = list.find((item: Json) => item.id === id);
-          return {
-            id: `job-edit-${run}-${index + 1}`,
+          const editId = `job-edit-${run}-${index + 1}`;
+          jobs.push({
+            id: editId,
             media_id: id,
             media_name: media?.name ?? id,
             media_kind: 'image',
@@ -3043,7 +3096,26 @@ function hostScript(scenario: Scenario): void {
                   seconds_per_unit: scenario.estimateEditSeconds,
                 }
               : {}),
-          };
+          });
+          if (input.then_upscale) {
+            jobs.push({
+              id: `job-upscale-${run}-${index + 1}`,
+              chained_from: editId,
+              media_id: id,
+              media_name: media?.name ?? id,
+              media_kind: 'image',
+              status: status === 'failed' ? 'failed' : 'queued',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: status === 'failed' ? 'Not started: the edit failed.' : '',
+              model_id: upscaleModel?.model_id ?? 'hat_s_x4',
+              model_label: upscaleModel?.name ?? 'HAT-S ×4',
+              kind: 'upscale',
+              label: `Upscale ${thenScale}×`,
+              created_at: 1794170000 + run,
+            });
+          }
         });
         // The host lists the newest job first, and the jobs of one Start share its time.
         snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
@@ -3630,7 +3702,12 @@ function hostScript(scenario: Scenario): void {
               throw 'This file is already in the queue with these settings.';
             }
           }
-          const added = (pictures as string[]).map((id) => {
+          const maxPosition = snapshot.jobs.reduce(
+            (max: number, job: Json) =>
+              Math.max(max, typeof job.queue_position === 'number' ? job.queue_position : 0),
+            snapshot.jobs.length,
+          );
+          const added = (pictures as string[]).map((id, idx) => {
             const media = snapshot.media.find((item: Json) => item.id === id);
             return {
               id: `job-queued-${++appended}`,
@@ -3643,6 +3720,7 @@ function hostScript(scenario: Scenario): void {
               output_path: '',
               error: '',
               created_at: 1794160000 + appended,
+              queue_position: maxPosition + idx + 1,
               kind:
                 media?.kind === 'video'
                   ? 'video'
@@ -3771,6 +3849,14 @@ function hostScript(scenario: Scenario): void {
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
+        const base = folder.split('/').pop() ?? '';
+        const looksLikeFile =
+          folder !== scenario.folderQuestion?.folder &&
+          folder !== scenario.folderPick?.path &&
+          /\.[a-z0-9]{1,5}$/i.test(base);
+        if (looksLikeFile) {
+          throw 'selected path is not a directory';
+        }
         const mode = snapshot.settings.folder_frames ?? 'ask';
         if (scenario.folderQuestion && mode === 'ask') {
           return {
@@ -3815,7 +3901,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3859,7 +3946,8 @@ function hostScript(scenario: Scenario): void {
         return {
           media_ids: addedIds,
           mode: 'photos',
-          results_left_out: scenario.folderQuestion?.resultsLeftOut ?? 0,
+          results_left_out:
+            scenario.folderQuestion?.resultsLeftOut ?? scenario.folderPick?.resultsLeftOut ?? 0,
           ...((snapshot.settings.output_location ?? 'folder') === 'folder' &&
           !snapshot.runtime.active_job_id
             ? { output_directory: `${folder}/LocalSR Results` }
@@ -3883,8 +3971,11 @@ function hostScript(scenario: Scenario): void {
         for (const job of waiting) {
           if (!wanted.includes(String(job.id))) reordered.push(job);
         }
+        reordered.forEach((job, idx) => {
+          job.queue_position = idx + 1;
+        });
         const rest = snapshot.jobs.filter((job: Json) => job.status !== 'queued');
-        snapshot.jobs = [...rest, ...reordered];
+        snapshot.jobs = [...reordered.slice().reverse(), ...rest];
         emit('state-changed', null);
         return reordered.map((job) => String(job.id));
       }
@@ -4010,7 +4101,7 @@ function hostScript(scenario: Scenario): void {
       case 'choose_media_files':
         return [];
       case 'choose_media_folder':
-        return scenario.folderPick?.path ?? null;
+        return scenario.folderPick?.path ?? scenario.folderQuestion?.folder ?? null;
       case 'scan_media_folder': {
         const folder = scenario.folderPick;
         if (!folder) return args.withDetails ? { paths: [], results_left_out: 0 } : [];
@@ -4128,7 +4219,7 @@ function hostScript(scenario: Scenario): void {
           throw {
             code: 'no_handler',
             path_or_url: String(
-              args.path ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
+              args.path ?? args.url ?? fallbackUrl[command] ?? 'https://localsr.com/privacy/',
             ),
           };
         }
@@ -4242,6 +4333,7 @@ function hostScript(scenario: Scenario): void {
         return updateStatus();
       case 'check_update':
       case 'check_update_at_launch':
+      case 'download_update':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4251,8 +4343,9 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return updateStatus();
+        return command === 'download_update' ? null : updateStatus();
       case 'refresh_engine_catalog':
+      case 'install_engine':
         if (scenario.unreachableHosts) {
           const hosts = Array.isArray(scenario.unreachableHosts)
             ? scenario.unreachableHosts
@@ -4262,7 +4355,7 @@ function hostScript(scenario: Scenario): void {
             : (scenario.unreachableHosts.portableUrl ?? 'https://localsr.com/download');
           throw { code: 'unreachable', hosts, portable_url };
         }
-        return structuredClone(snapshot.engines.catalog);
+        return command === 'install_engine' ? null : structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',
@@ -4553,7 +4646,10 @@ function hostScript(scenario: Scenario): void {
         }
         media.proxy = { state: 'making', progress: 0 };
         emit('state-changed', null);
-        const readyUrl = scenario.sequenceProxy?.url ?? videoFixtures[0];
+        const readyUrl =
+          scenario.sequenceProxy?.url ??
+          scenario.playbackFixtureMap?.['seq-source'] ??
+          videoFixtures[0];
         const timer = setTimeout(() => {
           proxyTimers.delete(media.id);
           if (media.proxy?.state !== 'making') return;
@@ -4718,6 +4814,8 @@ function loadSyncFixtures(): Record<string, string> {
     'video-part-1s': mp4('part_30_1s.mp4'),
     'video-part-overhang': mp4('part_30_overhang.mp4'),
     'video-part-24': mp4('part_24_1s.mp4'),
+    'seq-source': mp4('seq_source_24.mp4'),
+    'seq-result': mp4('seq_result_24.mp4'),
   };
 }
 
@@ -4729,6 +4827,10 @@ function loadCompareFixtures(): {
   const meta: NonNullable<Scenario['compareFixtures']> = {};
   const bytes: Record<string, Buffer> = {};
   for (const name of readdirSync(dir)) {
+    if (name.endsWith('.mp4') && name.startsWith('seq_')) {
+      bytes[name] = readFileSync(resolve(dir, name));
+      continue;
+    }
     if (!name.endsWith('.json') || (!name.startsWith('sync_') && !name.startsWith('cmp_')))
       continue;
     const stem = name.slice(0, -5);

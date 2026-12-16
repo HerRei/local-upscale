@@ -303,6 +303,7 @@ export function allTitle({
   incompatibleNote,
   settings,
   runnableMedia,
+  editPaintedCount,
 }: {
   planState: PlanState;
   anyDownloadBlockingStart: boolean;
@@ -320,7 +321,10 @@ export function allTitle({
   incompatibleNote: string;
   settings: Pick<UiSettings, 'task' | 'edit_seed'>;
   runnableMedia: readonly MediaItem[];
+  editPaintedCount?: number;
 }) {
+  const painted =
+    editPaintedCount ?? queueableMedia.filter((media) => (media.step_areas?.edit ?? 0) > 0).length;
   return planState.status === 'error'
     ? 'Could not work out the plan. Try again.'
     : anyDownloadBlockingStart
@@ -341,7 +345,7 @@ export function allTitle({
                     ? skippedUnreadableNote ||
                       incompatibleNote ||
                       (settings.task === 'edit'
-                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.${painted > 0 ? ` ${painted} of them have a painted area and change only there.` : ''}`
                         : '')
                     : queueableMedia.length === 0 && runnableMedia.length > 0
                       ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
