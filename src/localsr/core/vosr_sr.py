@@ -250,10 +250,14 @@ def _mps_supports_bf16(device: Any) -> bool:
     return True
 
 
+VOSR_CUDA_DTYPE_ENV = "LOCALSR_VOSR_CUDA_DTYPE"
+
+
 def configure_device(device: Any) -> tuple[Any, bool]:
     """Apply lane 56's ROCm defaults and choose compute dtype and kernel policy."""
     import torch
 
+    from localsr.core.cuda_precision import choose_cuda_bf16_dtype
     from localsr.core.rocm_env import (
         GFX906_ARCH,
         configure_rocm_env_for_device,
@@ -269,12 +273,16 @@ def configure_device(device: Any) -> tuple[Any, bool]:
             arch = rocm_gfx_arch(device.index, torch_module=torch)
             if arch == GFX906_ARCH:
                 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
-                dtype = torch.float16
             math = rocm_sdpa_kernel_name(device.type, device.index, torch_module=torch).startswith(
                 "rocm-math"
             )
-        if dtype == torch.bfloat16 and not kandinsky_sr._cuda_supports_bf16(str(device)):
-            dtype = torch.float16
+        # VOSR keeps QwenVAE in FP32 and was verified in FP16 on Radeon VII (gfx906).
+        dtype = choose_cuda_bf16_dtype(
+            device,
+            fp16_safe=True,
+            env_var=VOSR_CUDA_DTYPE_ENV,
+            torch_module=torch,
+        )
     elif device.type == "mps" and not _mps_supports_bf16(device):
         dtype = torch.float16
     return dtype, math

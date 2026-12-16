@@ -320,16 +320,30 @@ def should_tile_vae_after_release(
     return free_bytes < estimate_vae_decode_bytes(width, height)
 
 
-def _choose_compute_dtype(device: torch.device) -> torch.dtype:
+KANDINSKY_I2I_CUDA_DTYPE_ENV = "LOCALSR_KANDINSKY_I2I_CUDA_DTYPE"
+
+
+def _choose_compute_dtype(
+    device: torch.device,
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+) -> torch.dtype:
     if device.type == "cpu":
         return torch.float32
     if device.type == "cuda":
-        # TODO(lane-157): switch to the shared native-bf16 helper once lane 157 lands so
-        # GPUs without native bf16 (e.g. Turing sm_75, gfx906) do not pick emulated bf16.
-        with torch.cuda.device(device):
-            if torch.cuda.is_bf16_supported():
-                return torch.bfloat16
-        return torch.float16
+        # Kandinsky I2I overflows to a constant black image in FP16 (measured on T4 sm_75,
+        # 15 Dec 2026), so never fall back to FP16 on GPUs without native BF16.
+        from localsr.core.cuda_precision import choose_cuda_bf16_dtype
+
+        return choose_cuda_bf16_dtype(
+            device,
+            fp16_safe=False,
+            allow_emulated_bf16=True,
+            env_var=KANDINSKY_I2I_CUDA_DTYPE_ENV,
+            env=env,
+            torch_module=torch_module,
+        )
     if device.type == "mps":
         return torch.bfloat16
     return torch.float32
@@ -585,11 +599,19 @@ def _preprocess_vae_image(image: Image.Image, width: int, height: int) -> torch.
     return torch.from_numpy(np.ascontiguousarray(arr.transpose(2, 0, 1))).unsqueeze(0)
 
 
-def _postprocess_vae_image(tensor: torch.Tensor) -> Image.Image:
+def _postprocess_vae_image(
+    tensor: torch.Tensor,
+    *,
+    source: Image.Image | None = None,
+) -> Image.Image:
+    from localsr.core.cuda_precision import validate_model_output
+
     if not torch.isfinite(tensor).all():
         raise ValueError("Kandinsky I2I decoded non-finite output pixels.")
-    pixels = (tensor[0].detach().float().cpu().clamp(-1.0, 1.0) + 1.0) * 0.5
+    raw = tensor[0].detach().float().cpu()
+    pixels = (raw.clamp(-1.0, 1.0) + 1.0) * 0.5
     arr = np.rint(pixels.permute(1, 2, 0).numpy() * 255.0).clip(0, 255).astype(np.uint8)
+    validate_model_output(arr, source=source, label="Kandinsky I2I")
     return Image.fromarray(arr, mode="RGB")
 
 
@@ -1088,7 +1110,7 @@ def run_two_phase_edit(
             else:
                 raise
 
-        out_image = _postprocess_vae_image(decoded)
+        out_image = _postprocess_vae_image(decoded, source=source_image)
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         out_image.save(output_path, format="PNG")
         out_image.close()
