@@ -1212,6 +1212,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                             "width": int(dimensions[0]),
                             "height": int(dimensions[1]),
                             "quantize_dit_int8": True,
+                            "memory_plan": "auto" if plan.kandinsky_memory_plan else None,
+                            "allocator_budget_bytes": edit_vram_limit_mb * 1024**2,
+                            "scratch_dir": str(stage_parent),
                             "stream_text_encoder": bool(plan.stream_text_encoder),
                             "stream_dit_blocks": bool(plan.stream_dit_blocks),
                             "vae_tiling": bool(plan.vae_tiling),
@@ -1254,6 +1257,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 tracker.feed(line)
                 if kandinsky_i2i and line.startswith(
                     (
+                        "Kandinsky I2I memory plan:",
                         "Kandinsky I2I attention kernel:",
                         "ROCm flash attention kernel failed",
                         "Enabling VAE tiling",

@@ -19,6 +19,7 @@ from localsr.core.edit_memory import (
     EditMemory,
     EditPlan,
     check_edit_pressure,
+    is_kandinsky_i2i,
     plan_edit,
     reserve_for,
 )
@@ -81,6 +82,18 @@ def test_gpu_profiles_allow_driver_overhead_and_keep_vram_reserve(selected):
         64 * GIB, 60 * GIB, gpu_total=capacity * GIB - 32 * 1024**2, gpu_free=(capacity - 1) * GIB
     )
     plan = plan_edit(selected, memory, 1024)
+    if is_kandinsky_i2i(selected):
+        # The plan envelope already includes headroom. The catalog still publishes
+        # the resident tier while the loader admits streaming by driver free memory.
+        assert plan.gpu_budget == memory.gpu_free
+        assert plan.kandinsky_memory_plan == "resident"
+        assert plan.max_dimension == 1024
+        smaller = replace(memory, gpu_total=8 * GIB, gpu_free=int(7.2 * GIB))
+        streamed = plan_edit(selected, smaller, 1024)
+        assert streamed.kandinsky_memory_plan == "stream_banded"
+        assert streamed.gpu_budget == smaller.gpu_free
+        assert streamed.max_dimension == plan.max_dimension
+        return
     gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
     min_budget = 4 * GIB if capacity >= 8 else int(memory.gpu_total * 0.50)
     assert min_budget <= plan.gpu_budget <= memory.gpu_free - gpu_reserve

@@ -145,7 +145,7 @@ def test_kandinsky_refused_on_16gb_mac_with_measured_reason_and_admitted_on_24gb
     assert plan.use_flash_attention is False
 
 
-def test_kandinsky_admitted_on_16gb_discrete_gpu_and_refused_on_12gb():
+def test_kandinsky_admits_resident_on_16gb_and_streams_on_12gb():
     entry = _kandinsky_entry()
     assert entry["min_vram_gb"] == 16
     # 16 GB discrete GPU with 16 GB host RAM (pread streaming keeps host RAM <= 3.3 GB).
@@ -164,10 +164,9 @@ def test_kandinsky_admitted_on_16gb_discrete_gpu_and_refused_on_12gb():
     assert plan.vae_tiling is False
     assert plan.required_ram <= 4 * GIB
 
-    # 12 GB discrete GPU is refused by default (DiT int8 needs 16 GB card).
+    # Backend admission uses measured free VRAM. The catalog still advertises the 16 GB tier.
     gpu_12 = EditMemory(32 * GIB, 28 * GIB, gpu_total=12 * GIB, gpu_free=11 * GIB)
-    with pytest.raises(MemoryError, match="smaller"):
-        plan_edit(entry, gpu_12, 1024)
+    assert plan_edit(entry, gpu_12, 1024).kandinsky_memory_plan == "stream_banded"
 
     # Single catalog flag toggles flash attention off in the plan.
     math_entry = {**entry, "use_flash_attention": False}
@@ -246,6 +245,7 @@ def test_kandinsky_edit_job_invokes_disposable_child_under_edit_guard_without_sd
     assert spec["seed"] == 1137
     assert spec["use_flash_attention"] is True
     assert spec["vae_tiling"] is False
+    assert spec["memory_plan"] == "auto"
     assert spec["device"] == "cuda:0"
 
 
