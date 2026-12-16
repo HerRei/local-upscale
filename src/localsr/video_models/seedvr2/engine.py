@@ -124,6 +124,17 @@ def _should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
     return should_use_mlx_dit(device, checkpoint_path)
 
 
+def _should_use_mlx_vae(device: str, model_id: str) -> bool:
+    if device != "mps" or model_id != "seedvr2_3b_q4":
+        return False
+    try:
+        import mlx.core as mx
+        import psutil
+    except ImportError:
+        return False
+    return mx.metal.is_available() and psutil.virtual_memory().total >= 16 * 2**30
+
+
 class SeedVR2Engine:
     """One job's worth of SeedVR2 state: context, runner, text embeddings."""
 
@@ -213,7 +224,11 @@ class SeedVR2Engine:
         )
         self.runner = runner
         self._mlx_dit_enabled = _should_use_mlx_dit(self.device, self.bundle_dir / self.dit_model)
-        self.ctx["use_mlx_dit"] = self._mlx_dit_enabled
+        self._mlx_vae_enabled = os.getenv(
+            "LOCALSR_ENABLE_SEEDVR2_MLX_VAE"
+        ) == "1" and _should_use_mlx_vae(self.device, model_id)
+        self.ctx["use_mlx_vae"] = self._mlx_vae_enabled
+        self.ctx["use_mlx_dit"] = self._mlx_dit_enabled and not self._mlx_vae_enabled
         self.ctx["cache_context"] = cache_context
         self.ctx["text_embeds"] = load_text_embeddings(
             PACKAGE_DIR, self.ctx["dit_device"], self.ctx["compute_dtype"], self.debug
@@ -232,6 +247,26 @@ class SeedVR2Engine:
         ratio = resolution / min(height, width)
         size = (max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2))
         return np.array(Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS))
+
+    @contextmanager
+    def _mlx_vae_phase(self, ctx, *, encode):
+        if not ctx.get("use_mlx_vae"):
+            yield
+            return
+        from .mlx_vae import MLXVAEPhase
+
+        phase = MLXVAEPhase(
+            encode=encode,
+            device=ctx["vae_device"],
+            debug=self.debug,
+            interrupt=ctx.get("interrupt_fn"),
+        )
+        ctx["prepare_mlx_vae_tiles"] = phase.bind
+        try:
+            yield
+        finally:
+            ctx.pop("prepare_mlx_vae_tiles", None)
+            phase.close()
 
     def _release_phase_cache(self) -> None:
         if self.device == "mps":
@@ -337,8 +372,6 @@ class SeedVR2Engine:
             self.ctx["interrupt_fn"] = interrupt
         else:
             self.ctx["interrupt_fn"] = None
-        if getattr(self, "_mlx_dit_enabled", False):
-            self.ctx["use_mlx_dit"] = True
 
         def report(stage: str, completed: int = 0, total: int = 0) -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -374,8 +407,18 @@ class SeedVR2Engine:
             temporal_overlap=temporal_overlap,
             debug=self.debug,
         )
+        height, width = self.ctx.get("true_target_dims", (0, 0))
+        use_mlx_vae = (
+            getattr(self, "_mlx_vae_enabled", False)
+            and 0 < height * width <= 960 * 540
+            and 0 < len(frames) <= 5
+            and 0 < batch_size <= 5
+        )
+        self.ctx["use_mlx_vae"] = use_mlx_vae
+        if getattr(self, "_mlx_dit_enabled", False):
+            self.ctx["use_mlx_dit"] = not use_mlx_vae
         report("encoding")
-        with self._observe_tiles(tile_callback, report):
+        with self._observe_tiles(tile_callback, report), self._mlx_vae_phase(self.ctx, encode=True):
             ctx = encode_all_batches(
                 self.runner,
                 ctx=self.ctx,
@@ -412,7 +455,7 @@ class SeedVR2Engine:
         if tile_callback is not None:
             tile_callback("enhancing", "completed", 1, 1, 0, 0, width, height, width, height)
         report("decoding")
-        with self._observe_tiles(tile_callback, report):
+        with self._observe_tiles(tile_callback, report), self._mlx_vae_phase(ctx, encode=False):
             ctx = decode_all_batches(
                 self.runner,
                 ctx=ctx,

@@ -168,6 +168,17 @@ def _reconstruct_and_transform_batch(
     return transformed_video
 
 
+def _place_vae_for_phase(runner, ctx, debug):
+    # Modified for LocalSR: leave the PyTorch checkpoint on CPU while the
+    # optional MLX tile implementation holds the phase's converted weights.
+    prepare_tiles = ctx.get("prepare_mlx_vae_tiles")
+    if prepare_tiles is None or not prepare_tiles(runner.vae):
+        manage_model_device(
+            model=runner.vae, target_device=ctx["vae_device"],
+            model_name="VAE", debug=debug, runner=runner,
+        )
+
+
 def encode_all_batches(
     runner: 'VideoDiffusionInfer',
     ctx: Dict[str, Any],
@@ -330,10 +341,8 @@ def encode_all_batches(
         set_seed(seed_vae)
         debug.log(f"Using seed: {seed_vae} (VAE uses seed+1000000 for deterministic sampling)", category="vae")
         
-        # Move VAE to GPU for encoding (no-op if already there)
-        manage_model_device(model=runner.vae, target_device=ctx['vae_device'], 
-                          model_name="VAE", debug=debug, runner=runner)
-        
+        _place_vae_for_phase(runner, ctx, debug)
+
         debug.log_memory_state("After VAE loading for encoding", detailed_tensors=False)
 
         # Initialize tile_boundaries for encoding debug
@@ -914,10 +923,8 @@ def decode_all_batches(
         # Precision should already be initialized from encoding phase
         ensure_precision_initialized(ctx, runner, debug)
 
-        # Move VAE to GPU for decoding (no-op if already there)
-        manage_model_device(model=runner.vae, target_device=ctx['vae_device'], 
-                          model_name="VAE", debug=debug, runner=runner)
-        
+        _place_vae_for_phase(runner, ctx, debug)
+
         debug.log_memory_state("After VAE loading for decoding", detailed_tensors=False)
 
         # Initialize tile_boundaries for decoding debug

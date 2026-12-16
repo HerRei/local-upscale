@@ -33,6 +33,32 @@ def test_mps_configuration_loads_weights_via_cpu_and_bounds_vae_work(tmp_path, m
     assert model.max_temporal_window == 5
 
 
+def test_seedvr2_mlx_vae_opt_in_pairs_with_pytorch_dit(tmp_path, monkeypatch):
+    model_id = "seedvr2_3b_q4"
+    model = adapter.VIDEO_CATALOG_BY_ID[model_id]
+    checkpoint = next(file.filename for file in model.files if file.role == "dit")
+    (tmp_path / checkpoint).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        adapter,
+        "setup_generation_context",
+        lambda **_: {"dit_device": "mps", "compute_dtype": torch.bfloat16},
+    )
+    monkeypatch.setattr(adapter, "prepare_runner", lambda **_: (object(), {}))
+    monkeypatch.setattr(adapter, "load_text_embeddings", lambda *args: {})
+    monkeypatch.setattr(adapter, "_should_use_mlx_dit", lambda *_: True)
+    monkeypatch.setattr(adapter, "_should_use_mlx_vae", lambda *_: True, raising=False)
+
+    monkeypatch.delenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE", raising=False)
+    default = adapter.SeedVR2Engine(str(tmp_path), "mps", "bf16", model_id=model_id)
+    assert default.ctx["use_mlx_dit"] is True
+    assert not default.ctx.get("use_mlx_vae", False)
+
+    monkeypatch.setenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE", "1")
+    accelerated = adapter.SeedVR2Engine(str(tmp_path), "mps", "bf16", model_id=model_id)
+    assert accelerated.ctx.get("use_mlx_vae", False) is True
+    assert accelerated.ctx["use_mlx_dit"] is False
+
+
 def test_smaller_output_is_prepared_on_cpu_before_buffering():
     frame = np.zeros((3840, 2160, 3), dtype=np.uint8)
     frame[:1920, :, 0] = 255

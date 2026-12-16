@@ -33,6 +33,10 @@ derive from the HuggingFace diffusers library.
   zero-sync text repeat, batched varlen SDPA, and optional GGUF/RMSNorm toggles reduce
   host/device syncs and peak memory, and `core/generation_phases.py`, where Apple
   Silicon MPS hands the materialized DiT off to `../mlx_dit.py` when free RAM allows).
+- `LOCALSR_ENABLE_SEEDVR2_MLX_VAE=1` opts SeedVR2 3B Q4 into MLX VAE tile compute
+  on a supported Apple Silicon Mac with at least 16 GB. It pairs that path with
+  the PyTorch DiT for clips of up to five frames and an output area of up to
+  960×540 pixels. The VAE can fall back to PyTorch for unsupported tiles.
 - Upstream's last code commit is the vendored one; its later commit
   (`f7362118d6`, 2026-11-26) only changes documentation. GGUF loading and
   dequantisation (`core/model_loader.py`, `optimization/gguf_*.py`, adapted from
