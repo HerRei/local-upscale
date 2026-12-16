@@ -91,19 +91,21 @@
                     stroke="currentColor"
                     stroke-width="2.5"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
                 {/if}
               </span>
               <span class="recipe-copy">
                 <b>{row.recipe.name}</b>
-                <span class:recipe-line-cut={row.recipe.task === 'edit'}
-                  >{recipePlanLine(row.recipe, catalog, $t)}</span
-                >
+                <span class:recipe-line-cut={row.recipe.task === 'edit'}>
+                  {recipePlanLine(row.recipe, catalog, $t)}
+                </span>
               </span>
               {#if row.pinned}
-                <span class="recipe-pin" aria-hidden="true"
-                  ><svg
+                <span class="recipe-pin" aria-hidden="true">
+                  <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
                     height="12"
@@ -113,11 +115,12 @@
                     stroke-width="2.25"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    ><path
+                  >
+                    <path
                       d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    /></svg
-                  ></span
-                >
+                    />
+                  </svg>
+                </span>
               {/if}
             </button>
           </div>
@@ -145,8 +148,10 @@
                     stroke="currentColor"
                     stroke-width="2.5"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m5 12 5 5L20 7" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
                 {/if}
               </span>
               <span class="recipe-copy">
@@ -154,8 +159,8 @@
                 <span>{workflowLine(row.workflow as Workflow)}</span>
               </span>
               {#if row.pinned}
-                <span class="recipe-pin" aria-hidden="true"
-                  ><svg
+                <span class="recipe-pin" aria-hidden="true">
+                  <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
                     height="12"
@@ -165,11 +170,12 @@
                     stroke-width="2.25"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    ><path
+                  >
+                    <path
                       d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    /></svg
-                  ></span
-                >
+                    />
+                  </svg>
+                </span>
               {/if}
             </button>
           </div>
@@ -184,8 +190,10 @@
     on:click={() => {
       onClose();
       openRecipesLibrary();
-    }}>{$t('recipes.menu.browse')}</button
+    }}
   >
+    {$t('recipes.menu.browse')}
+  </button>
   <hr class="pop-sep" />
   {#if updatableRecipe && !recipeEditorOpen}
     <button
@@ -200,8 +208,10 @@
       on:click={() => {
         void updateRecipe();
         onClose();
-      }}>{$t('recipes.menu.update', { name: updatableRecipe.name })}</button
+      }}
     >
+      {$t('recipes.menu.update', { name: updatableRecipe.name })}
+    </button>
   {/if}
   {#if recipeEditorOpen}
     <div class="recipe-input">
@@ -226,8 +236,10 @@
         type="button"
         disabled={nameEmpty}
         title={nameEmpty ? $t('recipes.menu.nameRequiredTitle') : undefined}
-        on:click={() => void addRecipe()}>{$t('recipes.menu.save')}</button
+        on:click={() => void addRecipe()}
       >
+        {$t('recipes.menu.save')}
+      </button>
     </div>
   {:else}
     <button
@@ -236,7 +248,9 @@
       type="button"
       disabled={!canSave || atLimit}
       title={atLimit ? $t('recipes.menu.recipeLimit') : (!canSave && saveHint) || undefined}
-      on:click={() => void startEditor()}>{$t('recipes.menu.saveCurrent')}</button
+      on:click={() => void startEditor()}
     >
+      {$t('recipes.menu.saveCurrent')}
+    </button>
   {/if}
 </div>

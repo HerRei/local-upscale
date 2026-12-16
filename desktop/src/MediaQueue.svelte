@@ -740,20 +740,22 @@
         tabindex={tab === 'inputs' ? 0 : -1}
         class:active={tab === 'inputs'}
         onclick={() => (tab = 'inputs')}
-        >{$t('shell.media.inputsTab')}{#if list.length}{' '}<span class="tab-count"
-            >{list.length}</span
-          >{/if}</button
       >
+        {$t('shell.media.inputsTab')}{#if list.length}{' '}<span class="tab-count">
+            {list.length}
+          </span>{/if}
+      </button>
       <button
         role="tab"
         aria-selected={tab === 'outputs'}
         tabindex={tab === 'outputs' ? 0 : -1}
         class:active={tab === 'outputs'}
         onclick={() => (tab = 'outputs')}
-        >{$t('shell.media.outputsTab')}{#if outputCount}{' '}<span class="tab-count"
-            >{outputCount}</span
-          >{/if}</button
       >
+        {$t('shell.media.outputsTab')}{#if outputCount}{' '}<span class="tab-count">
+            {outputCount}
+          </span>{/if}
+      </button>
     </div>
   </div>
 
@@ -835,8 +837,9 @@
               aria-label={`Move ${media.name}`}
               title="Drag to change the order (Alt+↑ and Alt+↓)"
               onpointerdown={(event) => startDrag(event, media.id)}
-              ><Icon name="grip" size={12} /></button
-            >{/if}<button
+            >
+              <Icon name="grip" size={12} />
+            </button>{/if}<button
             class="media-select"
             type="button"
             tabindex={isStop ? 0 : -1}
@@ -862,62 +865,77 @@
               {#if media.kind === 'video'}<b><Icon name="play" size={12} /></b>{/if}
             </div>
             <div class="media-copy">
-              <strong class:has-own-settings={Boolean(media.own_settings)}
-                >{#if media.own_settings}<span
+              <strong class:has-own-settings={Boolean(media.own_settings)}>
+                {#if media.own_settings}<span
                     class="pick-mark own-settings-mark"
                     role="img"
                     aria-label="Has its own settings"
                     title="Has its own settings"
-                  ></span>{/if}<FileName name={media.name} /></strong
-              >
+                  ></span>{/if}<FileName name={media.name} />
+              </strong>
               {#if media.probe_status === 'failed'}<span
                   class="queue-state failed probe-error row-badge"
                   title={probeError || plainFailureReason(media.error) || undefined}
-                  ><Icon name="alert" size={12} />Can't open</span
-                >{:else}<span
-                  >{media.probe_status === 'pending'
+                >
+                  <Icon name="alert" size={12} />Can't open
+                </span>{:else}<span>
+                  {media.probe_status === 'pending'
                     ? 'Preparing preview…'
                     : media.width
                       ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
-                      : 'Preparing preview…'}</span
-                >{/if}
+                      : 'Preparing preview…'}
+                </span>{/if}
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
               {#if !inflight.has(media.id) && state.failed}<small
                   class="queue-state failed row-badge"
                   title={jobFailureSentence(state.failed.error_code, { name: media.name }) ||
                     plainFailureReason(state.failed.error) ||
                     undefined}
-                  ><Icon name="alert" size={12} />{state.failed.chained_from &&
+                >
+                  <Icon name="alert" size={12} />{state.failed.chained_from &&
                   state.failed.error === CHAINED_EDIT_FAILED
                     ? CHAINED_EDIT_FAILED
-                    : 'Failed'}</small
-                >{#if state.chainedFailed}<small
+                    : 'Failed'}
+                </small>{#if state.chainedFailed}<small
                     class="queue-state failed row-badge"
                     title={plainFailureReason(state.chainedFailed.error) || CHAINED_EDIT_FAILED}
-                    ><Icon name="alert" size={12} />{state.chainedFailed.error ===
+                  >
+                    <Icon name="alert" size={12} />{state.chainedFailed.error ===
                     CHAINED_EDIT_FAILED
                       ? CHAINED_EDIT_FAILED
-                      : 'Failed'}</small
-                  >{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
+                      : 'Failed'}
+                  </small>{/if}{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
-                  title={interruptedReason(state.interrupted.error)}>Interrupted</small
-                >{:else if !inflight.has(media.id) && state.cancelled}<small
+                  title={interruptedReason(state.interrupted.error)}
+                >
+                  Interrupted
+                </small>{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
-                  title={state.cancelled.error}>Cancelled</small
-                >{:else if !inflight.has(media.id) && media.skip_reason}<small
+                  title={state.cancelled.error}
+                >
+                  Cancelled
+                </small>{:else if !inflight.has(media.id) && media.skip_reason}<small
                   class="queue-state skipped"
-                  title={media.skip_reason}>Skipped</small
-                >{/if}
+                  title={media.skip_reason}
+                >
+                  Skipped
+                </small>{/if}
               {#if run.lines.length}{#each run.lines as line, index (index)}<small
                     class="queue-state"
                     class:waiting={line.text.startsWith('Waiting') || line.text.startsWith('and ')}
-                    title={line.title || undefined}>{line.text}</small
-                  >{/each}{:else if run.text}<small
+                    title={line.title || undefined}
+                  >
+                    {line.text}
+                  </small>{/each}{:else if run.text}<small
                   class="queue-state"
-                  title={run.title || undefined}>{run.text}</small
-                >{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && !media.skip_reason && media.probe_status !== 'failed' && !media.error}<small
-                  class="queue-state unqueued">Not in the queue</small
-                >{/if}
+                  title={run.title || undefined}
+                >
+                  {run.text}
+                </small>{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && !media.skip_reason && media.probe_status !== 'failed' && !media.error}<small
+                  class="queue-state unqueued"
+                >
+                  Not in the queue
+                </small>{/if}
             </div>
           </button>
           {#if !inflight.has(media.id) && state.failed && retryJob && !benchmarkRunning && isRetryableQueueFailure(state.failed)}<button
@@ -928,8 +946,10 @@
               onclick={(event) => {
                 event.stopPropagation();
                 if (state.failed) void retryJob(state.failed.id);
-              }}>Try again</button
-            >{/if}
+              }}
+            >
+              Try again
+            </button>{/if}
           <button
             type="button"
             class="remove"
@@ -951,7 +971,8 @@
                 void removeRow(media.id, removeBlocked);
               }
             }}
-            ><svg
+          >
+            <svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"
               height="16"
@@ -960,9 +981,11 @@
               stroke="currentColor"
               stroke-width="2.5"
               stroke-linecap="round"
-              stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg
-            ></button
-          >
+              stroke-linejoin="round"
+            >
+              <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+            </svg>
+          </button>
           {#if run.kind === 'running' && (media.id !== activeMediaId || showJobProgress)}
             <!-- Only running rows carry a progress bar, so a long list stays quiet for screen readers. -->
             <Progress
@@ -988,20 +1011,24 @@
         type="button"
         class="button"
         disabled={benchmarkRunning}
-        onclick={() => addFiles(false)}>{$t('shell.media.addFiles')}</button
+        onclick={() => addFiles(false)}
       >
+        {$t('shell.media.addFiles')}
+      </button>
       <button
         type="button"
         class="button"
         title={$t('shell.media.addFolderTitle')}
         disabled={benchmarkRunning}
-        onclick={addFolder}>{$t('shell.media.addFolder')}</button
+        onclick={addFolder}
       >
+        {$t('shell.media.addFolder')}
+      </button>
       <MoreMenu label={$t('shell.media.moreActionsAria')} items={mediaMoreItems} />
     </div>
-  {/if}{#if reorderStatus}<span class="visually-hidden" role="status" aria-live="polite"
-      >{reorderStatus}</span
-    >{/if}
+  {/if}{#if reorderStatus}<span class="visually-hidden" role="status" aria-live="polite">
+      {reorderStatus}
+    </span>{/if}
 </aside>
 
 <style>

@@ -10337,13 +10337,13 @@
   />
 {/snippet}
 
-<svelte:head
-  ><title
+<svelte:head>
+  <title
     >{selectedMedia
       ? $t('shell.windowTitleWithFile', { name: selectedMedia.name })
       : 'LocalSR'}</title
-  ></svelte:head
->
+  >
+</svelte:head>
 
 <div
   class="app-shell"
@@ -10355,8 +10355,10 @@
     class="visually-hidden"
     role="status"
     aria-label={$t('shell.estimateMeasurementAria')}
-    aria-live="polite">{$measurementAnnouncement}</span
+    aria-live="polite"
   >
+    {$measurementAnnouncement}
+  </span>
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
   {/if}
@@ -10466,8 +10468,10 @@
             aria-selected={mainTab === 'preview'}
             tabindex={mainTab === 'preview' ? 0 : -1}
             class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}>{$t('shell.mainTabs.preview')}</button
+            on:click={() => void switchMainTab('preview')}
           >
+            {$t('shell.mainTabs.preview')}
+          </button>
           <button
             role="tab"
             aria-selected={mainTab === 'compare'}
@@ -10475,8 +10479,10 @@
             class:active={mainTab === 'compare'}
             disabled={comparePicks.length < 2}
             title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
-            on:click={() => void switchMainTab('compare')}>{$t('shell.mainTabs.compare')}</button
+            on:click={() => void switchMainTab('compare')}
           >
+            {$t('shell.mainTabs.compare')}
+          </button>
         </div>
       {/snippet}
       {#if mainTab === 'compare'}
@@ -11022,9 +11028,9 @@
   >
     <h2 id="folder-question-title">{folderQuestion.count} numbered pictures</h2>
     <p class="modal-message folder-question-range">
-      <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true"
-        >…</span
-      ><FileName name={folderQuestion.last} />
+      <FileName name={folderQuestion.first} /><span class="folder-question-sep" aria-hidden="true">
+        …
+      </span><FileName name={folderQuestion.last} />
     </p>
     <div class="folder-question-remember">
       <label class="stop-dont-ask">
@@ -11043,15 +11049,19 @@
         class="button"
         class:primary={folderQuestion.count < 24}
         data-autofocus={folderQuestion.count < 24 ? '' : undefined}
-        on:click={() => void answerFolderQuestion('photos')}>{folderQuestion.count} photos</button
+        on:click={() => void answerFolderQuestion('photos')}
       >
+        {folderQuestion.count} photos
+      </button>
       <button
         type="button"
         class="button"
         class:primary={folderQuestion.count >= 24}
         data-autofocus={folderQuestion.count >= 24 ? '' : undefined}
-        on:click={() => void answerFolderQuestion('sequence')}>One sequence</button
+        on:click={() => void answerFolderQuestion('sequence')}
       >
+        One sequence
+      </button>
     </div>
   </Dialog>
 {/if}
@@ -11128,41 +11138,48 @@
       />
     {/if}
     <div class="modal-actions">
-      {#if modalKind === 'performance'}<button class="button" on:click={showReport}
-          >Report a problem…</button
-        ><button class="button" on:click={copyDiagnostics}
-          >{diagnosticsCopied ? $t('common.copied') : 'Copy diagnostics'}</button
-        >{/if}
+      {#if modalKind === 'performance'}<button class="button" on:click={showReport}>
+          Report a problem…
+        </button><button class="button" on:click={copyDiagnostics}>
+          {diagnosticsCopied ? $t('common.copied') : 'Copy diagnostics'}
+        </button>{/if}
       {#if modalKind === 'integrations' && integration}<button
           class="button"
           class:danger={integration.installed}
           on:click={() => changeIntegrations(!integration?.installed)}
-          >{integration.installed ? $t('integrations.remove') : $t('integrations.install')}</button
-        >{/if}
+        >
+          {integration.installed ? $t('integrations.remove') : $t('integrations.install')}
+        </button>{/if}
       {#if modalConfirm}
         {#if modalConfirm.cancelLast}
           <button
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
-            on:click={confirmModal}>{modalConfirm.label}</button
+            on:click={confirmModal}
           >
-          <button class="button" data-autofocus on:click={() => closeModal()}
-            >{$t('statusBar.action.cancel')}</button
-          >
+            {modalConfirm.label}
+          </button>
+          <button class="button" data-autofocus on:click={() => closeModal()}>
+            {$t('statusBar.action.cancel')}
+          </button>
         {:else}
-          <button class="button" data-autofocus on:click={() => closeModal()}
-            >{$t('statusBar.action.cancel')}</button
-          >
+          <button class="button" data-autofocus on:click={() => closeModal()}>
+            {$t('statusBar.action.cancel')}
+          </button>
           <button
             class={modalConfirm.primary ? 'button primary' : 'button danger'}
-            on:click={confirmModal}>{modalConfirm.label}</button
+            on:click={confirmModal}
           >
+            {modalConfirm.label}
+          </button>
         {/if}
       {:else}
         <button
           class="button primary"
           data-autofocus={modalKind === 'message' ? '' : undefined}
-          on:click={closeModal}>{$t('common.ok')}</button
+          on:click={closeModal}
         >
+          {$t('common.ok')}
+        </button>
       {/if}
     </div>
   </Dialog>

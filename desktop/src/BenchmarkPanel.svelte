@@ -872,9 +872,9 @@
       </div>
       <div class="benchmark-hw-actions">
         {#if running}
-          <button type="button" class="button danger compact" on:click={() => void onCancel()}
-            >{$t('statusBar.action.cancel')}</button
-          >
+          <button type="button" class="button danger compact" on:click={() => void onCancel()}>
+            {$t('statusBar.action.cancel')}
+          </button>
         {:else}
           <button
             type="button"
@@ -887,7 +887,8 @@
                   })
                 : undefined)}
             on:click={() => void onRun()}
-            >{error && downloadView?.missing.length
+          >
+            {error && downloadView?.missing.length
               ? $t('common.tryAgain')
               : downloadView?.missing.length
                 ? $t('benchmark.download.downloadThenRun', {
@@ -897,8 +898,8 @@
                   })
                 : summary
                   ? $t('benchmark.action.runAgain')
-                  : $t('benchmark.action.run')}</button
-          >
+                  : $t('benchmark.action.run')}
+          </button>
         {/if}
       </div>
     </div>
@@ -910,8 +911,10 @@
         title={$t('benchmark.download.shortRunTitle', {
           models: downloadView.installed.map((model) => model.name).join(', '),
         })}
-        on:click={downloadView.onShortRun}>{$t('benchmark.download.runInstalled')}</button
+        on:click={downloadView.onShortRun}
       >
+        {$t('benchmark.download.runInstalled')}
+      </button>
     {/if}
     {#if downloadView?.downloading}
       <p role="status">
@@ -922,17 +925,17 @@
           percent: fmtInt(Math.round(downloadView.progress)),
         })}
       </p>
-      <button type="button" class="button compact" on:click={downloadView.onCancelDownload}
-        >{$t('statusBar.action.cancelDownload', { count: 1 })}</button
-      >
+      <button type="button" class="button compact" on:click={downloadView.onCancelDownload}>
+        {$t('statusBar.action.cancelDownload', { count: 1 })}
+      </button>
     {/if}
     {#if plan}
       <p class="setting-desc benchmark-hw-note">
         {$t('benchmark.plan.takesAbout', { time: totalTime })}
       </p>
       <div class="benchmark-tick">
-        <label
-          ><input
+        <label>
+          <input
             type="checkbox"
             bind:checked={modelSpeeds}
             aria-describedby="model-speeds-time"
@@ -942,36 +945,36 @@
               : undefined}
             on:change={saveTicks}
           />
-          {$t('benchmark.plan.timeEachModel')}</label
-        >
-        <span id="model-speeds-time"
-          >{$t('benchmark.plan.modelSpeedsEstimate', {
+          {$t('benchmark.plan.timeEachModel')}
+        </label>
+        <span id="model-speeds-time">
+          {$t('benchmark.plan.modelSpeedsEstimate', {
             count: plan.model_speeds.models,
             formatted: fmtInt(plan.model_speeds.models),
             time: formatRoughDuration(plan.model_speeds.estimate.seconds).replace(/^≈ /, ''),
-          })}</span
-        >
+          })}
+        </span>
         <HelpTip
           label={$t('benchmark.plan.timeEachModel')}
           text={$t('benchmark.plan.timeEachModelTip')}
         />
       </div>
       {#if modelSpeeds && plan.kandinsky?.installed}<div class="benchmark-tick">
-          <label
-            ><input
+          <label>
+            <input
               type="checkbox"
               bind:checked={kandinsky}
               aria-describedby="kandinsky-time"
               disabled={running}
               on:change={saveTicks}
             />
-            {$t('benchmark.plan.includeKandinsky')}</label
-          >
-          <span id="kandinsky-time"
-            >{$t('benchmark.plan.kandinskyMore', {
+            {$t('benchmark.plan.includeKandinsky')}
+          </label>
+          <span id="kandinsky-time">
+            {$t('benchmark.plan.kandinskyMore', {
               time: formatRoughDuration(plan.kandinsky.estimate.seconds).replace(/^≈ /, ''),
-            })}</span
-          >
+            })}
+          </span>
         </div>{/if}
     {/if}
     {#if legacyBenchmarkVersion && !running && !error}
@@ -998,8 +1001,8 @@
   {#if running}
     <div class="setting-block benchmark-live-card">
       <div class="benchmark-live-head">
-        <span class="setting-label"
-          >{phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
+        <span class="setting-label">
+          {phase === 'model_speeds' && snapshot.runtime.benchmark?.model_total
             ? $t('benchmark.running.headingModels', {
                 phase: phaseNames[phase],
                 index: fmtInt(snapshot.runtime.benchmark.model_index ?? 0),
@@ -1008,8 +1011,8 @@
             : $t('benchmark.running.headingPercent', {
                 phase: phaseNames[phase],
                 percent: fmtInt(progressPercent),
-              })}</span
-        >
+              })}
+        </span>
       </div>
       <div
         class="benchmark-progress-track"
@@ -1053,12 +1056,12 @@
               : '—'}
           </div>
           <div class="benchmark-hero-meta">
-            <span class="benchmark-hero-caption"
-              >{$t('benchmark.hero.overallScore')}<HelpTip
+            <span class="benchmark-hero-caption">
+              {$t('benchmark.hero.overallScore')}<HelpTip
                 label={$t('benchmark.hero.overallScore')}
                 text={scoreHelp}
-              /></span
-            >
+              />
+            </span>
             <span class="benchmark-pill" class:warn={!summary.stable}>
               {summary.stable
                 ? $t('benchmark.hero.stableCv', { cv: fmtFixed(summary.maxCvPercent, 1) })
@@ -1114,23 +1117,23 @@
 
       <div class="benchmark-actions-bar">
         <div class="benchmark-actions-left">
-          <button type="button" class="button compact" on:click={() => void copySummary()}
-            >{$t('benchmark.action.copySummary')}</button
-          >
-          <button type="button" class="button compact" on:click={() => void onExport()}
-            >{$t('benchmark.action.exportJson')}</button
-          >
+          <button type="button" class="button compact" on:click={() => void copySummary()}>
+            {$t('benchmark.action.copySummary')}
+          </button>
+          <button type="button" class="button compact" on:click={() => void onExport()}>
+            {$t('benchmark.action.exportJson')}
+          </button>
           {#if copiedFeedback}<span class="benchmark-copied">{copiedFeedback}</span>{/if}
         </div>
         {#if isCurrentRunShared}
           <div class="benchmark-actions-right">
-            <button type="button" class="button compact" disabled
-              >{$t('benchmark.action.shared')}</button
-            >
+            <button type="button" class="button compact" disabled>
+              {$t('benchmark.action.shared')}
+            </button>
             {#if activeLeaderboardUrl}
-              <button type="button" class="link-button" on:click={() => void openBoardPage()}
-                >{$t('benchmark.action.openFullBoard')}</button
-              >
+              <button type="button" class="link-button" on:click={() => void openBoardPage()}>
+                {$t('benchmark.action.openFullBoard')}
+              </button>
             {/if}
           </div>
         {:else if canShare}
@@ -1139,8 +1142,10 @@
             class="button compact"
             disabled={!summary.uploadEligible}
             title={summary.uploadEligible ? undefined : summary.ineligibleReason}
-            on:click={openShareDialog}>{$t('benchmark.action.shareResult')}</button
+            on:click={openShareDialog}
           >
+            {$t('benchmark.action.shareResult')}
+          </button>
         {/if}
       </div>
       {#if downloadView?.added.length && !showUploadPrompt}
@@ -1156,12 +1161,14 @@
             title={downloadView.removalBusy
               ? $t('benchmark.download.removalBusyTitle')
               : $t('benchmark.download.removeTitle')}
-            on:click={downloadView.onRemove}>{$t('benchmark.download.removeThem')}</button
+            on:click={downloadView.onRemove}
           >
+            {$t('benchmark.download.removeThem')}
+          </button>
           ·
-          <button type="button" class="link-button" on:click={downloadView.onKeep}
-            >{$t('benchmark.action.keep')}</button
-          >
+          <button type="button" class="link-button" on:click={downloadView.onKeep}>
+            {$t('benchmark.action.keep')}
+          </button>
         </p>
       {/if}
       {#if downloadView?.removalMessage}<p role="status">{downloadView.removalMessage}</p>{/if}
@@ -1176,12 +1183,12 @@
   {#if speedRows.length && hasShownSpeeds}
     <div class="setting-block benchmark-speed-card">
       <div class="benchmark-live-head">
-        <span class="setting-label"
-          >{$t('benchmark.speeds.heading')}<HelpTip
+        <span class="setting-label">
+          {$t('benchmark.speeds.heading')}<HelpTip
             label={$t('benchmark.speeds.tableLabel')}
             text={$t('benchmark.speeds.tableTip')}
-          /></span
-        ><span class="setting-desc">{$t('benchmark.speeds.shorterIsFaster')}</span>
+          />
+        </span><span class="setting-desc">{$t('benchmark.speeds.shorterIsFaster')}</span>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex: the scrollable table region must be keyboard reachable -->
       <div
@@ -1191,32 +1198,34 @@
         tabindex="0"
       >
         <table class="benchmark-table speed-table">
-          <caption>{$t('benchmark.speeds.heading')}</caption><thead
-            ><tr
-              ><th>{$t('benchmark.task.defaultModel')}</th><th>{$t('benchmark.speeds.colRole')}</th
-              ><th aria-hidden="true"
-                ><div class="speed-axis">
+          <caption>{$t('benchmark.speeds.heading')}</caption><thead>
+            <tr>
+              <th>{$t('benchmark.task.defaultModel')}</th><th>
+                {$t('benchmark.speeds.colRole')}
+              </th><th aria-hidden="true">
+                <div class="speed-axis">
                   {#each axisMarks as mark}<span
                       style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
-                      >{mark.label}</span
-                    >{/each}
-                </div></th
-              ><th>{$t('benchmark.speeds.colTime')}</th><th>{$t('benchmark.col.device')}</th><th
-                >{$t('benchmark.speeds.colMeasured')}</th
-              ></tr
-            ></thead
-          >
+                    >
+                      {mark.label}
+                    </span>{/each}
+                </div>
+              </th><th>{$t('benchmark.speeds.colTime')}</th><th>
+                {$t('benchmark.col.device')}
+              </th><th>{$t('benchmark.speeds.colMeasured')}</th>
+            </tr>
+          </thead>
           {#each ['upscale', 'fix', 'redraw'] as group}
-            {#if sortedRows.some((row) => row.group === group)}<tbody
-                ><tr
-                  ><th scope="rowgroup" colspan="6"
-                    >{group === 'upscale'
+            {#if sortedRows.some((row) => row.group === group)}<tbody>
+                <tr>
+                  <th scope="rowgroup" colspan="6">
+                    {group === 'upscale'
                       ? $t('benchmark.speeds.groupUpscale')
                       : group === 'fix'
                         ? $t('benchmark.speeds.groupFix')
-                        : $t('benchmark.speeds.groupRedraw')}</th
-                  ></tr
-                >
+                        : $t('benchmark.speeds.groupRedraw')}
+                  </th>
+                </tr>
                 {#each sortedRows.filter((row) => row.group === group) as row (rowKey(row))}
                   {@const cell = timeText(row.estimate, {
                     form: 'cell',
@@ -1224,14 +1233,17 @@
                   })}
                   {@const skipped =
                     row.state === 'skipped' || (running && row.group === 'redraw' && !kandinsky)}
-                  <tr
-                    ><th scope="row" class:subrow={row.device_id === 'neural-engine'}
-                      >{#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
-                          class="speed-hidden">{row.name}</span
-                        >{:else}{row.name}{/if}</th
-                    ><td>{row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row, $t)}</td
-                    ><td aria-hidden="true"
-                      ><div class="speed-track">
+                  <tr>
+                    <th scope="row" class:subrow={row.device_id === 'neural-engine'}>
+                      {#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
+                          class="speed-hidden"
+                        >
+                          {row.name}
+                        </span>{:else}{row.name}{/if}
+                    </th><td>
+                      {row.device_id === 'neural-engine' ? '' : speedRole(snapshot, row, $t)}
+                    </td><td aria-hidden="true">
+                      <div class="speed-track">
                         {#each axisMarks as mark}<span
                             class="speed-axis-line"
                             style={`left:${(Math.log10(mark.seconds) / Math.log10(axisMax)) * 100}%`}
@@ -1242,9 +1254,9 @@
                             )}
                             style={`width:${barWidth(row.estimate.seconds)}%`}
                           ></div>{/if}
-                      </div></td
-                    ><td
-                      >{row.state === 'running'
+                      </div>
+                    </td><td>
+                      {row.state === 'running'
                         ? $t('benchmark.speeds.measuring')
                         : row.state === 'skipped' ||
                             row.state === 'rejected' ||
@@ -1258,19 +1270,19 @@
                             ? $t('benchmark.speeds.waiting')
                             : row.estimate
                               ? cell.text
-                              : $t('benchmark.speeds.noTimeYet')}</td
-                    ><td>{row.device_name}</td><td
-                      >{failedRows.has(rowKey(row)) || row.state === 'rejected'
+                              : $t('benchmark.speeds.noTimeYet')}
+                    </td><td>{row.device_name}</td><td>
+                      {failedRows.has(rowKey(row)) || row.state === 'rejected'
                         ? $t('benchmark.speeds.couldNotRun', { device: row.device_name })
                         : skipped
                           ? $t('benchmark.speeds.skipped')
                           : row.estimate
                             ? speedLabel(row, cell.label, $t)
-                            : $t('benchmark.speeds.notMeasured')}</td
-                    ></tr
-                  >
-                {/each}</tbody
-              >{/if}
+                            : $t('benchmark.speeds.notMeasured')}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>{/if}
           {/each}
         </table>
       </div>
@@ -1279,19 +1291,23 @@
           <button
             class="button compact"
             disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
-            on:click={() => void forgetMeasured()}>{$t('benchmark.speeds.forgetButton')}</button
+            on:click={() => void forgetMeasured()}
           >
-          <button class="link-button" on:click={() => (confirmForget = false)}
-            >{$t('benchmark.action.keep')}</button
-          >
+            {$t('benchmark.speeds.forgetButton')}
+          </button>
+          <button class="link-button" on:click={() => (confirmForget = false)}>
+            {$t('benchmark.action.keep')}
+          </button>
         </p>{:else}<button
           class="link-button"
           disabled={running || snapshot.runtime.speed_probe?.state === 'running'}
           on:click={() => {
             confirmForget = true;
             forgetStatus = '';
-          }}>{$t('benchmark.speeds.forgetTrigger')}</button
-        >{/if}
+          }}
+        >
+          {$t('benchmark.speeds.forgetTrigger')}
+        </button>{/if}
     </div>
   {/if}
   {#if forgetMessage}<p role="status">{forgetMessage}</p>{/if}
@@ -1354,8 +1370,8 @@
             text={scoreHelp}
           />
           {#if boardLoaded}<span class="setting-desc">
-              · {formatVersionLabel(boardVersion, $t)}</span
-            >{/if}
+              · {formatVersionLabel(boardVersion, $t)}
+            </span>{/if}
         </div>
       </div>
       {#if boardLoaded && comparableEntries.length > 0}
@@ -1371,10 +1387,9 @@
               class:active={activeBucket === bucket}
               aria-selected={activeBucket === bucket}
               on:click={() => (activeBucket = bucket as LeaderboardBucket)}
-              >{bucket === 'overall'
-                ? $t('benchmark.bucket.overall')
-                : bucket.toUpperCase()}</button
             >
+              {bucket === 'overall' ? $t('benchmark.bucket.overall') : bucket.toUpperCase()}
+            </button>
           {/each}
         </div>
       {/if}
@@ -1393,8 +1408,9 @@
             class="button compact"
             disabled={loadingBoard}
             on:click={() => void loadBoard()}
-            >{loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}</button
           >
+            {loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}
+          </button>
         </div>
       {:else}
         <div class="benchmark-board-state">
@@ -1406,10 +1422,11 @@
             class="button compact"
             disabled={loadingBoard}
             on:click={() => void loadBoard()}
-            >{loadingBoard
-              ? $t('benchmark.leaderboard.loading')
-              : $t('benchmark.leaderboard.loadButton')}</button
           >
+            {loadingBoard
+              ? $t('benchmark.leaderboard.loading')
+              : $t('benchmark.leaderboard.loadButton')}
+          </button>
         </div>
       {/if}
     {:else}
@@ -1422,21 +1439,22 @@
           class="benchmark-upload-notice benchmark-board-note warn benchmark-board-failure"
           role="alert"
         >
-          <span
-            >{boardLoadedAt
+          <span>
+            {boardLoadedAt
               ? $t('benchmark.leaderboard.failureWithCached', {
                   error: boardFailureText,
                   when: when(boardLoadedAt, $t),
                 })
-              : boardFailureText}</span
-          >
+              : boardFailureText}
+          </span>
           <button
             type="button"
             class="link-button"
             disabled={loadingBoard}
             on:click={() => void loadBoard()}
-            >{loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}</button
           >
+            {loadingBoard ? $t('benchmark.leaderboard.loading') : $t('common.tryAgain')}
+          </button>
         </div>
       {/if}
 
@@ -1457,10 +1475,11 @@
             class="button compact"
             disabled={loadingBoard}
             on:click={() => void loadBoard()}
-            >{loadingBoard
-              ? $t('benchmark.leaderboard.loading')
-              : $t('settings.performance.hardware.refresh')}</button
           >
+            {loadingBoard
+              ? $t('benchmark.leaderboard.loading')
+              : $t('settings.performance.hardware.refresh')}
+          </button>
         </div>
       {:else}
         <div class="benchmark-board-toolbar">
@@ -1483,8 +1502,9 @@
                   class:active={osFilter === os}
                   aria-pressed={osFilter === os}
                   on:click={() => (osFilter = os as LeaderboardOsFilter)}
-                  >{os === 'all' ? $t('benchmark.leaderboard.osAll') : os}</button
                 >
+                  {os === 'all' ? $t('benchmark.leaderboard.osAll') : os}
+                </button>
               {/each}
             </div>
             <button
@@ -1492,10 +1512,11 @@
               class="button compact"
               disabled={loadingBoard}
               on:click={() => void loadBoard()}
-              >{loadingBoard
-                ? $t('benchmark.leaderboard.loading')
-                : $t('settings.performance.hardware.refresh')}</button
             >
+              {loadingBoard
+                ? $t('benchmark.leaderboard.loading')
+                : $t('settings.performance.hardware.refresh')}
+            </button>
           </div>
         </div>
 
@@ -1510,9 +1531,9 @@
             <div>
               <div class="setting-label">{$t('benchmark.leaderboard.noMatch')}</div>
             </div>
-            <button type="button" class="button compact" on:click={resetFilters}
-              >{$t('benchmark.leaderboard.resetFilters')}</button
-            >
+            <button type="button" class="button compact" on:click={resetFilters}>
+              {$t('benchmark.leaderboard.resetFilters')}
+            </button>
           </div>
         {:else}
           <div class="benchmark-board-list">
@@ -1537,20 +1558,21 @@
                   <span class="benchmark-board-rank">{entry.rank ?? '–'}</span>
                   <div class="benchmark-board-info">
                     <div class="benchmark-board-combo">
-                      <span class="benchmark-board-headline" title={hw.headline}>{hw.headline}</span
-                      >
+                      <span class="benchmark-board-headline" title={hw.headline}>
+                        {hw.headline}
+                      </span>
                       <span class="benchmark-board-badges">
                         {#if entry.isCurrent}
-                          <span class="benchmark-pill accent"
-                            >{entry.isShared
+                          <span class="benchmark-pill accent">
+                            {entry.isShared
                               ? $t('benchmark.thisComputer')
-                              : $t('benchmark.leaderboard.thisComputerNotShared')}</span
-                          >
+                              : $t('benchmark.leaderboard.thisComputerNotShared')}
+                          </span>
                         {/if}
                         {#if entry.suiteTier === 'quick'}
-                          <span class="benchmark-pill muted"
-                            >{$t('benchmark.leaderboard.quickTest')}</span
-                          >
+                          <span class="benchmark-pill muted">
+                            {$t('benchmark.leaderboard.quickTest')}
+                          </span>
                         {/if}
                       </span>
                     </div>
@@ -1587,25 +1609,25 @@
             </span>
             <span class="benchmark-board-foot-actions">
               {#if windowed.hasMore}
-                <button type="button" class="link-button" on:click={() => (visibleLimit += 50)}
-                  >{$t('benchmark.leaderboard.showMore')}</button
-                >
+                <button type="button" class="link-button" on:click={() => (visibleLimit += 50)}>
+                  {$t('benchmark.leaderboard.showMore')}
+                </button>
               {/if}
               {#if activeLeaderboardUrl}
-                <button type="button" class="link-button" on:click={() => void openBoardPage()}
-                  >{$t('benchmark.action.openFullBoard')}</button
-                >
+                <button type="button" class="link-button" on:click={() => void openBoardPage()}>
+                  {$t('benchmark.action.openFullBoard')}
+                </button>
               {/if}
             </span>
           </div>
           {#if linkProblem?.where === 'board'}
             <p class="benchmark-upload-notice benchmark-board-note" role="status">
               {$t('benchmark.leaderboard.noBrowser')}
-              <button type="button" class="link-button" on:click={() => void copyLink()}
-                >{linkCopied
+              <button type="button" class="link-button" on:click={() => void copyLink()}>
+                {linkCopied
                   ? $t('benchmark.feedback.copied')
-                  : $t('benchmark.leaderboard.copyLink')}</button
-              >
+                  : $t('benchmark.leaderboard.copyLink')}
+              </button>
             </p>
           {/if}
         {/if}
@@ -1646,14 +1668,15 @@
             class="link-button"
             aria-expanded={inspectPayload}
             on:click={() => (inspectPayload = !inspectPayload)}
-            >{inspectPayload ? '▾' : '▸'} {$t('benchmark.share.showExactData')}</button
           >
+            {`${inspectPayload ? '▾' : '▸'} ${$t('benchmark.share.showExactData')}`}
+          </button>
           {#if inspectPayload}
-            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-              >{copiedState === 'copied'
+            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}>
+              {copiedState === 'copied'
                 ? $t('benchmark.feedback.copied')
-                : $t('benchmark.share.copy')}</button
-            >
+                : $t('benchmark.share.copy')}
+            </button>
           {/if}
         </div>
         {#if inspectPayload}
@@ -1665,18 +1688,16 @@
     {/if}
     <p class="setting-desc benchmark-share-not-sent">
       {$t('benchmark.share.notSent')}
-      <button type="button" class="link-button" on:click={() => void openPrivacy()}
-        >{$t('settings.section.privacy')}</button
-      >
+      <button type="button" class="link-button" on:click={() => void openPrivacy()}>
+        {$t('settings.section.privacy')}
+      </button>
     </p>
     {#if linkProblem?.where === 'dialog'}
       <p class="benchmark-upload-notice" role="status">
         {$t('benchmark.leaderboard.noBrowser')}
-        <button type="button" class="link-button" on:click={() => void copyLink()}
-          >{linkCopied
-            ? $t('benchmark.feedback.copied')
-            : $t('benchmark.leaderboard.copyLink')}</button
-        >
+        <button type="button" class="link-button" on:click={() => void copyLink()}>
+          {linkCopied ? $t('benchmark.feedback.copied') : $t('benchmark.leaderboard.copyLink')}
+        </button>
       </p>
     {/if}
 
@@ -1691,16 +1712,19 @@
             type="button"
             class="link-button"
             disabled={submitting}
-            on:click={() => void share()}>{$t('common.tryAgain')}</button
+            on:click={() => void share()}
           >
+            {$t('common.tryAgain')}
+          </button>
         {:else if submitFailure.code === 'refused' && submitFailure.detail}
           <button
             type="button"
             class="link-button"
             aria-expanded={showFailureDetails}
             on:click={() => (showFailureDetails = !showFailureDetails)}
-            >{$t('benchmark.share.details')}</button
           >
+            {$t('benchmark.share.details')}
+          </button>
           {#if showFailureDetails}<div class="benchmark-failure-detail">
               {submitFailure.detail}
             </div>{/if}
@@ -1719,11 +1743,18 @@
           !shareSpeeds ||
           sharePreparedAt !== currentCompletedAt}
         on:click={() => void share()}
-        >{submitting ? $t('benchmark.share.sharing') : $t('benchmark.share.shareButton')}</button
       >
-      <button type="button" class="button" data-autofocus disabled={submitting} on:click={dontShare}
-        >{$t('benchmark.share.dontShare')}</button
+        {submitting ? $t('benchmark.share.sharing') : $t('benchmark.share.shareButton')}
+      </button>
+      <button
+        type="button"
+        class="button"
+        data-autofocus
+        disabled={submitting}
+        on:click={dontShare}
       >
+        {$t('benchmark.share.dontShare')}
+      </button>
     </div>
   </Dialog>
 {/if}

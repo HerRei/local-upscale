@@ -142,8 +142,9 @@
           type="button"
           class="link-button sizes-reset"
           on:click={() => void pickSize(validRecommendedId)}
-          >{$t('modelSizes.action.useRecommended')}</button
         >
+          {$t('modelSizes.action.useRecommended')}
+        </button>
       {/if}
       {#if lines.length > 1}
         <button
@@ -151,10 +152,9 @@
           class="link-button sizes-toggle"
           aria-expanded={expanded}
           on:click={() => (expanded = !expanded)}
-          >{expanded
-            ? $t('modelSizes.action.fewerSizes')
-            : $t('modelSizes.action.moreSizes')}</button
         >
+          {expanded ? $t('modelSizes.action.fewerSizes') : $t('modelSizes.action.moreSizes')}
+        </button>
       {/if}
     </span>
   </div>

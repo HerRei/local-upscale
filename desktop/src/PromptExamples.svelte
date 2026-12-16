@@ -79,8 +79,10 @@
         aria-selected={activeCategory === 'all'}
         class="prompt-cat-pill"
         class:active={activeCategory === 'all'}
-        on:click={() => (activeCategory = 'all')}>All</button
+        on:click={() => (activeCategory = 'all')}
       >
+        All
+      </button>
       {#each availableCategories as cat (cat.id)}
         <button
           type="button"
@@ -88,8 +90,10 @@
           aria-selected={activeCategory === cat.id}
           class="prompt-cat-pill"
           class:active={activeCategory === cat.id}
-          on:click={() => (activeCategory = cat.id)}>{cat.label}</button
+          on:click={() => (activeCategory = cat.id)}
         >
+          {cat.label}
+        </button>
       {/each}
     </div>
   {/if}
@@ -102,11 +106,11 @@
         on:click={() => choose(example)}
       >
         <b>{example.title}</b>
-        <span class="prompt-example-text"
-          >{#each promptParts(example.prompt) as part}{#if part.slot}<mark class="prompt-slot"
-                >{part.text}</mark
-              >{:else}{part.text}{/if}{/each}</span
-        >
+        <span class="prompt-example-text">
+          {#each promptParts(example.prompt) as part}{#if part.slot}<mark class="prompt-slot">
+                {part.text}
+              </mark>{:else}{part.text}{/if}{/each}
+        </span>
         {#if example.note}<span class="prompt-example-note">{example.note}</span>{/if}
       </button>
     {/each}

@@ -800,9 +800,9 @@
           {#if audioDisabled}
             <span class="fix-value muted"><span class="fix-value-text">No audio track</span></span>
           {:else if slowMotion}
-            <span class="fix-value muted"
-              ><span class="fix-value-text">No sound in slow motion</span></span
-            >
+            <span class="fix-value muted">
+              <span class="fix-value-text">No sound in slow motion</span>
+            </span>
           {:else if ticked && (audioNeedsFile || audioShortName)}
             {@const audioValue = audioNeedsFile ? 'Needs your file' : audioShortName}
             {#if audioModels.length > 1}
@@ -826,8 +826,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
@@ -846,8 +848,9 @@
                       <span class="tray-radio-dot" aria-hidden="true"></span>
                       <span class="tray-radio-copy">
                         <span class="tray-radio-name">{model.name}</span>
-                        {#if model.summary}<span class="tray-radio-summary">{model.summary}</span
-                          >{/if}
+                        {#if model.summary}<span class="tray-radio-summary">
+                            {model.summary}
+                          </span>{/if}
                       </span>
                     </button>
                   {/each}
@@ -861,9 +864,9 @@
                 {/if}
               </Popover>
             {:else}
-              <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
-                ><span class="fix-value-text">{audioValue}</span></span
-              >
+              <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}>
+                <span class="fix-value-text">{audioValue}</span>
+              </span>
             {/if}
           {/if}
         {/if}
@@ -880,14 +883,15 @@
               !facts.open}
             title={paintTitle(facts, settingsLocked, objects)}
             on:click={objects ? paintRemove : paintRepair}
-            ><span class="fix-value-text"
-              >{facts.open
+          >
+            <span class="fix-value-text">
+              {facts.open
                 ? objects
                   ? areasValue(facts.marks)
                   : marksValue(facts.marks)
-                : 'Paint…'}</span
-            ></button
-          >
+                : 'Paint…'}
+            </span>
+          </button>
         {/if}
         {#if ticked && row.source === 'step_stage' && row.choice && row.id === STABILISE_STEP}
           {@const listed = features.includes(STABILISE_FEATURE)}
@@ -911,8 +915,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
@@ -925,8 +931,10 @@
                   class:active={option.value === current}
                   title={option.title}
                   on:keydown={radioGroupKeydown}
-                  on:click={() => setSmoothing(row, option.value)}>{option.label}</button
+                  on:click={() => setSmoothing(row, option.value)}
                 >
+                  {option.label}
+                </button>
               {/each}
             </div>
           </Popover>
@@ -953,8 +961,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
@@ -968,8 +978,10 @@
                   class:active
                   title={option.title}
                   on:keydown={radioGroupKeydown}
-                  on:click={() => setAnalogStrength(Number(option.value))}>{option.label}</button
+                  on:click={() => setAnalogStrength(Number(option.value))}
                 >
+                  {option.label}
+                </button>
               {/each}
             </div>
           </Popover>
@@ -988,8 +1000,10 @@
           >
             <svelte:fragment slot="trigger">
               {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
-                class="fix-value-text">{lowValue}</span
-              ><svg
+                class="fix-value-text"
+              >
+                {lowValue}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1000,8 +1014,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{lowLighter ? LOWLIGHT_LIGHTER_LABEL : row.label}</div>
             <div class="range-row">
@@ -1051,8 +1067,10 @@
                   on:click={() => {
                     close(true);
                     seeFixOnPhoto(LOWLIGHT_STEP);
-                  }}>See it on this photo</button
+                  }}
                 >
+                  See it on this photo
+                </button>
               </div>
             {/if}
           </Popover>
@@ -1079,8 +1097,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <AmountSlider
@@ -1129,8 +1149,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <StepModelSelect
@@ -1160,11 +1182,11 @@
             let:close
           >
             <svelte:fragment slot="trigger">
-              <span class="fix-value-text"
-                >{reflectionChosen
+              <span class="fix-value-text">
+                {reflectionChosen
                   ? `${dereflectSizeName(reflectionChosen, reflectionSizes)}${reflectionSize}`
-                  : reflectionValue}</span
-              ><svg
+                  : reflectionValue}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1175,8 +1197,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             <div class="fix-pop-model">
@@ -1197,8 +1221,9 @@
                   title={sizeTitle(size)}
                   on:keydown={radioGroupKeydown}
                   on:click={() => setReflectionSize(size)}
-                  >{dereflectSizeName(size, reflectionSizes)}</button
                 >
+                  {dereflectSizeName(size, reflectionSizes)}
+                </button>
               {/each}
             </div>
             {#if reflectionChosen}<p class="fix-pop-note">
@@ -1219,8 +1244,10 @@
                   on:click={() => {
                     close(true);
                     seeFixOnPhoto(DEREFLECT_STEP);
-                  }}>See it on this photo</button
+                  }}
                 >
+                  See it on this photo
+                </button>
               </div>
             {/if}
           </Popover>
@@ -1242,14 +1269,17 @@
             <svelte:fragment slot="trigger">
               {#if pick}<span class="pick-mark" aria-hidden="true"
                 ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-                ></span>{/if}<span class="fix-value-text fix-value-split"
-                ><span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
-                    class="fix-value-strength">{`· ${displayStrength}`}</span
-                  >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
-                  >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
-                    >, on a painted area</span
-                  >{/if}</span
-              ><svg
+                ></span>{/if}<span class="fix-value-text fix-value-split">
+                <span class="fix-value-name">{parts?.name}</span>{#if displayStrength}{' '}<span
+                    class="fix-value-strength"
+                  >
+                    {`· ${displayStrength}`}
+                  </span>{/if}{#if pick}<span class="visually-hidden">
+                    , chosen by you
+                  </span>{/if}{#if areaPainted(row.id)}<span class="visually-hidden">
+                    , on a painted area
+                  </span>{/if}
+              </span><svg
                 class="pop-chevron"
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1260,8 +1290,10 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"
               >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
             </svelte:fragment>
             <div class="fix-pop-head">{row.label}</div>
             {#if blurHasAmount}
@@ -1300,8 +1332,10 @@
                     disabled={!strengthListed && Number(option.value) < 1 && !active}
                     title={option.title}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    on:click={() => setStrength(row, Number(option.value))}
                   >
+                    {option.label}
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -1351,8 +1385,10 @@
                     on:click={() => {
                       close(true);
                       seeFixOnPhoto(row.id as FixKind);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    }}
                   >
+                    See it on this {mediaKind === 'video' ? 'frame' : 'photo'}
+                  </button>
                 {:else}
                   <button
                     class="link-button"
@@ -1366,8 +1402,10 @@
                           row.id as FixStageKind,
                           model?.model_id,
                         );
-                    }}>See an example</button
+                    }}
                   >
+                    See an example
+                  </button>
                 {/if}
               {:else}<span></span>{/if}
               <button
@@ -1384,8 +1422,9 @@
                       row.id as FixStageKind,
                     );
                 }}
-                >{listed ? `All ${availableLibraryCount} models…` : 'Open in the library…'}</button
               >
+                {listed ? `All ${availableLibraryCount} models…` : 'Open in the library…'}
+              </button>
             </div>
           </Popover>
         {/if}

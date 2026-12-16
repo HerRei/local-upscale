@@ -16,9 +16,9 @@
 
 <div class="step-area">
   <span class="area-key">Area</span>
-  <span class="area-value"
-    >{painted ? (inverted ? 'Everything but the paint' : 'Painted') : 'Whole photo'}</span
-  >
+  <span class="area-value">
+    {painted ? (inverted ? 'Everything but the paint' : 'Painted') : 'Whole photo'}
+  </span>
   <span class="area-links">
     {#if painted}
       <button
@@ -26,14 +26,18 @@
         class="link-button"
         title="Change the painted area"
         disabled={!photoOpen || paintClosed}
-        on:click={paint}>Change</button
-      ><span class="area-sep" aria-hidden="true">·</span><button
+        on:click={paint}
+      >
+        Change
+      </button><span class="area-sep" aria-hidden="true">·</span><button
         type="button"
         class="link-button"
         title="Remove the area: the step works on the whole photo again"
         disabled={!photoOpen}
-        on:click={whole}>Whole photo</button
+        on:click={whole}
       >
+        Whole photo
+      </button>
     {:else}
       <button
         type="button"
@@ -44,8 +48,10 @@
             ? 'Paint where this step should work'
             : 'Open a photo first.'}
         disabled={!photoOpen || paintClosed}
-        on:click={paint}>Paint…</button
+        on:click={paint}
       >
+        Paint…
+      </button>
     {/if}
   </span>
 </div>

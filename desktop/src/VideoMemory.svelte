@@ -51,9 +51,9 @@
   aria-label={`${videoEngineName(engine)} memory`}
 >
   {#if automatic}
-    <strong
-      >{shared ? 'Apple GPU · automatic memory management' : 'Automatic memory management'}</strong
-    >
+    <strong>
+      {shared ? 'Apple GPU · automatic memory management' : 'Automatic memory management'}
+    </strong>
     <p>
       {#if kandinsky}
         Available memory determines the window length and how the model loads its weights. The
@@ -71,16 +71,17 @@
       frames can take hours.
     </p>
   {:else}
-    {#if separateGpu}<label class="memory-choice"
-        ><input
+    {#if separateGpu}<label class="memory-choice">
+        <input
           type="checkbox"
           checked={lowMemory}
           {disabled}
           on:change={(event) => dispatch('change', event.currentTarget.checked)}
-        /> Reduce GPU memory</label
-      >
-    {:else}<strong>{shared ? 'Apple GPU · automatic memory management' : 'SeedVR2 memory'}</strong
-      >{/if}
+        /> Reduce GPU memory
+      </label>
+    {:else}<strong>
+        {shared ? 'Apple GPU · automatic memory management' : 'SeedVR2 memory'}
+      </strong>{/if}
     <p>
       {(lowMemory && separateGpu) || shared || device?.id === 'cpu'
         ? 'Up to 5 frames per clip · 128 px VAE tiles.'
@@ -108,12 +109,13 @@
   {/if}
   {#if memory}
     <div class="reading-title">
-      <strong>{memory.oom ? 'Out of memory' : running ? 'Live memory' : 'Last job memory'}</strong
-      ><span
-        >{(readingEngine === 'flashvsr' ? flashLabels[memory.stage] : undefined) ??
+      <strong>
+        {memory.oom ? 'Out of memory' : running ? 'Live memory' : 'Last job memory'}
+      </strong><span>
+        {(readingEngine === 'flashvsr' ? flashLabels[memory.stage] : undefined) ??
           labels[memory.stage] ??
-          memory.stage}</span
-      >
+          memory.stage}
+      </span>
     </div>
     <p>
       {#if automaticReadings}

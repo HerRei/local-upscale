@@ -508,19 +508,23 @@
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
       <div class="status-line-2" role={line2.action ? line2.role : undefined}>
-        {#if line2.isError}<span class="status-alert-icon" aria-hidden="true"
-            ><Icon name="alert" size={12} /></span
-          >{/if}<span
+        {#if line2.isError}<span class="status-alert-icon" aria-hidden="true">
+            <Icon name="alert" size={12} />
+          </span>{/if}<span
           class="status-detail"
           class:is-error={line2.isError}
           role={line2.action ? undefined : line2.role}
-          title={line2.title}>{line2.text}</span
-        >{#if line2.action}<button
+          title={line2.title}
+        >
+          {line2.text}
+        </span>{#if line2.action}<button
             class="link-button status-detail-action"
             type="button"
             title={line2.action.title}
-            on:click={line2.action.onClick}>{line2.action.label}</button
-          >{/if}
+            on:click={line2.action.onClick}
+          >
+            {line2.action.label}
+          </button>{/if}
       </div>
     </div>
   </div>
@@ -548,8 +552,10 @@
         class="button"
         disabled={view.retryingEngine}
         title={$t('statusBar.retryEngineTitle')}
-        on:click={() => void actions.retryEngine()}>{$t('common.tryAgain')}</button
-      >{/if}
+        on:click={() => void actions.retryEngine()}
+      >
+        {$t('common.tryAgain')}
+      </button>{/if}
     {#if view.resultOpenerError}
       <OpenerFeedback error={view.resultOpenerError} kind="file" />
     {:else}
@@ -557,14 +563,18 @@
           type="button"
           class="button"
           title={`Show ${view.selectedOutputName} in its folder`}
-          on:click={actions.revealResult}>{view.resultActions.reveal}</button
-        >{/if}
+          on:click={actions.revealResult}
+        >
+          {view.resultActions.reveal}
+        </button>{/if}
       {#if showOpenDirect}<button
           type="button"
           class="button"
           title={`Open ${view.selectedOutputName}`}
-          on:click={actions.openResult}>{view.resultActions.open}</button
-        >{/if}
+          on:click={actions.openResult}
+        >
+          {view.resultActions.open}
+        </button>{/if}
     {/if}
     {#if moreItems.length > 0}
       <MoreMenu
@@ -581,21 +591,25 @@
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
           on:click={() => void actions.addToQueue(false)}
-          >{$t('statusBar.action.addThisOne')}</button
-        ><button
+        >
+          {$t('statusBar.action.addThisOne')}
+        </button><button
           type="button"
           class="button primary queue-more"
           disabled={!view.canAddMore}
           title={view.addMoreTitle}
-          on:click={() => void actions.addToQueue(true)}>{view.addLabel.rest}</button
-        >{:else}<button
+          on:click={() => void actions.addToQueue(true)}
+        >
+          {view.addLabel.rest}
+        </button>{:else}<button
           type="button"
           class="button primary queue-more"
           disabled={view.addSingleDisabled}
           title={view.addSingleTitle}
           on:click={() => void actions.addToQueue(false)}
-          >{$t('statusBar.action.addToQueue')}</button
-        >{/if}
+        >
+          {$t('statusBar.action.addToQueue')}
+        </button>{/if}
       {#if view.canCancelSelectedImage}
         <button
           type="button"
@@ -607,8 +621,9 @@
               ? "Cancel this file's waiting runs and stop its running one. Other files stay waiting; finished results stay."
               : 'Remove the waiting runs of the selected file from the queue. The running file and the rest of the queue go on.'}
           on:click={() => void actions.cancelSelectedImage()}
-          >{$t('statusBar.action.removeFromQueue')}</button
         >
+          {$t('statusBar.action.removeFromQueue')}
+        </button>
       {/if}
       {#key 'cancel-action'}
         <button
@@ -621,12 +636,13 @@
               : 'The photo is finished and is being saved.'
             : undefined}
           on:click={actions.cancelWork}
-          >{view.cancelling && !view.savingShown
+        >
+          {view.cancelling && !view.savingShown
             ? $t('statusBar.stopping')
             : effectiveInflightCount > 1
               ? $t('statusBar.action.cancelAll')
-              : $t('statusBar.action.cancel')}</button
-        >
+              : $t('statusBar.action.cancel')}
+        </button>
       {/key}
     {:else if view.preparing}
       <button
@@ -634,22 +650,24 @@
         class="button danger start"
         title={$t('statusBar.action.cancelDownloadTitle')}
         on:click={() => void actions.cancelPreparation()}
-        >{view.preparingCancelled
+      >
+        {view.preparingCancelled
           ? $t('statusBar.action.cancelling')
           : $t('statusBar.action.cancelDownload', {
               count: Math.max(view.activeDownloads.length, view.preparingPendingIds.length),
-            })}</button
-      >
+            })}
+      </button>
     {:else}
       {#if showDownloadCancelDirect}<button
           type="button"
           class="button"
           title={$t('statusBar.action.cancelDownloadTitle')}
           on:click={() => void actions.cancelAllDownloads()}
-          >{view.cancellingDownloads
+        >
+          {view.cancellingDownloads
             ? $t('statusBar.action.cancelling')
-            : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length })}</button
-        >{/if}
+            : $t('statusBar.action.cancelDownload', { count: view.activeDownloads.length })}
+        </button>{/if}
       {#if hasPreview && !view.resultActionsVisible}
         <span class="pop-anchor" bind:this={anchor}>
           <button
@@ -726,8 +744,10 @@
           on:click={() => {
             clearPress();
             void actions.startScope(false);
-          }}>{actionThisOne}{askEllipsis}</button
+          }}
         >
+          {actionThisOne}{askEllipsis}
+        </button>
         <button
           type="button"
           class="button start"
@@ -746,13 +766,14 @@
             clearPress();
             void actions.startScope(true);
           }}
-          >{view.canPrepareAll
+        >
+          {view.canPrepareAll
             ? $t('statusBar.action.downloadThenAll', {
                 size: formatBytes((view.allDownloads ?? view.downloads).bytes),
                 phrase: view.allPhrase,
               })
-            : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}</button
-        >
+            : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}
+        </button>
         {#if view.offerEditRest}
           <button
             type="button"
@@ -774,10 +795,11 @@
               clearPress();
               void actions.startEditRest();
             }}
-            >{$t('statusBar.action.editOther', {
-              count: view.editBatchLeft.length,
-            })}{askEllipsis}</button
           >
+            {$t('statusBar.action.editOther', {
+              count: view.editBatchLeft.length,
+            })}{askEllipsis}
+          </button>
         {/if}
       {:else if view.canPrepare}
         <button
@@ -793,8 +815,10 @@
           on:click={() => {
             clearPress();
             void actions.prepareAndStart();
-          }}>{downloadThenAction}{askEllipsis}</button
+          }}
         >
+          {downloadThenAction}{askEllipsis}
+        </button>
       {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
         <button
           type="button"
@@ -804,10 +828,11 @@
             ? 'Starts by itself when the download is done. Press again to not start.'
             : 'The model is downloading. Press to start by itself when it is done.'}
           on:click={actions.armStartAfterDownload}
-          >{view.startAfterDownload
-            ? $t('statusBar.action.startsWhenDownloaded')
-            : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}</button
         >
+          {view.startAfterDownload
+            ? $t('statusBar.action.startsWhenDownloaded')
+            : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}
+        </button>
       {:else if !view.batchLabel || view.queueSelection.length}
         <button
           type="button"
@@ -823,8 +848,10 @@
           on:click={() => {
             clearPress();
             void actions.start();
-          }}>{actionVerbTitle}{askEllipsis}</button
+          }}
         >
+          {actionVerbTitle}{askEllipsis}
+        </button>
       {/if}
     {/if}
   </div>

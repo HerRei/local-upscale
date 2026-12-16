@@ -46,11 +46,12 @@
     {:else}
       <span
         title={sequenceProxy.state === 'failed' ? sequenceProxy.message || undefined : undefined}
-        >Shown by its first frame.</span
       >
-      <button type="button" class="link-button" on:click={() => onMake?.()}
-        >Make a playback copy</button
-      >
+        Shown by its first frame.
+      </span>
+      <button type="button" class="link-button" on:click={() => onMake?.()}>
+        Make a playback copy
+      </button>
     {/if}
   </div>
 {:else}

@@ -66,11 +66,12 @@
         type="button"
         class="link-button modal-copy-details"
         on:click={() => void copyDetails()}
-        >{copied ? $t('common.copied') : $t('common.copyDetails')}</button
       >
+        {copied ? $t('common.copied') : $t('common.copyDetails')}
+      </button>
     {/if}
-    <button type="button" class="button" data-autofocus on:click={onClose}
-      >{$t('common.close')}</button
-    >
+    <button type="button" class="button" data-autofocus on:click={onClose}>
+      {$t('common.close')}
+    </button>
   </div>
 </Dialog>

@@ -204,19 +204,22 @@
       on:click={openEditor}
     ></button>
     <div class="directory-text">
-      <span class="label-with-tip"
-        ><small>Name</small><HelpTip label="Name" text={NAME_TIP} />{#if savedPattern}<span
-            class="name-mode">Custom</span
-          >{/if}</span
-      ><span class="directory-path name"><FileName name={closedExample} /></span>
+      <span class="label-with-tip">
+        <small>Name</small><HelpTip label="Name" text={NAME_TIP} />{#if savedPattern}<span
+            class="name-mode"
+          >
+            Custom
+          </span>{/if}
+      </span><span class="directory-path name"><FileName name={closedExample} /></span>
     </div>
     <b>Change…</b>
   </div>
 {:else}
   <div class="name-editor">
     <div class="name-editor-head">
-      <span class="label-with-tip"><small>Name</small><HelpTip label="Name" text={NAME_TIP} /></span
-      >
+      <span class="label-with-tip">
+        <small>Name</small><HelpTip label="Name" text={NAME_TIP} />
+      </span>
       <button type="button" class="link-button" on:click={closeEditor}>Done</button>
     </div>
     <input
@@ -244,20 +247,24 @@
           class="name-part"
           aria-pressed={pressed}
           title={pressed ? `Take ${part.label} out of the name` : part.tip}
-          on:click={() => void togglePart(part.key)}>{part.label}</button
+          on:click={() => void togglePart(part.key)}
         >
+          {part.label}
+        </button>
       {/each}
     </div>
     <p class="name-example" class:error={Boolean(errorMessage)}>
-      <span id={exampleId} aria-live="polite" role={errorMessage ? 'alert' : undefined}
-        >{errorMessage || editorExample}</span
-      >
+      <span id={exampleId} aria-live="polite" role={errorMessage ? 'alert' : undefined}>
+        {errorMessage || editorExample}
+      </span>
       <button
         type="button"
         class="link-button"
         title="Use the automatic names again"
-        on:click={resetToAutomatic}>Automatic</button
+        on:click={resetToAutomatic}
       >
+        Automatic
+      </button>
     </p>
   </div>
 {/if}

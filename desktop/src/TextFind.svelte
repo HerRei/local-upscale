@@ -71,8 +71,10 @@
         stroke="currentColor"
         stroke-width="2.25"
         stroke-linecap="round"
-        stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+        stroke-linejoin="round"
       >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
     </svelte:fragment>
     <div class="fix-pop-head">Find text</div>
     <div class="seg-inline strength-switch find-stops" role="radiogroup" aria-label="Sensitivity">
@@ -87,8 +89,10 @@
           tabindex={active ? 0 : -1}
           title={stop.title}
           on:keydown={stopKey}
-          on:click={() => setSensitivity(stop.value)}>{stop.label}</button
+          on:click={() => setSensitivity(stop.value)}
         >
+          {stop.label}
+        </button>
       {/each}
     </div>
     {#if settings && updateSettings}

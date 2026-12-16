@@ -99,20 +99,23 @@
         on:click={() => {
           closeModal();
           openSettings('privacy');
-        }}>{$t('performance.crashReports.openSettings')}</button
+        }}
       >
+        {$t('performance.crashReports.openSettings')}
+      </button>
     </div>
   {/if}
   <div class="crash-reports-row">
-    <span>{$t('performance.crashReports.storedCount', { count: fmtInt(crashReports.length) })}</span
-    >
+    <span>
+      {$t('performance.crashReports.storedCount', { count: fmtInt(crashReports.length) })}
+    </span>
     <div class="crash-reports-actions">
-      <button class="button" disabled={!crashReports.length} on:click={reviewCrash}
-        >{$t('performance.crashReports.review')}</button
-      >
-      <button class="button" disabled={!crashReports.length} on:click={removeAllCrashes}
-        >{$t('performance.crashReports.deleteAll')}</button
-      >
+      <button class="button" disabled={!crashReports.length} on:click={reviewCrash}>
+        {$t('performance.crashReports.review')}
+      </button>
+      <button class="button" disabled={!crashReports.length} on:click={removeAllCrashes}>
+        {$t('performance.crashReports.deleteAll')}
+      </button>
     </div>
   </div>
 </section>
@@ -131,8 +134,10 @@
       on:click={() => {
         closeModal();
         openSettings('benchmark');
-      }}>{$t('performance.benchmark.settingsBenchmarkLink')}</button
-    >{introParts[1] ?? ''}
+      }}
+    >
+      {$t('performance.benchmark.settingsBenchmarkLink')}
+    </button>{introParts[1] ?? ''}
   </p>
 
   <div class="benchmark-actions">
@@ -148,7 +153,8 @@
             })
           : undefined)}
       on:click={() => (benchmarkRunning ? cancelWork() : runBenchmark())}
-      >{cancelling && benchmarkRunning
+    >
+      {cancelling && benchmarkRunning
         ? $t('statusBar.action.cancelling')
         : benchmarkRunning
           ? $t('performance.benchmark.cancel')
@@ -160,8 +166,8 @@
                     benchmarkMissingPresets.reduce((sum, entry) => sum + entry.model.size_bytes, 0),
                   ),
                 })
-              : $t('performance.benchmark.run')}</button
-    >
+              : $t('performance.benchmark.run')}
+    </button>
     {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length && !benchmarkRunning && benchmarkSetup === 'idle'}
       <button
         class="link-button"
@@ -169,16 +175,20 @@
         title={$t('benchmark.download.shortRunTitle', {
           models: benchmarkInstalledPresets.map((entry) => entry.model.name).join(', '),
         })}
-        on:click={() => runBenchmark(true)}>{$t('benchmark.download.runInstalled')}</button
+        on:click={() => runBenchmark(true)}
       >
+        {$t('benchmark.download.runInstalled')}
+      </button>
     {/if}
     {#if snapshot.latest_benchmark}<button
         class="button"
         disabled={benchmarkRunning}
-        on:click={copyBenchmark}>{$t('performance.benchmark.copyJson')}</button
-      ><button class="button" disabled={benchmarkRunning} on:click={exportBenchmark}
-        >{$t('benchmark.action.exportJson')}</button
-      >{/if}
+        on:click={copyBenchmark}
+      >
+        {$t('performance.benchmark.copyJson')}
+      </button><button class="button" disabled={benchmarkRunning} on:click={exportBenchmark}>
+        {$t('benchmark.action.exportJson')}
+      </button>{/if}
   </div>
   {#if benchmarkDownloadId}
     <p role="status">
@@ -189,9 +199,9 @@
         percent: fmtInt(Math.round(downloadMap.get(benchmarkDownloadId)?.progress ?? 0)),
       })}
     </p>
-    <button class="button compact" on:click={cancelBenchmarkDownload}
-      >{$t('statusBar.action.cancelDownload', { count: 1 })}</button
-    >
+    <button class="button compact" on:click={cancelBenchmarkDownload}>
+      {$t('statusBar.action.cancelDownload', { count: 1 })}
+    </button>
   {/if}
   {#if benchmarkError}<p class="error-message" role="alert">{benchmarkError}</p>{/if}
   {#if !benchmarkRunning && benchmarkStartBlockReason}<p role="status">
@@ -209,21 +219,23 @@
         title={benchmarkDownloadView.removalBusy
           ? $t('benchmark.download.removalBusyTitle')
           : $t('benchmark.download.removeTitle')}
-        on:click={removeBenchmarkModels}>{$t('benchmark.download.removeThem')}</button
+        on:click={removeBenchmarkModels}
       >
+        {$t('benchmark.download.removeThem')}
+      </button>
       ·
-      <button class="link-button" on:click={() => setBenchmarkAdded([])}
-        >{$t('benchmark.action.keep')}</button
-      >
+      <button class="link-button" on:click={() => setBenchmarkAdded([])}>
+        {$t('benchmark.action.keep')}
+      </button>
     </p>
   {/if}
   {#if benchmarkRemovalMessage}<p role="status">{benchmarkRemovalMessage}</p>{/if}
   {#if benchmarkRunning}
     <div class="benchmark-running-card" role="status" aria-live="polite">
       <div>
-        <strong>{snapshot.runtime.status_title}</strong><b
-          >{fmtInt(Math.round(snapshot.runtime.progress))}%</b
-        >
+        <strong>{snapshot.runtime.status_title}</strong><b>
+          {fmtInt(Math.round(snapshot.runtime.progress))}%
+        </b>
       </div>
       <span>{snapshot.runtime.status_detail}</span>
       <Progress
@@ -242,8 +254,9 @@
       type="button"
       class="link-button"
       on:click={() => openSettings('benchmark')}
-      >{$t('performance.benchmark.settingsBenchmarkLink')}</button
-    >{liveTilesParts[1] ?? ''}
+    >
+      {$t('performance.benchmark.settingsBenchmarkLink')}
+    </button>{liveTilesParts[1] ?? ''}
   </p>
 
   {#if snapshot.latest_benchmark && !benchmarkRunning}
@@ -262,12 +275,9 @@
           </div>
           {#if snapshot.latest_benchmark.recommended_device_name && snapshot.latest_benchmark.recommended_device_seconds_per_input_mp != null}
             <div class="benchmark-score-value">
-              <strong
-                >{fmtFixed(
-                  snapshot.latest_benchmark.recommended_device_seconds_per_input_mp,
-                  1,
-                )}</strong
-              >
+              <strong>
+                {fmtFixed(snapshot.latest_benchmark.recommended_device_seconds_per_input_mp, 1)}
+              </strong>
               <span>{$t('performance.v3.secondsPerInputMp')}</span>
             </div>
             <p>
@@ -287,11 +297,11 @@
 
         <div class="benchmark-comparison">
           <span>{$t('performance.v3.recommendedCpuThreads')}</span>
-          <strong
-            >{snapshot.latest_benchmark.recommended_cpu_threads != null
+          <strong>
+            {snapshot.latest_benchmark.recommended_cpu_threads != null
               ? fmtInt(snapshot.latest_benchmark.recommended_cpu_threads)
-              : '—'}</strong
-          >
+              : '—'}
+          </strong>
           {#if snapshot.latest_benchmark.cpu_threads?.tested}
             <b>
               {$t('performance.v3.cpuThreadsTested', {
@@ -373,8 +383,8 @@
         {#if modelDevices.length}
           <div class="benchmark-section-title">
             <strong>{modelSummary.preset_label} · {modelSummary.model_name}</strong>
-            <span
-              >{modelSummary.recommended_device_name &&
+            <span>
+              {modelSummary.recommended_device_name &&
               modelSummary.recommended_seconds_per_input_mp != null
                 ? $t('performance.v3.fastestDevice', {
                     device: modelSummary.recommended_device_name,
@@ -384,8 +394,8 @@
                       $t,
                     ),
                   })
-                : $t('performance.v3.secondsPerMpDesc')}</span
-            >
+                : $t('performance.v3.secondsPerMpDesc')}
+            </span>
           </div>
           <div
             class="benchmark-devices"
@@ -402,8 +412,8 @@
               >
                 <div class="benchmark-device-heading">
                   <div>
-                    <span
-                      >{device.recommended
+                    <span>
+                      {device.recommended
                         ? $t('performance.v3.recommendedTag')
                         : device.device_type === 'cpu'
                           ? 'CPU'
@@ -411,8 +421,8 @@
                             ? 'Neural Engine'
                             : device.device_type === 'npu'
                               ? 'NPU'
-                              : 'GPU'}</span
-                    ><strong><FileName name={device.device_name} /></strong>
+                              : 'GPU'}
+                    </span><strong><FileName name={device.device_name} /></strong>
                   </div>
                   <div class="benchmark-device-score">
                     {#if mismatch}
@@ -445,39 +455,39 @@
                   {#if mismatch}
                     <span class="warning-value">{$t('performance.v3.didNotMatchCpu')}</span>
                     {#if device.psnr_db != null}
-                      <span
-                        >{$t('benchmark.plainSummary.psnr', {
+                      <span>
+                        {$t('benchmark.plainSummary.psnr', {
                           db: fmtFixed(device.psnr_db, 1),
-                        })}</span
-                      >
+                        })}
+                      </span>
                     {/if}
                   {:else if validSpeed}
-                    <span class:warning-value={!device.stable}
-                      >{device.stable
+                    <span class:warning-value={!device.stable}>
+                      {device.stable
                         ? $t('performance.status.stable')
                         : device.cv_percent == null
                           ? $t('performance.status.unmeasuredConsistency')
-                          : $t('performance.status.unstable')}</span
-                    >
-                    <span
-                      >{device.cv_percent == null
+                          : $t('performance.status.unstable')}
+                    </span>
+                    <span>
+                      {device.cv_percent == null
                         ? $t('performance.facts.tooFewRepetitions')
                         : $t('performance.facts.cvSpread', {
                             cv: fmtFixed(device.cv_percent, 1),
-                          })}</span
-                    >
+                          })}
+                    </span>
                     {#if device.psnr_db != null}
-                      <span
-                        >{$t('performance.v3.psnrVsCpu', { db: fmtFixed(device.psnr_db, 1) })}</span
-                      >
+                      <span>
+                        {$t('performance.v3.psnrVsCpu', { db: fmtFixed(device.psnr_db, 1) })}
+                      </span>
                     {:else if device.device_type !== 'cpu' && device.matched_cpu}
                       <span>{$t('performance.v3.exactCpuMatch')}</span>
                     {/if}
                     <span>{device.thermal_state}</span>
                   {:else}
-                    <span class="warning-value"
-                      >{device.status_note ?? device.status ?? $t('performance.v3.skipped')}</span
-                    >
+                    <span class="warning-value">
+                      {device.status_note ?? device.status ?? $t('performance.v3.skipped')}
+                    </span>
                   {/if}
                 </div>
                 {#if device.scenes.length}
@@ -486,26 +496,26 @@
                     {#each device.scenes as scene (scene.scene_id)}
                       <div class="benchmark-scene">
                         <span class="scene-name">{benchmarkSceneLabel(scene.scene_id, $t)}</span>
-                        <strong
-                          >{scene.seconds_per_input_mp != null
+                        <strong>
+                          {scene.seconds_per_input_mp != null
                             ? $t('benchmark.plainSummary.rate', {
                                 seconds: fmtFixed(scene.seconds_per_input_mp, 1),
                               })
                             : $t('performance.scenes.mpPerSec', {
                                 mp: fmtFixed(scene.megapixels_per_second, 2),
-                              })}</strong
-                        >
-                        <span class="scene-metric"
-                          >{$t('performance.scenes.medianMs', {
+                              })}
+                        </strong>
+                        <span class="scene-metric">
+                          {$t('performance.scenes.medianMs', {
                             ms: fmtFixed(scene.median_ms, 0),
-                          })}</span
-                        >
-                        <span class="scene-metric subtle"
-                          >{$t('performance.scenes.runs', {
+                          })}
+                        </span>
+                        <span class="scene-metric subtle">
+                          {$t('performance.scenes.runs', {
                             count: scene.iterations,
                             formatted: fmtInt(scene.iterations),
-                          })}</span
-                        >
+                          })}
+                        </span>
                       </div>
                     {/each}
                   </details>
@@ -522,14 +532,14 @@
       <div class:unstable={!snapshot.latest_benchmark.stable} class="benchmark-hero">
         <div class="benchmark-score-block">
           <div class="benchmark-score-label">
-            <span
-              >{$t('performance.v2.latestScore', {
+            <span>
+              {$t('performance.v2.latestScore', {
                 device:
                   snapshot.latest_benchmark.device_results?.[0]?.device_type === 'cpu'
                     ? 'CPU'
                     : 'GPU',
-              })}</span
-            >
+              })}
+            </span>
             <span class:unstable={!snapshot.latest_benchmark.stable} class="benchmark-status-pill">
               {snapshot.latest_benchmark.stable
                 ? $t('performance.status.stableResult')
@@ -547,9 +557,9 @@
               <p>{$t('performance.v2.gpuScoreDesc')}</p>
             {:else}
               <div class="benchmark-score-value">
-                <strong>{fmtFixed(snapshot.latest_benchmark.cpu_score ?? 0, 2)}</strong><span
-                  >{$t('performance.v2.outputMpPerSec')}</span
-                >
+                <strong>{fmtFixed(snapshot.latest_benchmark.cpu_score ?? 0, 2)}</strong><span>
+                  {$t('performance.v2.outputMpPerSec')}
+                </span>
               </div>
               <p>{$t('performance.v2.cpuScoreDesc')}</p>
             {/if}
@@ -587,16 +597,16 @@
             </div>
           {:else}
             <span>{$t('performance.v2.resultConfidence')}</span>
-            <strong
-              >{snapshot.latest_benchmark.cv_percent == null
+            <strong>
+              {snapshot.latest_benchmark.cv_percent == null
                 ? '—'
-                : `${fmtFixed(snapshot.latest_benchmark.cv_percent, 1)}%`}</strong
-            >
-            <b
-              >{snapshot.latest_benchmark.cv_percent == null
+                : `${fmtFixed(snapshot.latest_benchmark.cv_percent, 1)}%`}
+            </strong>
+            <b>
+              {snapshot.latest_benchmark.cv_percent == null
                 ? $t('performance.v2.moreRepetitionsNeeded')
-                : $t('performance.v2.timingSpreadTarget')}</b
-            >
+                : $t('performance.v2.timingSpreadTarget')}
+            </b>
           {/if}
         </div>
       </div>
@@ -643,9 +653,9 @@
 
       {#if benchmarkScores.length}
         <div class="benchmark-section-title">
-          <strong>{$t('performance.v2.hardwareResults')}</strong><span
-            >{$t('performance.v2.relativeThroughput')}</span
-          >
+          <strong>{$t('performance.v2.hardwareResults')}</strong><span>
+            {$t('performance.v2.relativeThroughput')}
+          </span>
         </div>
         <div class="benchmark-devices" aria-label={$t('performance.v2.devicesAria')}>
           {#each benchmarkScores as device (device.device)}
@@ -656,64 +666,64 @@
             >
               <div class="benchmark-device-heading">
                 <div>
-                  <span>{device.device_type === 'cpu' ? 'CPU' : 'GPU'}</span><strong
-                    ><FileName name={device.device_name} /></strong
-                  >
+                  <span>{device.device_type === 'cpu' ? 'CPU' : 'GPU'}</span><strong>
+                    <FileName name={device.device_name} />
+                  </strong>
                 </div>
                 <div class="benchmark-device-score">
-                  <strong>{fmtFixed(device.score, 2)}</strong><span
-                    >{$t('performance.v2.outputMpPerSec')}</span
-                  >
+                  <strong>{fmtFixed(device.score, 2)}</strong><span>
+                    {$t('performance.v2.outputMpPerSec')}
+                  </span>
                 </div>
               </div>
               <div class="benchmark-device-track" aria-hidden="true">
                 <i style={`width:${benchmarkDeviceBarWidth(device.score, benchmarkScores)}%`}></i>
               </div>
               <div class="benchmark-device-meta">
-                <span class:warning-value={!device.stable}
-                  >{device.stable
+                <span class:warning-value={!device.stable}>
+                  {device.stable
                     ? $t('performance.status.stable')
                     : device.cv_percent == null
                       ? $t('performance.status.unmeasuredConsistency')
-                      : $t('performance.status.unstable')}</span
-                >
-                <span
-                  >{device.cv_percent == null
+                      : $t('performance.status.unstable')}
+                </span>
+                <span>
+                  {device.cv_percent == null
                     ? $t('performance.facts.tooFewRepetitions')
                     : $t('performance.facts.cvSpread', {
                         cv: fmtFixed(device.cv_percent, 1),
-                      })}</span
-                >
+                      })}
+                </span>
                 <span>{device.thermal_state}</span>
-                {#if device.completed_at_unix}<span
-                    >{$t('performance.v2.savedAt', {
+                {#if device.completed_at_unix}<span>
+                    {$t('performance.v2.savedAt', {
                       date: fmtDateTime(device.completed_at_unix * 1000),
-                    })}</span
-                  >{/if}
+                    })}
+                  </span>{/if}
               </div>
               <details class="benchmark-scenes">
                 <summary>{$t('performance.scenes.summary')}</summary>
                 {#each device.scenes as scene (scene.scene_id)}
                   <div class="benchmark-scene">
                     <span class="scene-name">{benchmarkSceneLabel(scene.scene_id, $t)}</span>
-                    <strong
-                      >{$t('performance.scenes.mpPerSec', {
+                    <strong>
+                      {$t('performance.scenes.mpPerSec', {
                         mp: fmtFixed(scene.megapixels_per_second, 2),
-                      })}</strong
-                    >
-                    <span class="scene-metric"
-                      >{$t('performance.scenes.medianMs', {
+                      })}
+                    </strong>
+                    <span class="scene-metric">
+                      {$t('performance.scenes.medianMs', {
                         ms: fmtFixed(scene.median_ms, 0),
-                      })}</span
-                    >
-                    <span class="scene-metric subtle"
-                      >{scene.encode_ms != null
+                      })}
+                    </span>
+                    <span class="scene-metric subtle">
+                      {scene.encode_ms != null
                         ? $t('performance.v2.encodeMs', { ms: fmtFixed(scene.encode_ms, 0) })
                         : $t('performance.scenes.runs', {
                             count: scene.iterations,
                             formatted: fmtInt(scene.iterations),
-                          })}</span
-                    >
+                          })}
+                    </span>
                   </div>
                 {/each}
               </details>
@@ -728,14 +738,14 @@
       <div class="benchmark-hero legacy-score">
         <div class="benchmark-score-block">
           <div class="benchmark-score-label">
-            <span>{$t('performance.v1.legacyScore')}</span><span class="benchmark-status-pill"
-              >{$t('performance.v1.olderBenchmark')}</span
-            >
+            <span>{$t('performance.v1.legacyScore')}</span><span class="benchmark-status-pill">
+              {$t('performance.v1.olderBenchmark')}
+            </span>
           </div>
           <div class="benchmark-score-value">
-            <strong>{fmtFixed(snapshot.latest_benchmark.score, 2)}</strong><span
-              >{$t('performance.v1.points')}</span
-            >
+            <strong>{fmtFixed(snapshot.latest_benchmark.score, 2)}</strong><span>
+              {$t('performance.v1.points')}
+            </span>
           </div>
           <p>{$t('performance.v1.keepForComparison')}</p>
         </div>
@@ -790,8 +800,9 @@
 
 {#if benchmarkRunning}
   <div class="performance-section-heading">
-    <strong>{$t('performance.scope.heading')}</strong><span>{$t('performance.scope.subtitle')}</span
-    >
+    <strong>{$t('performance.scope.heading')}</strong><span>
+      {$t('performance.scope.subtitle')}
+    </span>
   </div>
   <dl class="performance-grid">
     <div>

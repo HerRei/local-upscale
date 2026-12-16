@@ -358,10 +358,11 @@
                 disabled={settingsLocked || why !== '' || !textFacts.open}
                 title={textButtonTitle(textFacts, settingsLocked, why)}
                 on:click={paintText}
-                ><span class="fix-value-text"
-                  >{textFacts.open ? textValue(textFacts.marks) : 'Check…'}</span
-                ></button
               >
+                <span class="fix-value-text">
+                  {textFacts.open ? textValue(textFacts.marks) : 'Check…'}
+                </span>
+              </button>
             {/if}
             {#if ticked && row.choice}
               {@const current = finishStrength(row.id, entry)}
@@ -386,8 +387,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <div
@@ -406,8 +409,10 @@
                       data-autofocus={active ? '' : undefined}
                       title={option.title}
                       on:keydown={radioGroupKeydown}
-                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                      on:click={() => setStrength(row, Number(option.value))}
                     >
+                      {option.label}
+                    </button>
                   {/each}
                 </div>
                 {#if areasShown && takesArea(row.id)}
@@ -431,8 +436,10 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      See it on this {mediaKind === 'video' ? 'frame' : 'photo'}
+                    </button>
                   </div>
                 {/if}
               </Popover>
@@ -459,8 +466,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <AmountSlider
@@ -492,8 +501,10 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      See it on this {mediaKind === 'video' ? 'frame' : 'photo'}
+                    </button>
                   </div>
                 {/if}
               </Popover>
@@ -523,8 +534,10 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"
                   >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
                 </svelte:fragment>
                 <div class="fix-pop-head">{row.label}</div>
                 <AmountSlider
@@ -581,8 +594,10 @@
                       on:click={() => {
                         close(true);
                         seeFixOnPhoto(row.id);
-                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                      }}
                     >
+                      See it on this {mediaKind === 'video' ? 'frame' : 'photo'}
+                    </button>
                   </div>
                 {/if}
               </Popover>

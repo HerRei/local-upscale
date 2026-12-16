@@ -24,12 +24,12 @@
     <span>{$t('linuxMenuNotice.prompt')}</span>
   </div>
   <div class="buttons">
-    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}
-      >{$t('linuxMenuNotice.add')}</button
-    >
-    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}
-      >{$t('common.notNow')}</button
-    >
+    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}>
+      {$t('linuxMenuNotice.add')}
+    </button>
+    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}>
+      {$t('common.notNow')}
+    </button>
   </div>
 </div>
 

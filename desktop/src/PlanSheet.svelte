@@ -161,8 +161,10 @@
         class="link-button"
         disabled={settingsLocked}
         title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
-        on:click={onResetModels}>Reset to Auto</button
+        on:click={onResetModels}
       >
+        Reset to Auto
+      </button>
     {/if}
   </div>
   <div class="sheet-model-row">
@@ -190,8 +192,10 @@
           stroke="currentColor"
           stroke-width="2.25"
           stroke-linecap="round"
-          stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+          stroke-linejoin="round"
         >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </svelte:fragment>
       <div class="fix-pop-head">Upscale model</div>
       <ModelPicker
@@ -338,22 +342,23 @@
       .find(Boolean)}
     <!-- Line 1: role, name, arrows and Change…; line 2 the library links; line 3 the note. -->
     <div class="plan-row" role="listitem">
-      <span class="stage"
-        >{#if stage.fix === 'colour' || stage.model?.purposes.includes('colorize')}<span
+      <span class="stage">
+        {#if stage.fix === 'colour' || stage.model?.purposes.includes('colorize')}<span
             class="label-with-tip"
-            >{stepNames[index] ?? stage.label}<HelpTip
+          >
+            {stepNames[index] ?? stage.label}<HelpTip
               label="Colour"
               text={settings.task === 'video'
                 ? "Adds colour to black-and-white videos. Colours are the model's guess and carry from frame to frame so they stay steady."
                 : 'Adds guessed colour to black-and-white or near-grey photos. Do not use on faded colour photos: it replaces any remaining colour.'}
-            /></span
-          >{:else}{stepNames[index] ?? stage.label}{/if}</span
-      >
+            />
+          </span>{:else}{stepNames[index] ?? stage.label}{/if}
+      </span>
       <div class="name" title={name || undefined}>{name}</div>
       <div class="plan-end">
-        <span class="state" class:warn={stage.needsFile}
-          >{!stageDownload && stage.needsFile && !stage.installed ? 'Needs your file' : ''}</span
-        >
+        <span class="state" class:warn={stage.needsFile}>
+          {!stageDownload && stage.needsFile && !stage.installed ? 'Needs your file' : ''}
+        </span>
         {#if movable}
           <!-- Only the moves this fix can make, directly left of Change…. -->
           <span class="plan-moves">
@@ -363,16 +368,20 @@
                 disabled={settingsLocked}
                 title="Move earlier"
                 aria-label={`Move the ${FIX_NAMES[stage.fix!]} fix earlier`}
-                on:click={() => void moveFix(stage.fix!, -1)}>↑</button
-              >{/if}
+                on:click={() => void moveFix(stage.fix!, -1)}
+              >
+                ↑
+              </button>{/if}
             {#if fixIndex >= 0 && fixIndex < imageFixes.length - 1}<button
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
                 title="Move later"
                 aria-label={`Move the ${FIX_NAMES[stage.fix!]} fix later`}
-                on:click={() => void moveFix(stage.fix!, 1)}>↓</button
-              >{/if}
+                on:click={() => void moveFix(stage.fix!, 1)}
+              >
+                ↓
+              </button>{/if}
           </span>
         {:else if stage.kind === 'interpolate'}
           <!-- Interpolation runs first (before upscaling) or last (after it). -->
@@ -384,16 +393,18 @@
                 title="Interpolate after upscaling (faster)"
                 aria-label="Interpolate after upscaling"
                 on:click={() => updateSettings({ video_interpolation_order: 'after_upscale' })}
-                >↓</button
-              >{:else}<button
+              >
+                ↓
+              </button>{:else}<button
                 class="move-button"
                 type="button"
                 disabled={settingsLocked}
                 title="Interpolate before upscaling (smoother, slower)"
                 aria-label="Interpolate before upscaling"
                 on:click={() => updateSettings({ video_interpolation_order: 'before_upscale' })}
-                >↑</button
-              >{/if}
+              >
+                ↑
+              </button>{/if}
           </span>
         {:else if stage.role === 'fix' && stage.fix}
           {@const fixLibrary =
@@ -473,14 +484,15 @@
               disabled={settingsLocked}
               title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
               on:click={() => openFromSheet('fix', stage.fix)}
-              >{fixCount > 0 ? `All ${fixCount} models…` : 'Open in the library…'}</button
             >
+              {fixCount > 0 ? `All ${fixCount} models…` : 'Open in the library…'}
+            </button>
           {/if}
         {/if}
       </div>
       {#if tryOthers}<div class="plan-links">
-          <span class="try-others"
-            ><button
+          <span class="try-others">
+            <button
               class="link-button"
               type="button"
               aria-label={restoring
@@ -488,12 +500,14 @@
                 : 'Try others on this photo (upscalers)'}
               disabled={settingsLocked || !canOpenTrials}
               title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
-              on:click={() => openFromSheet('try', stage.fix)}>Try others on this photo</button
-            ><HelpTip
+              on:click={() => openFromSheet('try', stage.fix)}
+            >
+              Try others on this photo
+            </button><HelpTip
               label="Try others"
               text="Runs this photo once for each model you pick with the same settings. Each result saves to its own file, and Showing lets you flip between them."
-            /></span
-          >
+            />
+          </span>
         </div>{/if}
       {#if meta || warning || stage.custom !== undefined}<p
           class="plan-note"
@@ -501,18 +515,19 @@
             ? settings.custom_model_path
             : [meta, warning].filter(Boolean).join(' · ')) || undefined}
         >
-          {#if stage.custom !== undefined}<span class="path-text"
-              >{#if settings.custom_model_path}<FileName
+          {#if stage.custom !== undefined}<span class="path-text">
+              {#if settings.custom_model_path}<FileName
                   name={pathFileName(settings.custom_model_path)}
                   title={settings.custom_model_path}
-                />{:else}Safetensors is strongly recommended.{/if}</span
-            >{:else}{#if stage.videoModel}<span class="label-with-tip"
-                >{meta}<HelpTip
+                />{:else}Safetensors is strongly recommended.{/if}
+            </span>{:else}{#if stage.videoModel}<span class="label-with-tip">
+                {meta}<HelpTip
                   label="Video models"
                   text={`${SEVERAL_FRAMES_TIP} ${FRAME_BY_FRAME_TIP}`}
-                /></span
-              >{:else}{meta}{/if}{#if meta && warning}{' · '}{/if}{#if warning}<span>{warning}</span
-              >{/if}{/if}
+                />
+              </span>{:else}{meta}{/if}{#if meta && warning}{' · '}{/if}{#if warning}<span>
+                {warning}
+              </span>{/if}{/if}
         </p>{/if}
     </div>
   {/each}

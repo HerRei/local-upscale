@@ -2691,8 +2691,10 @@
               ? 'A slow-motion result plays on its own.'
               : option.title}
             on:keydown={radioGroupKeydown}
-            on:click={() => (comparisonView = option.id)}>{option.label}</button
+            on:click={() => (comparisonView = option.id)}
           >
+            {option.label}
+          </button>
         {/each}
       </div>
     {/if}
@@ -2770,8 +2772,9 @@
           (patchEmpty && !patchPressed)}
         title={patchButtonTitle}
         on:click={togglePatch}
-        >{selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}</button
       >
+        {selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}
+      </button>
     {/if}
   {/snippet}
 
@@ -2783,8 +2786,10 @@
         aria-pressed={sectionPressed}
         disabled={sectionBlocked || !videoPlayer || (sectionEmpty && !sectionPressed)}
         title={sectionButtonTitle}
-        on:click={toggleSection}>Preview section</button
+        on:click={toggleSection}
       >
+        Preview section
+      </button>
     {/if}
   {/snippet}
 
@@ -2795,8 +2800,10 @@
         class="photo-focus-restore"
         aria-keyshortcuts="F"
         title="Show media list and Enhance panel (F)"
-        on:click={onExitPhotoFocus}>Show panels</button
+        on:click={onExitPhotoFocus}
       >
+        Show panels
+      </button>
     {/if}
   {/snippet}
 
@@ -2807,16 +2814,21 @@
   >
     {@render tabs?.()}
     <div class="header-file" data-tauri-drag-region>
-      {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
-        >{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region
-          >No media selected</span
-        >{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
+      {#if selectedMedia}<span class="header-name">
+          <FileName name={selectedMedia.name} />
+        </span>{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region>
+          No media selected
+        </span>{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
           class="header-size"
           data-tauri-drag-region
-          >{`${selectedMedia.width} × ${selectedMedia.height}${selectedMedia.kind === 'video' ? ' · Video' : ''}`}</span
-        >{:else if selectedMedia.kind === 'video'}<span class="header-size" data-tauri-drag-region
-          >Video</span
-        >{/if}
+        >
+          {`${selectedMedia.width} × ${selectedMedia.height}${selectedMedia.kind === 'video' ? ' · Video' : ''}`}
+        </span>{:else if selectedMedia.kind === 'video'}<span
+          class="header-size"
+          data-tauri-drag-region
+        >
+          Video
+        </span>{/if}
     </div>
     {#if selectedMedia && !painting}
       <span class="header-help">
@@ -3344,8 +3356,8 @@
                 [side]: tilesPinned[side] === mark.id ? '' : mark.id,
               })}
           >
-            <svg viewBox="0 0 11 11" aria-hidden="true"
-              ><rect x="0.5" y="0.5" width="4" height="4" /><rect
+            <svg viewBox="0 0 11 11" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="4" height="4" /><rect
                 x="6.5"
                 y="0.5"
                 width="4"
@@ -3356,16 +3368,18 @@
                 y="6.5"
                 width="4"
                 height="4"
-              /></svg
-            >{mark.label}
+              />
+            </svg>{mark.label}
           </button>
         {:else}
           <span
             class="unfinished-chip"
             class:right={side === 'showing' && referenceIsResult}
             class:paired={referenceIsResult}
-            role="status">{mark.label}</span
+            role="status"
           >
+            {mark.label}
+          </span>
         {/if}
       {/each}
       {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
@@ -3388,8 +3402,8 @@
           on:pointerdown|stopPropagation
         >
           <span class="playback-spinner" aria-hidden="true"></span>
-          <span
-            >{videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}
+          <span>
+            {videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}
             s
             {#if videoPreparationProgress}
               · {videoPreparationProgress.frame}{videoPreparationProgress.total > 0

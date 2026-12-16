@@ -22,14 +22,16 @@
     <span>{$t('stopPrompt.dontAskAgain')}</span>
   </label>
   <div class="modal-actions">
-    <button type="button" class="button" on:click={() => void onConfirm(false)}
-      >{$t('settings.general.stoppedJob.discard')}</button
-    >
+    <button type="button" class="button" on:click={() => void onConfirm(false)}>
+      {$t('settings.general.stoppedJob.discard')}
+    </button>
     <button
       type="button"
       class="button primary"
       data-autofocus
-      on:click={() => void onConfirm(true)}>{$t('stopPrompt.keepFinishedPart')}</button
+      on:click={() => void onConfirm(true)}
     >
+      {$t('stopPrompt.keepFinishedPart')}
+    </button>
   </div>
 </Dialog>

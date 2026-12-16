@@ -11,12 +11,12 @@
 
 <div class="save-to-field">
   <div class="field-row">
-    <span class="label-with-tip"
-      ><label for="save-to">Save to</label><HelpTip
+    <span class="label-with-tip">
+      <label for="save-to">Save to</label><HelpTip
         label="Save to"
         text="Next to each original puts every result in the folder of its photo or video. One folder collects all results in the folder below. Ask when I start opens a folder picker each time you start. Results get new names, existing files are never replaced, and originals stay untouched."
-      /></span
-    >
+      />
+    </span>
     <select
       id="save-to"
       {disabled}

@@ -369,8 +369,8 @@
   <div class="sheet-head">
     <h2 id="recipes-library-title">{$t('recipes.title')}</h2>
     <div class="sheet-right">
-      <button class="close" type="button" aria-label={$t('recipes.closeAria')} on:click={close}
-        ><svg
+      <button class="close" type="button" aria-label={$t('recipes.closeAria')} on:click={close}>
+        <svg
           xmlns="http://www.w3.org/2000/svg"
           width="16"
           height="16"
@@ -379,9 +379,11 @@
           stroke="currentColor"
           stroke-width="2"
           stroke-linecap="round"
-          stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg
-        ></button
-      >
+          stroke-linejoin="round"
+        >
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -411,8 +413,9 @@
           type="button"
           aria-pressed={group === item.id}
           on:click={() => pickGroup(item.id)}
-          ><span>{item.label}</span><small>{fmtInt(item.count)}</small></button
         >
+          <span>{item.label}</span><small>{fmtInt(item.count)}</small>
+        </button>
       {/each}
     </nav>
 
@@ -449,8 +452,8 @@
             >
               <div>
                 <div class="name">
-                  <span>{item.name}</span>{#if pinned}<span class="recipe-pin" aria-hidden="true"
-                      ><svg
+                  <span>{item.name}</span>{#if pinned}<span class="recipe-pin" aria-hidden="true">
+                      <svg
                         xmlns="http://www.w3.org/2000/svg"
                         width="12"
                         height="12"
@@ -460,11 +463,12 @@
                         stroke-width="2.25"
                         stroke-linecap="round"
                         stroke-linejoin="round"
-                        ><path
+                      >
+                        <path
                           d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                        /></svg
-                      ></span
-                    >{/if}
+                        />
+                      </svg>
+                    </span>{/if}
                 </div>
                 <div
                   class="role"
@@ -507,7 +511,8 @@
               <span>{selectedRecipe.name}</span>{#if selectedPinned}<span
                   class="recipe-pin"
                   aria-hidden="true"
-                  ><svg
+                >
+                  <svg
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
                     height="12"
@@ -517,11 +522,12 @@
                     stroke-width="2.25"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    ><path
+                  >
+                    <path
                       d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    /></svg
-                  ></span
-                >{/if}
+                    />
+                  </svg>
+                </span>{/if}
             </h3>
           {/if}
           <div class="role">
@@ -596,15 +602,19 @@
                 class="button danger"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void confirmDelete()}>{$t('recipes.action.delete')}</button
+                on:click={() => void confirmDelete()}
               >
+                {$t('recipes.action.delete')}
+              </button>
               <button
                 bind:this={cancelDeleteBtn}
                 class="button"
                 type="button"
                 disabled={busy || mutating}
-                on:click={cancelDelete}>{$t('statusBar.action.cancel')}</button
+                on:click={cancelDelete}
               >
+                {$t('statusBar.action.cancel')}
+              </button>
             </div>
           {:else}
             <div class="pair">
@@ -617,8 +627,10 @@
                     ? $t('recipes.hint.selectVideoFirst')
                     : $t('recipes.hint.selectPhotoFirst')
                   : undefined}
-                on:click={() => applyAndClose(selectedItem)}>{$t('recipes.action.apply')}</button
+                on:click={() => applyAndClose(selectedItem)}
               >
+                {$t('recipes.action.apply')}
+              </button>
               <button
                 class="button"
                 type="button"
@@ -627,8 +639,9 @@
                   ? $t('recipes.hint.pinLimit', { limit: fmtInt(MAX_RECIPE_PINS) })
                   : undefined}
                 on:click={() => togglePinRecipe(selectedRecipe.id)}
-                >{selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}</button
               >
+                {selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}
+              </button>
             </div>
             <div class="recipe-secondary-actions">
               <button
@@ -637,24 +650,29 @@
                 disabled={busy || mutating || atRecipeLimit}
                 title={atRecipeLimit ? $t('recipes.hint.recipeLimit') : undefined}
                 on:click={() => void handleDuplicate(selectedRecipe)}
-                >{$t('recipes.action.duplicate')}</button
               >
+                {$t('recipes.action.duplicate')}
+              </button>
               <span aria-hidden="true">·</span>
               <button
                 bind:this={renameBtn}
                 class="link-button"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void startRename()}>{$t('recipes.action.rename')}</button
+                on:click={() => void startRename()}
               >
+                {$t('recipes.action.rename')}
+              </button>
               <span aria-hidden="true">·</span>
               <button
                 bind:this={deleteBtn}
                 class="link-button danger"
                 type="button"
                 disabled={busy || mutating}
-                on:click={() => void askDelete()}>{$t('recipes.action.delete')}</button
+                on:click={() => void askDelete()}
               >
+                {$t('recipes.action.delete')}
+              </button>
             </div>
           {/if}
         </div>
@@ -666,7 +684,8 @@
             <span>{selectedWorkflowTitle}</span>{#if selectedPinned}<span
                 class="recipe-pin"
                 aria-hidden="true"
-                ><svg
+              >
+                <svg
                   xmlns="http://www.w3.org/2000/svg"
                   width="12"
                   height="12"
@@ -676,11 +695,12 @@
                   stroke-width="2.25"
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  ><path
+                >
+                  <path
                     d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                  /></svg
-                ></span
-              >{/if}
+                  />
+                </svg>
+              </span>{/if}
           </h3>
           <div class="role">{$t('recipes.workflow.subtitle')}</div>
         </div>
@@ -741,8 +761,10 @@
               type="button"
               disabled={busy || !selectedFits}
               title={!selectedFits ? $t('recipes.hint.selectPhotoFirst') : undefined}
-              on:click={() => applyAndClose(selectedItem)}>{$t('recipes.workflow.use')}</button
+              on:click={() => applyAndClose(selectedItem)}
             >
+              {$t('recipes.workflow.use')}
+            </button>
             <button
               class="button"
               type="button"
@@ -751,8 +773,9 @@
                 ? $t('recipes.hint.pinLimit', { limit: fmtInt(MAX_RECIPE_PINS) })
                 : undefined}
               on:click={() => togglePinRecipe(selectedWorkflow.id)}
-              >{selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}</button
             >
+              {selectedPinned ? $t('recipes.action.unpin') : $t('recipes.action.pin')}
+            </button>
           </div>
           <div class="recipe-secondary-actions">
             <button
@@ -761,8 +784,9 @@
               disabled={busy || mutating || atRecipeLimit}
               title={atRecipeLimit ? $t('recipes.hint.recipeLimit') : undefined}
               on:click={() => void handleDuplicateWorkflow(selectedWorkflow)}
-              >{$t('recipes.workflow.duplicateToMine')}</button
             >
+              {$t('recipes.workflow.duplicateToMine')}
+            </button>
           </div>
         </div>
       {:else if recipes.length > 0 || workflows.length > 0}

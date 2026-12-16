@@ -263,8 +263,10 @@
               side,
               (id) => (side = id as Side),
             )}
-          on:click={() => (side = segment.id)}>{segment.label}</button
+          on:click={() => (side = segment.id)}
         >
+          {segment.label}
+        </button>
       {/each}
     </div>
     {#if hasWhole}
@@ -287,8 +289,10 @@
                 view,
                 (id) => (viewChoice = id as View),
               )}
-            on:click={() => (viewChoice = item.id)}>{item.label}</button
+            on:click={() => (viewChoice = item.id)}
           >
+            {item.label}
+          </button>
         {/each}
       </div>
     {/if}
@@ -300,8 +304,10 @@
       class="link-button example-about"
       aria-expanded={aboutOpen}
       aria-controls="example-about"
-      on:click={() => (aboutOpen = !aboutOpen)}>{$t('modelExample.aboutButton')}</button
+      on:click={() => (aboutOpen = !aboutOpen)}
     >
+      {$t('modelExample.aboutButton')}
+    </button>
   </div>
   {#if aboutOpen}
     <div class="example-provenance" id="example-about">
@@ -316,8 +322,10 @@
                 type="button"
                 class="link-button"
                 disabled={!openSource}
-                on:click={() => void open()}>{$t('modelCredit.sourceLink')}</button
+                on:click={() => void open()}
               >
+                {$t('modelCredit.sourceLink')}
+              </button>
             </span>
           </dd>
         </div>

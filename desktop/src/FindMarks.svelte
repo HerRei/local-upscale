@@ -70,8 +70,10 @@
 >
   <svelte:fragment slot="trigger">
     <span class="find-trigger-text" class:warn>{triggerText(marks, searching)}</span>{#if warn}<span
-        class="visually-hidden">, many</span
-      >{/if}<svg
+        class="visually-hidden"
+      >
+        , many
+      </span>{/if}<svg
       class="pop-chevron"
       aria-hidden="true"
       xmlns="http://www.w3.org/2000/svg"
@@ -82,8 +84,10 @@
       stroke="currentColor"
       stroke-width="2.25"
       stroke-linecap="round"
-      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+      stroke-linejoin="round"
     >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   </svelte:fragment>
   <div class="fix-pop-head find-head">
     <span>Find marks</span><HelpTip
@@ -109,8 +113,10 @@
           tabindex={stop.value === sensitivity ? 0 : -1}
           title={stop.title}
           on:keydown={stopKey}
-          on:click={() => setSensitivity(stop.value)}>{stop.label}</button
+          on:click={() => setSensitivity(stop.value)}
         >
+          {stop.label}
+        </button>
       {/each}
     </div>
     {#if settings && updateSettings}
@@ -125,9 +131,9 @@
         device={activeDevice}
       />
     {/if}
-    <button type="button" class="button find-go" on:click={find}
-      >{searched || found > 0 ? 'Find again' : 'Find marks'}</button
-    >
+    <button type="button" class="button find-go" on:click={find}>
+      {searched || found > 0 ? 'Find again' : 'Find marks'}
+    </button>
   {/if}
   {#if found > 0 || painted > 0 || searched}
     <p class="fix-pop-note find-count">{countText(found, painted)}</p>
@@ -144,8 +150,10 @@
         type="button"
         class="link-button"
         title="Takes the found marks off this photo. Nothing in the photo changes."
-        on:click={clearFound}>Clear found marks</button
+        on:click={clearFound}
       >
+        Clear found marks
+      </button>
     </div>
   {/if}
 </Popover>

@@ -10,5 +10,7 @@
   class="bg-switch"
   aria-label={`Viewer background: ${backgroundLabel(value)}`}
   title={`Background: ${backgroundLabel(value)} · click for ${backgroundLabel(next)}`}
-  on:click={() => set(next)}><i class="bg-swatch" data-bg={value} aria-hidden="true"></i></button
+  on:click={() => set(next)}
 >
+  <i class="bg-swatch" data-bg={value} aria-hidden="true"></i>
+</button>

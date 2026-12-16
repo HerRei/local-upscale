@@ -43,11 +43,11 @@
     </div>
     <div class="about-copy">
       <div class="about-version-line">
-        <strong
-          >LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· {$t(
+        <strong>
+          LocalSR{displayVersion ? ` ${displayVersion}` : ''}{#if armLabs}{' '}· {$t(
               'settings.privacy.version.windowsArm',
-            )}{/if}</strong
-        >
+            )}{/if}
+        </strong>
         {#if armLabs}
           <span class="pill labs" title={$t('common.labsBuildTitle')}>{$t('common.labs')}</span>
         {/if}
@@ -64,12 +64,12 @@
   </div>
 
   <div class="about-links">
-    <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}
-      >{$t('about.licencesLink')}</button
-    >
-    <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}
-      >{$t('about.sourceCodeLink')}</button
-    >
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenLicences)}>
+      {$t('about.licencesLink')}
+    </button>
+    <button type="button" class="link-button" on:click={() => void openLink(onOpenSource)}>
+      {$t('about.sourceCodeLink')}
+    </button>
   </div>
 
   {#if linkError}
@@ -79,9 +79,9 @@
   {/if}
 
   <div class="modal-actions">
-    <button type="button" class="button" data-autofocus on:click={onClose}
-      >{$t('common.close')}</button
-    >
+    <button type="button" class="button" data-autofocus on:click={onClose}>
+      {$t('common.close')}
+    </button>
   </div>
 </Dialog>
 

@@ -115,9 +115,9 @@
 
 <div class="run-settings" class:locked={disabled}>
   <div class="field-row" class:stacked={hardwareStacked}>
-    <span class="label-with-tip"
-      ><label for="device">Hardware</label><HelpTip label="Hardware" text={hardwareHelpTip} /></span
-    ><select
+    <span class="label-with-tip">
+      <label for="device">Hardware</label><HelpTip label="Hardware" text={hardwareHelpTip} />
+    </span><select
       id="device"
       disabled={disabled || Boolean(cpuEditModel)}
       title={cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
@@ -130,11 +130,11 @@
             : hardwarePatch(event.currentTarget.value, selectedModel?.architecture),
         );
       }}
-      >{#each hardwareGroups as group}{#if group.options.length > 1}<optgroup label={group.name}
-            >{#each group.options as option}<option value={option.id}>{option.label}</option
-              >{/each}</optgroup
-          >{:else}<option value={group.options[0].id}>{group.name}</option>{/if}{/each}</select
     >
+      {#each hardwareGroups as group}{#if group.options.length > 1}<optgroup label={group.name}>
+            {#each group.options as option}<option value={option.id}>{option.label}</option>{/each}
+          </optgroup>{:else}<option value={group.options[0].id}>{group.name}</option>{/if}{/each}
+    </select>
   </div>
   <!-- Not an <input> or <label>: this stays clickable and full-strength while a job locks the settings above. -->
   <div class="check-line">
@@ -151,9 +151,10 @@
           updateSettings({ low_priority: !settings.low_priority });
         }
       }}
-      ><span class="live-checkbox" class:checked={Boolean(settings.low_priority)} aria-hidden="true"
-      ></span><span class="live-setting-label">Run at low priority</span></span
-    ><HelpTip
+    >
+      <span class="live-checkbox" class:checked={Boolean(settings.low_priority)} aria-hidden="true"
+      ></span><span class="live-setting-label">Run at low priority</span>
+    </span><HelpTip
       label="Run at low priority"
       text="Keeps other apps responsive and makes jobs take longer, about twice as long on a Mac. You can switch it mid-job, and Settings sets the startup default."
     />
@@ -166,9 +167,9 @@
       ]
         .filter(Boolean)
         .join(', ')}.
-      <button type="button" class="link-button" {disabled} on:click={onUseDefaults}
-        >Use default</button
-      >
+      <button type="button" class="link-button" {disabled} on:click={onUseDefaults}>
+        Use default
+      </button>
     </p>
   {/if}
   {#if !ownEngine && settings.task !== 'edit'}
@@ -182,9 +183,9 @@
           {disabled}
           value={settings.tile_size}
           on:change={(event) => updateSettings({ tile_size: Number(event.currentTarget.value) })}
-          >{#each [64, 128, 192, 256, 384, 512] as size}<option value={size}>{size}</option
-            >{/each}</select
         >
+          {#each [64, 128, 192, 256, 384, 512] as size}<option value={size}>{size}</option>{/each}
+        </select>
       </div>
       <div>
         <label for="halo-size">Halo</label><HelpTip
@@ -195,8 +196,9 @@
           {disabled}
           value={settings.halo}
           on:change={(event) => updateSettings({ halo: Number(event.currentTarget.value) })}
-          >{#each [8, 16, 32, 64] as halo}<option value={halo}>{halo}</option>{/each}</select
         >
+          {#each [8, 16, 32, 64] as halo}<option value={halo}>{halo}</option>{/each}
+        </select>
       </div>
       <div>
         <label for="precision">Precision</label><HelpTip
@@ -209,36 +211,37 @@
             (settings.task === 'video' && settings.video_hdr_mode === 'preserve')}
           value={npuRunning ? 'fp16' : onnxGpu ? 'fp32' : settings.precision}
           on:change={(event) => updateSettings({ precision: event.currentTarget.value })}
-          ><option value="auto">Auto</option><option value="fp32">FP32</option><option value="fp16"
-            >FP16</option
-          ></select
         >
+          <option value="auto">Auto</option><option value="fp32">FP32</option><option value="fp16">
+            FP16
+          </option>
+        </select>
       </div>
     </div>
   {/if}
   {#if !ownEngine && settings.task !== 'edit'}<div class="check-line">
-      <label class="check-row"
-        ><input
+      <label class="check-row">
+        <input
           type="checkbox"
           {disabled}
           checked={settings.safe_memory}
           on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
-        /> Safe memory mode</label
-      ><HelpTip
+        /> Safe memory mode
+      </label><HelpTip
         label="Safe memory mode"
         text="Takes a smaller share of GPU memory and clears cache when memory is tight, which can be noticeably slower on some GPUs and helps when the computer stalls or runs out of memory."
       />
     </div>{/if}
   <slot />
   <div class="hardware-card">
-    <span class="label-with-tip"
-      >{capabilities.system_memory_pressure_level === 'unknown'
+    <span class="label-with-tip">
+      {capabilities.system_memory_pressure_level === 'unknown'
         ? 'Hardware ready'
         : `${capabilities.system_memory_pressure_level} memory pressure`}<HelpTip
         label="Memory pressure"
         text="Share of system memory in use: low below 75%, moderate from 75%, and high from 90%. Refresh reads hardware and memory again."
-      /></span
-    ><!-- Not a <button>: this stays usable while the settings above are locked. The wider
+      />
+    </span><!-- Not a <button>: this stays usable while the settings above are locked. The wider
          word is laid out hidden, so the line does not move when the label changes. -->
     <span
       role="button"
@@ -252,12 +255,13 @@
           void refresh();
         }
       }}
-      ><span class="refresh-ghost" aria-hidden="true">Refreshed</span><span class="refresh-now"
-        >{refreshed ? 'Refreshed' : 'Refresh'}</span
-      ></span
-    ><span class="visually-hidden" role="status" aria-live="polite"
-      >{refreshed ? 'Memory status refreshed' : ''}</span
     >
+      <span class="refresh-ghost" aria-hidden="true">Refreshed</span><span class="refresh-now">
+        {refreshed ? 'Refreshed' : 'Refresh'}
+      </span>
+    </span><span class="visually-hidden" role="status" aria-live="polite">
+      {refreshed ? 'Memory status refreshed' : ''}
+    </span>
     <!-- Without a reading there is no share to show, and a minimum-width stub would read as one. -->
     {#if capabilities.system_memory_pressure_level !== 'unknown'}
       <div class="meter-clip">

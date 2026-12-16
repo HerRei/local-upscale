@@ -177,11 +177,11 @@
 
 <span class="improve" bind:this={container} tabindex="-1">
   {#if ours && progress?.state === 'running'}
-    <span class="progress-text"
-      >{progress.total === 1
+    <span class="progress-text">
+      {progress.total === 1
         ? `Measuring ${modelName(progress.current_model_id)}…`
-        : `Measuring… ${Math.min(progress.done + 1, progress.total)} of ${progress.total} · ${modelName(progress.current_model_id)}`}</span
-    >
+        : `Measuring… ${Math.min(progress.done + 1, progress.total)} of ${progress.total} · ${modelName(progress.current_model_id)}`}
+    </span>
   {/if}
   {#if canMeasure(estimate, scope, $measurementOutcome, key) || ours || failure}
     <button
@@ -191,7 +191,8 @@
       aria-disabled={Boolean(!ours && (reason || other))}
       {title}
       on:click={() => void press()}
-      >{ours
+    >
+      {ours
         ? 'Stop'
         : other
           ? 'Measuring…'
@@ -199,14 +200,13 @@
             ? 'Try again'
             : estimate
               ? 'Improve estimate'
-              : 'Measure it'}</button
-    >
+              : 'Measure it'}
+    </button>
   {/if}
   {#if failure}<span class="failure" title={failure}>Could not measure.</span>{/if}
-  {#if ours && running}<span class="bar" aria-hidden="true"
-      ><span style={`width: ${Math.max(0, Math.min(100, (progress?.fraction ?? 0) * 100))}%`}
-      ></span></span
-    >{/if}
+  {#if ours && running}<span class="bar" aria-hidden="true">
+      <span style={`width: ${Math.max(0, Math.min(100, (progress?.fraction ?? 0) * 100))}%`}></span>
+    </span>{/if}
 </span>
 
 <style>

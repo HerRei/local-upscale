@@ -93,8 +93,10 @@
       class:active={isAuto}
       {disabled}
       on:keydown={radioGroupKeydown}
-      on:click={() => setMode(true)}>Automatic</button
-    ><button
+      on:click={() => setMode(true)}
+    >
+      Automatic
+    </button><button
       type="button"
       role="radio"
       aria-checked={!isAuto}
@@ -102,8 +104,10 @@
       class:active={!isAuto}
       {disabled}
       on:keydown={radioGroupKeydown}
-      on:click={() => setMode(false)}>By hand</button
+      on:click={() => setMode(false)}
     >
+      By hand
+    </button>
   </div>
   {#if !isAuto}
     <div class="tuning-sliders">

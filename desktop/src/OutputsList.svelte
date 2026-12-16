@@ -431,11 +431,12 @@
           aria-expanded={!folded.has(group.media.id)}
           title={folded.has(group.media.id) ? 'Show outputs' : 'Hide outputs'}
           on:click={() => fold(group.media.id)}
-          ><i class="chevron" class:closed={folded.has(group.media.id)} aria-hidden="true"
-          ></i><strong><FileName name={group.media.name} /></strong><span
-            >{group.outputs.length} {group.outputs.length === 1 ? 'output' : 'outputs'}</span
-          ></button
         >
+          <i class="chevron" class:closed={folded.has(group.media.id)} aria-hidden="true"
+          ></i><strong><FileName name={group.media.name} /></strong><span>
+            {`${group.outputs.length} ${group.outputs.length === 1 ? 'output' : 'outputs'}`}
+          </span>
+        </button>
       </div>
       {#if !folded.has(group.media.id)}
         {#each [{ pick: group.original, result: null }, ...group.outputs] as entry (pickKey(entry.pick))}
@@ -486,11 +487,11 @@
               </div>
               <div class="media-copy">
                 <strong>{entry.result?.model_label || 'Original'}</strong>
-                <span
-                  >{entry.result
+                <span>
+                  {entry.result
                     ? detail(entry.result, group.media)
-                    : `${group.media.width} × ${group.media.height}`}</span
-                >
+                    : `${group.media.width} × ${group.media.height}`}
+                </span>
                 {#each skippedFixLines(entry.result) as line}
                   <span class="status-note">{line}</span>
                 {/each}
@@ -522,8 +523,10 @@
                           entry.result.job_id,
                           entry.result.output_path,
                           revealResult,
-                        )}>Reveal</button
+                        )}
                     >
+                      Reveal
+                    </button>
                   {/if}
                   {#if openResult}
                     <button
@@ -534,8 +537,10 @@
                           entry.result.job_id,
                           entry.result.output_path,
                           openResult,
-                        )}>Open</button
+                        )}
                     >
+                      Open
+                    </button>
                   {/if}
                 </div>
               {/if}
@@ -583,8 +588,9 @@
                 activeKey = key;
                 togglePick(entry.pick);
               }}
-              >{#if n}<b class="slot-number">{n}</b>{/if}</button
             >
+              {#if n}<b class="slot-number">{n}</b>{/if}
+            </button>
           </div>
           {#if entry.result && trashError && trashError.jobId === entry.result.job_id && trashError.source !== 'statusbar'}
             {@const revealTarget = revealTrashFolder ?? revealResult}
@@ -621,13 +627,13 @@
     {/each}
   </div>
   <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
-    {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}
-        >Compare these {picks.length}</button
-      >{/if}<MoreMenu label="More output actions" items={outputMoreItems} />
-    {#if picks.length}<span
-        >{picks.length} of 4 chosen ·
-        <button class="link-button" on:click={clearPicks}>Unpick all</button></span
-      >{/if}
+    {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}>
+        Compare these {picks.length}
+      </button>{/if}<MoreMenu label="More output actions" items={outputMoreItems} />
+    {#if picks.length}<span>
+        {picks.length} of 4 chosen ·
+        <button class="link-button" on:click={clearPicks}>Unpick all</button>
+      </span>{/if}
   </div>
 {/if}
 

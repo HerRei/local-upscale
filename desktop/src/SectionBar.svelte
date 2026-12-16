@@ -59,11 +59,11 @@
       {#if effectivePhase.kind === 'empty'}
         {effectivePhase.reason}
       {:else if effectivePhase.kind === 'running'}
-        <span class="patch-bar-running"
-          ><span class="activity-dot" aria-hidden="true"></span>Frame {effectivePhase.frame} of {effectivePhase.frames}{effectivePhase.seconds
+        <span class="patch-bar-running">
+          <span class="activity-dot" aria-hidden="true"></span>Frame {effectivePhase.frame} of {effectivePhase.frames}{effectivePhase.seconds
             ? ` · ${formatEta(effectivePhase.seconds)} left`
-            : ''}</span
-        >
+            : ''}
+        </span>
         <button type="button" class="patch-action" on:click={onStop}>Stop</button>
       {:else if effectivePhase.kind === 'failed'}
         <span title={effectivePhase.error || undefined}>Preview failed.</span>
@@ -78,16 +78,16 @@
         />
         {#if effectivePhase.stale}
           <span>Out of date</span>
-          <button type="button" class="patch-action" on:click={onRun}
-            >Preview again{eta ? ` · about ${eta}` : ''}</button
-          >
+          <button type="button" class="patch-action" on:click={onRun}>
+            Preview again{eta ? ` · about ${eta}` : ''}
+          </button>
         {/if}
       {:else}
-        <button type="button" class="patch-action" on:click={onRun}
-          >{effectivePhase.kind === 'ready' && effectivePhase.download
+        <button type="button" class="patch-action" on:click={onRun}>
+          {effectivePhase.kind === 'ready' && effectivePhase.download
             ? `Download ${effectivePhase.download}, then preview`
-            : `Preview${eta ? ` · about ${eta}` : ''}`}</button
-        >
+            : `Preview${eta ? ` · about ${eta}` : ''}`}
+        </button>
       {/if}
     </span>
     <span class="patch-bar-end">
@@ -97,8 +97,10 @@
         class="patch-bar-close"
         aria-label="Close preview"
         title="Close (Esc)"
-        on:click={onClose}>✕</button
+        on:click={onClose}
       >
+        ✕
+      </button>
     </span>
   </div>
 </div>

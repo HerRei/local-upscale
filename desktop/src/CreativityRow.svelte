@@ -39,8 +39,10 @@
         {disabled}
         title={`${stop.title} (${stop.value} of ${CREATIVITY_MAX})`}
         on:keydown={radioGroupKeydown}
-        on:click={() => onChange(stop.value)}>{stop.label}</button
+        on:click={() => onChange(stop.value)}
       >
+        {stop.label}
+      </button>
     {/each}
   </div>
   {#if betweenStops}
@@ -50,9 +52,9 @@
   {/if}
   {#if canSee}
     <div class="creativity-see">
-      <button class="link-button" type="button" {disabled} on:click={onSee}
-        >See it on this photo</button
-      >
+      <button class="link-button" type="button" {disabled} on:click={onSee}>
+        See it on this photo
+      </button>
     </div>
   {/if}
 </div>

@@ -1341,17 +1341,19 @@
 <section class="preview-pane compare-pane" class:compact-hidden={compactHidden}>
   <div class="preview-header compare-header" data-tauri-drag-region>
     <slot name="tabs" />
-    <span class="compare-names"
-      ><span class="names"
-        >{#if inputs.length > 2}{inputs.length}
+    <span class="compare-names">
+      <span class="names">
+        {#if inputs.length > 2}{inputs.length}
           {videos ? 'videos' : 'images'}{:else}{#each inputs as name, index (name)}{#if index}<span
-                class="names-and">and</span
-              >{/if}<FileName {name} />{/each}{/if}</span
-      ><HelpTip
+                class="names-and"
+              >
+                and
+              </span>{/if}<FileName {name} />{/each}{/if}
+      </span><HelpTip
         label="Compare"
         text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it. D folds the details, and the eye on a slot hides it."
-      /></span
-    >
+      />
+    </span>
     <div class="compare-tools">
       <div class="view-switch seg-inline" role="radiogroup" aria-label="Compare layout">
         <button
@@ -1363,8 +1365,10 @@
           disabled={Boolean(block) || (videos && items.length > 2)}
           title={block || 'Slot 1 left, slot 2 right · drag the divider'}
           on:keydown={radioGroupKeydown}
-          on:click={() => setLayout('slider')}>Slider</button
+          on:click={() => setLayout('slider')}
         >
+          Slider
+        </button>
         <button
           type="button"
           role="radio"
@@ -1373,8 +1377,10 @@
           tabindex={shownLayout === 'boxes' ? 0 : -1}
           title="Every slot in its own box · one zoom and pan"
           on:keydown={radioGroupKeydown}
-          on:click={() => setLayout('boxes')}>Boxes</button
+          on:click={() => setLayout('boxes')}
         >
+          Boxes
+        </button>
       </div>
       {#if items.length >= 2}
         <button
@@ -1435,8 +1441,10 @@
           class="compare-toggle photo-focus-restore"
           aria-keyshortcuts="F"
           title="Show media list and Enhance panel (F)"
-          on:click={onExitPhotoFocus}>Show panels</button
+          on:click={onExitPhotoFocus}
         >
+          Show panels
+        </button>
       {/if}
       {#if headerZoom}
         <ViewerHud
@@ -1456,8 +1464,10 @@
       {#if !asTab}<button
           class="button compact done"
           on:click={close}
-          title="Back to the preview (Escape)">Done</button
-        >{/if}
+          title="Back to the preview (Escape)"
+        >
+          Done
+        </button>{/if}
     </div>
   </div>
   <div class="compare-slots-bar">
@@ -1480,25 +1490,28 @@
             {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
                 class="slot-meta"
                 role="status"
-                >{item.status === 'loading'
+              >
+                {item.status === 'loading'
                   ? 'Loading…'
                   : item.status === 'missing'
                     ? 'File missing'
                     : videos
                       ? videoState.error || 'Loading…'
-                      : item.error || 'Preview unavailable'}</span
-              >{/if}
-            {#if shownLayout !== 'boxes'}<span class="slot-meta"
-                >{item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
+                      : item.error || 'Preview unavailable'}
+              </span>{/if}
+            {#if shownLayout !== 'boxes'}<span class="slot-meta">
+                {item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
                     name={item.media_name}
-                  />{/if}</span
-              >{/if}
+                  />{/if}
+              </span>{/if}
             {#if index > 1 && !videos}<button
                 class="slot-remove"
                 aria-label={`Move ${item.label} to slider slot 2`}
                 title="Move to slider slot 2"
-                on:click={() => swapItems(1, index)}>↥</button
-              >{/if}
+                on:click={() => swapItems(1, index)}
+              >
+                ↥
+              </button>{/if}
             {#if canHideSlots}<button
                 type="button"
                 class="slot-remove slot-rest"
@@ -1561,15 +1574,19 @@
                     '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .main-area .pane-tabs [role="tab"]:not(:disabled)',
                   )
                 )?.focus();
-              }}>×</button
+              }}
             >
+              ×
+            </button>
           </span>
           {#if index === 0 && items.length > 1}<button
               class="slot-remove compare-swap"
               aria-label="Swap slots 1 and 2"
               title="Swap slots 1 and 2"
-              on:click={() => swapItems(0, 1)}>⇄</button
-            >{/if}
+              on:click={() => swapItems(0, 1)}
+            >
+              ⇄
+            </button>{/if}
         </span>
       {/each}
     </div>
@@ -1854,9 +1871,9 @@
           {setViewerBackground}
         />
       {/if}
-      <span class="visually-hidden" role="status"
-        >{holdingOriginal && canPeekAny ? 'Showing the original' : ''}</span
-      >
+      <span class="visually-hidden" role="status">
+        {holdingOriginal && canPeekAny ? 'Showing the original' : ''}
+      </span>
     </div>
     {#if videos}
       <div class="video-hud">
@@ -1885,8 +1902,10 @@
                   class:active={audioKey === item.key}
                   aria-label={`Audio of slot ${slotIndex + 1}: ${item.label}`}
                   title={`Play the audio of slot ${slotIndex + 1}: ${item.label}`}
-                  on:click={() => chooseAudio(item.key)}>{slotIndex + 1}</button
+                  on:click={() => chooseAudio(item.key)}
                 >
+                  {slotIndex + 1}
+                </button>
               {/each}
               <button
                 type="button"
@@ -1895,8 +1914,10 @@
                 class:active={!audioKey}
                 aria-label="No audio"
                 title="No audio"
-                on:click={() => chooseAudio('off')}>Off</button
+                on:click={() => chooseAudio('off')}
               >
+                Off
+              </button>
             </div>
           {/if}
         </VideoTransport>
@@ -1915,11 +1936,11 @@
           stopEvents={false}
         />
       </div>
-      {#if limited}<span class="compare-slots-note" role="status"
-          >Playback ends where the unfinished result ends, after {duration < 1
+      {#if limited}<span class="compare-slots-note" role="status">
+          Playback ends where the unfinished result ends, after {duration < 1
             ? `${frames} ${frames === 1 ? 'frame' : 'frames'}`
-            : formatMediaTime(duration)}.</span
-        >{/if}
+            : formatMediaTime(duration)}.
+        </span>{/if}
       {#if videoState.note}<span class="compare-slots-note">{videoState.note}</span>{/if}
     {/if}
   </div>
@@ -1936,10 +1957,10 @@
         {#each boxes as item (item.key)}
           {@const slotIndex = items.indexOf(item)}
           {@const elapsed = slotElapsedTime(item)}
-          <span class="details-folded-item"
-            ><b class="slot-number">{slotIndex + 1}</b>
-            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}</span
-          >
+          <span class="details-folded-item">
+            <b class="slot-number">{slotIndex + 1}</b>
+            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}
+          </span>
         {/each}
       {:else}
         {#each boxes as item, boxIndex (item.key)}
@@ -1973,8 +1994,9 @@
                       detailsPinned = '';
                     }}
                     on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
-                    >More</button
-                  >{/if}
+                  >
+                    More
+                  </button>{/if}
               </div>
               {#if mark}
                 {#if mark.tiles && !videos}<button
@@ -1998,12 +2020,13 @@
                     }}
                     on:blur={() => (tilesHovered = '')}
                     on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
-                    >{mark.label}</button
-                  >{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+                  >
+                    {mark.label}
+                  </button>{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
               {/if}
-              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip
-                  >{#each line as fact}<span>{fact}</span>{/each}</span
-                >{/each}
+              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip>
+                  {#each line as fact}<span>{fact}</span>{/each}
+                </span>{/each}
             </div>
             {#if open}
               <div class="details-full">

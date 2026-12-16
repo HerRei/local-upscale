@@ -354,15 +354,15 @@
 
   <div class="custom-edit-form">
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="custom-edit-family">{$t('customEditModel.familyLabel')}</label><HelpTip
+      <span class="label-with-tip">
+        <label for="custom-edit-family">{$t('customEditModel.familyLabel')}</label><HelpTip
           label={$t('customEditModel.familyLabel')}
           text={$t('customEditModel.familyTip', {
             steps: fmtInt(spec.defaultSteps),
             cfg: fmtNum(spec.cfgScale),
           })}
-        /></span
-      >
+        />
+      </span>
       <select
         id="custom-edit-family"
         bind:value={family}
@@ -396,10 +396,9 @@
           type="button"
           disabled={checking}
           on:click={() => void pickFile('diffusion')}
-          >{diffusionPath
-            ? $t('settings.performance.engine.change')
-            : $t('common.chooseEllipsis')}</button
         >
+          {diffusionPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
       </div>
 
       <div class="custom-edit-file">
@@ -418,10 +417,9 @@
           type="button"
           disabled={checking}
           on:click={() => void pickFile('text_encoder')}
-          >{textEncoderPath
-            ? $t('settings.performance.engine.change')
-            : $t('common.chooseEllipsis')}</button
         >
+          {textEncoderPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
       </div>
 
       {#if spec.needsVision}
@@ -441,10 +439,9 @@
             type="button"
             disabled={checking}
             on:click={() => void pickFile('vision')}
-            >{visionPath
-              ? $t('settings.performance.engine.change')
-              : $t('common.chooseEllipsis')}</button
           >
+            {visionPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+          </button>
         </div>
       {/if}
 
@@ -462,10 +459,9 @@
           type="button"
           disabled={checking}
           on:click={() => void pickFile('vae')}
-          >{vaePath
-            ? $t('settings.performance.engine.change')
-            : $t('common.chooseEllipsis')}</button
         >
+          {vaePath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
       </div>
     </div>
   </div>
@@ -498,9 +494,9 @@
   {#if !editRuntime}
     <p class="inline-warning" role="status">
       {$t('customEditModel.runtimeWarning')}
-      <button class="link-button" type="button" on:click={() => void chooseRuntime()}
-        >{$t('customEditModel.chooseRuntime')}</button
-      >
+      <button class="link-button" type="button" on:click={() => void chooseRuntime()}>
+        {$t('customEditModel.chooseRuntime')}
+      </button>
     </p>
   {/if}
 
@@ -519,15 +515,16 @@
   {/if}
 
   <div class="modal-actions">
-    <button class="button" type="button" disabled={checking} on:click={close}
-      >{$t('statusBar.action.cancel')}</button
-    >
+    <button class="button" type="button" disabled={checking} on:click={close}>
+      {$t('statusBar.action.cancel')}
+    </button>
     <button
       class="button primary"
       type="button"
       disabled={checking || !allPicked || !editRuntime}
       on:click={() => void checkAndSave()}
-      >{checking ? $t('customEditModel.checking') : $t('customEditModel.checkAndSave')}</button
     >
+      {checking ? $t('customEditModel.checking') : $t('customEditModel.checkAndSave')}
+    </button>
   </div>
 </Dialog>

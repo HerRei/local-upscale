@@ -318,8 +318,10 @@
           data-autofocus={section === item.id && !focusTarget ? '' : undefined}
           bind:this={tabButtons[index]}
           on:click={() => void selectSection(item.id)}
-          on:keydown={(event) => void onTabKeydown(event, index)}>{item.label}</button
+          on:keydown={(event) => void onTabKeydown(event, index)}
         >
+          {item.label}
+        </button>
       {/each}
     </div>
 
@@ -353,9 +355,9 @@
         <h3 class="settings-section-heading">{$t('settings.section.general')}</h3>
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-language"
-              >{$t('settings.general.language.label')}</label
-            >
+            <label class="setting-label" for="settings-language">
+              {$t('settings.general.language.label')}
+            </label>
             <p class="setting-desc" id="settings-language-desc">
               {$t('settings.general.language.desc')}
             </p>
@@ -380,11 +382,11 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-menu-bar"
-              >{isMac
+            <label class="setting-label" for="settings-menu-bar">
+              {isMac
                 ? $t('settings.general.menuBar.labelMac')
-                : $t('settings.general.menuBar.labelTray')}</label
-            >
+                : $t('settings.general.menuBar.labelTray')}
+            </label>
             <p class="setting-desc" id="settings-menu-bar-desc">
               {$t('settings.general.menuBar.desc')}
             </p>
@@ -403,9 +405,9 @@
         {#if isMac}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-menu-bar-mono"
-                >{$t('settings.general.menuBarMono.label')}</label
-              >
+              <label class="setting-label" for="settings-menu-bar-mono">
+                {$t('settings.general.menuBarMono.label')}
+              </label>
               <p class="setting-desc" id="settings-menu-bar-mono-desc">
                 {$t('settings.general.menuBarMono.desc')}
               </p>
@@ -426,9 +428,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-notify-finish"
-              >{$t('settings.general.notifyFinish.label')}</label
-            >
+            <label class="setting-label" for="settings-notify-finish">
+              {$t('settings.general.notifyFinish.label')}
+            </label>
             <p class="setting-desc" id="settings-notify-finish-desc">
               {$t('settings.general.notifyFinish.desc')}
             </p>
@@ -446,9 +448,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-completion-sound"
-              >{$t('settings.general.completionSound.label')}</label
-            >
+            <label class="setting-label" for="settings-completion-sound">
+              {$t('settings.general.completionSound.label')}
+            </label>
             <p class="setting-desc" id="settings-completion-sound-desc">
               {notifyOn
                 ? $t('settings.general.completionSound.descOn')
@@ -469,9 +471,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-auto-content"
-              >{$t('settings.general.autoDetectContent.label')}</label
-            >
+            <label class="setting-label" for="settings-auto-content">
+              {$t('settings.general.autoDetectContent.label')}
+            </label>
             <p class="setting-desc" id="settings-auto-content-desc">
               {$t('settings.general.autoDetectContent.desc')}
             </p>
@@ -489,9 +491,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-preserve-metadata"
-              >{$t('settings.general.preserveMetadata.label')}</label
-            >
+            <label class="setting-label" for="settings-preserve-metadata">
+              {$t('settings.general.preserveMetadata.label')}
+            </label>
             <p class="setting-desc" id="settings-preserve-metadata-desc">
               {$t('settings.general.preserveMetadata.desc')}
             </p>
@@ -511,9 +513,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-open-output-finish"
-              >{$t('settings.general.openOutputOnFinish.label', { fileManager })}</label
-            >
+            <label class="setting-label" for="settings-open-output-finish">
+              {$t('settings.general.openOutputOnFinish.label', { fileManager })}
+            </label>
             <p class="setting-desc" id="settings-open-output-finish-desc">
               {$t('settings.general.openOutputOnFinish.desc')}
             </p>
@@ -532,9 +534,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-live-preview"
-              >{$t('settings.general.livePreview.label')}</label
-            >
+            <label class="setting-label" for="settings-live-preview">
+              {$t('settings.general.livePreview.label')}
+            </label>
             <p class="setting-desc" id="settings-live-preview-desc">
               {$t('settings.general.livePreview.desc')}
             </p>
@@ -554,9 +556,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-preview-patch"
-              >{$t('settings.general.previewPatch.label')}</label
-            >
+            <label class="setting-label" for="settings-preview-patch">
+              {$t('settings.general.previewPatch.label')}
+            </label>
             <p class="setting-desc" id="settings-preview-patch-desc">
               {$t('settings.general.previewPatch.desc')}
             </p>
@@ -584,9 +586,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-stopped-job-result"
-              >{$t('settings.general.stoppedJob.label')}</label
-            >
+            <label class="setting-label" for="settings-stopped-job-result">
+              {$t('settings.general.stoppedJob.label')}
+            </label>
             <p class="setting-desc" id="settings-stopped-job-result-desc">
               {$t('settings.general.stoppedJob.desc')}
             </p>
@@ -611,9 +613,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-folder-frames"
-              >{$t('settings.general.folderFrames.label')}</label
-            >
+            <label class="setting-label" for="settings-folder-frames">
+              {$t('settings.general.folderFrames.label')}
+            </label>
             <p class="setting-desc" id="settings-folder-frames-desc">
               {$t('settings.general.folderFrames.desc')}
             </p>
@@ -638,9 +640,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="setting-label" id="settings-integrations-label"
-              >{$t('settings.general.integrations.label')}</span
-            >
+            <span class="setting-label" id="settings-integrations-label">
+              {$t('settings.general.integrations.label')}
+            </span>
             <p class="setting-desc" id="settings-integrations-desc">
               {$t('settings.general.integrations.desc')}
             </p>
@@ -649,16 +651,18 @@
             type="button"
             class="button"
             aria-describedby="settings-integrations-desc"
-            on:click={onOpenIntegrations}>{$t('settings.general.integrations.manage')}</button
+            on:click={onOpenIntegrations}
           >
+            {$t('settings.general.integrations.manage')}
+          </button>
         </div>
 
         {#if showLinuxMenuRow}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label" id="settings-linux-menu-label"
-                >{$t('settings.general.linuxMenu.label')}</span
-              >
+              <span class="setting-label" id="settings-linux-menu-label">
+                {$t('settings.general.linuxMenu.label')}
+              </span>
               <p class="setting-desc" id="settings-linux-menu-desc">
                 {$t('settings.general.linuxMenu.desc')}
               </p>
@@ -670,18 +674,19 @@
               disabled={linuxMenuBusy}
               on:click={() =>
                 void (linuxMenuInstalled ? onUninstallLinuxMenu() : onInstallLinuxMenu())}
-              >{linuxMenuInstalled
-                ? $t('settings.general.linuxMenu.remove')
-                : $t('settings.general.linuxMenu.add')}</button
             >
+              {linuxMenuInstalled
+                ? $t('settings.general.linuxMenu.remove')
+                : $t('settings.general.linuxMenu.add')}
+            </button>
           </div>
         {/if}
       {:else if section === 'appearance'}
         <h3 class="settings-section-heading">{$t('settings.section.appearance')}</h3>
         <div class="setting-block settings-block">
-          <span class="setting-label" id="settings-theme-heading"
-            >{$t('settings.appearance.theme.label')}</span
-          >
+          <span class="setting-label" id="settings-theme-heading">
+            {$t('settings.appearance.theme.label')}
+          </span>
           <p class="setting-desc" id="settings-theme-desc">
             {$t('settings.appearance.theme.desc')}
           </p>
@@ -696,9 +701,9 @@
         {#if settings.appearance === 'christmas'}
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-festive-snow"
-                >{$t('settings.appearance.festiveSnow.label')}</label
-              >
+              <label class="setting-label" for="settings-festive-snow">
+                {$t('settings.appearance.festiveSnow.label')}
+              </label>
               <p class="setting-desc" id="settings-festive-snow-desc">
                 {$t('settings.appearance.festiveSnow.desc')}
               </p>
@@ -717,9 +722,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-colour-blind"
-              >{$t('settings.appearance.colourBlind.label')}</label
-            >
+            <label class="setting-label" for="settings-colour-blind">
+              {$t('settings.appearance.colourBlind.label')}
+            </label>
             <p class="setting-desc" id="settings-colour-blind-desc">
               {$t('settings.appearance.colourBlind.desc')}
             </p>
@@ -738,9 +743,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-contrast"
-              >{$t('settings.appearance.contrast.label')}</label
-            >
+            <label class="setting-label" for="settings-contrast">
+              {$t('settings.appearance.contrast.label')}
+            </label>
             <p class="setting-desc" id="settings-contrast-desc">
               {$t('settings.appearance.contrast.desc')}
             </p>
@@ -759,9 +764,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-accent"
-              >{$t('settings.appearance.accent.label')}</label
-            >
+            <label class="setting-label" for="settings-accent">
+              {$t('settings.appearance.accent.label')}
+            </label>
             <p class="setting-desc" id="settings-accent-desc">
               {$t('settings.appearance.accent.desc')}
             </p>
@@ -780,9 +785,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-interface-scale"
-              >{$t('settings.appearance.scale.label')}</label
-            >
+            <label class="setting-label" for="settings-interface-scale">
+              {$t('settings.appearance.scale.label')}
+            </label>
             <p class="setting-desc" id="settings-interface-scale-desc">
               {$t('settings.appearance.scale.desc')}
             </p>
@@ -808,9 +813,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-interface-font"
-              >{$t('settings.appearance.font.label')}</label
-            >
+            <label class="setting-label" for="settings-interface-font">
+              {$t('settings.appearance.font.label')}
+            </label>
             <p class="setting-desc" id="settings-interface-font-desc">
               {$t('settings.appearance.font.desc')}
             </p>
@@ -835,9 +840,9 @@
         <div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip">
-              <label class="setting-label" for="settings-viewer-background"
-                >{$t('settings.appearance.viewerBackground.label')}</label
-              >
+              <label class="setting-label" for="settings-viewer-background">
+                {$t('settings.appearance.viewerBackground.label')}
+              </label>
               <HelpTip
                 label={$t('settings.appearance.viewerBackground.label')}
                 text={$t('settings.appearance.viewerBackground.tip')}
@@ -863,9 +868,9 @@
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
-                <label class="setting-label" for="settings-device"
-                  >{$t('settings.performance.hardware.label')}</label
-                >
+                <label class="setting-label" for="settings-device">
+                  {$t('settings.performance.hardware.label')}
+                </label>
                 <HelpTip label={$t('settings.performance.hardware.label')} text={hardwareHelpTip} />
               </span>
               <p class="setting-desc" id="settings-hardware-desc">
@@ -902,12 +907,13 @@
                 class="button"
                 disabled={refreshing}
                 on:click={() => void refresh()}
-                >{refreshing
+              >
+                {refreshing
                   ? $t('settings.performance.hardware.refreshing')
                   : refreshed
                     ? $t('settings.performance.hardware.refreshed')
-                    : $t('settings.performance.hardware.refresh')}</button
-              >
+                    : $t('settings.performance.hardware.refresh')}
+              </button>
             </div>
           </div>
           {#if onnxGpu && !npuSelected}
@@ -936,18 +942,18 @@
               {#if armLabsBuild}
                 <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
               {/if}
-              <button type="button" class="link-button" on:click={onOpenEngineManager}
-                >{$t('settings.performance.engine.change')}</button
-              >
+              <button type="button" class="link-button" on:click={onOpenEngineManager}>
+                {$t('settings.performance.engine.change')}
+              </button>
             </div>
           </div>
         {/if}
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-hardware-presets"
-              >{$t('settings.performance.hardwarePresets.label')}</label
-            >
+            <label class="setting-label" for="settings-hardware-presets">
+              {$t('settings.performance.hardwarePresets.label')}
+            </label>
             <p class="setting-desc" id="settings-hardware-presets-desc">
               {$t('settings.performance.hardwarePresets.desc')}
             </p>
@@ -966,9 +972,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-video-webgl"
-              >{$t('settings.performance.videoWebgl.label')}</label
-            >
+            <label class="setting-label" for="settings-video-webgl">
+              {$t('settings.performance.videoWebgl.label')}
+            </label>
             <p class="setting-desc" id="settings-video-webgl-desc">
               {$t('settings.performance.videoWebgl.desc')}
             </p>
@@ -986,9 +992,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-safe-memory"
-              >{$t('settings.performance.safeMemory.label')}</label
-            >
+            <label class="setting-label" for="settings-safe-memory">
+              {$t('settings.performance.safeMemory.label')}
+            </label>
             <p class="setting-desc" id="settings-safe-memory-desc">
               {$t('settings.performance.safeMemory.desc')}
             </p>
@@ -1007,9 +1013,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-low-priority"
-              >{$t('settings.performance.lowPriority.label')}</label
-            >
+            <label class="setting-label" for="settings-low-priority">
+              {$t('settings.performance.lowPriority.label')}
+            </label>
             <p class="setting-desc" id="settings-low-priority-desc">
               {#if isMac}
                 {$t('settings.performance.lowPriority.descMac')}
@@ -1033,9 +1039,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-keep-awake"
-              >{$t('settings.performance.keepAwake.label')}</label
-            >
+            <label class="setting-label" for="settings-keep-awake">
+              {$t('settings.performance.keepAwake.label')}
+            </label>
             <p class="setting-desc" id="settings-keep-awake-desc">
               {$t('settings.performance.keepAwake.descLine1')}
               <br />{$t('settings.performance.keepAwake.descLine2')}
@@ -1143,7 +1149,8 @@
                   : settings.model_directory ||
                     defaultModelDirectory ||
                     $t('settings.storage.modelFolder.defaultFolder')}
-                >{movingModels
+              >
+                {movingModels
                   ? modelMoveProgress
                     ? $t('settings.storage.modelFolder.movingFiles', {
                         moved: modelMoveProgress.moved_files,
@@ -1152,16 +1159,16 @@
                     : $t('settings.storage.modelFolder.movingGeneric')
                   : settings.model_directory ||
                     defaultModelDirectory ||
-                    $t('settings.storage.modelFolder.defaultFolder')}</span
-              >
+                    $t('settings.storage.modelFolder.defaultFolder')}
+              </span>
             </div>
-            <b
-              >{movingModels
+            <b>
+              {movingModels
                 ? modelMoveProgress
                   ? `${Math.round(modelMoveProgress.progress)}%`
                   : '0%'
-                : $t('common.chooseEllipsis')}</b
-            >
+                : $t('common.chooseEllipsis')}
+            </b>
           </div>
           {#if movingModels}
             <Progress
@@ -1177,8 +1184,9 @@
                 class="link-button"
                 disabled={settingsLocked}
                 on:click={() => void resetModelFolder()}
-                >{$t('settings.storage.modelFolder.reset')}</button
               >
+                {$t('settings.storage.modelFolder.reset')}
+              </button>
             </div>
           {/if}
         </div>
@@ -1202,14 +1210,14 @@
               on:click={() => void pickFFmpeg()}
             ></button>
             <div class="directory-text">
-              <span class="directory-path"
-                ><FileName
+              <span class="directory-path">
+                <FileName
                   name={settings.external_ffmpeg_path ||
                     (foundFfmpeg.length
                       ? $t('settings.storage.ffmpeg.foundAuto', { path: foundFfmpeg[0] })
                       : $t('settings.storage.ffmpeg.notUsed'))}
-                /></span
-              >
+                />
+              </span>
             </div>
             <b>{$t('common.chooseEllipsis')}</b>
           </div>
@@ -1219,16 +1227,18 @@
               class="button"
               disabled={settingsLocked}
               on:click={() => void findFFmpeg()}
-              >{$t('settings.storage.ffmpeg.findInstalled')}</button
             >
+              {$t('settings.storage.ffmpeg.findInstalled')}
+            </button>
             {#if settings.external_ffmpeg_path}
               <button
                 type="button"
                 class="link-button"
                 disabled={settingsLocked}
                 on:click={() => updateSettings({ external_ffmpeg_path: '' })}
-                >{$t('settings.storage.ffmpeg.dontUse')}</button
               >
+                {$t('settings.storage.ffmpeg.dontUse')}
+              </button>
             {/if}
           </div>
           {#if ffmpegNote}
@@ -1238,16 +1248,16 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <span class="setting-label"
-              >{$t('settings.storage.cache.label', {
+            <span class="setting-label">
+              {$t('settings.storage.cache.label', {
                 size:
                   cacheSize === null
                     ? $t('settings.storage.cache.unavailable')
                     : cacheSize === 0
                       ? '0 B'
                       : formatBytes(cacheSize),
-              })}</span
-            >
+              })}
+            </span>
             <p class="setting-desc" id="settings-cache-desc">
               {$t('settings.storage.cache.desc')}
             </p>
@@ -1257,15 +1267,17 @@
             class="button"
             aria-describedby={lockDescribed('settings-cache-desc')}
             disabled={cacheBusy || cacheSize === null || settingsLocked}
-            on:click={() => void clearCache()}>{$t('settings.storage.cache.clear')}</button
+            on:click={() => void clearCache()}
           >
+            {$t('settings.storage.cache.clear')}
+          </button>
         </div>
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-auto-cache"
-              >{$t('settings.storage.autoCache.label')}</label
-            >
+            <label class="setting-label" for="settings-auto-cache">
+              {$t('settings.storage.autoCache.label')}
+            </label>
             <p class="setting-desc" id="settings-auto-cache-desc">
               {$t('settings.storage.autoCache.desc')}
             </p>
@@ -1288,9 +1300,9 @@
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
-                <label class="setting-label" for="settings-check-updates"
-                  >{$t('settings.privacy.checkUpdates.label')}</label
-                >
+                <label class="setting-label" for="settings-check-updates">
+                  {$t('settings.privacy.checkUpdates.label')}
+                </label>
                 <HelpTip
                   label={$t('settings.privacy.checkUpdates.label')}
                   text={privacy.updateCheck.full}
@@ -1318,9 +1330,9 @@
           <div class="setting-row">
             <div class="setting-copy">
               <span class="label-with-tip">
-                <label class="setting-label" for="settings-anonymous-count"
-                  >{$t('settings.privacy.anonymousCount.label')}</label
-                >
+                <label class="setting-label" for="settings-anonymous-count">
+                  {$t('settings.privacy.anonymousCount.label')}
+                </label>
                 <HelpTip
                   label={$t('settings.privacy.anonymousCount.label')}
                   text={privacy.anonymousCount.full}
@@ -1354,9 +1366,9 @@
         {#if !storeBuild}
           <div class="setting-row">
             <div class="setting-copy">
-              <span class="setting-label" id="settings-software-update-label"
-                >{$t('settings.privacy.softwareUpdate.label')}</span
-              >
+              <span class="setting-label" id="settings-software-update-label">
+                {$t('settings.privacy.softwareUpdate.label')}
+              </span>
               <p class="setting-desc" id="settings-software-update-desc">
                 {portable
                   ? $t('settings.privacy.softwareUpdate.descPortable')
@@ -1367,17 +1379,19 @@
               type="button"
               class="button"
               aria-describedby="settings-software-update-desc"
-              on:click={onOpenUpdates}>{$t('settings.privacy.softwareUpdate.checkButton')}</button
+              on:click={onOpenUpdates}
             >
+              {$t('settings.privacy.softwareUpdate.checkButton')}
+            </button>
           </div>
         {/if}
 
         <div class="setting-row">
           <div class="setting-copy">
             <span class="label-with-tip">
-              <label class="setting-label" for="settings-crash-reports"
-                >{$t('settings.privacy.crashReports.label')}</label
-              >
+              <label class="setting-label" for="settings-crash-reports">
+                {$t('settings.privacy.crashReports.label')}
+              </label>
               <HelpTip
                 label={$t('settings.privacy.crashReports.label')}
                 text={privacy.crashReports.full}
@@ -1404,11 +1418,11 @@
               <span class="setting-label">{$t('settings.privacy.version.label')}</span>
             </div>
             <div class="engine-value">
-              <span class="engine-active-label"
-                >{appVersion}{#if armLabsBuild}{' '}· {$t(
+              <span class="engine-active-label">
+                {appVersion}{#if armLabsBuild}{' '}· {$t(
                     'settings.privacy.version.windowsArm',
-                  )}{/if}</span
-              >
+                  )}{/if}
+              </span>
               {#if armLabsBuild}
                 <span class="pill labs" title={labsBuildTitle}>{$t('common.labs')}</span>
               {/if}
@@ -1419,9 +1433,9 @@
         <h3 class="settings-section-heading">{$t('settings.section.labs')}</h3>
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-suggestions"
-              >{$t('settings.labs.suggestions.label')}</label
-            >
+            <label class="setting-label" for="settings-suggestions">
+              {$t('settings.labs.suggestions.label')}
+            </label>
             <p class="setting-desc" id="settings-suggestions-desc">
               {$t('settings.labs.suggestions.desc')}
             </p>
@@ -1440,9 +1454,9 @@
 
         <div class="setting-row">
           <div class="setting-copy">
-            <label class="setting-label" for="settings-auto-recipe-open"
-              >{$t('settings.labs.autoRecipe.label')}</label
-            >
+            <label class="setting-label" for="settings-auto-recipe-open">
+              {$t('settings.labs.autoRecipe.label')}
+            </label>
             <p class="setting-desc" id="settings-auto-recipe-open-desc">
               {settings.suggestions
                 ? $t('settings.labs.autoRecipe.descOn')
