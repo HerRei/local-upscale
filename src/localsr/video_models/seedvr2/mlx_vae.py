@@ -8,6 +8,7 @@ import torch
 from .vendor.models.video_vae_v3.modules.types import MemoryState
 
 GROUP_SIZE = 256
+_SPLIT_CONV_PIXELS = 64 * 64
 _GROUP_KERNEL = mx.fast.metal_kernel(
     "seedvr_group_silu",
     input_names=["x", "weight", "bias", "epsilon"],
@@ -83,40 +84,98 @@ def _conv(module):
     bias = (
         mx.from_dlpack(module.bias.detach()).astype(mx.float16) if module.bias is not None else None
     )
-    kt = weight.shape[1]
+    co, kt, kh, kw, ci = weight.shape
     st, sh, sw = module.stride
     _, ph, pw = module.padding
     tail = 2 * getattr(module, "temporal_padding", 0)
+    dilation = getattr(module, "dilation", (1, 1, 1))
+    groups = getattr(module, "groups", 1)
+    assert dilation == (1, 1, 1) and groups == 1
+
+    if (
+        kt == 1
+        and kh == 1
+        and kw == 1
+        and st == 1
+        and sh == 1
+        and sw == 1
+        and ph == 0
+        and pw == 0
+        and tail == 0
+    ):
+        weight_2d = mx.contiguous(weight[:, 0, 0, 0, :].T)
+        mx.eval(weight_2d)
+        if bias is not None:
+            mx.eval(bias)
+
+        def apply_pointwise(x):
+            shape = x.shape
+            flat = x.reshape(-1, ci)
+            out = (
+                mx.addmm(bias, flat, weight_2d) if bias is not None else mx.matmul(flat, weight_2d)
+            )
+            return out.reshape(*shape[:-1], co)
+
+        return apply_pointwise
+
+    weights = [mx.contiguous(weight[:, i]) for i in range(kt)]
     head_kernel = None
+    prefix_kernel = None
     if tail == kt - 1 and tail > 0:
         head_kernel = mx.contiguous(mx.sum(weight.astype(mx.float32), axis=1).astype(mx.float16))
-        mx.eval(head_kernel)
-    weights = [mx.contiguous(weight[:, i]) for i in range(kt)]
+        if kt == 3 and st == 1:
+            prefix_kernel = mx.contiguous(
+                (weight[:, 0].astype(mx.float32) + weight[:, 1].astype(mx.float32)).astype(
+                    mx.float16
+                )
+            )
+            mx.eval(head_kernel, prefix_kernel)
+        else:
+            mx.eval(head_kernel)
     mx.eval(weights)
     if bias is not None:
         mx.eval(bias)
 
+    def conv2d_frames(frames, kernel, *, add_bias=False):
+        b, n, h, w, c = frames.shape
+        out = mx.conv2d(frames.reshape(b * n, h, w, c), kernel, stride=(sh, sw), padding=(ph, pw))
+        if add_bias and bias is not None:
+            out = out + bias
+        return out.reshape(b, n, *out.shape[1:])
+
     def apply_convolution(x):
-        b, t, h, w, c = x.shape
-        count = (t - kt) // st + 1
+        count = (x.shape[1] - kt) // st + 1
         out = None
         for tap, kernel in enumerate(weights):
-            frames = x[:, tap : tap + count * st : st].reshape(b * count, h, w, c)
-            value = mx.conv2d(frames, kernel, stride=(sh, sw), padding=(ph, pw))
-            if out is None:
-                out = value if bias is None else value + bias
-            else:
-                out = out + value
-        return out.reshape(b, count, *out.shape[1:])
+            value = conv2d_frames(x[:, tap : tap + count * st : st], kernel, add_bias=(tap == 0))
+            out = value if out is None else out + value
+        return out
 
     def apply(x):
+        t = x.shape[1]
+        # Causal kt=3, st=1 convolutions repeat frame 0 twice; compute each
+        # (tap, frame) product once and broadcast/repeat the frame-0 outputs.
+        if tail == 2 and kt == 3 and st == 1 and prefix_kernel is not None:
+            if t == 1:
+                return conv2d_frames(x, head_kernel, add_bias=True)
+            if t == 2:
+                return conv2d_frames(x, weights[2]) + conv2d_frames(
+                    x[:, :1], prefix_kernel, add_bias=True
+                )
+            p2 = conv2d_frames(x, weights[2], add_bias=True)
+            p1 = conv2d_frames(x[:, :-1], weights[1])
+            out = p2 + mx.concatenate([p1[:, :1], p1], axis=1)
+            p0 = conv2d_frames(x[:, :-2], weights[0])
+            if t == 3:
+                return out + p0
+            return out + mx.concatenate([p0[:, :1], p0[:, :1], p0], axis=1)
+
         if head_kernel is None:
             if tail:
                 x = mx.concatenate([x[:, :1]] * tail + [x], axis=1)
             return apply_convolution(x)
-        head = mx.conv2d(x[:, 0], head_kernel, stride=(sh, sw), padding=(ph, pw))
-        head = (head if bias is None else head + bias)[:, None]
-        if x.shape[1] <= st:
+        head = conv2d_frames(x[:, :1], head_kernel, add_bias=True)
+        if t <= st:
             return head
         if tail > st:
             x = mx.concatenate([x[:, :1]] * (tail - st) + [x], axis=1)
@@ -141,12 +200,15 @@ def _resnet(module):
     shortcut = None if module.conv_shortcut is None else _conv(module.conv_shortcut)
     assert module.upsample is None and module.downsample is None and module.time_emb_proj is None
 
-    def apply(x):
-        y = conv2(norm2(conv1(norm1(x))))
+    def apply(x, pipe=mx.eval):
+        h = conv1(norm1(x))
+        if x.shape[2] * x.shape[3] >= _SPLIT_CONV_PIXELS:
+            pipe(h)
+        y = conv2(norm2(h))
         out = (shortcut(x) if shortcut is not None else x) + y
         if module.output_scale_factor != 1:
             out = out / module.output_scale_factor
-        mx.eval(out)
+        pipe(out)
         return out
 
     return apply
@@ -163,7 +225,7 @@ def _attention(module):
     norm = _group_norm(module.group_norm, activate=False)
     q, k, v, out = (_linear(m) for m in (module.to_q, module.to_k, module.to_v, module.to_out[0]))
 
-    def apply(x):
+    def apply(x, _pipe=None):
         b, t, h, w, c = x.shape
         z = norm(x).reshape(b * t, h * w, c)
 
@@ -182,31 +244,120 @@ def _attention(module):
 def _downsample(module):
     assert module.use_conv and module.spatial_down and module.padding == 0
     down = _conv(module.conv)
-    return lambda x: down(mx.pad(x, ((0, 0), (0, 0), (0, 1), (0, 1), (0, 0))))
 
-
-def _upsample(module):
-    upscale = _conv(module.upscale_conv)
-    reconv = _conv(module.conv)
-    s, u = module.spatial_ratio, module.temporal_ratio
-
-    def apply(x):
-        b, t, h, w, c = x.shape
-        y = (
-            upscale(x)
-            .reshape(b, t, h, w, s, s, u, c)
-            .transpose(0, 1, 6, 2, 4, 3, 5, 7)
-            .reshape(b, t * u, h * s, w * s, c)
-        )
-        if module.temporal_up:
-            y = mx.concatenate([y[:, :1], y[:, u:]], axis=1)
-        return reconv(y)
+    def apply(x, pipe=mx.eval):
+        out = down(mx.pad(x, ((0, 0), (0, 0), (0, 1), (0, 1), (0, 0))))
+        pipe(out)
+        return out
 
     return apply
 
 
+def _upsample(module):
+    reconv = _conv(module.conv)
+    s, u = module.spatial_ratio, module.temporal_ratio
+    uc = module.upscale_conv
+    is_pointwise = (
+        uc.weight.shape[2:] == (1, 1, 1)
+        and uc.stride == (1, 1, 1)
+        and uc.padding == (0, 0, 0)
+        and getattr(uc, "temporal_padding", 0) == 0
+        and getattr(uc, "dilation", (1, 1, 1)) == (1, 1, 1)
+        and getattr(uc, "groups", 1) == 1
+    )
+    if not is_pointwise:
+        upscale = _conv(uc)
+
+        def apply_general(x, pipe=mx.eval):
+            b, t, h, w, c = x.shape
+            y = (
+                upscale(x)
+                .reshape(b, t, h, w, s, s, u, c)
+                .transpose(0, 1, 6, 2, 4, 3, 5, 7)
+                .reshape(b, t * u, h * s, w * s, c)
+            )
+            if module.temporal_up:
+                y = mx.concatenate([y[:, :1], y[:, u:]], axis=1)
+            pipe(y)
+            out = reconv(y)
+            pipe(out)
+            return out
+
+        return apply_general
+
+    w_full = mx.contiguous(
+        mx.from_dlpack(uc.weight.detach()).astype(mx.float16).transpose(0, 2, 3, 4, 1)
+    )[:, 0, 0, 0, :]
+    b_full = mx.from_dlpack(uc.bias.detach()).astype(mx.float16) if uc.bias is not None else None
+    co, ci = w_full.shape
+    c_out = co // (s * s * u)
+    if not module.temporal_up:
+        w2d = mx.contiguous(w_full.T)
+        mx.eval(w2d)
+        if b_full is not None:
+            mx.eval(b_full)
+
+        def apply_spatial(x, pipe=mx.eval):
+            b, t, h, w, _ = x.shape
+            flat = x.reshape(-1, ci)
+            y = mx.addmm(b_full, flat, w2d) if b_full is not None else mx.matmul(flat, w2d)
+            y = (
+                y.reshape(b, t, h, w, s, s, u, c_out)
+                .transpose(0, 1, 6, 2, 4, 3, 5, 7)
+                .reshape(b, t * u, h * s, w * s, c_out)
+            )
+            pipe(y)
+            out = reconv(y)
+            pipe(out)
+            return out
+
+        return apply_spatial
+
+    # Temporal upsampling discards u=1..u-1 of frame 0; only project u=0 for frame 0.
+    w_u0_t = mx.contiguous(w_full.reshape(s, s, u, c_out, ci)[:, :, 0].reshape(s * s * c_out, ci).T)
+    b_u0 = (
+        mx.contiguous(b_full.reshape(s, s, u, c_out)[:, :, 0].reshape(s * s * c_out))
+        if b_full is not None
+        else None
+    )
+    w_full_t = mx.contiguous(w_full.T)
+    mx.eval(w_full_t, w_u0_t)
+    if b_full is not None:
+        mx.eval(b_full, b_u0)
+
+    def apply_temporal(x, pipe=mx.eval):
+        b, t, h, w, _ = x.shape
+        x0 = x[:, 0].reshape(-1, ci)
+        y0 = mx.addmm(b_u0, x0, w_u0_t) if b_u0 is not None else mx.matmul(x0, w_u0_t)
+        y0 = (
+            y0.reshape(b, 1, h, w, s, s, c_out)
+            .transpose(0, 1, 2, 4, 3, 5, 6)
+            .reshape(b, 1, h * s, w * s, c_out)
+        )
+        if t > 1:
+            xr = x[:, 1:].reshape(-1, ci)
+            yr = mx.addmm(b_full, xr, w_full_t) if b_full is not None else mx.matmul(xr, w_full_t)
+            yr = (
+                yr.reshape(b, t - 1, h, w, s, s, u, c_out)
+                .transpose(0, 1, 6, 2, 4, 3, 5, 7)
+                .reshape(b, (t - 1) * u, h * s, w * s, c_out)
+            )
+            y = mx.concatenate([y0, yr], axis=1)
+        else:
+            y = y0
+        pipe(y)
+        out = reconv(y)
+        pipe(out)
+        return out
+
+    return apply_temporal
+
+
 def _sequence(module, *, encode):
-    forward = [_conv(module.conv_in)]
+    def plain(layer):
+        return lambda x, _pipe=None: layer(x)
+
+    forward = [plain(_conv(module.conv_in))]
     up_down = []
     for block in module.down_blocks if encode else module.up_blocks:
         up_down.extend(_resnet(m) for m in block.resnets)
@@ -226,11 +377,23 @@ def _sequence(module, *, encode):
         forward.extend(up_down + mid)
     else:
         forward.extend(mid + up_down)
-    forward += [_group_norm(module.conv_norm_out, activate=True), _conv(module.conv_out)]
+    forward += [
+        plain(_group_norm(module.conv_norm_out, activate=True)),
+        plain(_conv(module.conv_out)),
+    ]
 
     def apply(x):
+        prev = None
+
+        def pipe(cur):
+            nonlocal prev
+            mx.async_eval(cur)
+            if prev is not None:
+                mx.eval(prev)
+            prev = cur
+
         for layer in forward:
-            x = layer(x)
+            x = layer(x, pipe)
         return x
 
     return apply

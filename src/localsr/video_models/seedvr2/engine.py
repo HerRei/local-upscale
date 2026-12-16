@@ -124,15 +124,24 @@ def _should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
     return should_use_mlx_dit(device, checkpoint_path)
 
 
-def _should_use_mlx_vae(device: str, model_id: str) -> bool:
-    if device != "mps" or model_id != "seedvr2_3b_q4":
-        return False
+def _mlx_vae_hardware_supported() -> bool:
     try:
         import mlx.core as mx
         import psutil
     except ImportError:
         return False
     return mx.metal.is_available() and psutil.virtual_memory().total >= 16 * 2**30
+
+
+def _should_use_mlx_vae(device: str, model_id: str) -> bool:
+    if (
+        os.getenv("LOCALSR_DISABLE_SEEDVR2_MLX_VAE") == "1"
+        or os.getenv("LOCALSR_ENABLE_SEEDVR2_MLX_VAE") == "0"
+    ):
+        return False
+    if device != "mps" or model_id != "seedvr2_3b_q4":
+        return False
+    return _mlx_vae_hardware_supported()
 
 
 class SeedVR2Engine:
@@ -224,9 +233,7 @@ class SeedVR2Engine:
         )
         self.runner = runner
         self._mlx_dit_enabled = _should_use_mlx_dit(self.device, self.bundle_dir / self.dit_model)
-        self._mlx_vae_enabled = os.getenv(
-            "LOCALSR_ENABLE_SEEDVR2_MLX_VAE"
-        ) == "1" and _should_use_mlx_vae(self.device, model_id)
+        self._mlx_vae_enabled = _should_use_mlx_vae(self.device, model_id)
         self.ctx["use_mlx_vae"] = self._mlx_vae_enabled
         self.ctx["use_mlx_dit"] = self._mlx_dit_enabled and not self._mlx_vae_enabled
         self.ctx["cache_context"] = cache_context
@@ -282,7 +289,7 @@ class SeedVR2Engine:
             self.ctx.clear()
         self.runner = None
         gc.collect()
-        if getattr(self, "_mlx_dit_enabled", False):
+        if getattr(self, "_mlx_dit_enabled", False) or getattr(self, "_mlx_vae_enabled", False):
             try:
                 from .mlx_dit import clear_mlx_cache
 
@@ -410,7 +417,7 @@ class SeedVR2Engine:
         height, width = self.ctx.get("true_target_dims", (0, 0))
         use_mlx_vae = (
             getattr(self, "_mlx_vae_enabled", False)
-            and 0 < height * width <= 960 * 540
+            and 0 < height * width <= 1280 * 720
             and 0 < len(frames) <= 5
             and 0 < batch_size <= 5
         )

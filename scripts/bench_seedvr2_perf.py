@@ -493,6 +493,7 @@ def _variant_context(variant: str, device: str):
 
     overrides: dict[str, Any] = {
         "use_mlx_dit": None,
+        "use_mlx_vae": None,
         "mlx_fp16": False,
         "keep_resident": False,
         "no_blockswap": False,
@@ -518,6 +519,7 @@ def _variant_context(variant: str, device: str):
             _set(gguf_dequant, "FAST_GGUF_DEQUANT", False)
             _set(gguf_ops, "FAST_GGUF_DIRECT_DTYPE", False)
             overrides["use_mlx_dit"] = False
+            overrides["use_mlx_vae"] = False
 
             # Simulate upstream dit_7b disable_cache=True bug unless testing the fix.
             if variant not in ("dit_7b_cache_fix", "rocm_all_safe"):
@@ -715,6 +717,9 @@ def run_once(args: argparse.Namespace, variant: str) -> tuple[dict[str, Any], li
             low_memory=args.low_memory,
             model_id=model_id,
         )
+        if overrides["use_mlx_vae"] is not None:
+            eng._mlx_vae_enabled = bool(overrides["use_mlx_vae"])
+            eng.ctx["use_mlx_vae"] = bool(overrides["use_mlx_vae"])
         if overrides["use_mlx_dit"] is not None:
             eng._mlx_dit_enabled = bool(overrides["use_mlx_dit"])
             eng.ctx["use_mlx_dit"] = bool(overrides["use_mlx_dit"])
