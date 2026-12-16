@@ -868,3 +868,163 @@ def test_q8_linear_metal_env_mode_and_parity():
     layer.bias = torch.nn.Parameter(torch.randn(64), requires_grad=False)
     out = layer(torch.randn(3, 64))
     assert out.shape == (3, 64)
+
+
+def test_kandinsky_torch215_env_switches_and_defaults(monkeypatch):
+    import torch.nn.functional as F
+
+    from localsr.image_models.kandinsky_i2i import pread_loader, text_encoders
+
+    # 1. FP32 QK-norm switch: default ON, toggleable OFF.
+    monkeypatch.delenv("LOCALSR_KANDINSKY_FP32_QKNORM", raising=False)
+    assert pread_loader.dit_keeps_fp32(
+        "visual_transformer_blocks.0.self_attention.query_norm.weight"
+    )
+    assert pread_loader.dit_keeps_fp32(
+        "visual_transformer_blocks.0.cross_attention.key_norm.weight"
+    )
+    monkeypatch.setenv("LOCALSR_KANDINSKY_FP32_QKNORM", "0")
+    assert not pread_loader.dit_keeps_fp32(
+        "visual_transformer_blocks.0.self_attention.query_norm.weight"
+    )
+    assert pread_loader.dit_keeps_fp32("time_embeddings.in_layer.weight")
+    monkeypatch.delenv("LOCALSR_KANDINSKY_FP32_QKNORM", raising=False)
+
+    # 2. Patch embed Conv3d vs F.linear: default OFF (Conv3d on Torch 2.15+), opt-in =1.
+    qcfg = text_encoders.Qwen2_5_VLConfig(
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        vision_depth=2,
+        vision_hidden_size=32,
+        vision_intermediate_size=64,
+        vision_num_heads=4,
+        vision_out_hidden_size=64,
+        vision_patch_size=14,
+        vision_spatial_merge_size=2,
+        vision_window_size=28,
+        vision_fullatt_block_indexes=(1,),
+    )
+    torch.manual_seed(19)
+    pe = text_encoders._QwenVisionPatchEmbed(qcfg).eval()
+    px = torch.randn(16, 3 * 2 * 14 * 14)
+    conv_calls = 0
+    orig_proj_fwd = pe.proj.forward
+
+    def spy_proj(x):
+        nonlocal conv_calls
+        conv_calls += 1
+        return orig_proj_fwd(x)
+
+    monkeypatch.setattr(pe.proj, "forward", spy_proj)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_LINEAR_PATCH_EMBED", raising=False)
+    with torch.inference_mode():
+        out_default = pe(px)
+    assert conv_calls == 1
+    monkeypatch.setenv("LOCALSR_KANDINSKY_LINEAR_PATCH_EMBED", "1")
+    with torch.inference_mode():
+        out_linear = pe(px)
+    assert conv_calls == 1
+    assert torch.allclose(out_default, out_linear, atol=1e-5)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_LINEAR_PATCH_EMBED", raising=False)
+
+    # 3. Fused F.rms_norm switch: default ON, toggleable OFF.
+    norm = text_encoders._RMSNorm(32).eval()
+    nx = torch.randn(4, 32)
+    rms_calls = 0
+    orig_rms = F.rms_norm
+
+    def spy_rms(*a, **kw):
+        nonlocal rms_calls
+        rms_calls += 1
+        return orig_rms(*a, **kw)
+
+    monkeypatch.setattr(F, "rms_norm", spy_rms)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_FUSED_RMSNORM", raising=False)
+    with torch.inference_mode():
+        n_on = norm(nx)
+    assert rms_calls == 1
+    monkeypatch.setenv("LOCALSR_KANDINSKY_FUSED_RMSNORM", "0")
+    with torch.inference_mode():
+        n_off = norm(nx)
+    assert rms_calls == 1
+    assert torch.allclose(n_on, n_off, atol=1e-5)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_FUSED_RMSNORM", raising=False)
+
+    # 4. Vision zero-sync (default ON) & batched window SDPA (default OFF) switches.
+    tower = text_encoders._QwenVisionTower(qcfg).eval()
+    grid = torch.tensor([[1, 4, 4]], dtype=torch.int64)
+    seen_calls: list[tuple[bool, bool, bool]] = []
+    orig_blk_fwd = text_encoders._QwenVisionBlock.forward
+
+    def spy_blk(
+        self, hidden_states, cu_seqlens, rotary_pos_emb, *, lengths=None, window_groups=None
+    ):
+        seen_calls.append((cu_seqlens is not None, lengths is not None, window_groups is not None))
+        return orig_blk_fwd(
+            self,
+            hidden_states,
+            cu_seqlens,
+            rotary_pos_emb,
+            lengths=lengths,
+            window_groups=window_groups,
+        )
+
+    monkeypatch.setattr(text_encoders._QwenVisionBlock, "forward", spy_blk)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_ZERO_SYNC_VISION", raising=False)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA", raising=False)
+    with torch.inference_mode():
+        v_def = tower(px, grid)
+    # Default: zero-sync ON (lengths passed, cu_seqlens None), batched window SDPA OFF.
+    assert seen_calls and all(
+        not has_cu and has_len and not has_wg for has_cu, has_len, has_wg in seen_calls
+    )
+    seen_calls.clear()
+    monkeypatch.setenv("LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA", "1")
+    with torch.inference_mode():
+        v_bwin = tower(px, grid)
+    assert seen_calls and all(has_wg for _, _, has_wg in seen_calls)
+    assert torch.allclose(v_def, v_bwin, atol=1e-5)
+    seen_calls.clear()
+    monkeypatch.setenv("LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA", "0")
+    monkeypatch.setenv("LOCALSR_KANDINSKY_ZERO_SYNC_VISION", "0")
+    with torch.inference_mode():
+        v_sync = tower(px, grid)
+    assert seen_calls and all(
+        has_cu and not has_len and not has_wg for has_cu, has_len, has_wg in seen_calls
+    )
+    assert torch.allclose(v_def, v_sync, atol=1e-5)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_ZERO_SYNC_VISION", raising=False)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA", raising=False)
+
+    # 5. Language SDPA enable_gqa switch: default OFF (repeat_interleave), opt-in =1.
+    attn = text_encoders._QwenAttention(qcfg).eval()
+    hx = torch.randn(1, 8, 64)
+    cos = torch.ones(1, 1, 8, 16)
+    sin = torch.zeros(1, 1, 8, 16)
+    gqa_flags: list[bool] = []
+    orig_sdpa = F.scaled_dot_product_attention
+
+    def spy_sdpa(*a, **kw):
+        gqa_flags.append(bool(kw.get("enable_gqa", False)))
+        return orig_sdpa(*a, **kw)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", spy_sdpa)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_SDPA_GQA", raising=False)
+    with torch.inference_mode():
+        a_off = attn(hx, (cos, sin))
+    assert gqa_flags == [False]
+    monkeypatch.setenv("LOCALSR_KANDINSKY_SDPA_GQA", "1")
+    with torch.inference_mode():
+        a_on = attn(hx, (cos, sin))
+    assert gqa_flags == [False, True]
+    assert torch.allclose(a_off, a_on, atol=1e-5)
+    monkeypatch.delenv("LOCALSR_KANDINSKY_SDPA_GQA", raising=False)
+
+    # 6. Shared CFG encode switch defaults ON and turns OFF cleanly.
+    monkeypatch.delenv("LOCALSR_KANDINSKY_SHARED_CFG_ENCODE", raising=False)
+    assert text_encoders._shared_cfg_encode_enabled()
+    monkeypatch.setenv("LOCALSR_KANDINSKY_SHARED_CFG_ENCODE", "0")
+    assert not text_encoders._shared_cfg_encode_enabled()

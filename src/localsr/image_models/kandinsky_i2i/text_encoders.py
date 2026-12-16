@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,48 @@ KANDINSKY_I2I_PROMPT_TEMPLATE = (
     "<|im_start|>user{}<|vision_start|><|image_pad|><|vision_end|><|im_end|>"
 )
 KANDINSKY_I2I_ENCODE_START_IDX = 54
+
+# Environment switches for Qwen2.5-VL encoder optimizations (re-measured on PyTorch 2.15.0 MPS):
+# defaults keep only wins whose 95% CI excludes zero on Torch 2.15; 2.13-only or neutral
+# paths remain opt-in switches.
+FUSED_RMSNORM_ENV = "LOCALSR_KANDINSKY_FUSED_RMSNORM"
+LINEAR_PATCH_EMBED_ENV = "LOCALSR_KANDINSKY_LINEAR_PATCH_EMBED"
+ZERO_SYNC_VISION_ENV = "LOCALSR_KANDINSKY_ZERO_SYNC_VISION"
+BATCHED_WINDOW_SDPA_ENV = "LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA"
+SDPA_GQA_ENV = "LOCALSR_KANDINSKY_SDPA_GQA"
+SHARED_CFG_ENCODE_ENV = "LOCALSR_KANDINSKY_SHARED_CFG_ENCODE"
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _fused_rmsnorm_enabled() -> bool:
+    return _env_flag(FUSED_RMSNORM_ENV, default=True)
+
+
+def _linear_patch_embed_enabled() -> bool:
+    return _env_flag(LINEAR_PATCH_EMBED_ENV, default=False)
+
+
+def _zero_sync_vision_enabled() -> bool:
+    return _env_flag(ZERO_SYNC_VISION_ENV, default=True)
+
+
+def _batched_window_sdpa_enabled() -> bool:
+    return _env_flag(BATCHED_WINDOW_SDPA_ENV, default=False)
+
+
+def _sdpa_gqa_enabled() -> bool:
+    return _env_flag(SDPA_GQA_ENV, default=False)
+
+
+def _shared_cfg_encode_enabled() -> bool:
+    return _env_flag(SHARED_CFG_ENCODE_ENV, default=True)
+
 
 # Qwen2 BPE pre-tokenisation regex (matching Qwen2TokenizerFast).
 _QWEN2_PAT = re.compile(
@@ -369,7 +412,7 @@ class _RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.dtype == self.weight.dtype and hasattr(F, "rms_norm"):
+        if _fused_rmsnorm_enabled() and x.dtype == self.weight.dtype and hasattr(F, "rms_norm"):
             return F.rms_norm(x, (x.shape[-1],), self.weight, self.eps)
         dtype = x.dtype
         x_f = x.float()
@@ -410,10 +453,15 @@ class _QwenVisionPatchEmbed(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         target_dtype = self.proj.weight.dtype
-        # kernel_size == stride on disjoint patches is identical to a dense GEMM, avoiding
-        # PyTorch's slow MPS Conv3d path (pytorch#155060) while keeping self.proj's key layout.
-        flat = hidden_states.reshape(-1, self.proj.weight[0].numel()).to(dtype=target_dtype)
-        return F.linear(flat, self.proj.weight.flatten(1))
+        if _linear_patch_embed_enabled():
+            # Opt-in GEMM equivalent for Torch 2.13 MPS Conv3d (pytorch#155060); Torch 2.15
+            # runs Conv3d natively on Metal so the full-tower gain vanishes (CI crosses 0).
+            flat = hidden_states.reshape(-1, self.proj.weight[0].numel()).to(dtype=target_dtype)
+            return F.linear(flat, self.proj.weight.flatten(1))
+        patches = hidden_states.view(
+            -1, self.in_channels, self.temporal_patch_size, self.patch_size, self.patch_size
+        )
+        return self.proj(patches.to(dtype=target_dtype)).view(-1, self.embed_dim)
 
 
 class _QwenVisionAttention(nn.Module):
@@ -676,8 +724,30 @@ class _QwenVisionTower(nn.Module):
         hidden_states = self.patch_embed(pixel_values)
         rotary = self._rot_pos_emb(grid_list, device)
         window_index, win_lengths, full_lengths = self._get_window_index(grid_list, device)
-        win_groups = self._group_contiguous_lengths(win_lengths)
-        full_groups = self._group_contiguous_lengths(full_lengths)
+        use_zero_sync = _zero_sync_vision_enabled()
+        use_bwin = use_zero_sync and _batched_window_sdpa_enabled()
+        win_groups = self._group_contiguous_lengths(win_lengths) if use_bwin else None
+        full_groups = self._group_contiguous_lengths(full_lengths) if use_bwin else None
+        win_lens_tuple = tuple(win_lengths) if (use_zero_sync and not use_bwin) else None
+        full_lens_tuple = tuple(full_lengths) if (use_zero_sync and not use_bwin) else None
+        cu_win_dev = (
+            None
+            if use_zero_sync
+            else F.pad(
+                torch.tensor(win_lengths, device=device, dtype=torch.int32).cumsum(0),
+                (1, 0),
+                value=0,
+            )
+        )
+        cu_full_dev = (
+            None
+            if use_zero_sync
+            else F.pad(
+                torch.tensor(full_lengths, device=device, dtype=torch.int32).cumsum(0),
+                (1, 0),
+                value=0,
+            )
+        )
 
         seq_len = hidden_states.shape[0]
         hidden_states = hidden_states.reshape(
@@ -690,12 +760,13 @@ class _QwenVisionTower(nn.Module):
         position_embeddings = (emb.cos(), emb.sin())
 
         for idx, block in enumerate(self.blocks):
-            groups = full_groups if idx in self.fullatt_block_indexes else win_groups
+            is_full = idx in self.fullatt_block_indexes
             hidden_states = block(
                 hidden_states,
-                cu_seqlens=None,
+                cu_seqlens=cu_full_dev if is_full else cu_win_dev,
                 rotary_pos_emb=position_embeddings,
-                window_groups=groups,
+                lengths=full_lens_tuple if is_full else win_lens_tuple,
+                window_groups=full_groups if is_full else win_groups,
             )
 
         hidden_states = self.merger(hidden_states)
@@ -741,9 +812,14 @@ class _QwenAttention(nn.Module):
         q = (q.float() * cos + _rotate_half(q.float()) * sin).to(q.dtype)
         k = (k.float() * cos + _rotate_half(k.float()) * sin).to(k.dtype)
         if self.num_kv_groups > 1:
-            try:
-                out = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
-            except TypeError:
+            if _sdpa_gqa_enabled():
+                try:
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+                except TypeError:
+                    k = k.repeat_interleave(self.num_kv_groups, dim=1)
+                    v = v.repeat_interleave(self.num_kv_groups, dim=1)
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            else:
                 k = k.repeat_interleave(self.num_kv_groups, dim=1)
                 v = v.repeat_interleave(self.num_kv_groups, dim=1)
                 out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
@@ -1300,33 +1376,45 @@ def encode_prompts_phase1(
         config=q_cfg,
     )
     try:
-        # CFG changes the prompt tokens but uses the same image. Keep image_grid_thw on CPU
-        # for metadata reads (zero device syncs), run the vision tower once, and stream each
-        # Qwen2.5-VL decoder layer once across both CFG branches.
-        image_embeds = qwen_encoder.visual(
-            pixel_values.to(device=device, dtype=compute_dtype), image_grid_thw
-        )
         start = q_cfg.prompt_template_encode_start_idx
-        cpu_ids = [pos_ids]
-        dev_ids = [pos_ids.to(device)]
-        if do_cfg and neg_ids is not None:
-            cpu_ids.append(neg_ids)
-            dev_ids.append(neg_ids.to(device))
-        encoded_qwen = qwen_encoder._encode_language_batch(
-            dev_ids,
-            image_embeds,
-            image_grid_thw,
-            cpu_input_ids_list=cpu_ids,
-            cpu_grid_thw=image_grid_thw,
-        )
-        pos_qwen = encoded_qwen[0][:, start:].to("cpu")
-        pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
-        neg_qwen = None
-        neg_cu = None
-        if do_cfg and neg_ids is not None:
-            neg_qwen = encoded_qwen[1][:, start:].to("cpu")
-            neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
-        del image_embeds, dev_ids, encoded_qwen
+        if _shared_cfg_encode_enabled():
+            # CFG changes the prompt tokens but uses the same image. Keep image_grid_thw on CPU
+            # for metadata reads (zero device syncs), run the vision tower once, and stream each
+            # Qwen2.5-VL decoder layer once across both CFG branches.
+            image_embeds = qwen_encoder.visual(
+                pixel_values.to(device=device, dtype=compute_dtype), image_grid_thw
+            )
+            cpu_ids = [pos_ids]
+            dev_ids = [pos_ids.to(device)]
+            if do_cfg and neg_ids is not None:
+                cpu_ids.append(neg_ids)
+                dev_ids.append(neg_ids.to(device))
+            encoded_qwen = qwen_encoder._encode_language_batch(
+                dev_ids,
+                image_embeds,
+                image_grid_thw,
+                cpu_input_ids_list=cpu_ids,
+                cpu_grid_thw=image_grid_thw,
+            )
+            pos_qwen = encoded_qwen[0][:, start:].to("cpu")
+            pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
+            neg_qwen = None
+            neg_cu = None
+            if do_cfg and neg_ids is not None:
+                neg_qwen = encoded_qwen[1][:, start:].to("cpu")
+                neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
+            del image_embeds, dev_ids, encoded_qwen
+        else:
+            px_dev = pixel_values.to(device=device, dtype=compute_dtype)
+            grid_dev = image_grid_thw.to(device=device)
+            pos_qwen = qwen_encoder(pos_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+            pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
+            neg_qwen = None
+            neg_cu = None
+            if do_cfg and neg_ids is not None:
+                neg_qwen = qwen_encoder(neg_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+                neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
+            del px_dev, grid_dev
     finally:
         del qwen_encoder
         for reader in readers:

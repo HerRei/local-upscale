@@ -329,24 +329,32 @@ _SAFETENSORS_DTYPES: dict[str, tuple[torch.dtype, int]] = {
     "BOOL": (torch.bool, 1),
 }
 
+FP32_QKNORM_ENV = "LOCALSR_KANDINSKY_FP32_QKNORM"
 # Upstream Kandinsky5Transformer3DModel._keep_in_fp32_modules plus QK RMSNorms (Diffusers
 # passes query.float()/key.float() into query_norm/key_norm, so BF16 weights miss PyTorch's
-# fused rms_norm dispatch; keeping the 128-element norm weights in FP32 adds ~52 KB total).
-DIT_FP32_NAME_PARTS: frozenset[str] = frozenset(
-    {
-        "time_embeddings",
-        "modulation",
-        "visual_modulation",
-        "text_modulation",
-        "query_norm",
-        "key_norm",
-    }
+# fused rms_norm dispatch on both 2.13 and 2.15; keeping the 128-element norm weights in
+# FP32 adds ~52 KB total and wins +3.0-5.6% on Torch 2.15 MPS).
+_DIT_BASE_FP32_NAME_PARTS: frozenset[str] = frozenset(
+    {"time_embeddings", "modulation", "visual_modulation", "text_modulation"}
 )
+DIT_FP32_NAME_PARTS: frozenset[str] = _DIT_BASE_FP32_NAME_PARTS | frozenset(
+    {"query_norm", "key_norm"}
+)
+
+
+def fp32_qknorm_enabled() -> bool:
+    return os.environ.get(FP32_QKNORM_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
 
 def dit_keeps_fp32(name: str) -> bool:
     """Whether a Kandinsky 5 DiT tensor must stay in FP32 and never be quantised."""
-    return any(part in DIT_FP32_NAME_PARTS for part in name.split("."))
+    parts = DIT_FP32_NAME_PARTS if fp32_qknorm_enabled() else _DIT_BASE_FP32_NAME_PARTS
+    return any(part in parts for part in name.split("."))
 
 
 def should_quantize_dit_linear(weight_name: str) -> bool:
