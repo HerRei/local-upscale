@@ -103,6 +103,70 @@ def test_cuda_plan_bounds_tile_size_at_720p_on_t4():
     assert plan.vae_tile_size < 512
 
 
+@pytest.mark.parametrize("low_memory", [False, True])
+def test_cuda_plan_always_uses_128px_vae_tile_with_large_free_memory(monkeypatch, low_memory):
+    monkeypatch.delenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", raising=False)
+    plan = seed_memory_plan(
+        "cuda:0",
+        low_memory,
+        free_bytes=24 * 2**30,
+        dit_bytes=4 * 2**30,
+        output_size=(704, 576),
+        total_frames=33,
+    )
+    assert plan.vae_tile_size == 128
+
+
+@pytest.mark.parametrize("low_memory,expected_tile", [(False, 512), (True, 128)])
+def test_cuda_plan_legacy_env_branch_unchanged(monkeypatch, low_memory, expected_tile):
+    monkeypatch.setenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "0")
+    plan = seed_memory_plan(
+        "cuda:0",
+        low_memory,
+        free_bytes=24 * 2**30,
+        dit_bytes=4 * 2**30,
+        output_size=(704, 576),
+        total_frames=33,
+    )
+    assert plan.vae_tile_size == expected_tile
+
+
+@pytest.mark.parametrize("fp16_vae", [False, True])
+def test_seedvr2_engine_uses_128px_vae_tile_for_fp32_and_fp16_vae(monkeypatch, tmp_path, fp16_vae):
+    from localsr.core import cuda_precision
+    from localsr.video_models.seedvr2 import engine
+
+    (tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf").write_bytes(b"test")
+    device = torch.device("cuda:0")
+    monkeypatch.delenv(cuda_precision.NON_NATIVE_BF16_ENV, raising=False)
+    monkeypatch.delenv("LSR_SEEDVR2_CUDA_MEMORY_PLAN", raising=False)
+    monkeypatch.setenv("LSR_SEEDVR2_CUDA_FP16_VAE", "1" if fp16_vae else "0")
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _selected: (7, 5))
+    monkeypatch.setattr(cuda_precision, "cuda_supports_native_bf16", lambda _selected, **_kw: False)
+    monkeypatch.setattr(engine, "read_memory", lambda _device: {"device_free_memory": 24 * 2**30})
+    monkeypatch.setattr(engine, "load_text_embeddings", lambda *args: {})
+    observed = {}
+
+    def capture_prepare(**kwargs):
+        observed["encode_tile_size"] = kwargs["encode_tile_size"]
+        observed["decode_tile_size"] = kwargs["decode_tile_size"]
+        return object(), {}
+
+    monkeypatch.setattr(engine, "prepare_runner", capture_prepare)
+    loaded = engine.SeedVR2Engine(
+        str(tmp_path),
+        str(device),
+        "fp16",
+        low_memory=False,
+        total_frames=33,
+        output_size=(704, 576),
+    )
+    assert loaded.ctx["vae_fp16_autocast"] is fp16_vae
+    assert loaded.memory_plan.vae_tile_size == 128
+    assert observed == {"encode_tile_size": (128, 128), "decode_tile_size": (128, 128)}
+
+
 @pytest.mark.parametrize("stage", ["encode", "decode"])
 def test_vae_uses_full_tiles_at_the_far_edge(stage):
     tiles = []
@@ -278,7 +342,6 @@ def test_t4_window_uses_free_vram_and_valid_clip_length(free_gib, clip_length, e
         dit_bytes=2 * 2**30,
         output_size=(704, 576),
         total_frames=clip_length,
-        vae_fp16=True,
     )
     assert plan.clip_frames == expected
     assert plan.vae_tile_size == 128

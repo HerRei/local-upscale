@@ -269,7 +269,6 @@ def seed_memory_plan(
     dit_bytes: int = 0,
     output_size: tuple[int, int] | None = None,
     total_frames: int = 0,
-    vae_fp16: bool = False,
 ) -> SeedMemoryPlan:
     if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
         return SeedMemoryPlan(False, 5, 128, 0, False)
@@ -294,19 +293,16 @@ def seed_memory_plan(
     # added frame. Round the allowance up to 0.132 GiB at that size.
     per_frame_bytes = max(1, int(0.30 * area * GIB))
     keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
-    spare = free_bytes - (dit_bytes if keep_resident else GIB)
     clip_frames = 5
     if total_frames > 0:
         if keep_resident:
+            spare = free_bytes - dit_bytes
             clip_frames += max(0, spare - activation_bytes) // per_frame_bytes
         clip_frames = 1 + 4 * ((min(clip_frames, total_frames) - 1) // 4)
 
-    # T4 round 5 validated 128 px tiles. Larger tiles need spare workspace
-    # after selecting the temporal window, and must leave room for a retry.
-    batch_workspace = activation_bytes + max(0, clip_frames - 5) * per_frame_bytes
-    tile = 256 if not vae_fp16 and spare >= batch_workspace + 3 * GIB else 128
+    # T4 round 7 (3B Q4, 33f): 128 px beat 256 px (+0.10..+0.19 dB, ~1.4% faster, ~1.2 GiB less).
     swap = not keep_resident and (low_memory or bool(free_bytes))
-    return SeedMemoryPlan(swap, clip_frames, tile, 32 if swap else 0, swap, keep_resident)
+    return SeedMemoryPlan(swap, clip_frames, 128, 32 if swap else 0, swap, keep_resident)
 
 
 def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:

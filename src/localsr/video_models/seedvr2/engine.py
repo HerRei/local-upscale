@@ -220,7 +220,6 @@ class SeedVR2Engine:
             dit_bytes=dit_bytes,
             output_size=frame_size,
             total_frames=total_frames,
-            vae_fp16=self.ctx.get("vae_fp16_autocast", False),
         )
         self.memory_plan = plan
         self.max_temporal_window = plan.clip_frames
