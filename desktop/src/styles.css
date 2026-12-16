@@ -4560,10 +4560,18 @@ select {
 }
 .status-line-2 {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
 }
-.status-copy span {
+.status-alert-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--danger);
+}
+.status-copy span.status-detail {
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4572,11 +4580,23 @@ select {
   font-size: var(--text-sm);
   line-height: var(--leading-ui, 1.3);
 }
-.status-detail .link-button {
+.status-copy span.status-detail.is-error {
   color: var(--text);
-  font-size: inherit;
+}
+.status-line-2 .link-button {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-ui, 1.3);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.sheet-action-error {
+  padding: var(--space-3) var(--space-6) 0;
+}
+.settings-panel .sheet-action-error {
+  padding: 0 0 var(--space-4);
 }
 .status-actions {
   display: flex;

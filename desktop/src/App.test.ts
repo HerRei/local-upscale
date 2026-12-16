@@ -4688,15 +4688,16 @@ describe('LocalSR desktop interface', () => {
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
 
-    it("shows the host's refusal in the dialog", async () => {
+    it("shows the host's refusal in the status bar with Details on demand", async () => {
       const user = await mountStatus(givenUp());
       api.retryEngine.mockRejectedValueOnce(
         'the inference engine is not waiting to be tried again',
       );
       await user.click(screen.getByRole('button', { name: 'Try again' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not restart the engine')).toBeTruthy();
-      expect(within(dialog).getByText(/not waiting to be tried again/)).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not restart the engine');
+      expect(alert.textContent).toContain('not waiting to be tried again');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -6456,8 +6457,10 @@ describe('LocalSR desktop interface', () => {
 
     render(App);
 
-    expect(await screen.findByRole('heading', { name: 'Mixed media needs two runs' })).toBeTruthy();
-    expect(screen.getByText(/They remain in the media list/i)).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Mixed media needs two runs');
+    expect(alert.textContent).toMatch(/They remain in the media list/i);
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.startJobs).not.toHaveBeenCalled();
     expect(screen.getByText('photo.png')).toBeTruthy();
     expect(screen.getAllByText('clip.mp4').length).toBeGreaterThan(0);
@@ -8680,9 +8683,10 @@ describe('Comparing saved results', () => {
       const user = await mountWith(snapshot);
       await openMore(user);
       await user.click(await screen.findByRole('menuitem', { name: 'Use as input' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not use the result as input')).toBeTruthy();
-      expect(within(dialog).getByText(/output path was not authorized/)).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not use the result as input');
+      expect(alert.textContent).toContain('output path was not authorized');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -8776,8 +8780,9 @@ describe('Comparing saved results', () => {
         expect(busy.getAttribute('aria-busy')).toBe('true');
 
         resolveSave({ name: 'Cliffs at dusk.png' });
-        const status = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
-        expect(status.getAttribute('role')).toBe('status');
+        const statusText = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
+        const status = statusText.closest('[role="status"]') as HTMLElement;
+        expect(status).toBeTruthy();
 
         const show = within(status).getByRole('button', { name: 'Show' });
         expect(show.getAttribute('title')).toMatch(/^Show it in /);
@@ -8819,17 +8824,18 @@ describe('Comparing saved results', () => {
       await user.click(screen.getByRole('button', { name: 'Upscale' }));
       await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
 
-      // Host failure opens the Could not save the copy dialog.
+      // Host failure surfaces a Level 2 status-bar alert with Details on demand.
       api.saveResultAs.mockRejectedValueOnce(
         'That is the result itself. Choose another name or folder.',
       );
       await user.click(screen.getByRole('button', { name: 'More actions' }));
       await user.click(screen.getByRole('menuitem', { name: 'Save as…' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not save the copy')).toBeTruthy();
-      expect(
-        within(dialog).getByText(/That is the result itself\. Choose another name or folder\./),
-      ).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not save the copy');
+      expect(alert.textContent).toContain(
+        'That is the result itself. Choose another name or folder.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('ignores file.save-result-as when no eligible result is on screen', async () => {
@@ -9614,7 +9620,7 @@ function dropFiles(paths: string[]): void {
 }
 
 describe('Dialogs and refused host calls', () => {
-  it('a dialog opened over the Clear question replaces it, buttons included', async () => {
+  it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
@@ -9622,22 +9628,28 @@ describe('Dialogs and refused host calls', () => {
     api.addMedia.mockRejectedValueOnce('The file type is not supported.');
     dropFiles(['/x/bad.xyz']);
     await waitFor(() =>
-      expect(screen.getByRole('dialog').textContent).toContain('Could not add dropped files'),
+      expect(screen.getByRole('alert').textContent).toContain('Could not add dropped files'),
     );
-    const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.queryByRole('button', { name: 'Clear' })).toBeNull();
-    expect(dialog.getByRole('button', { name: 'OK' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('The file type is not supported.');
+    expect(screen.getByRole('dialog').textContent).toContain('Clear all 2 items');
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'OK' })).toBeNull();
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 
-  it('gives an error dialog the keyboard: Tab stays in, Escape closes, focus returns', async () => {
+  it('gives the Details dialog the keyboard: Tab stays in, Escape closes, focus returns', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     await chooseTask(user, /^Upscale & restore$/);
     api.startJobs.mockRejectedValueOnce('No GPU.');
     const start = screen.getByRole('button', { name: 'Upscale' });
     start.focus();
     await user.keyboard('{Enter}');
-    const dialog = await screen.findByRole('dialog');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not start');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const detailsBtn = screen.getByRole('button', { name: 'Details' });
+    detailsBtn.focus();
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: 'Could not start' });
     expect(dialog.contains(document.activeElement)).toBe(true);
     for (let step = 0; step < 4; step++) {
       await user.tab();
@@ -9645,7 +9657,7 @@ describe('Dialogs and refused host calls', () => {
     }
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Upscale' }));
+    expect(document.activeElement).toBe(detailsBtn);
   });
 
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
@@ -9721,8 +9733,9 @@ describe('Dialogs and refused host calls', () => {
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('queue'));
-    expect(screen.getByRole('dialog').textContent).toContain('Could not clear the list');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('queue'));
+    expect(screen.getByRole('alert').textContent).toContain('Could not clear the list');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('keeps the keyboard in the list when the focused Remove button goes with its row', async () => {
@@ -9772,8 +9785,9 @@ describe('Dialogs and refused host calls', () => {
   describe('when the host refuses what the user asked for', () => {
     const refusal = 'unsupported media file type';
     const shown = async (title: string) => {
-      await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain(title));
-      expect(screen.getByRole('dialog').textContent).toContain(refusal);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(title));
+      expect(screen.getByRole('alert').textContent).toContain(refusal);
+      expect(screen.queryByRole('dialog')).toBeNull();
     };
 
     it('says so for Add Media…', async () => {
@@ -9800,15 +9814,12 @@ describe('Dialogs and refused host calls', () => {
         new Error('photo.heic is a HEIC photo, which LocalSR cannot read on Linux.'),
       );
       const user = await mountWith(readySnapshot([image('first', true)]));
-      const launchDialog = await screen.findByRole('dialog', {
-        name: 'Could not open requested media',
-      });
-      expect(
-        within(launchDialog).getByText(
-          'photo.heic is a HEIC photo, which LocalSR cannot read on Linux.',
-        ),
-      ).toBeTruthy();
-      await user.click(within(launchDialog).getByRole('button', { name: 'OK' }));
+      const launchAlert = await screen.findByRole('alert');
+      expect(launchAlert.textContent).toContain('Could not open requested media');
+      expect(launchAlert.textContent).toContain(
+        'photo.heic is a HEIC photo, which LocalSR cannot read on Linux.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
 
       api.chooseMediaFiles.mockResolvedValueOnce([
         '/x/good.jpg',
@@ -9824,12 +9835,13 @@ describe('Dialogs and refused host calls', () => {
         ),
       );
       await user.click(screen.getAllByRole('button', { name: 'Add files…' })[0]);
-      const pickerDialog = await screen.findByRole('dialog', { name: 'Could not add files' });
-      expect(
-        within(pickerDialog).getByText(
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toContain(
           'a.heic, b.heic, c.heic, and 2 more are HEIC photos, which LocalSR cannot read on Linux.',
         ),
-      ).toBeTruthy();
+      );
+      expect(screen.getByRole('alert').textContent).toContain('Could not add files');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('says so for Add folder…', async () => {
@@ -9839,7 +9851,6 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not add the folder');
       api.chooseMediaFolder.mockResolvedValueOnce({ paths: ['/x/a.png'], outputDirectory: '/x' });
       api.addMedia.mockRejectedValueOnce(refusal);
-      await user.click(screen.getByRole('button', { name: 'OK' }));
       await user.click(screen.getByRole('button', { name: 'Add folder…' }));
       await shown('Could not add the folder');
       expect(api.saveSettings).not.toHaveBeenCalledWith(
@@ -9894,7 +9905,6 @@ describe('Dialogs and refused host calls', () => {
       api.openResult.mockRejectedValueOnce(refusal);
       await user.click(screen.getByRole('button', { name: 'Open' }));
       await shown('Could not open the result');
-      await user.click(screen.getByRole('button', { name: 'OK' }));
       api.revealResult.mockRejectedValueOnce(refusal);
       await user.click(screen.getByRole('button', { name: /^Show in / }));
       await shown('Could not show the result');
@@ -9936,9 +9946,10 @@ describe('Dialogs and refused host calls', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       expect(api.deleteRecipe).toHaveBeenCalledWith('jens67');
-      const errDialog = await screen.findByRole('dialog', { name: 'Could not delete the recipe' });
-      expect(errDialog.textContent).toContain(refusal);
-      await user.click(within(errDialog).getByRole('button', { name: 'OK' }));
+      const errAlert = await within(dialog).findByRole('alert');
+      expect(errAlert.textContent).toContain('Could not delete the recipe');
+      expect(errAlert.textContent).toContain(refusal);
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
 
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
@@ -10184,17 +10195,18 @@ it('explains why the menu cannot start when the worker is unavailable', async ()
   snapshot.runtime.worker = 'unavailable';
   await mountWith(snapshot);
   await chooseMenuItem('file.start');
-  expect(screen.getByRole('dialog', { name: 'Cannot start yet' }).textContent).toMatch(
-    /engine|worker/i,
-  );
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Cannot start yet');
+  expect(alert.textContent).toMatch(/engine|worker/i);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('asks for a task before applying a preset', async () => {
   await mountWith(readySnapshot());
   await chooseMenuItem('preset.quick');
-  expect(screen.getByRole('dialog', { name: 'Choose a task' }).textContent).toContain(
-    'Choose a task before applying a preset.',
-  );
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Choose a task before applying a preset.');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('does not ask for a catalog model under Your own file', async () => {
@@ -10417,9 +10429,11 @@ describe('first-launch setup screen', () => {
     );
 
     await chooseMenuItem('file.start');
-    const blocked = await screen.findByRole('dialog', { name: 'Cannot start yet' });
+    const blocked = await screen.findByRole('alert');
+    expect(blocked.textContent).toContain('Cannot start yet');
     expect(blocked.textContent).not.toContain('not ready yet');
     expect(blocked.textContent).toMatch(/could not start|unavailable/i);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
@@ -12350,11 +12364,13 @@ describe('custom checkpoint library', () => {
     await openGreen2UpscalerLibrary(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Could not choose the model' });
-    expect(
-      within(dialog).getByText('garbage_model.pth is not a model file LocalSR can read.'),
-    ).toBeTruthy();
-    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    const libraryDialog = screen.getByRole('dialog', { name: 'Model library' });
+    const inlineAlert = await within(libraryDialog).findByRole('alert');
+    expect(inlineAlert.textContent).toContain('Could not choose the model');
+    expect(inlineAlert.textContent).toContain(
+      'garbage_model.pth is not a model file LocalSR can read.',
+    );
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(
       api.saveSettings.mock.calls.some(
         (call) =>
@@ -16208,8 +16224,10 @@ describe('Quick and Best shortcuts in Edit', () => {
     const sw = screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
     expect(sw.checked).toBe(true);
     await chooseMenuItem('preset.best');
-    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
-    expect(dialog.textContent).not.toContain('Choose a task');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('No Quick or Best here');
+    expect(alert.textContent).not.toContain('Choose a task');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(sw.checked).toBe(true);
   });
 
@@ -16217,8 +16235,10 @@ describe('Quick and Best shortcuts in Edit', () => {
     const snapshot = qualitySnapshot(16, ['model', 'file'], 'flux2_klein_4b_q4_0');
     await mountWith(snapshot);
     await chooseMenuItem('preset.quick');
-    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
-    expect(dialog.textContent).not.toContain('Choose a task');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('No Quick or Best here');
+    expect(alert.textContent).not.toContain('Choose a task');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
@@ -21439,10 +21459,9 @@ describe('Image sequence as a video', () => {
   it('an engine that cannot open a sequence says so and calls nothing', async () => {
     await mountWith(sequenceSnapshot({}, false));
     await chooseMenuItem('file.open-sequence-folder');
-    const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText(/This engine cannot open image sequences\. Update LocalSR\./),
-    ).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('This engine cannot open image sequences. Update LocalSR.');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.importImageSequence).not.toHaveBeenCalled();
   });
 
@@ -21452,9 +21471,10 @@ describe('Image sequence as a video', () => {
     );
     await mountWith(sequenceSnapshot());
     await chooseMenuItem('file.open-sequence-frame');
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
-    expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not open the image sequence');
+    expect(alert.textContent).toContain('Wait for the current queue to finish');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('disables frame interpolation options with PNG 16-bit sequence and blocks Start when both are set', async () => {
@@ -21520,10 +21540,11 @@ describe('Image sequence as a video', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
 
     await chooseMenuItem('file.start');
-    const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText('Turn off added frames first: they work on 8-bit pictures.'),
-    ).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'Turn off added frames first: they work on 8-bit pictures.',
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.startJobs).not.toHaveBeenCalled();
   });
@@ -23587,11 +23608,12 @@ describe('ui3 fixes', () => {
     const removeBtn = screen.getByRole('button', { name: 'Remove two_faces.jpg' });
     expect(removeBtn.getAttribute('aria-disabled')).toBe('true');
     await user.click(removeBtn);
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('Could not remove the item');
-    expect(dialog.textContent).toContain(
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not remove the item');
+    expect(alert.textContent).toContain(
       'Cannot remove while it is running. Cancel the run instead.',
     );
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.removeMedia).not.toHaveBeenCalled();
   });
 });

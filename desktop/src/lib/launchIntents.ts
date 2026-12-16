@@ -1,7 +1,6 @@
 import { tick as svelteTick } from 'svelte';
 import * as defaultApi from './api';
 import { toLowerCaseLocale } from './i18n/format';
-import { errorMessageText } from './plainError';
 import type { AppSnapshot, LaunchIntent, MediaItem, Recipe, UiSettings } from './types';
 
 export type AutoStartVerdict = 'wait' | 'missing' | 'drop' | 'ready';
@@ -156,7 +155,10 @@ interface LaunchIntentsDeps {
   tick?: () => Promise<void>;
   autoStartDelayMs?: number;
   getContext: () => LaunchIntentsContext;
+  /** Used strictly for the untrusted request file approval decision dialog. */
   showModal: (title: string, message: string) => void;
+  /** Routes errors and non-decision notices to Level 2 inline alerts. */
+  reportError: (title: string, error: unknown, options?: { message?: string }) => void;
   setModalDetails: (details: string[]) => void;
   setModalConfirm: (confirm: LaunchIntentsModalConfirm | null) => void;
   setMainTab: (tab: 'preview' | 'compare') => void;
@@ -239,7 +241,7 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
       interpolationReady: ctx.interpolationReady,
       stepsReady: ctx.stepsReady,
     });
-    if (notice) deps.showModal(notice.title, notice.message);
+    if (notice) deps.reportError(notice.title, '', { message: notice.message });
     return verdict;
   }
 
@@ -260,12 +262,12 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
           try {
             await applyLaunchIntent(intent);
           } catch (error) {
-            deps.showModal('Could not open requested media', errorMessageText(error));
+            deps.reportError('Could not open requested media', error);
           }
         }
       }
     } catch (error) {
-      deps.showModal('Could not open requested media', errorMessageText(error));
+      deps.reportError('Could not open requested media', error);
     } finally {
       setHandling(false);
       if (state.queuedLaunchIntake && !state.startingRequest) {
@@ -279,16 +281,16 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
 
   async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
     if (intent.refused) {
-      deps.showModal('Request not taken', intent.refused);
+      deps.reportError('Request not taken', '', { message: intent.refused });
       return;
     }
     if (intent.untrusted_run_file) {
       const requestId = intent.untrusted_request_id;
       if (!requestId || !intent.files.length) {
-        deps.showModal(
-          'Request file opened',
-          'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
-        );
+        deps.reportError('Request file opened', '', {
+          message:
+            'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
+        });
         return;
       }
       deps.showModal(
@@ -320,13 +322,12 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
               }
               if (!deps.getContext().workLocked) deps.ensureTaskMatchesSelection();
             } else {
-              deps.showModal(
-                'No photos were added',
-                'None of the paths in this request file were eligible local photo files.',
-              );
+              deps.reportError('No photos were added', '', {
+                message: 'None of the paths in this request file were eligible local photo files.',
+              });
             }
           } catch (error) {
-            deps.showModal('Could not add photos from request file', String(error));
+            deps.reportError('Could not add photos from request file', error);
           }
         },
       });
@@ -371,7 +372,9 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
             (recipe) => toLowerCaseLocale(recipe.name) === toLowerCaseLocale(intent.recipe ?? ''),
           );
         if (!matched) {
-          deps.showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
+          deps.reportError('Recipe not found', '', {
+            message: `No saved recipe named “${intent.recipe}” exists.`,
+          });
           // A request file's own start is dropped; other requests keep theirs.
           if (!intent.launch_id) continueWithoutAutoStart();
           return;
@@ -392,14 +395,16 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
           ? [beforeAutoStart.selectedMedia]
           : [];
     if (!candidates.length) {
-      deps.showModal('Nothing to start', 'The launch request did not contain compatible media.');
+      deps.reportError('Nothing to start', '', {
+        message: 'The launch request did not contain compatible media.',
+      });
       return;
     }
     if (new Set(candidates.map((media) => media.kind)).size > 1) {
-      deps.showModal(
-        'Mixed media needs two runs',
-        'Images and videos use different tasks. They were added safely; choose one media type and start it from LocalSR.',
-      );
+      deps.reportError('Mixed media needs two runs', '', {
+        message:
+          'Images and videos use different tasks. They were added safely; choose one media type and start it from LocalSR.',
+      });
       return;
     }
     if (candidates.length > 1 && !beforeAutoStart.workLocked) {

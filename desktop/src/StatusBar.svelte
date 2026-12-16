@@ -3,6 +3,7 @@
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import Progress from './Progress.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import { formatBytes } from './lib/format';
   import { t } from './lib/i18n';
   import { resultActionLabels, trashName } from './lib/outputFormats';
@@ -121,8 +122,27 @@
     text: string;
     title?: string;
     role?: 'status' | 'alert';
+    isError?: boolean;
     action?: { label: string; title?: string; onClick: () => void };
   };
+
+  function actionErrorLine2(err: ActionError): Line2 {
+    const text = formatActionErrorLine(err);
+    const hasDetails = Boolean(err.details || err.context);
+    return {
+      text,
+      title: text,
+      role: 'alert',
+      isError: true,
+      action:
+        hasDetails && actions.showActionErrorDetails
+          ? {
+              label: $t('common.details'),
+              onClick: () => actions.showActionErrorDetails?.(),
+            }
+          : undefined,
+    };
+  }
 
   function trashErrorLine2(err: TrashErrorState): Line2 {
     const platform = systemPlatform();
@@ -133,6 +153,7 @@
         text,
         title: text,
         role: 'alert',
+        isError: true,
         action: {
           label: resultActionLabels(err.path, fileManagerName(platform)).reveal,
           onClick: () => void actions.revealTrashError?.(),
@@ -144,6 +165,7 @@
         text,
         title: text,
         role: 'alert',
+        isError: true,
         action: {
           label: 'Try again',
           onClick: () => void actions.retryTrashError?.(),
@@ -154,8 +176,9 @@
       text,
       title: text,
       role: 'alert',
+      isError: true,
       action: {
-        label: 'Details',
+        label: $t('common.details'),
         onClick: () => actions.showTrashErrorDetails?.(),
       },
     };
@@ -163,6 +186,9 @@
 
   $: line2 = ((): Line2 => {
     if (view.booting || view.startingEngine) return { text: '' };
+    if (view.actionError) {
+      return actionErrorLine2(view.actionError);
+    }
     if (view.livePreviewWarning) {
       const text = `Preview warning: ${view.livePreviewWarning} Processing continues normally.`;
       return { text, title: text, role: 'status' };
@@ -481,15 +507,20 @@
     {/if}
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
-      <div class="status-line-2">
-        <span class="status-detail" role={line2.role} title={line2.title}
-          >{line2.text}{#if line2.action}{' '}<button
-              class="link-button"
-              type="button"
-              title={line2.action.title}
-              on:click={line2.action.onClick}>{line2.action.label}</button
-            >{/if}</span
-        >
+      <div class="status-line-2" role={line2.action ? line2.role : undefined}>
+        {#if line2.isError}<span class="status-alert-icon" aria-hidden="true"
+            ><Icon name="alert" size={12} /></span
+          >{/if}<span
+          class="status-detail"
+          class:is-error={line2.isError}
+          role={line2.action ? undefined : line2.role}
+          title={line2.title}>{line2.text}</span
+        >{#if line2.action}<button
+            class="link-button status-detail-action"
+            type="button"
+            title={line2.action.title}
+            on:click={line2.action.onClick}>{line2.action.label}</button
+          >{/if}
       </div>
     </div>
   </div>

@@ -32,6 +32,9 @@
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
   import Dialog from './Dialog.svelte';
+  import InlineMessage from './InlineMessage.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
+  import { plainError } from './lib/plainError';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { privacyCopy } from './lib/privacyCopy';
@@ -83,6 +86,8 @@
   export let linuxMenuOffer = false;
   export let linuxMenuInstalled = false;
   export let linuxMenuBusy = false;
+  export let actionError: ActionError | null = null;
+  export let onShowErrorDetails: ((error: ActionError) => void) | undefined = undefined;
   /** A portable copy's data folder (the snapshot's `portable`); null for an installed copy. */
   export let portable: PortableInfo | null = null;
   export let setPreference: (
@@ -264,7 +269,7 @@
         ffmpegNote = $t('settings.storage.ffmpeg.noneFound');
       }
     } catch (error) {
-      ffmpegNote = String(error);
+      ffmpegNote = plainError(error).message;
     }
   }
 
@@ -276,7 +281,7 @@
         ffmpegNote = '';
       }
     } catch (error) {
-      ffmpegNote = String(error);
+      ffmpegNote = plainError(error).message;
     }
   }
 </script>
@@ -325,6 +330,19 @@
       role="tabpanel"
       aria-labelledby={`settings-tab-${section}`}
     >
+      {#if actionError}
+        {@const activeError = actionError}
+        <div class="sheet-action-error">
+          <InlineMessage
+            raw={activeError.details || activeError.message}
+            message={formatActionErrorLine(activeError)}
+            context={activeError.context ?? ''}
+            onDetails={onShowErrorDetails && (activeError.details || activeError.context)
+              ? () => onShowErrorDetails?.(activeError)
+              : undefined}
+          />
+        </div>
+      {/if}
       {#if settingsLocked}
         <p class="settings-lock-note" id="settings-lock-note" role="status">
           {$t('settings.lockNote')}

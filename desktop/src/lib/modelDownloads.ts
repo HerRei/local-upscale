@@ -64,7 +64,7 @@ interface ModelDownloadsOptions {
   setPreparation: (patch: Partial<PreparationState>) => void;
   clearStartAfterDownload: (modelId?: string) => void;
   refresh: () => Promise<void>;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown, options?: { message?: string }) => void;
   attempt: (title: string, run: () => Promise<unknown>) => Promise<void>;
 }
 
@@ -95,7 +95,7 @@ export function createModelDownloads({
   setPreparation,
   clearStartAfterDownload,
   refresh,
-  showModal,
+  reportError,
   attempt,
 }: ModelDownloadsOptions) {
   const downloadErrors = writable<Record<string, string>>({});
@@ -399,7 +399,9 @@ export function createModelDownloads({
     }
     accepted ??= hasAcceptedTerms(target.model_id);
     if (target.terms_acceptance_required && !accepted) {
-      showModal('Review the model terms', 'Confirm the model-specific license before downloading.');
+      reportError('Review the model terms', '', {
+        message: 'Confirm the model-specific license before downloading.',
+      });
       return;
     }
     if (target.automated_download_allowed) {
@@ -438,7 +440,7 @@ export function createModelDownloads({
       }
       downloadErrors.update((errors) => ({ ...errors, [target.model_id]: message }));
       if (!target.automated_download_allowed) {
-        showModal('Import failed', message);
+        reportError('Import failed', error);
         return;
       }
       recordDownloadFailure(target.model_id, error, fromLibrary);

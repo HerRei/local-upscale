@@ -15,7 +15,7 @@ export type HostNoticesApi = Pick<
 export interface HostNoticesDeps {
   getSnapshot: () => AppSnapshot;
   onSnapshot: (next: AppSnapshot) => void;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown) => void;
   api?: HostNoticesApi;
 }
 
@@ -51,7 +51,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
         settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
       });
     } catch (error) {
-      deps.showModal(translate('notices.linuxMenu.addFailed'), String(error));
+      deps.reportError(translate('notices.linuxMenu.addFailed'), error);
     } finally {
       setBusy(false);
     }
@@ -69,7 +69,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
         settings: { ...snapshot.settings, linux_menu_prompt_dismissed: true },
       });
     } catch (error) {
-      deps.showModal(translate('notices.linuxMenu.removeFailed'), String(error));
+      deps.reportError(translate('notices.linuxMenu.removeFailed'), error);
     } finally {
       setBusy(false);
     }
@@ -85,7 +85,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
     if (api.isTauri()) {
       await api
         .dismissLinuxMenuPrompt()
-        .catch((error) => deps.showModal(translate('notices.saveSettingsFailed'), String(error)));
+        .catch((error) => deps.reportError(translate('notices.saveSettingsFailed'), error));
     }
   }
 
@@ -101,7 +101,7 @@ export function createHostNotices(deps: HostNoticesDeps): HostNoticesController 
     if (api.isTauri()) {
       await api
         .dismissGpuDownloadNotice()
-        .catch((error) => deps.showModal(translate('notices.saveSettingsFailed'), String(error)));
+        .catch((error) => deps.reportError(translate('notices.saveSettingsFailed'), error));
     }
   }
 

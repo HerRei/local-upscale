@@ -74,7 +74,7 @@ function setup() {
   };
   const callbacks = {
     refresh: vi.fn(async () => {}),
-    showModal: vi.fn(),
+    reportError: vi.fn(),
     updateSettings: vi.fn(),
     onMainTab: vi.fn(() => (app.mainTab = 'preview')),
     onPage: vi.fn(),

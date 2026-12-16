@@ -23,6 +23,8 @@
   import { formatBytes } from './lib/format';
   import { activeLocale, formatNumber, t } from './lib/i18n';
   import Dialog from './Dialog.svelte';
+  import InlineMessage from './InlineMessage.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import type { CapabilityInfo, CustomEditModel, DeviceInfo, EditModel } from './lib/types';
 
   export let initial: CustomEditModel | undefined = undefined;
@@ -35,6 +37,8 @@
   export let chooseRuntime: () => Promise<void>;
   export let saved: () => Promise<void>;
   export let close: () => void;
+  export let actionError: ActionError | null = null;
+  export let onShowErrorDetails: ((error: ActionError) => void) | undefined = undefined;
 
   function initialSizes(): Record<string, number> {
     if (!initial || !customModel || initial.family !== customModel.family) return {};
@@ -501,7 +505,17 @@
   {/if}
 
   {#if errorMessage}
-    <p class="download-error" role="alert">{errorMessage}</p>
+    <InlineMessage raw={errorMessage} />
+  {:else if actionError}
+    {@const activeError = actionError}
+    <InlineMessage
+      raw={activeError.details || activeError.message}
+      message={formatActionErrorLine(activeError)}
+      context={activeError.context ?? ''}
+      onDetails={onShowErrorDetails && (activeError.details || activeError.context)
+        ? () => onShowErrorDetails?.(activeError)
+        : undefined}
+    />
   {/if}
 
   <div class="modal-actions">

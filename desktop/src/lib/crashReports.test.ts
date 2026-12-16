@@ -36,7 +36,7 @@ describe('createCrashReports', () => {
     });
     const controller = createCrashReports({
       api,
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal: vi.fn(),
     });
 
@@ -59,7 +59,7 @@ describe('createCrashReports', () => {
     const closeModal = vi.fn();
     const controller = createCrashReports({
       api,
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal,
     });
     controller.reportHappened.set('stale note');
@@ -98,7 +98,7 @@ describe('createCrashReports', () => {
     });
     const controller = createCrashReports({
       api,
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal: vi.fn(),
     });
 
@@ -107,7 +107,7 @@ describe('createCrashReports', () => {
     expect(get(controller.reportOpen)).toBe(true);
     expect(get(controller.reportLoading)).toBe(false);
     expect(get(controller.reportDiagnostics)).toBe('');
-    expect(get(controller.reportMessage)).toBe('Error: host refused diagnostics');
+    expect(get(controller.reportMessage)).toBe('host refused diagnostics');
   });
 
   it('reviews the newest stored crash with redacted summary and JSON body, and no-ops when empty', async () => {
@@ -118,7 +118,7 @@ describe('createCrashReports', () => {
     const closeModal = vi.fn();
     const controller = createCrashReports({
       api,
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal,
     });
 
@@ -146,17 +146,17 @@ describe('createCrashReports', () => {
     expect(get(controller.reportLoading)).toBe(false);
   });
 
-  it('discards the newest crash and refreshes, or reports errors via showModal', async () => {
+  it('discards the newest crash and refreshes, or reports errors via reportError', async () => {
     const crash = sampleCrash();
     const listCrashReports = vi
       .fn<() => Promise<StoredCrashReport[]>>()
       .mockResolvedValueOnce([crash])
       .mockResolvedValueOnce([]);
     const deleteCrashReport = vi.fn(async () => undefined);
-    const showModal = vi.fn();
+    const reportError = vi.fn();
     const controller = createCrashReports({
       api: makeApi({ listCrashReports, deleteCrashReport }),
-      showModal,
+      reportError,
       closeModal: vi.fn(),
     });
 
@@ -170,36 +170,37 @@ describe('createCrashReports', () => {
     expect(deleteCrashReport).toHaveBeenCalledWith(crash.id);
     expect(get(controller.crashReports)).toEqual([]);
     expect(get(controller.crashNotice)).toBe(false);
-    expect(showModal).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
 
+    const lockErr = new Error('disk locked');
     const failingController = createCrashReports({
       api: makeApi({
         listCrashReports: vi.fn(async () => [crash]),
         deleteCrashReport: vi.fn(async () => {
-          throw new Error('disk locked');
+          throw lockErr;
         }),
       }),
-      showModal,
+      reportError,
       closeModal: vi.fn(),
     });
     await failingController.refreshCrashReports();
     failingController.crashNotice.set(true);
 
     await failingController.discardCrash();
-    expect(showModal).toHaveBeenCalledWith('Could not delete report', 'Error: disk locked');
+    expect(reportError).toHaveBeenCalledWith('Could not delete report', lockErr);
     expect(get(failingController.crashNotice)).toBe(true);
   });
 
-  it('removes all crashes and refreshes, or reports errors via showModal', async () => {
+  it('removes all crashes and refreshes, or reports errors via reportError', async () => {
     const deleteAllCrashReports = vi.fn(async () => undefined);
     const listCrashReports = vi
       .fn<() => Promise<StoredCrashReport[]>>()
       .mockResolvedValueOnce([sampleCrash()])
       .mockResolvedValueOnce([]);
-    const showModal = vi.fn();
+    const reportError = vi.fn();
     const controller = createCrashReports({
       api: makeApi({ listCrashReports, deleteAllCrashReports }),
-      showModal,
+      reportError,
       closeModal: vi.fn(),
     });
 
@@ -211,17 +212,18 @@ describe('createCrashReports', () => {
     expect(get(controller.crashReports)).toEqual([]);
     expect(get(controller.crashNotice)).toBe(false);
 
+    const permErr = new Error('permission denied');
     const failingController = createCrashReports({
       api: makeApi({
         deleteAllCrashReports: vi.fn(async () => {
-          throw new Error('permission denied');
+          throw permErr;
         }),
       }),
-      showModal,
+      reportError,
       closeModal: vi.fn(),
     });
     await failingController.removeAllCrashes();
-    expect(showModal).toHaveBeenCalledWith('Could not delete reports', 'Error: permission denied');
+    expect(reportError).toHaveBeenCalledWith('Could not delete reports', permErr);
   });
 
   it('opens a bug report URL with optional diagnostics and deletes a reviewed crash afterwards', async () => {
@@ -234,7 +236,7 @@ describe('createCrashReports', () => {
     const openBugReport = vi.fn<(url: string) => Promise<void>>(async () => undefined);
     const controller = createCrashReports({
       api: makeApi({ listCrashReports, deleteCrashReport, openBugReport }),
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal: vi.fn(),
     });
 
@@ -275,7 +277,7 @@ describe('createCrashReports', () => {
 
     const controller = createCrashReports({
       api,
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal: vi.fn(),
     });
 
@@ -294,7 +296,7 @@ describe('createCrashReports', () => {
 
     openBugReport.mockRejectedValueOnce(new Error('browser launch failed'));
     await controller.openReport('0.8.0-beta');
-    expect(get(controller.reportMessage)).toBe('Error: browser launch failed');
+    expect(get(controller.reportMessage)).toBe('browser launch failed');
   });
 
   it('keeps an edited Crash: title, maps macOS platform, and handles non-JSON diagnostics', async () => {
@@ -305,7 +307,7 @@ describe('createCrashReports', () => {
         listCrashReports: vi.fn(async () => [crash]),
         openBugReport,
       }),
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       closeModal: vi.fn(),
     });
 

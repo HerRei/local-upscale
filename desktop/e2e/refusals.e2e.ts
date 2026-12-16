@@ -4,7 +4,7 @@ import { answer, hostCalls, refuse } from './fake-host';
 import { webpTooBig, withOutputs } from './fixtures';
 
 // The host refuses a command (an unsupported file, a queue that just became busy). The
-// window says so in a dialog instead of doing nothing.
+// window says so in a Level 2 status-bar alert with Details on demand instead of an OK-only modal.
 test.describe('a refused host call', () => {
   test.beforeEach(async ({ page }) => {
     await openApp(page, { ...withOutputs, photos: 3 });
@@ -15,30 +15,45 @@ test.describe('a refused host call', () => {
     await answer(page, 'choose_media_files', ['/fixture/photo.heic']);
     await refuse(page, 'add_media', 'unsupported media file type');
     await page.getByRole('button', { name: 'Add files…' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not add files');
-    await expect(page.getByRole('dialog')).toContainText('unsupported media file type');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const bar = page.locator('footer.status-bar');
+    const alert = bar.getByRole('alert');
+    await expect(alert).toContainText('Could not add files');
+    await expect(alert).toContainText('unsupported media file type');
+    await bar.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Could not add files' });
+    await expect(dialog).toContainText('unsupported media file type');
+    await expect(dialog.getByRole('button', { name: 'Copy details' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   });
 
   test('Add folder… names the problem', async ({ page }) => {
     await answer(page, 'choose_media_folder', '/fixture/folder');
     await refuse(page, 'add_folder', 'Permission denied (os error 13)');
     await page.getByRole('button', { name: 'Add folder…' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not add the folder');
-    await expect(page.getByRole('dialog')).toContainText('Permission denied');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const alert = page.locator('footer.status-bar').getByRole('alert');
+    await expect(alert).toContainText('Could not add the folder');
+    await expect(alert).toContainText('Permission denied');
   });
 
   test('clicking an item names the problem', async ({ page }) => {
     await refuse(page, 'select_media', 'media item not found');
     await page.getByRole('button', { name: /^Alpine lake 3\.jpg/ }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not select the item');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(
+      'Could not select the item',
+    );
   });
 
   test('Remove names the problem and keeps the item', async ({ page }) => {
     await refuse(page, 'remove_media', 'wait for the current queue to finish');
     await page.getByRole('button', { name: 'Remove Alpine lake 3.jpg' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('Could not remove the item');
-    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(
+      'Could not remove the item',
+    );
     await expect(page.getByRole('button', { name: /^Alpine lake 3\.jpg/ })).toBeVisible();
   });
 });
@@ -56,11 +71,18 @@ test.describe('an engine the host gave up on', () => {
     await expect(bar.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   });
 
-  test('a refusal is shown in a dialog', async ({ page }) => {
+  test('a refusal is shown in the status bar with Details on demand', async ({ page }) => {
     await refuse(page, 'retry_engine', 'the inference engine is not waiting to be tried again');
     await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not restart the engine');
-    await expect(page.getByRole('dialog')).toContainText('not waiting to be tried again');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const bar = page.locator('footer.status-bar');
+    const alert = bar.getByRole('alert');
+    await expect(alert).toContainText('Could not restart the engine');
+    await expect(alert).toContainText('not waiting to be tried again');
+    await bar.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Could not restart the engine' });
+    await expect(dialog).toContainText('not waiting to be tried again');
+    await expect(dialog.getByRole('button', { name: 'Copy details' })).toBeVisible();
   });
 });
 

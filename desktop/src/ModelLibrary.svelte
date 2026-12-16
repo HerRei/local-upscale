@@ -92,6 +92,7 @@
   import { timeText } from './lib/timeText';
   import { measurement } from './lib/improveEstimate';
   import Dialog from './Dialog.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import { fitLine, runsOnAccelerator } from './lib/neuralEngine';
   import { shownFit } from './lib/fixRows';
   import {
@@ -214,6 +215,8 @@
   export let chooseCustom: () => Promise<void>;
   export let selectCustomModel: (path: string) => void = () => {};
   export let renameCustomModel: (path: string, name: string) => void = () => {};
+  export let actionError: ActionError | null = null;
+  export let onShowErrorDetails: ((error: ActionError) => void) | undefined = undefined;
   let renamingPath = '';
   let customName = '';
   export let openCustomEdit: () => void = () => {};
@@ -1895,6 +1898,19 @@
       >
     </div>
   </div>
+  {#if actionError}
+    {@const activeError = actionError}
+    <div class="sheet-action-error">
+      <InlineMessage
+        raw={activeError.details || activeError.message}
+        message={formatActionErrorLine(activeError)}
+        context={activeError.context ?? ''}
+        onDetails={onShowErrorDetails && (activeError.details || activeError.context)
+          ? () => onShowErrorDetails?.(activeError)
+          : undefined}
+      />
+    </div>
+  {/if}
   {#if modelDirectoryMissing}
     <section
       class="library-downloads"

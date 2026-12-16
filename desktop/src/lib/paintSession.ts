@@ -1,6 +1,7 @@
 import { tick } from 'svelte';
 import { get, readonly, writable } from 'svelte/store';
 import * as api from './api';
+import { plainError } from './plainError';
 import type { PatchStepId } from './enhancePanel';
 import { TEXT_STEP } from './finishRows';
 import { fillBlock, REMOVE_STEP, type RemoveMethod } from './fixRows';
@@ -81,7 +82,7 @@ interface PaintSessionOptions {
   /** Read the current App values at the point an action needs them. */
   read: () => PaintSessionView;
   refresh: () => Promise<void>;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown) => void;
   updateSettings: (patch: Partial<UiSettings>) => void;
   onMainTab: (tab: 'preview') => void;
   onPage: (page: 'preview') => void;
@@ -94,7 +95,7 @@ const PAINT_SAVE_DELAY = 300;
 export function createPaintSession({
   read,
   refresh,
-  showModal,
+  reportError,
   updateSettings,
   onMainTab,
   onPage,
@@ -254,7 +255,7 @@ export function createPaintSession({
       await api.setStepStrokes(photo.id, step, []);
       await refresh();
     } catch (error) {
-      showModal('Could not keep the marks', String(error));
+      reportError('Could not keep the marks', error);
     }
   }
 
@@ -267,7 +268,7 @@ export function createPaintSession({
       if (!histories[key]) paintHistories.set({ ...histories, [key]: emptyHistory(strokes) });
     } catch (error) {
       void endPainting(false);
-      showModal('Could not open the marks', String(error));
+      reportError('Could not open the marks', error);
     }
   }
 
@@ -359,7 +360,7 @@ export function createPaintSession({
       answeredSearches.update((answered) => new Set(answered).add(id));
       await refresh();
     } catch (error) {
-      searches.update((state) => failSearch(state, id, String(error).replace(/^Error: /, '')));
+      searches.update((state) => failSearch(state, id, plainError(error).message));
     }
     // What was painted while it looked goes to the host now.
     const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
@@ -390,7 +391,7 @@ export function createPaintSession({
         foundMask.set('');
         foundBoxes.set([]);
       }
-      showModal('Could not show the found marks', String(error));
+      reportError('Could not show the found marks', error);
     }
   }
 
@@ -398,7 +399,7 @@ export function createPaintSession({
     try {
       await api.cancelFindMarks();
     } catch (error) {
-      showModal('Could not stop the search', String(error));
+      reportError('Could not stop the search', error);
     }
   }
 
@@ -409,7 +410,7 @@ export function createPaintSession({
       await api.clearFoundMarks(photo.id);
       await refresh();
     } catch (error) {
-      showModal('Could not take the marks off', String(error));
+      reportError('Could not take the marks off', error);
     }
   }
 
@@ -424,7 +425,7 @@ export function createPaintSession({
       stampSearches.update((current) => answerStampSearch(current, id, answer));
       if (removeFindDetectorMissing) await refresh();
     } catch (error) {
-      stampSearches.update((current) => failStampSearch(current, id, String(error)));
+      stampSearches.update((current) => failStampSearch(current, id, plainError(error).message));
     }
   }
 
@@ -432,7 +433,7 @@ export function createPaintSession({
     try {
       await api.cancelFindStamps();
     } catch (error) {
-      showModal('Could not stop the search', String(error));
+      reportError('Could not stop the search', error);
     }
   }
 
@@ -481,7 +482,7 @@ export function createPaintSession({
       await api.setStepStrokes(id, targetStep(target), history.strokes);
       await refresh();
     } catch (error) {
-      showModal('Could not keep the marks', String(error));
+      reportError('Could not keep the marks', error);
     }
   }
 

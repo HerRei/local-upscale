@@ -137,8 +137,8 @@ test.describe('removing while a queue runs', () => {
     await expect(running).toHaveAttribute('aria-disabled', 'true');
     await expect(running).toHaveAttribute('title', sentence);
     await running.click({ force: true });
-    await expect(page.getByRole('dialog')).toContainText(sentence);
-    await page.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(sentence);
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await page.getByRole('button', { name: 'More media actions' }).click();
     const clear = page.getByRole('menuitem', { name: 'Clear' });
@@ -165,7 +165,8 @@ test.describe('removing while a queue runs', () => {
     await openApp(page, queue);
     await refuse(page, 'remove_media', sentence);
     await page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' }).click();
-    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('footer.status-bar').getByRole('alert')).toContainText(sentence);
   });
 });
 
@@ -395,13 +396,20 @@ test('F-3: open photo lands in Split at last divider keeping pan/zoom; backgroun
   expect(zoomedReadout).not.toBe('100%');
 
   await page.getByRole('radio', { name: 'Original' }).click();
-  await expect(page.getByRole('radio', { name: 'Original' })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: 'Original' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
 
   // Run photo 1 and finish it: lands in Split at movedDivider keeping zoomedReadout.
   await emit(page, 'worker-message', { type: 'job_started', data: { job_id: 'job-photo-1' } });
   await emit(page, 'worker-message', {
     type: 'job_completed',
-    data: { job_id: 'job-photo-1', media_id: 'photo-1', output_path: '/fixture/results/job-photo-1.png' },
+    data: {
+      job_id: 'job-photo-1',
+      media_id: 'photo-1',
+      output_path: '/fixture/results/job-photo-1.png',
+    },
   });
   await expect(page.getByRole('radio', { name: 'Split' })).toHaveAttribute('aria-checked', 'true');
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBe(movedDivider);

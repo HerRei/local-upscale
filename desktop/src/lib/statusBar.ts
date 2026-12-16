@@ -1,3 +1,4 @@
+import type { ActionError } from './actionError';
 import type { DownloadLine } from './downloadSummary';
 import type { etaView } from './eta-display';
 import type { PendingDownloads } from './plan';
@@ -50,6 +51,7 @@ export interface StatusBarView {
   savedCopyNote: string;
   trashNote?: string;
   trashError?: TrashErrorState | null;
+  actionError?: ActionError | null;
   trashName?: string;
   canTrashResult?: boolean;
   trashingResult?: boolean;
@@ -131,6 +133,7 @@ export interface StatusBarActions {
   retryTrashError?: () => Promise<void>;
   revealTrashError?: () => Promise<void>;
   showTrashErrorDetails?: () => void;
+  showActionErrorDetails?: () => void;
   addToQueue: (all: boolean) => Promise<void>;
   cancelSelectedImage: () => Promise<void>;
   cancelWork: () => Promise<void>;
