@@ -4242,9 +4242,15 @@
     const syncWindowSize = (): void => {
       windowWidth = window.innerWidth;
       windowHeight = window.innerHeight;
+      const next = layoutFor(windowWidth, settings.interface_scale);
+      document.documentElement.dataset.layout = next.mode;
+      document.documentElement.dataset.mediaTabs = next.mediaTabs;
     };
     syncWindowSize();
     window.addEventListener('resize', syncWindowSize);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWindowSize) : null;
+    resizeObserver?.observe(document.documentElement);
     window.addEventListener('keydown', appShortcutKeyDown);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
@@ -4395,6 +4401,7 @@
       startEstimate.dispose();
       editEstimate.dispose();
       window.removeEventListener('resize', syncWindowSize);
+      resizeObserver?.disconnect();
       window.removeEventListener('keydown', appShortcutKeyDown);
       for (const unlisten of unlisteners) unlisten();
     };

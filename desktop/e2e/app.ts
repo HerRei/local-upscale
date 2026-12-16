@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { layoutFor } from '../src/lib/layoutMode';
 import { installFakeHost, type Scenario } from './fake-host';
 
 export type Pane = 'media' | 'preview' | 'enhance';
@@ -33,9 +34,24 @@ export async function isCompactLayout(page: Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.getAttribute('data-layout') !== 'wide');
 }
 
+/** Wait until root `data-layout` reflects the current viewport width and UI scale. */
+export async function waitForLayout(page: Page): Promise<void> {
+  const { width, scale } = await page.evaluate(() => {
+    const raw = getComputedStyle(document.querySelector('.app-shell') ?? document.documentElement)
+      .getPropertyValue('--ui-scale')
+      .trim();
+    return { width: window.innerWidth, scale: Math.round((Number.parseFloat(raw) || 1) * 100) };
+  });
+  const expectedMode = layoutFor(width, scale).mode;
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.getAttribute('data-layout')))
+    .toBe(expectedMode);
+}
+
 /** In compact layouts the panes switch behind the Workspace navigation. */
 export async function showPane(page: Page, pane: Pane): Promise<void> {
   const label = { media: 'Media', preview: 'Viewer', enhance: 'Enhance' }[pane];
+  await waitForLayout(page);
   const button = page
     .getByRole('navigation', { name: 'Workspace' })
     .getByRole('button', { name: label, exact: true });

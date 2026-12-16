@@ -2460,6 +2460,12 @@ select:focus-visible {
   .paint-action {
     padding: 0 var(--space-2);
   }
+  .paint-bar .paint-tail {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-wrap: nowrap;
+  }
   .paint-bar .paint-done {
     padding: 0 var(--space-3);
   }

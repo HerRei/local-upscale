@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp } from './app';
+import { openApp, waitForLayout } from './app';
 import { emit, hostCalls } from './fake-host';
 import { ready, videoUnfinished, withLongDetails, withUnfinished } from './fixtures';
 
@@ -45,6 +45,7 @@ async function expectOver(marks: Locator, stage: Locator): Promise<void> {
 
 /** Below 920 px the panes are pages; the Media button also carries the number of inputs. */
 async function showPane(page: Page, pane: 'media' | 'preview'): Promise<void> {
+  await waitForLayout(page);
   const button = page
     .getByRole('navigation', { name: 'Workspace' })
     .getByRole('button', { name: pane === 'media' ? /^Media/ : 'Viewer' });

@@ -513,14 +513,20 @@ test('Find marks: the popover is inside the window and the bar keeps ? and Done 
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
   await page.keyboard.press('Escape');
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
   const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
   const box = (await bar.boundingBox())!;
   const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const help = (await bar.getByRole('button', { name: 'About Dust & scratches' }).boundingBox())!;
-  expect(done.y).toBeLessThan(box.y + 40);
-  expect(help.y).toBeLessThan(box.y + 40);
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(Math.abs(help.y - done.y)).toBeLessThanOrEqual(4);
+  if (viewerBox.width >= 560) {
+    expect(done.y).toBeLessThan(box.y + 40);
+    expect(help.y).toBeLessThan(box.y + 40);
+  } else {
+    expect(box.height).toBeLessThan(84);
+  }
+  expect(box.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
 });
 
 test('Find marks: an erase stroke takes a found mark off at once, and the halo stays', async ({

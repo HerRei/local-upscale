@@ -359,6 +359,7 @@ test.describe('screens @visual', () => {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
     await page.mouse.up();
+    await expect(value.locator('.area-mark')).toHaveCount(1);
     await page.mouse.move(0, 0);
     await shoot(page, 'paint-area');
     await bar.getByRole('button', { name: 'Done' }).click();
