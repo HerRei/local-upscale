@@ -463,9 +463,12 @@ export function recommendedSizeForFamily(
       const model = candidates.find((entry) => entry.model_id === line.model_id);
       return !model?.alternative_to;
     });
-    const pool =
-      nonAlt.length > 0 ? nonAlt : runnable.filter((line) => preferredIds.has(line.model_id));
-    return pool.at(-1)?.model_id;
+    // Opening a family for inspection still starts with its smallest offered standard size
+    // when hardware cannot supply a default for an automatic Edit.
+    return (
+      nonAlt[0]?.model_id ??
+      runnable.filter((line) => preferredIds.has(line.model_id)).at(-1)?.model_id
+    );
   } else if (kind === 'reflection') {
     const candidates = available(snapshot.edit.step_models ?? []).filter((model) =>
       runnableIds.has(model.model_id),
