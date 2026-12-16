@@ -349,6 +349,8 @@ const api = vi.hoisted(() => ({
   ),
   cancelTextDetect: vi.fn(async () => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
+  makeSequenceProxy: vi.fn(async (_mediaId: string) => ({ state: 'making' as const, progress: 0 })),
+  cancelSequenceProxy: vi.fn(async (_mediaId: string) => undefined),
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
   revealResult: vi.fn(async () => undefined),
@@ -1775,6 +1777,8 @@ beforeEach(() => {
   api.getFoundMarks.mockReset().mockResolvedValue([]);
   api.clearFoundMarks.mockReset().mockResolvedValue(undefined);
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
+  api.makeSequenceProxy.mockReset().mockResolvedValue({ state: 'making', progress: 0 });
+  api.cancelSequenceProxy.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
   api.listAllMediaResults.mockReset().mockResolvedValue([]);
@@ -8585,9 +8589,7 @@ describe('Comparing saved results', () => {
       expect(api.openResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
       await user.click(reveal);
       expect(api.revealResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
-      expect(document.querySelector('.comparison-note')?.textContent?.trim()).toBe(
-        'An image sequence is shown by its first frame.',
-      );
+      expect(document.querySelector('.comparison-note')).toBeNull();
     });
 
     it('a file result keeps Open and Reveal and has no sequence note', async () => {
@@ -21789,7 +21791,7 @@ describe('The section preview of a video', () => {
     const items = within(menu).getAllByRole('menuitem');
     expect(items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       'Square on this frame P',
-      'A few seconds of video ⇧P',
+      'Preview section ⇧P',
     ]);
     await user.click(items[1]);
     await waitFor(() => expect(bar()).not.toBeNull());
@@ -22844,7 +22846,7 @@ describe('Square request answers', () => {
       ];
     });
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     await user.click(
       within(screen.getByRole('group', { name: 'Preview section' })).getByRole('button', {
         name: 'Preview',
@@ -22863,13 +22865,13 @@ describe('Square request answers', () => {
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
     const row = screen.getByRole('menuitem', { name: /Square on this frame/ }) as HTMLButtonElement;
     expect(row.disabled).toBe(true);
-    expect(row.getAttribute('title')).toBe('Not available for an image sequence.');
-    // A section is chosen in the player, and a folder of frames does not play.
+    expect(row.getAttribute('title')).toBe('Available when the playback copy is ready.');
+    // A section is chosen in the player, and waits until the playback copy is ready.
     const section = screen.getByRole('menuitem', {
-      name: /A few seconds of video/,
+      name: /Preview section/,
     }) as HTMLButtonElement;
     expect(section.disabled).toBe(true);
-    expect(section.getAttribute('title')).toBe('Not available for an image sequence.');
+    expect(section.getAttribute('title')).toBe('Available when the playback copy is ready.');
   });
 
   it('P on an image sequence does not open a square', async () => {
@@ -22891,7 +22893,7 @@ describe('Square request answers', () => {
     snapshot.catalog.interpolation_models.forEach((model) => (model.installed = false));
     const user = await mountWith(snapshot);
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar).getByRole('button', { name: 'Download 25 MB, then preview' }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('rife_4_26', false));
@@ -22905,7 +22907,7 @@ describe('Square request answers', () => {
     const user = await mountWith(snapshot);
     api.startJobs.mockRejectedValueOnce(new Error('download and verify the selected model first'));
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar).getByRole('button', { name: 'Preview' }));
     await within(bar).findByText('download and verify the selected model first');
@@ -22934,7 +22936,7 @@ describe('Square request answers', () => {
       stateChanged();
     });
     await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
-    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(screen.getByRole('menuitem', { name: /Preview section/ }));
     const bar = () => screen.getByRole('group', { name: 'Preview section' });
     await user.click(within(bar()).getByRole('button', { name: 'Preview' }));
     await pause(400);
@@ -26183,5 +26185,138 @@ describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)',
     await mountRunning(multi);
     expect(document.querySelector('.status-copy strong')?.textContent).toContain('41%');
     expect(document.querySelector('.media-row .queue-state')?.textContent).toContain('41%');
+  });
+});
+
+describe('W-20 and W-22 in App', () => {
+  it('the sequence line is gone after switching to an MP4', async () => {
+    const seq: MediaItem = {
+      id: 'seq-1',
+      path: '/shots/frames',
+      name: 'frames',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 120,
+      fps: 24,
+      duration_seconds: 5,
+      image_sequence: true,
+      sequence_fps: null,
+      proxy: { state: 'making', progress: 40 },
+      preview_data_url: 'data:image/jpeg;base64,seq',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const mp4: MediaItem = {
+      id: 'mp4-1',
+      path: '/shots/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 120,
+      fps: 24,
+      duration_seconds: 5,
+      preview_data_url: 'data:image/jpeg;base64,mp4',
+      probe_status: 'ready',
+      error: '',
+      selected: false,
+    };
+    const snap = readySnapshot([seq, mp4]);
+    snap.settings.task = 'video';
+    snap.engine = {
+      ...snap.engine!,
+      features: [...(snap.engine?.features ?? []), 'sequence_proxy'],
+    };
+    api.selectMedia.mockImplementation(async (id: string) => {
+      for (const item of snap.media) item.selected = item.id === id;
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snap));
+    });
+
+    const user = await mountWith(snap);
+    await waitFor(() => expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy());
+    expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
+
+    await user.click(
+      document.querySelector<HTMLButtonElement>('[data-media-id="mp4-1"] .media-select')!,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/Making a playback copy/)).toBeNull();
+      expect(screen.queryByText('Shown by its first frame.')).toBeNull();
+      expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
+    });
+  });
+
+  it('W-22 #8: closing a section preview puts the status bar back to the selected video status', async () => {
+    const clip: MediaItem = {
+      id: 'vid-1',
+      path: '/shots/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1280,
+      height: 720,
+      frame_count: 240,
+      fps: 24,
+      duration_seconds: 10,
+      preview_data_url: 'data:image/jpeg;base64,vid',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const snap = readySnapshot([clip]);
+    snap.settings.task = 'video';
+    snap.jobs = [
+      {
+        id: 'job-section-1',
+        media_id: 'vid-1',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/cache/section.mp4',
+        error: '',
+        created_at: 2,
+      },
+    ];
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.status_detail = 'The output was written successfully.';
+    snap.runtime.last_output_path = '/cache/section.mp4';
+    api.listAllMediaResults.mockResolvedValue([
+      {
+        media_id: 'vid-1',
+        total_count: 0,
+        completed_count: 0,
+        available_count: 0,
+        default_result_id: '',
+        next_before: null,
+        results: [
+          {
+            job_id: 'job-section-1',
+            completed_at: 2,
+            status: 'completed',
+            kind: 'video',
+            output_path: '/cache/section.mp4',
+            output_name: 'section.mp4',
+            available: true,
+            section: true,
+            model_id: 'span_photo_x4',
+            model_label: 'SPAN ×4',
+            scale: 2,
+            prompt: '',
+            max_dimension: 0,
+            stages: [],
+            notes: '',
+            elapsed_seconds: 2,
+            ui: null,
+          },
+        ],
+      },
+    ]);
+
+    await mountWith(snap);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
   });
 });

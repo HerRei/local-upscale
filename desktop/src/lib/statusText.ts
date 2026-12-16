@@ -1,4 +1,5 @@
 import { planHardwareTag } from './hardwarePreset';
+import { probeErrorSentence } from './plainError';
 import type { PlanStage } from './plan';
 import { interruptedReason, keptPartialLabel, plainFailureReason } from './rowRun';
 import type {
@@ -22,13 +23,18 @@ export function resultKindMatchesTask(kind: string | undefined, task: TaskKind |
 export function selectedLatestJob({
   selectedMedia,
   snapshot,
+  excludeJobIds,
 }: {
   selectedMedia: Pick<MediaItem, 'id'> | undefined;
   snapshot: Pick<AppSnapshot, 'jobs'>;
+  excludeJobIds?: ReadonlySet<string>;
 }) {
   return selectedMedia
     ? snapshot.jobs
-        .filter((job) => job.media_id === selectedMedia?.id)
+        .filter(
+          (job) =>
+            job.media_id === selectedMedia?.id && (!excludeJobIds || !excludeJobIds.has(job.id)),
+        )
         .reduce<JobRecord | undefined>(
           (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
           undefined,
@@ -458,7 +464,11 @@ export function idleSummary({
   outputDimensions,
   idleHardwareTag,
 }: {
-  selectedMedia: Pick<MediaItem, 'probe_status' | 'error' | 'width' | 'height'> | undefined;
+  selectedMedia:
+    | (Pick<MediaItem, 'probe_status' | 'probe_error_code' | 'error' | 'width' | 'height'> & {
+        name?: string;
+      })
+    | undefined;
   effectiveStatusTitle: string;
   selectedOutputPath: string;
   activeDownload: string;
@@ -478,8 +488,9 @@ export function idleSummary({
     !activeDownload &&
     !preparing &&
     !booting
-    ? selectedMedia.probe_status === 'failed' && selectedMedia.error
-      ? selectedMedia.error
+    ? selectedMedia.probe_status === 'failed' &&
+      probeErrorSentence({ ...selectedMedia, name: selectedMedia.name ?? '' })
+      ? probeErrorSentence({ ...selectedMedia, name: selectedMedia.name ?? '' })
       : sizeProblem
         ? selectedMedia.width > 0 && selectedMedia.height > 0
           ? `${selectedMedia.width} × ${selectedMedia.height} → Invalid size · ${sizeProblem}`

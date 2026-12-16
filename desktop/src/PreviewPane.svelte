@@ -24,6 +24,9 @@
   import { claimHoldMHint } from './lib/holdMHint';
   import { radioGroupKeydown } from './lib/keyboard';
   import { isSequenceName } from './lib/outputFormats';
+  import { probeErrorAllowsRetry, probeErrorSentence } from './lib/plainError';
+  import { isPlayableSequence, isSequenceProxyReady } from './lib/previewSquare';
+  import { sequenceFps } from './lib/videoSection';
   import {
     centreRegion,
     clampPatchPan,
@@ -102,6 +105,7 @@
     MediaItem,
     PatchRegion,
     PatchState,
+    SequenceProxyStatus,
     UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
@@ -226,6 +230,10 @@
   /** The video result ran Stabilise, which crops and shifts moving edges relative to the source. */
   export let stabilisedVideoResult = false;
   export let videoResultId = '';
+  /** Playback proxy for a completed sequence result when available (W-20). */
+  export let videoResultProxy: SequenceProxyStatus | null = null;
+  export let onMakeSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
+  export let onCancelSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
@@ -428,10 +436,26 @@
     selectedMedia?.kind === 'video' &&
     (completedVideoOutput || (sectionClipShown && sectionState.kind === 'done')),
   );
+  $: playableSequence = isPlayableSequence(selectedMedia);
+  $: sourceSequenceProxyReady = isSequenceProxyReady(selectedMedia);
+  $: resultIsSequence = Boolean(completedVideoOutput && isSequenceName(completedVideoOutput));
+  $: resultSequenceProxyReady = Boolean(
+    resultIsSequence && videoResultProxy?.state === 'ready' && videoResultProxy.url,
+  );
+  $: activeSequenceProxy = ((): SequenceProxyStatus | null => {
+    if (!selectedMedia || processing || patchBar) return null;
+    if (playableSequence && !sourceSequenceProxyReady) {
+      return selectedMedia.proxy ?? { state: 'none', progress: 0 };
+    }
+    if (resultIsSequence && !sectionClipShown && !resultSequenceProxyReady && videoResultProxy) {
+      return videoResultProxy;
+    }
+    return null;
+  })();
   $: canCompare =
     !loading &&
     (selectedMedia?.kind === 'video'
-      ? selectedMedia.image_sequence
+      ? selectedMedia.image_sequence && !videoComparison?.enhanced_url
         ? Boolean(completedVideoOutput && resultPreview && !singleFrame)
         : Boolean(hasVideoResult && videoComparison?.enhanced_url)
       : Boolean(
@@ -1292,17 +1316,29 @@
     progressiveFrame > 0 &&
     videoSourceFrame !== progressiveFrame;
   // A finished video plays as a comparison; any other video plays alone. While a
-  // job runs, the stage shows its live tiles instead.
+  // job runs, the stage shows its live tiles instead. Image sequences play once
+  // their background playback copy is ready (W-20).
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : sectionClipShown && sectionClip && !processing
-        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
-        : // A folder of frames is no file the player can open: its first frame stands in.
-          selectedMedia.image_sequence
+      : selectedMedia.image_sequence
+        ? !playableSequence || !sourceSequenceProxyReady
           ? ''
+          : sectionClipShown && sectionClip && !processing
+            ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+            : completedVideoOutput
+              ? resultIsSequence
+                ? resultSequenceProxyReady
+                  ? `${selectedMedia.id}:seq-pair:${videoResultId || completedVideoOutput}:${selectedMedia.proxy?.url ?? ''}:${videoResultProxy?.url ?? ''}`
+                  : ''
+                : `${selectedMedia.id}:${completedVideoOutput}`
+              : processing || selectedMedia.probe_status !== 'ready'
+                ? ''
+                : `${selectedMedia.id}:seq-source:${selectedMedia.proxy?.url ?? ''}`
+        : sectionClipShown && sectionClip && !processing
+          ? `${selectedMedia.id}:section:${sectionClip.jobId}`
           : completedVideoOutput
-            ? isSequenceName(completedVideoOutput)
+            ? resultIsSequence
               ? ''
               : `${selectedMedia.id}:${completedVideoOutput}`
             : processing || selectedMedia.probe_status !== 'ready'
@@ -2396,7 +2432,34 @@
     videoPreparationProgress = null;
     videoPreparation = false;
     if (!forceCompatible) playbackFallbackUsed = false;
-    if (!key || !api.isTauri() || !selectedMedia) return;
+    if (!key || !selectedMedia) return;
+    if (
+      key.includes(':seq-source:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url
+    ) {
+      videoComparison = {
+        original_url: selectedMedia.proxy.url,
+        enhanced_url: '',
+        playback_note: '',
+      };
+      return;
+    }
+    if (
+      key.includes(':seq-pair:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url &&
+      videoResultProxy?.state === 'ready' &&
+      videoResultProxy.url
+    ) {
+      videoComparison = {
+        original_url: selectedMedia.proxy.url,
+        enhanced_url: videoResultProxy.url,
+        playback_note: '',
+      };
+      return;
+    }
+    if (!api.isTauri()) return;
     const mediaId = selectedMedia.id;
     const requestId = crypto.randomUUID();
     videoRequestId = requestId;
@@ -2454,8 +2517,8 @@
     videoPreparation = false;
     videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
-      ? 'Playback conversion cancelled.'
-      : 'Playback conversion cancelled. Your saved export is still available.';
+      ? 'Stopped making the playback copy.'
+      : 'Stopped making the playback copy. The saved file is not affected.';
     if (request) void api.cancelVideoComparison(request).catch(() => {});
   }
 
@@ -2759,7 +2822,9 @@
         <HelpTip
           label="Preview"
           text={selectedMedia.kind === 'video'
-            ? 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
+            ? playableSequence
+              ? 'LocalSR plays a small copy of the frames. The result is made from the frames themselves.'
+              : 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
             : 'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.'}
         />
       </span>
@@ -2850,7 +2915,13 @@
             enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
             cropGuide={processing ? null : cropGuide}
-            fps={sectionClipShown ? selectedMedia.fps : videoFps}
+            fps={sectionClipShown
+              ? sequenceFps(selectedMedia)
+              : playableSequence && !completedVideoOutput
+                ? sequenceFps(selectedMedia)
+                : videoFps}
+            sequence={playableSequence}
+            sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -2859,7 +2930,7 @@
               : 0}
             bind:compare
             section={sectionPressed && !sectionClipShown ? sectionRange : null}
-            sectionFps={selectedMedia.fps}
+            sectionFps={sequenceFps(selectedMedia)}
             onSectionChange={setRange}
             startTime={returnTo?.time ?? 0}
             startRate={returnTo?.rate ?? 1}
@@ -3138,6 +3209,7 @@
               frames={patchMaxFrame + 1}
               frame={patchScrubFrame}
               seekFrame={(index) => commitPatchFrame(index)}
+              sequence={playableSequence}
             />
             <ViewerHud
               placement="bar"
@@ -3212,18 +3284,20 @@
           <div class="canvas-empty preview-error">
             <EmptyState
               title={`Can't open ${selectedMedia.name}`}
-              line={selectedMedia.error ||
+              line={probeErrorSentence(selectedMedia) ||
                 'No preview could be created. Try again or choose another file.'}
               tone="error"
-              actions={[
-                {
-                  label: 'Try again',
-                  onClick: () => {
-                    previewRetryMediaId = '';
-                    void repairSelectedPreview();
-                  },
-                },
-              ]}
+              actions={probeErrorAllowsRetry(selectedMedia)
+                ? [
+                    {
+                      label: 'Try again',
+                      onClick: () => {
+                        previewRetryMediaId = '';
+                        void repairSelectedPreview();
+                      },
+                    },
+                  ]
+                : []}
             >
               {#snippet picture()}
                 <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
@@ -3294,6 +3368,14 @@
         <div class="step-label" aria-hidden="true">
           <span class="activity-dot"></span><span>{stepLabel}</span>
         </div>
+      {/if}
+      {#if activeSequenceProxy && selectedMedia}
+        <PreviewActivity
+          media={selectedMedia}
+          sequenceProxy={activeSequenceProxy}
+          onStop={() => onCancelSequenceProxy?.(selectedMedia.id)}
+          onMake={() => onMakeSequenceProxy?.(selectedMedia.id)}
+        />
       {/if}
       {#if videoPreparation}
         <div

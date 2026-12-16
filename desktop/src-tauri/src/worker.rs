@@ -5221,7 +5221,7 @@ fn plan_step_name(
                 label => label,
             },
         },
-        "audio_denoise" => "Clean audio",
+        "audio_denoise" => "Audio noise",
         "face_restore" => "Faces",
         _ => stage.label,
     }

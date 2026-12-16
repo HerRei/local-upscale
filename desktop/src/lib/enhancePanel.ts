@@ -264,17 +264,27 @@ function savesFitsAsTiff(
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
 export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
 
+export const AUDIO_CLEANED_NOTE = 'Audio is cleaned and saved as AAC.';
+
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
   options: Parameters<typeof outputSummary>[1] = {},
 ): string {
   const summary = outputSummary(settings, options);
-  if (settings.output_location === 'beside')
-    return options.besideFolder
+  const audioCleaned =
+    settings.task === 'video' &&
+    Boolean(settings.video_clean_audio) &&
+    !options.audioDisabled &&
+    !options.slowMotion;
+  const audioNote = audioCleaned ? AUDIO_CLEANED_NOTE : '';
+  if (settings.output_location === 'beside') {
+    const base = options.besideFolder
       ? `Saved next to the original, in ${options.besideFolder}`
       : 'Saved next to each original';
-  if (settings.task === 'video') return summary;
+    return [base, audioNote].filter(Boolean).join(' · ');
+  }
+  if (settings.task === 'video') return [summary, audioNote].filter(Boolean).join(' · ');
   const saved = savedPhotoFormat(settings, options.steps);
   if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
   if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {

@@ -119,6 +119,24 @@ export function frameRange(range: SectionRange, fps: number, frameCount = 0): Fr
   return { start_frame: start, end_frame: end };
 }
 
+/** Effective frame rate for a video or image sequence (honouring Source rate override). */
+export function sequenceFps(media: { fps: number; sequence_fps?: number | null }): number {
+  return media.sequence_fps && media.sequence_fps > 0 ? media.sequence_fps : media.fps;
+}
+
+/** Map a timeline section range on an image sequence to source frame numbers via Source rate. */
+export function sequenceFrameRange(
+  range: SectionRange,
+  media: { fps: number; sequence_fps?: number | null; frame_count: number },
+): FrameRange | null {
+  return frameRange(range, sequenceFps(media), media.frame_count);
+}
+
+/** True when a section failure message only reports a user cancellation (W-22 #3). */
+export function isCancelledSectionError(error: string): boolean {
+  return /^\s*cancell?ed\b/i.test(error);
+}
+
 /** `0:12.4`, or `1:02:03.4` past an hour: a clock with tenths. */
 export function sectionTime(seconds: number): string {
   const tenths = Math.round(Math.max(0, seconds) * 10);
@@ -189,7 +207,8 @@ export function sectionPhase(input: SectionPhaseInput): SectionPhase {
     };
   }
   if (input.emptyReason) return { kind: 'empty', reason: input.emptyReason };
-  if (input.failure) return { kind: 'failed', error: input.failure };
+  if (input.failure && !isCancelledSectionError(input.failure))
+    return { kind: 'failed', error: input.failure };
   if (input.clip) return { kind: 'done', stale: input.stale, seconds: input.estimate };
   return input.download
     ? { kind: 'ready', seconds: input.estimate, download: input.download }

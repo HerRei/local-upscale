@@ -116,7 +116,7 @@ describe('planLine', () => {
         baseSettings,
         video,
       ),
-    ).toEqual(['Clean audio', 'Edit', 'De-flicker', 'Future step']);
+    ).toEqual(['Audio noise', 'Edit', 'De-flicker', 'Future step']);
 
     for (const [target, expected] of [
       ['x2', '2× frames'],
@@ -201,7 +201,7 @@ describe('planLine', () => {
         videoSettings,
         tff,
       ),
-    ).toEqual(['Clean audio', 'Deinterlace', 'Upscale 2×']);
+    ).toEqual(['Audio noise', 'Deinterlace', 'Upscale 2×']);
     expect(
       planLine(withAutoDeinterlace([upscale], videoSettings, prog, false), videoSettings, prog),
     ).toEqual(['Upscale 2×']);
@@ -434,5 +434,37 @@ describe('multiFramePhotoNote', () => {
         probe_status: 'ready',
       }),
     ).toBe('');
+  });
+});
+
+describe('W-22: plan line video smalls', () => {
+  it('an interlaced clip under Automatic lists Deinterlace', () => {
+    const upscale = stage({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' });
+    const videoSettings = { ...baseSettings, task: 'video' as const, output_scale: 2 };
+    const interlaced = { kind: 'video' as const, field_order: 'tff' as const };
+    expect(
+      planLine(
+        withAutoDeinterlace([upscale], videoSettings, interlaced, false),
+        videoSettings,
+        interlaced,
+      ),
+    ).toEqual(['Deinterlace', 'Upscale 2×']);
+  });
+
+  it('Audio noise is named when it is on, and is off for a new video', async () => {
+    const { demoSnapshot } = await import('./demo');
+    const { resolvePlan } = await import('./plan');
+    const snap = demoSnapshot();
+    expect(snap.settings.video_clean_audio).toBe(false);
+    const defaultVideoSettings = { ...snap.settings, task: 'video' as const, output_scale: 2 };
+    const offPlan = resolvePlan(snap, defaultVideoSettings, {
+      usingTemporalVideo: false,
+      hasAudio: true,
+    });
+    expect(planLine(offPlan, defaultVideoSettings, video)).not.toContain('Audio noise');
+
+    const onSettings = { ...defaultVideoSettings, video_clean_audio: true };
+    const onPlan = resolvePlan(snap, onSettings, { usingTemporalVideo: false, hasAudio: true });
+    expect(planLine(onPlan, onSettings, video)).toContain('Audio noise');
   });
 });

@@ -581,16 +581,20 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       // Editing names its phase; most of an edit happens outside the steps. A named phase (such
       // as writing the result) keeps its countdown too.
       {
-        const remaining = Number(data.estimated_remaining_seconds ?? 0);
+        const detail = data.detail ? String(data.detail) : '';
+        const isSavingDetail = /^saving the result\b/i.test(detail);
+        const remaining = isSavingDetail ? 0 : Number(data.estimated_remaining_seconds ?? 0);
         const eta = remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : '';
-        next.runtime.status_detail = data.detail
-          ? eta
-            ? `${String(data.detail).replace(/\.$/, '')}${eta}`
-            : String(data.detail)
-          : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+        next.runtime.status_detail = isSavingDetail
+          ? 'Saving the result…'
+          : detail
+            ? eta
+              ? `${detail.replace(/\.$/, '')}${eta}`
+              : detail
+            : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+        next.runtime.estimated_remaining_seconds = remaining;
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
-      next.runtime.estimated_remaining_seconds = Number(data.estimated_remaining_seconds ?? 0);
       next.runtime.throughput =
         next.runtime.elapsed_seconds > 0
           ? Number(data.completed_tiles ?? 0) / next.runtime.elapsed_seconds
@@ -685,8 +689,13 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
             : chunkText;
         next.runtime.throughput_unit = '';
       } else {
-        if (data.stage === 'saving')
-          next.runtime.status_detail = 'Finalizing video timing and audio…';
+        if (data.stage === 'saving') {
+          next.runtime.estimated_remaining_seconds = 0;
+          next.runtime.status_detail = 'Saving the result…';
+        } else if (data.stage === 'partial_finalizing') {
+          next.runtime.estimated_remaining_seconds = 0;
+          next.runtime.status_detail = 'Saving the finished part…';
+        }
         next.runtime.throughput_unit = 'frames/s';
       }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);

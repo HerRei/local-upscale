@@ -732,3 +732,43 @@ describe('F2 bar, lists & empties (B-2, D-5, D-6, H-2)', () => {
     expect(container.querySelector('.media-pane button.button')).toBeNull();
   });
 });
+
+describe('W-22 #7 and #14: probe error rows', () => {
+  it('an audio-only file has no Try again', () => {
+    const audioOnly: MediaItem = {
+      ...media(1),
+      name: 'podcast.mp4',
+      kind: 'video',
+      width: 0,
+      height: 0,
+      probe_status: 'failed',
+      probe_error_code: 'no_video',
+      error: 'podcast.mp4 has no video.',
+    };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [audioOnly] });
+    const first = row(container, 1);
+    const detail = first.querySelector('.media-copy > span');
+    expect(detail?.textContent).toBe('podcast.mp4 has no picture, only sound.');
+    expect(detail?.classList.contains('probe-error')).toBe(true);
+    expect(first.querySelector('button')?.textContent).not.toContain('Try again');
+  });
+
+  it('a video named .jpg says so', () => {
+    const disguised: MediaItem = {
+      ...media(1),
+      name: 'holiday.jpg',
+      kind: 'image',
+      width: 0,
+      height: 0,
+      probe_status: 'failed',
+      probe_error_code: 'video_as_image',
+      error: 'holiday.jpg is damaged or is not a picture format LocalSR can read.',
+    };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [disguised] });
+    const detail = row(container, 1).querySelector('.media-copy > span');
+    expect(detail?.textContent).toBe(
+      "holiday.jpg is a video with a picture's ending. Rename it to .mp4 or .mov and add it again.",
+    );
+    expect(detail?.classList.contains('probe-error')).toBe(true);
+  });
+});

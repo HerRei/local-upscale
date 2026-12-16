@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatTimelineEnd } from './lib/format';
   import { formatMediaTime } from './lib/video-sync';
   import { sectionTime, type SectionRange } from './lib/videoSection';
   export let playing = false;
@@ -19,6 +20,8 @@
   export let frames = 0;
   export let frame = 0;
   export let seekFrame: ((index: number) => void) | undefined = undefined;
+  /** Image sequences show `frame i of n` to the right of the end time (W-20). */
+  export let sequence = false;
   /**
    * The section the preview runs, drawn on the timeline with a handle at each end, and the two
    * buttons that set its ends at the playhead. Without it the transport is as it was.
@@ -30,7 +33,7 @@
     ((handle: 'start' | 'end', direction: -1 | 1, by: 'frame' | 'second') => void) | undefined =
     undefined;
   export let onSectionSet: ((handle: 'start' | 'end') => void) | undefined = undefined;
-  $: counted = frames > 0 && duration > 0 && duration < 1 && Boolean(seekFrame);
+  $: counted = !sequence && frames > 0 && duration > 0 && duration < 1 && Boolean(seekFrame);
 
   /**
    * The arrow keys on the timeline go one frame, like the step buttons. Its own step of a
@@ -250,7 +253,10 @@
         {/each}
       {/if}
     </div>
-    <span class="transport-time">{formatMediaTime(duration, fractional)}</span>
+    <span class="transport-time">{formatTimelineEnd(duration, fractional)}</span>
+    {#if sequence && frames > 0}
+      <span class="transport-frame">frame {shownFrame + 1} of {frames}</span>
+    {/if}
   {/if}
   <button
     type="button"

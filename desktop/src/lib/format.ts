@@ -28,6 +28,13 @@ export function formatVideoClock(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
+/** Timeline end label: rounds to the nearest second so e.g. 11.6 s reads 0:12 (W-22 #10). */
+export function formatTimelineEnd(seconds: number, fractional = false): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  if (fractional) return `${seconds.toFixed(2)} s`;
+  return formatVideoClock(seconds);
+}
+
 /**
  * A duration as a rating says it, coarser than a countdown: whole seconds to ten, steps of
  * five to a minute, whole minutes to an hour, then hours and steps of ten minutes. `≈` leads

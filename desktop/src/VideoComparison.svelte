@@ -36,6 +36,9 @@
   /** Stabilise's crop, a fraction of each edge, drawn over a clip that plays alone. */
   export let cropGuide: number | null = null;
   export let fps = 0;
+  /** Image sequence playback mode: displays `frame i of n` and honours Source rate changes (W-20). */
+  export let sequence = false;
+  export let sequenceFrames = 0;
   /** What a stopped job kept, as the host measured it in the file: frames and seconds. */
   export let keptFrames = 0;
   export let keptSeconds = 0;
@@ -161,11 +164,28 @@
   $: frameCount =
     keptFrames > 0
       ? keptFrames
-      : frameRate > 0 && duration > 0
-        ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
-        : 0;
+      : sequence && sequenceFrames > 0
+        ? sequenceFrames
+        : frameRate > 0 && duration > 0
+          ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
+          : 0;
+  $: sequenceDuration =
+    sequence && sequenceFrames > 0 && frameRate > 0 ? sequenceFrames / frameRate : 0;
+  $: sequenceRateScale = sequenceDuration > 0 && duration > 0 ? duration / sequenceDuration : 1;
+  $: effectivePlaybackRate = Math.max(0.0625, Math.min(16, playbackRate * sequenceRateScale));
+  $: if (sequence && effectivePlaybackRate) {
+    if (original && original.playbackRate !== effectivePlaybackRate) {
+      original.playbackRate = effectivePlaybackRate;
+    }
+    if (enhanced && enhanced.playbackRate !== effectivePlaybackRate) {
+      enhanced.playbackRate = effectivePlaybackRate;
+    }
+  }
+  $: displayDuration = sequenceDuration > 0 ? sequenceDuration : duration;
+  $: displayTime =
+    sequenceDuration > 0 && sequenceRateScale > 0 ? currentTime / sequenceRateScale : currentTime;
   // At the very end the last frame shows: the index stays on it.
-  $: frameIndex = Math.max(0, Math.min(frameCount - 1, Math.floor(currentTime * frameRate + 1e-6)));
+  $: frameIndex = Math.max(0, Math.min(frameCount - 1, Math.floor(displayTime * frameRate + 1e-6)));
   $: clip = single
     ? 0
     : displayView === 'original'
@@ -732,7 +752,8 @@
   }
 
   function seek(seconds: number): void {
-    const target = Math.max(0, Math.min(duration || 0, seconds));
+    const maxTime = duration || sequenceDuration || 0;
+    const target = Math.max(0, Math.min(maxTime, seconds));
     currentTime = target;
     applyVideoSeek('original', original, target + effectiveOriginalOffset);
     applyVideoSeek('enhanced', enhanced, target);
@@ -771,10 +792,14 @@
     }
   }
 
+  function seekDisplay(seconds: number): void {
+    seek(sequenceDuration > 0 ? seconds * sequenceRateScale : seconds);
+  }
+
   /** The middle of a frame, so both sides show the frame that holds this time. */
   function seekFrame(index: number): void {
     if (!frameCount) return;
-    seek((Math.max(0, Math.min(frameCount - 1, Math.round(index))) + 0.5) / frameRate);
+    seekDisplay((Math.max(0, Math.min(frameCount - 1, Math.round(index))) + 0.5) / frameRate);
   }
 
   function step(direction: -1 | 1): void {
@@ -826,7 +851,7 @@
       enhanced.currentTime,
       original.currentTime - effectiveOriginalOffset,
       enhanced.paused,
-      playbackRate,
+      effectivePlaybackRate,
     );
     if (decision.seekTo !== null)
       original.currentTime = Math.min(
@@ -873,9 +898,10 @@
 
   export function setRate(rate: number): void {
     playbackRate = rate;
-    if (original) original.playbackRate = rate;
-    if (enhanced) enhanced.playbackRate = rate;
-    if (combinedAudio) combinedAudio.playbackRate = rate;
+    const applied = Math.max(0.0625, Math.min(16, rate * sequenceRateScale));
+    if (original) original.playbackRate = applied;
+    if (enhanced) enhanced.playbackRate = applied;
+    if (combinedAudio) combinedAudio.playbackRate = applied;
   }
 
   function sectionHandle(handle: 'start' | 'end', range: SectionRange): void {
@@ -949,14 +975,14 @@
     try {
       clearPendingSeeks();
       if (original) {
-        original.playbackRate = playbackRate;
+        original.playbackRate = effectivePlaybackRate;
         const target = Math.min(
           (enhanced.currentTime || 0) + effectiveOriginalOffset,
           finiteDuration(original),
         );
         if (Math.abs(original.currentTime - target) > 0.02) original.currentTime = target;
       }
-      if (enhanced) enhanced.playbackRate = playbackRate;
+      if (enhanced) enhanced.playbackRate = effectivePlaybackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
       if (useCombined) {
@@ -975,9 +1001,10 @@
 
   function nextRate(): void {
     playbackRate = RATES[(RATES.indexOf(playbackRate) + 1) % RATES.length];
-    if (original) original.playbackRate = playbackRate;
-    enhanced.playbackRate = playbackRate;
-    if (combinedAudio) combinedAudio.playbackRate = playbackRate;
+    const applied = Math.max(0.0625, Math.min(16, playbackRate * sequenceRateScale));
+    if (original) original.playbackRate = applied;
+    enhanced.playbackRate = applied;
+    if (combinedAudio) combinedAudio.playbackRate = applied;
   }
 
   // Space plays and pauses while the comparison (or nothing in particular) has focus.
@@ -1266,17 +1293,18 @@
   <div class="video-hud">
     <VideoTransport
       playing={playing || wantedPlay}
-      {currentTime}
-      {duration}
+      currentTime={displayTime}
+      duration={displayDuration}
       {playbackRate}
       label={single ? 'video' : 'comparison'}
       toggle={togglePlayback}
-      {seek}
+      seek={seekDisplay}
       {nextRate}
       step={frameCount ? step : undefined}
       frames={frameCount}
       frame={frameIndex}
       {seekFrame}
+      {sequence}
       {section}
       onSectionDrag={dragSection}
       onSectionStep={stepSection}
