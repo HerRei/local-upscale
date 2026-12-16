@@ -919,17 +919,21 @@ def load_bundle(
 
 
 KANDINSKY_IMAGESR_COMPILE_ENV = "LOCALSR_KANDINSKY_IMAGESR_COMPILE"
-# Flip switch for thresholded CUDA compile default: stays False until the cold/warm
-# Inductor cache kit cells confirm break-even on L4 and RTX PRO 6000.
-KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT: bool = False
-# Regional block compile cuts L4 cold compile from ~87 s to ~10 s while keeping the full
-# +28.2 % per-tile speedup over eager.
+# Flip switch for thresholded CUDA "auto" compile default: enabled after L4 round 5
+# (torch 2.15.0+cu132, kit 56dd9b29b) confirmed regional compile +26.6% [25.4, 27.8]
+# steady state, +0.04 dB vs ground truth, and 0 peak-memory delta. Still gated by
+# torch_compile_supported_for_device (sm_80+, Triton present, not gfx906) and
+# off-switches (LOCALSR_KANDINSKY_IMAGESR_COMPILE=0|eager, LOCALSR_DISABLE_COMPILE=1).
+KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT: bool = True
+# Regional block compile cuts L4 cold compile from 86.5 s (137-tile break-even) to
+# 10.1 s (16-tile break-even) while keeping the full +26.6% steady-state speedup.
 KANDINSKY_IMAGESR_CUDA_COMPILE_MODE: str = "regional"
 # Minimum output tiles per job before paying cold compile vs warm Inductor cache reload.
-# Current best guesses from L4 Round 4 (~10.0 s cold / ~0.67 s saved per tile);
-# marked "to be measured" until the cold/warm kit cells confirm exact break-even.
-KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD: int = 16  # to be measured
-KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM: int = 2  # to be measured
+# Measured in L4 round 5 (imagesr-compile-cache, 1024x576 -> 6 tiles): 10.1 s cold /
+# 0.647 s saved per tile -> 16 tiles; 2.8 s warm / 0.635 s saved per tile -> 5 tiles.
+# Kept as named constants so a Blackwell (RTX PRO 6000) round can tune them easily.
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD: int = 16
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM: int = 5
 
 
 def should_compile_kandinsky_imagesr(
@@ -979,11 +983,11 @@ def maybe_compile_kandinsky_imagesr(
 ):
     """Optionally compile Kandinsky ImageSR's resident transformer on CUDA sm_80+.
 
-    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (default off until measured;
-    ``"auto"`` applies the per-job tile-count threshold; ``"regional"``/``"default"``
-    force compile; ``"eager"``/``"0"`` disable). Uses ``torch_compile_supported_for_device``
-    (off on ROCm gfx906 and pre-Ampere CUDA) and ``safe_compile_module`` with Inductor
-    caches inside LocalSR's app cache directory.
+    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (defaults to ``"auto"``, which
+    applies the cold/warm per-job tile-count thresholds in regional mode; ``"regional"``
+    or ``"default"`` force compile; ``"eager"``/``"0"`` disable). Uses
+    ``torch_compile_supported_for_device`` (off on ROCm gfx906 and pre-Ampere CUDA) and
+    ``safe_compile_module`` with Inductor caches inside LocalSR's app cache directory.
     """
     target_env = os.environ if env is None else env
     # Validate env value eagerly even on CPU so misconfiguration surfaces immediately.

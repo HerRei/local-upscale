@@ -426,57 +426,214 @@ def test_torch_compile_supported_for_device_blocks_gfx906_and_pre_ampere():
     assert "rocm" in reason_rocm
 
 
-def test_kandinsky_imagesr_per_job_compile_threshold_and_default_off():
-    """ImageSR compile stays off by default and gates on cold vs warm tile count under auto."""
+def test_kandinsky_imagesr_per_job_compile_threshold_and_default_auto(tmp_path, monkeypatch):
+    """ImageSR defaults to CUDA auto (regional, 16 cold / 5 warm) gated by device support."""
+    from types import SimpleNamespace
+
+    import localsr.core.triton_runtime as tr
     from localsr.image_models.kandinsky_sr.engine import (
         KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD,
         KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM,
         KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
+        KANDINSKY_IMAGESR_CUDA_COMPILE_MODE,
+        maybe_compile_kandinsky_imagesr,
         should_compile_kandinsky_imagesr,
     )
 
-    assert KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT is False
-    assert KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD > KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM >= 1
+    assert KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT is True
+    assert KANDINSKY_IMAGESR_CUDA_COMPILE_MODE == "regional"
+    assert KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD == 16
+    assert KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM == 5
 
-    # Default off even on a large multi-tile photo until measurements confirm.
-    mode, reason = should_compile_kandinsky_imagesr(64, cache_warm=True, env={})
-    assert mode is None
-    assert reason == "default_off"
-
-    # Under auto (or when default_enabled is flipped True), cold vs warm thresholds apply.
-    mode_small_cold, _ = should_compile_kandinsky_imagesr(
-        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD - 1,
-        cache_warm=False,
-        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    # Default ("auto") defers when tile_count is unknown.
+    assert should_compile_kandinsky_imagesr(None, cache_warm=False, env={}) == (
+        None,
+        "deferred_until_tile_plan",
     )
-    assert mode_small_cold is None
 
-    mode_big_cold, _ = should_compile_kandinsky_imagesr(
-        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD,
-        cache_warm=False,
-        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    # Exact cold threshold: 15 stays eager, 16 compiles regional.
+    assert should_compile_kandinsky_imagesr(15, cache_warm=False, env={}) == (
+        None,
+        "below_threshold_cold",
     )
-    assert mode_big_cold == "regional"
+    assert should_compile_kandinsky_imagesr(16, cache_warm=False, env={}) == (
+        "regional",
+        "threshold_met_cold",
+    )
 
-    mode_warm, _ = should_compile_kandinsky_imagesr(
-        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM,
-        cache_warm=True,
-        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    # Exact warm threshold: 4 stays eager, 5 compiles regional.
+    assert should_compile_kandinsky_imagesr(4, cache_warm=True, env={}) == (
+        None,
+        "below_threshold_warm",
     )
-    assert mode_warm == "regional"
+    assert should_compile_kandinsky_imagesr(5, cache_warm=True, env={}) == (
+        "regional",
+        "threshold_met_warm",
+    )
 
-    # Explicit off-switch wins even when default_enabled=True.
-    mode_off, _ = should_compile_kandinsky_imagesr(
-        64,
-        cache_warm=True,
-        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "0"},
-        default_enabled=True,
+    # Explicit env off-switch wins over the CUDA auto default.
+    assert should_compile_kandinsky_imagesr(
+        64, cache_warm=True, env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "0"}
+    ) == (
+        None,
+        "disabled_by_env",
     )
-    assert mode_off is None
+    assert should_compile_kandinsky_imagesr(
+        64, cache_warm=True, env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "eager"}
+    ) == (None, "disabled_by_env")
+
+    # End-to-end maybe_compile_kandinsky_imagesr gating on thresholds and device support.
+    class _StubTransformer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.visual_transformer_blocks = nn.ModuleList([nn.Linear(4, 4), nn.Linear(4, 4)])
+
+        def forward(self, x):
+            return x
+
+    def _make_pipe(device_str: str = "cuda:0", *, stream_blocks: bool = False):
+        return SimpleNamespace(
+            device=torch.device(device_str),
+            compute_dtype=torch.bfloat16,
+            low_memory=SimpleNamespace(stream_blocks=stream_blocks) if stream_blocks else None,
+            transformer=_StubTransformer(),
+            _compiled_mode=None,
+        )
+
+    inductor_dir = tmp_path / "inductor"
+    inductor_dir.mkdir()
+    base_env = {"TORCHINDUCTOR_CACHE_DIR": str(inductor_dir)}
+
+    ok_cap = tr.TritonCapability(
+        usable=True,
+        backend="cuda",
+        arch="sm_89",
+        triton_version="3.9.0",
+        compiler="/usr/bin/gcc",
+        reason="ok",
+    )
+
+    def _ok_device(device, *, env=None, **_kwargs):
+        disabled = tr.compile_disabled_reason(env)
+        if disabled is not None:
+            return (
+                False,
+                disabled,
+                tr.TritonCapability(False, "cuda", "sm_89", "3.9.0", "/usr/bin/gcc", disabled),
+            )
+        return True, "ok", ok_cap
+
+    def _fake_safe_compile(
+        module,
+        sample_fn,
+        *,
+        model_key,
+        device_key,
+        cache_root=None,
+        capability=None,
+        mode="default",
+        regional_blocks=None,
+        env=None,
+        **_kwargs,
+    ):
+        # Populate a passing verdict + Inductor cache artifact just like a real compile.
+        verdict = tr._verdict_path(
+            cache_root,
+            model_key=model_key,
+            device_key=device_key,
+            torch_version=str(torch.__version__),
+            triton_version=capability.triton_version,
+            driver_version=None,
+            mode=mode,
+            regional=regional_blocks is not None,
+        )
+        tr._write_verdict(verdict, {"schema": tr.VERDICT_SCHEMA_VERSION, "status": "ok"})
+        (inductor_dir / "compiled.bin").write_bytes(b"ok")
+        return tr.CompileOutcome(module, True, "compiled", "ok", False, 0.1)
+
+    monkeypatch.setattr(tr, "torch_compile_supported_for_device", _ok_device)
+    monkeypatch.setattr(tr, "safe_compile_module", _fake_safe_compile)
+
+    # Cold cache: 15 tiles stays eager; 16 tiles compiles regional and warms the cache.
+    pipe_cold_15 = _make_pipe()
+    assert (
+        maybe_compile_kandinsky_imagesr(
+            pipe_cold_15, tile_count=15, env=base_env, cache_root=tmp_path
+        )
+        is None
+    )
+    assert pipe_cold_15._compiled_mode is None
+
+    pipe_cold_16 = _make_pipe()
+    out_16 = maybe_compile_kandinsky_imagesr(
+        pipe_cold_16, tile_count=16, env=base_env, cache_root=tmp_path
+    )
+    assert out_16 is not None and out_16.compiled is True
+    assert pipe_cold_16._compiled_mode == "regional"
+
+    # Warm cache: 4 tiles stays eager; 5 tiles compiles regional.
+    pipe_warm_4 = _make_pipe()
+    assert (
+        maybe_compile_kandinsky_imagesr(
+            pipe_warm_4, tile_count=4, env=base_env, cache_root=tmp_path
+        )
+        is None
+    )
+    assert pipe_warm_4._compiled_mode is None
+
+    pipe_warm_5 = _make_pipe()
+    out_5 = maybe_compile_kandinsky_imagesr(
+        pipe_warm_5, tile_count=5, env=base_env, cache_root=tmp_path
+    )
+    assert out_5 is not None and out_5.compiled is True
+    assert pipe_warm_5._compiled_mode == "regional"
+
+    # Global off-switches and streamed low-memory blocks stay eager.
+    for off_key, off_val in (
+        ("LOCALSR_KANDINSKY_IMAGESR_COMPILE", "0"),
+        ("LOCALSR_DISABLE_COMPILE", "1"),
+        ("LOCALSR_DISABLE_TRITON", "1"),
+        ("LOCALSR_TRITON_COMPILE", "0"),
+    ):
+        pipe_off = _make_pipe()
+        assert (
+            maybe_compile_kandinsky_imagesr(
+                pipe_off, tile_count=64, env={**base_env, off_key: off_val}, cache_root=tmp_path
+            )
+            is None
+        )
+        assert pipe_off._compiled_mode is None
+
+    pipe_streamed = _make_pipe(stream_blocks=True)
+    assert (
+        maybe_compile_kandinsky_imagesr(
+            pipe_streamed, tile_count=64, env=base_env, cache_root=tmp_path
+        )
+        is None
+    )
+
+    # Device check failure (e.g. Turing sm_75, ROCm gfx906, CPU, missing Triton) stays eager.
+    monkeypatch.setattr(
+        tr,
+        "torch_compile_supported_for_device",
+        lambda *_a, **_kw: (
+            False,
+            "unsupported_cuda_arch",
+            tr.TritonCapability(
+                False, "cuda", "sm_75", "3.9.0", "/usr/bin/gcc", "unsupported_cuda_arch"
+            ),
+        ),
+    )
+    pipe_t4 = _make_pipe()
+    assert (
+        maybe_compile_kandinsky_imagesr(pipe_t4, tile_count=64, env=base_env, cache_root=tmp_path)
+        is None
+    )
+    assert pipe_t4._compiled_mode is None
 
 
 def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
-    """RIFE compile stays off by default, gates on frame count, and falls back on variable sizes."""
+    """RIFE compile stays off (including under auto) and falls back cleanly on variable sizes."""
     import numpy as np
 
     from localsr.video_models.rife.engine import (
@@ -488,36 +645,28 @@ def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
     )
 
     assert RIFE_CUDA_COMPILE_DEFAULT is False
-    assert RIFE_COMPILE_MIN_FRAMES_COLD > RIFE_COMPILE_MIN_FRAMES_WARM >= 1
+    assert RIFE_COMPILE_MIN_FRAMES_COLD is None
+    assert RIFE_COMPILE_MIN_FRAMES_WARM is None
 
-    mode, reason = should_compile_rife(100000, cache_warm=True, env={})
-    assert mode is None
-    assert reason == "default_off"
-
-    assert (
-        should_compile_rife(
-            RIFE_COMPILE_MIN_FRAMES_COLD - 1,
-            cache_warm=False,
-            env={"LOCALSR_RIFE_COMPILE": "auto"},
-        )[0]
-        is None
+    # Default off and "auto" never compile RIFE (L4 round 5: -52.8% at 1280x720x33).
+    assert should_compile_rife(100_000, cache_warm=True, env={}) == (None, "default_off")
+    assert should_compile_rife(100_000, cache_warm=False, env={}) == (None, "default_off")
+    assert should_compile_rife(100_000, cache_warm=False, env={"LOCALSR_RIFE_COMPILE": "auto"}) == (
+        None,
+        "disabled_by_policy",
     )
-    assert (
-        should_compile_rife(
-            RIFE_COMPILE_MIN_FRAMES_COLD,
-            cache_warm=False,
-            env={"LOCALSR_RIFE_COMPILE": "auto"},
-        )[0]
-        == "reduce-overhead"
+    assert should_compile_rife(100_000, cache_warm=True, env={"LOCALSR_RIFE_COMPILE": "auto"}) == (
+        None,
+        "disabled_by_policy",
     )
-    assert (
-        should_compile_rife(
-            RIFE_COMPILE_MIN_FRAMES_WARM,
-            cache_warm=True,
-            env={"LOCALSR_RIFE_COMPILE": "auto"},
-        )[0]
-        == "reduce-overhead"
+    assert should_compile_rife(100_000, cache_warm=True, env={}, default_enabled=True) == (
+        None,
+        "disabled_by_policy",
     )
+    # Explicit mode override stays available for future experiments.
+    assert should_compile_rife(
+        10, cache_warm=False, env={"LOCALSR_RIFE_COMPILE": "reduce-overhead"}
+    ) == ("reduce-overhead", "forced_by_env")
 
     # Variable-size frames must fall back cleanly from static-shape compiled model to eager.
     class _StubIFNet(nn.Module):

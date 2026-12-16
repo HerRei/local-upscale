@@ -527,7 +527,7 @@ def test_manifests_drop_invalid_imagesr_tiles_and_size_frame_transfer(kit):
     assert t4_i2i.estimate_seconds >= 6000
 
 
-def test_kandinsky_imagesr_compile_switch_defaults_to_eager():
+def test_kandinsky_imagesr_compile_switch_stays_eager_on_cpu_and_validates_env():
     from types import SimpleNamespace
 
     import torch
@@ -540,6 +540,7 @@ def test_kandinsky_imagesr_compile_switch_defaults_to_eager():
         transformer=torch.nn.Identity(),
     )
     assert maybe_compile_kandinsky_imagesr(fake_pipe, env={}) is None
+    assert maybe_compile_kandinsky_imagesr(fake_pipe, tile_count=64, env={}) is None
     with pytest.raises(ValueError, match="LOCALSR_KANDINSKY_IMAGESR_COMPILE"):
         maybe_compile_kandinsky_imagesr(
             fake_pipe, env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "bogus"}

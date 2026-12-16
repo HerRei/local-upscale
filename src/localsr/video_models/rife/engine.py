@@ -39,17 +39,19 @@ _MODULO = 64
 _SCALE_LIST = (16, 8, 4, 2, 1)
 
 RIFE_COMPILE_ENV = "LOCALSR_RIFE_COMPILE"
-# Flip switch for thresholded CUDA compile default: stays False until the cold/warm
-# Inductor cache kit cells confirm break-even on L4 and RTX PRO 6000.
+# RIFE compile stays OFF: L4 round 5 (torch 2.15.0+cu132, kit 56dd9b29b, 1280x720x33)
+# measured -52.8% (slower) steady state for both "default" and "reduce-overhead",
+# +118-190 MiB peak VRAM, 188 s cold compile, and 3,169 Inductor cache files (driven by
+# per-plane IFNet unrolling and Inductor's slower Triton grid_sampler_2d lowering; the
+# earlier +54% came from 640x384x5 where eager was host-launch-bound).
 RIFE_CUDA_COMPILE_DEFAULT: bool = False
-# Preferred compile mode on CUDA sm_80+ ("reduce-overhead" confirmed +63.6 % pooled on L4
-# vs +54.3 % for "default", with static-shape eager fallback for variable input sizes).
+# Preferred compile mode if a future vectorized/regional IFNet rewrite re-enables compile.
 RIFE_CUDA_COMPILE_MODE: str = "reduce-overhead"
-# Minimum interpolated frames per job before paying cold compile vs warm Inductor cache
-# reload. Current best guesses from L4 Round 4 (~170 s cold / ~11.5 ms saved per 640x384
-# pair); marked "to be measured" until the cold/warm kit cells measure exact break-even.
-RIFE_COMPILE_MIN_FRAMES_COLD: int = 15000  # to be measured
-RIFE_COMPILE_MIN_FRAMES_WARM: int = 120  # to be measured
+# None disables thresholded "auto" compilation completely (round 5 showed compile loses
+# at realistic 720p). Explicit LOCALSR_RIFE_COMPILE=default|reduce-overhead still works
+# for benchmarking future IFNet changes.
+RIFE_COMPILE_MIN_FRAMES_COLD: int | None = None
+RIFE_COMPILE_MIN_FRAMES_WARM: int | None = None
 
 
 def should_compile_rife(
@@ -73,9 +75,11 @@ def should_compile_rife(
         raise ValueError(
             f"{RIFE_COMPILE_ENV} must be eager, auto, default, or reduce-overhead, got {raw!r}"
         )
+    threshold = RIFE_COMPILE_MIN_FRAMES_WARM if cache_warm else RIFE_COMPILE_MIN_FRAMES_COLD
+    if threshold is None:
+        return None, "disabled_by_policy"
     if expected_frames is None:
         return None, "unknown_frame_count"
-    threshold = RIFE_COMPILE_MIN_FRAMES_WARM if cache_warm else RIFE_COMPILE_MIN_FRAMES_COLD
     if expected_frames >= threshold:
         return RIFE_CUDA_COMPILE_MODE, f"threshold_met_{'warm' if cache_warm else 'cold'}"
     return None, f"below_threshold_{'warm' if cache_warm else 'cold'}"

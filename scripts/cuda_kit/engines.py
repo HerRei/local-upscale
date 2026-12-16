@@ -713,6 +713,9 @@ def _generative(case, options, bundle, device, image, temp):
     tensor = image_tensor(image)
     applied: dict = {}
     if case.engine == "imagesr":
+        # The kit applies and verifies compile variants explicitly below; disable app
+        # auto-compile so eager baselines stay eager even with a warm Inductor cache.
+        os.environ["LOCALSR_KANDINSKY_IMAGESR_COMPILE"] = "eager"
         args = options.get("precision", "auto")
         admission = kandinsky_sr.admit(model, str(device), args)
         memory = options.get("memory_mib")
