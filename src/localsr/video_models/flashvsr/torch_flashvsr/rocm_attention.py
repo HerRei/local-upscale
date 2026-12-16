@@ -4,6 +4,7 @@
 # backend dispatch via FLASHVSR_ATTENTION, and formatted for repository lint rules.
 """Block-sparse execution of the official 128-token LCSA block mask."""
 
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -13,6 +14,9 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
+
+_logger = logging.getLogger(__name__)
+_FLEX_FALLBACK_ACTIVE = False
 
 SDPBackend: Any = None
 sdpa_kernel: Any = None
@@ -292,7 +296,17 @@ def sparse_attention(q, k, v, mask):
     if mask.shape != expected or mask.dtype != torch.bool or mask.device != q.device:
         raise ValueError(f"Expected boolean block mask {expected} on {q.device}")
 
-    backend = os.environ.get("FLASHVSR_ATTENTION", "gather")
+    global _FLEX_FALLBACK_ACTIVE
+
+    explicit_backend = os.environ.get("FLASHVSR_ATTENTION", "").strip()
+    if explicit_backend:
+        backend = explicit_backend
+    elif _FLEX_FALLBACK_ACTIVE:
+        backend = "gather"
+    else:
+        from localsr.core.cuda_tuning import select_cuda_flashvsr_sparse_attention
+
+        backend = select_cuda_flashvsr_sparse_attention(q.device)
     if backend not in ("gather", "flex", "reference"):
         raise ValueError("FLASHVSR_ATTENTION must be gather, flex, or reference")
     precision = os.environ.get("FLASHVSR_ROCM_PRECISION", "native")
@@ -304,31 +318,42 @@ def sparse_attention(q, k, v, mask):
     if backend == "gather":
         return gather_attention(q, k, v, mask, precision=precision)
 
-    from torch.nn.attention.flex_attention import BlockMask
+    try:
+        from torch.nn.attention.flex_attention import BlockMask
 
-    counts = mask.sum(-1).to(torch.int32)
-    indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
-        torch.int32
-    )
-    # Logical blocks are completely allowed; tail tokens remain length-bounded.
-    block_mask = BlockMask.from_kv_blocks(
-        torch.zeros_like(counts),
-        indices,
-        counts,
-        indices,
-        BLOCK_SIZE=BLOCK_SIZE,
-        seq_lengths=(q.shape[2], k.shape[2]),
-    )
-    compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
-    if compute_dtype != q.dtype:
-        out = _compiled_attention()(
-            q.to(compute_dtype),
-            k.to(compute_dtype),
-            v.to(compute_dtype),
-            block_mask=block_mask,
-        ).to(q.dtype)
-    else:
-        out = _compiled_attention()(q, k, v, block_mask=block_mask)
-    # Empty rows have no allowed keys and return zero, rather than NaN.
-    valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
-    return torch.where(valid[..., None], out, 0)
+        counts = mask.sum(-1).to(torch.int32)
+        indices = torch.argsort(mask.to(torch.int32), dim=-1, descending=True, stable=True).to(
+            torch.int32
+        )
+        # Logical blocks are completely allowed; tail tokens remain length-bounded.
+        block_mask = BlockMask.from_kv_blocks(
+            torch.zeros_like(counts),
+            indices,
+            counts,
+            indices,
+            BLOCK_SIZE=BLOCK_SIZE,
+            seq_lengths=(q.shape[2], k.shape[2]),
+        )
+        compute_dtype = cpu_sdpa_compute_dtype(q.dtype, q.device, precision=precision)
+        if compute_dtype != q.dtype:
+            out = _compiled_attention()(
+                q.to(compute_dtype),
+                k.to(compute_dtype),
+                v.to(compute_dtype),
+                block_mask=block_mask,
+            ).to(q.dtype)
+        else:
+            out = _compiled_attention()(q, k, v, block_mask=block_mask)
+        # Empty rows have no allowed keys and return zero, rather than NaN.
+        valid = (counts > 0).repeat_interleave(BLOCK_SIZE, dim=-1)[..., : q.shape[2]]
+        return torch.where(valid[..., None], out, 0)
+    except Exception as error:  # noqa: BLE001
+        if explicit_backend == "flex":
+            raise
+        _logger.warning(
+            "FlashVSR flex sparse attention failed on %s (%s); falling back to gather.",
+            q.device,
+            error,
+        )
+        _FLEX_FALLBACK_ACTIVE = True
+        return gather_attention(q, k, v, mask, precision=precision)

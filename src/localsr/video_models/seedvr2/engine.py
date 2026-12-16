@@ -158,16 +158,23 @@ class SeedVR2Engine:
                 "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
             )
         vae_tile = plan.vae_tile_size
+        from localsr.core.cuda_tuning import select_cuda_seedvr2_resident
+
+        fp8_resident = select_cuda_seedvr2_resident(model_id or self.dit_model, self.device)
+        offload_device = None if (self.device == "cpu" or fp8_resident) else "cpu"
+        blocks_to_swap = 0 if fp8_resident else plan.blocks_to_swap
+        offload_tensors = False if fp8_resident else plan.offload_tensors
 
         self.ctx = setup_generation_context(
             dit_device=self.device,
             vae_device=self.device,
             # Loading via CPU also avoids registering the entire SafeTensors
             # file as one large MPS allocation before the model can run.
-            dit_offload_device="cpu" if self.device != "cpu" else None,
-            # Do not keep the VAE resident alongside the 3B diffusion model.
-            vae_offload_device="cpu" if self.device != "cpu" else None,
-            tensor_offload_device="cpu" if plan.offload_tensors else None,
+            dit_offload_device=offload_device,
+            # Do not keep the VAE resident alongside the 3B diffusion model unless
+            # CUDA FP8 resident tuning verified headroom.
+            vae_offload_device=offload_device,
+            tensor_offload_device="cpu" if offload_tensors else None,
             debug=self.debug,
         )
         runner, cache_context = prepare_runner(
@@ -180,8 +187,8 @@ class SeedVR2Engine:
             vae_cache=False,
             dit_id=None,
             vae_id=None,
-            block_swap_config={"blocks_to_swap": plan.blocks_to_swap, "swap_io_components": True}
-            if plan.blocks_to_swap
+            block_swap_config={"blocks_to_swap": blocks_to_swap, "swap_io_components": True}
+            if blocks_to_swap
             else None,
             encode_tiled=True,
             encode_tile_size=(vae_tile, vae_tile),

@@ -1615,15 +1615,16 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
         )
 
     # A graphics-driver or Core ML route compiles for one input shape: one face at a time.
+    from localsr.core.cuda_tuning import select_cuda_face_batch
+
     one_at_a_time = hasattr(model.module, "export_state") or hasattr(model.module, "input_device")
-    restore = torch_restorer(
-        model.module, model.device, model.precision, batch=1 if one_at_a_time else 4
-    )
+    face_batch = 1 if one_at_a_time else select_cuda_face_batch(model.device)
+    restore = torch_restorer(model.module, model.device, model.precision, batch=face_batch)
     result, report = faces.restore_faces(
         photo,
         found,
         restore,
-        faces.FaceSettings(),
+        faces.FaceSettings(batch=face_batch),
         check_cancelled=runner._check_cancelled,
         progress=step,
         on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),

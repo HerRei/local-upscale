@@ -580,6 +580,29 @@ def choose_memory_plan(
     resident_need = peak or plan_need_bytes(*ladder[0], quantized=model.quantized, device_kind=kind)
     if budget is None:
         raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
+    if kind == "cuda" and model.quantized:
+        from localsr.core.cuda_tuning import select_cuda_imagesr_prefer_stream_q8
+
+        available_host = (
+            int(psutil.virtual_memory().available) if host_free is None else int(host_free)
+        )
+        if select_cuda_imagesr_prefer_stream_q8(
+            device, quantized=True, free_host_bytes=available_host
+        ):
+            for candidate, activations in ladder:
+                if (
+                    candidate.stream_blocks
+                    and candidate.direct_q8
+                    and candidate.vae_band_rows is None
+                ):
+                    stream_need = plan_need_bytes(
+                        candidate, activations, quantized=True, device_kind=kind
+                    )
+                    if budget >= stream_need and available_host >= stream_host_need_bytes(
+                        quantized=True
+                    ):
+                        return MemoryChoice(candidate, stream_need, resident_need, reason)
+                    break
     plan, need = choose_plan(
         budget, quantized=model.quantized, resident_peak_bytes=peak, device_kind=kind
     )

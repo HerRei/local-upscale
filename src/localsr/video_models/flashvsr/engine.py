@@ -737,13 +737,25 @@ class FlashVSREngine:
         else:
             import torch
 
+            from localsr.core.cuda_tuning import (
+                select_cuda_flashvsr_dtype,
+                select_cuda_flashvsr_lq_batched,
+            )
+
             from .torch_flashvsr.pipeline import FlashVSRTinyPipeline as TorchFlashVSRTinyPipeline
 
+            self._torch_dtype = (
+                select_cuda_flashvsr_dtype(self.device)
+                if self._backend == "cuda"
+                else torch.bfloat16
+            )
             self.pipeline = TorchFlashVSRTinyPipeline.from_pretrained(
                 self.bundle_dir,
                 device=self.device,
-                dtype=torch.bfloat16,
+                dtype=self._torch_dtype,
             )
+            if self._backend == "cuda" and hasattr(self.pipeline, "batched_lq_proj"):
+                self.pipeline.batched_lq_proj = select_cuda_flashvsr_lq_batched(self.device)
 
     def release(self) -> None:
         """Free loaded model weights and clear the GPU allocator cache."""
@@ -818,7 +830,8 @@ class FlashVSREngine:
         elif backend in ("rocm", "cuda"):
             import torch
 
-            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=torch.bfloat16)
+            lq_dtype = getattr(self, "_torch_dtype", torch.bfloat16)
+            lq_arr = torch.from_numpy(lq_np).to(device=self.device, dtype=lq_dtype)
             del lq_np
         else:
             import mlx.core as mx

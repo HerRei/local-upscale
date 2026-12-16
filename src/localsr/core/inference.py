@@ -493,7 +493,8 @@ class _LaunchedTile:
         return pixels.numpy()
 
 
-# The queue was measured on the Apple GPU only. CUDA and ROCm use it only with this set to 1.
+# Enabled by default on NVIDIA CUDA sm_75+ (measured +8.3% L4 / +12% T4, bit-identical);
+# set to 0 to turn off, or set to 1 to opt in on ROCm.
 GPU_QUEUE_CUDA_SWITCH = "LOCALSR_GPU_QUEUE_CUDA"
 
 
@@ -568,16 +569,19 @@ def _queue_backend(device) -> tuple[Callable[[], Any], Callable[[], None]] | Non
             return event
 
         return mark_mps, torch.mps.synchronize
-    if device.type == "cuda" and os.environ.get(GPU_QUEUE_CUDA_SWITCH) == "1":  # CUDA and ROCm
+    if device.type == "cuda":
+        from .cuda_tuning import select_cuda_tile_queue
 
-        def mark_cuda():
-            event = torch.cuda.Event()
-            # The chosen GPU's stream: without one, the event marks the current device's,
-            # which is cuda:0 whatever GPU the job runs on.
-            event.record(torch.cuda.current_stream(device))
-            return event
+        if select_cuda_tile_queue(device):
 
-        return mark_cuda, functools.partial(torch.cuda.synchronize, device)
+            def mark_cuda():
+                event = torch.cuda.Event()
+                # The chosen GPU's stream: without one, the event marks the current device's,
+                # which is cuda:0 whatever GPU the job runs on.
+                event.record(torch.cuda.current_stream(device))
+                return event
+
+            return mark_cuda, functools.partial(torch.cuda.synchronize, device)
     return None
 
 
@@ -614,6 +618,22 @@ class _GpuAhead:
         self.wide = float_output or bit_depth == 16
         self.rounds_here = not self.wide and _quantises_like_cpu(device)
         self.mark, self.synchronize = _queue_backend(device)
+        self._pinned_transfer = False
+        self._upload_stream = None
+        self._download_stream = None
+        if isinstance(device, torch.device) and device.type == "cuda":
+            from .cuda_tuning import select_cuda_frame_transfer
+
+            transfer = select_cuda_frame_transfer(device)
+            if transfer.pinned and transfer.streams >= 2:
+                try:
+                    self._upload_stream = torch.cuda.Stream(device=device)
+                    self._download_stream = torch.cuda.Stream(device=device)
+                    self._pinned_transfer = True
+                except (AssertionError, AttributeError, RuntimeError):
+                    self._upload_stream = None
+                    self._download_stream = None
+                    self._pinned_transfer = False
         self.pending: dict[int, tuple] = {}
         # Each queued upload's host memory, kept until its tile is taken or the queue is
         # closed: the copy may still read it after a failure later in the launch.
@@ -653,6 +673,8 @@ class _GpuAhead:
             top,
             left,
             keep=self.sources.setdefault(index, []),
+            pin_upload=self._pinned_transfer,
+            upload_stream=self._upload_stream,
         )
         if self.rounds_here:
             core = _quantise_8bit(launched.core)
@@ -660,6 +682,26 @@ class _GpuAhead:
             # A queued copy needs one dense block on the device.
             core = launched.core.to(torch.float32, memory_format=torch.contiguous_format, copy=True)
         flags = torch.stack([launched.finite, *launched.unstable])
+        if (
+            self._pinned_transfer
+            and self._download_stream is not None
+            and core.device.type == "cuda"
+        ):
+            compute_stream = torch.cuda.current_stream(self.device)
+            compute_done = torch.cuda.Event()
+            compute_done.record(compute_stream)
+            self._download_stream.wait_event(compute_done)
+            with torch.cuda.stream(self._download_stream):
+                pixels = torch.empty(core.shape, dtype=core.dtype, pin_memory=True)
+                pixels.copy_(core, non_blocking=True)
+                checks = torch.empty(flags.shape, dtype=flags.dtype, pin_memory=True)
+                checks.copy_(flags, non_blocking=True)
+                core.record_stream(self._download_stream)
+                flags.record_stream(self._download_stream)
+                done_event = torch.cuda.Event()
+                done_event.record(self._download_stream)
+            self.pending[index] = (pixels, checks, done_event, (launched, core, flags))
+            return
         pixels = core.to("cpu", non_blocking=True)
         checks = flags.to("cpu", non_blocking=True)
         self.pending[index] = (pixels, checks, self.mark(), (launched, core, flags))
@@ -1392,6 +1434,27 @@ class InferenceEngine:
         self._unpark()
         onnx_route = _onnx_route(device_str)
         architecture = str(getattr(model_info, "architecture", ""))
+        if onnx_route is None and device_str.startswith("cuda"):
+            from .cuda_tuning import detect_cuda_device_info, select_cuda_onnx_provider
+
+            cuda_info = detect_cuda_device_info(device_str)
+            cuda_provider = select_cuda_onnx_provider(
+                architecture,
+                device_str,
+                precision=precision_str,
+                info=cuda_info,
+            )
+            if cuda_provider == "CUDAExecutionProvider" and cuda_info is not None:
+                from .onnx_runtime import OnnxRoute
+
+                onnx_route = OnnxRoute(
+                    "CUDAExecutionProvider",
+                    device_index=cuda_info.device_index,
+                    identity=f"cuda:{cuda_info.device_index}:{cuda_info.capability}",
+                    label=f"CUDA:{cuda_info.device_index} (ONNX Runtime)",
+                    persist=True,
+                    device="",
+                )
         if onnx_route is not None and (
             architecture in CPU_ONLY_ON_OTHER_BACKENDS or onnx_route.kind == "NPU"
         ):
@@ -1454,7 +1517,11 @@ class InferenceEngine:
             coreml_active=bool(coreml_units),
             device_index=getattr(device, "index", None),
         )
-        backend_id = f"{device_str}+coreml" if coreml_units else device_str
+        backend_id = (
+            f"{device_str}+ort-cuda"
+            if (onnx_route is not None and onnx_route.provider == "CUDAExecutionProvider")
+            else (f"{device_str}+coreml" if coreml_units else device_str)
+        )
 
         # Apply the memory cap once per device, shared by its cached models, and again
         # when the safe-memory choice changes, also for a model that is already cached.
@@ -2201,6 +2268,8 @@ class InferenceEngine:
         core_left: int,
         *,
         keep: list | None = None,
+        pin_upload: bool = False,
+        upload_stream: Any = None,
     ) -> "_LaunchedTile":
         """Queue one prepared tile's network; its core and checks stay on the device.
 
@@ -2231,8 +2300,23 @@ class InferenceEngine:
             tile_input_device = source.to(staging, torch.float32)
         elif keep is not None:
             source = source.contiguous()
+            if pin_upload and device.type == "cuda":
+                try:
+                    source = source.pin_memory()
+                except (AssertionError, AttributeError, RuntimeError):
+                    pass
             keep.append(source)
-            tile_input_device = source.to(device, non_blocking=True).to(precision)
+            if upload_stream is not None and device.type == "cuda":
+                compute_stream = torch.cuda.current_stream(device)
+                with torch.cuda.stream(upload_stream):
+                    uploaded = source.to(device, non_blocking=True)
+                    upload_done = torch.cuda.Event()
+                    upload_done.record(upload_stream)
+                compute_stream.wait_event(upload_done)
+                uploaded.record_stream(compute_stream)
+                tile_input_device = uploaded.to(precision)
+            else:
+                tile_input_device = source.to(device, non_blocking=True).to(precision)
         else:
             tile_input_device = source.to(device).to(precision)
 
@@ -2355,8 +2439,12 @@ class InferenceEngine:
 
         out_array = new_output()
 
-        current_tile_size = tile_size
-        min_tile_size = min(tile_size, 64) if safe_memory else 4
+        from .cuda_tuning import select_cuda_tile_size
+
+        current_tile_size = select_cuda_tile_size(
+            getattr(model_info, "architecture", ""), tile_size, device, workload="video"
+        )
+        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
         frame_shape = getattr(model, "whole_frame_shape", None)
         whole = bool(whole_frame and callable(frame_shape) and frame_shape(h, w, halo))
         whole_on_gpu = (
@@ -2743,8 +2831,12 @@ class InferenceEngine:
         scale = model_info.scale
         out_dtype = np.uint16 if output_bit_depth == 16 else np.uint8
 
-        current_tile_size = tile_size
-        min_tile_size = min(tile_size, 64) if safe_memory else 4
+        from .cuda_tuning import select_cuda_tile_size
+
+        current_tile_size = select_cuda_tile_size(
+            getattr(model_info, "architecture", ""), tile_size, device, workload="photo"
+        )
+        min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 
         writer = OutputWriter(
             (model_info.out_channels, h * scale, w * scale),
@@ -2761,12 +2853,31 @@ class InferenceEngine:
                     total_tiles = len(tiles)
                     self.prepare_tiles(current_tile_size, halo)
                     _assign_tile_work(tiles, model_info, self.active_model or model)
+                    run_model = model
+                    if self._torch_route and device.type == "cuda" and statistics is None:
+                        from .cuda_tuning import safe_compile_fixed_tile, select_cuda_compile_mode
+
+                        uniform_tiles = len({(t.core_w, t.core_h) for t in tiles}) == 1
+                        compile_mode = select_cuda_compile_mode(
+                            getattr(model_info, "architecture", ""),
+                            device,
+                            fixed_shape=uniform_tiles,
+                            expected_calls=total_tiles,
+                        )
+                        if compile_mode is not None:
+                            run_model, _ = safe_compile_fixed_tile(
+                                model,
+                                device=device,
+                                fixed_shape=uniform_tiles,
+                                expected_calls=total_tiles,
+                                mode=compile_mode,
+                            )
                     finished: list[tuple[int, int, int, int]] = []
                     if ahead is not None:
                         ahead.close()
                     ahead = (
                         self._tiles_ahead(
-                            model,
+                            run_model,
                             tiles,
                             img_tensor,
                             model_info,
@@ -2820,7 +2931,7 @@ class InferenceEngine:
                                     device,
                                     precision,
                                     halo,
-                                    model,
+                                    run_model,
                                     cancel_event=cancel_event,
                                     tile_size=current_tile_size,
                                     **({"bit_depth": 16} if output_bit_depth == 16 else {}),
