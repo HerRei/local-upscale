@@ -2,6 +2,7 @@ import { get, writable, type Writable } from 'svelte/store';
 import * as defaultApi from './api';
 import type { StoredCrashReport } from './api';
 import { translate } from './i18n';
+import { plainError } from './plainError';
 import { crashTitle, redactDiagnostics, reportUrl } from './report';
 import type { AppSnapshot } from './types';
 
@@ -15,13 +16,13 @@ export interface CrashReportsApi {
 
 interface CrashReportsOptions {
   api?: CrashReportsApi;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown) => void;
   closeModal: () => void;
 }
 
 export function createCrashReports({
   api = defaultApi,
-  showModal,
+  reportError,
   closeModal,
 }: CrashReportsOptions): {
   crashReports: Writable<StoredCrashReport[]>;
@@ -64,7 +65,7 @@ export function createCrashReports({
       reportDiagnostics.set(redactDiagnostics(await api.diagnosticSummary()));
     } catch (error) {
       reportDiagnostics.set('');
-      reportMessage.set(String(error));
+      reportMessage.set(plainError(error).message);
     } finally {
       reportLoading.set(false);
     }
@@ -101,7 +102,7 @@ export function createCrashReports({
       await refreshCrashReports();
       crashNotice.set(false);
     } catch (error) {
-      showModal(translate('report.error.couldNotDeleteOne'), String(error));
+      reportError(translate('report.error.couldNotDeleteOne'), error);
     }
   }
 
@@ -111,7 +112,7 @@ export function createCrashReports({
       await refreshCrashReports();
       crashNotice.set(false);
     } catch (error) {
-      showModal(translate('report.error.couldNotDeleteAll'), String(error));
+      reportError(translate('report.error.couldNotDeleteAll'), error);
     }
   }
 

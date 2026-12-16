@@ -470,7 +470,7 @@
       }
     },
     refresh,
-    showModal,
+    reportError,
     attempt,
   });
   const {
@@ -845,7 +845,7 @@
     openReport,
   } = createCrashReports({
     api,
-    showModal,
+    reportError,
     closeModal: () => {
       if (modalTitle) closeModal();
     },
@@ -985,6 +985,8 @@
   let modalDetails: string[] = [];
   let actionError: ActionError | null = null;
   let detailsDialog: ActionError | null = null;
+  let diagnosticsCopied = false;
+  let diagnosticsCopiedTimer: ReturnType<typeof setTimeout> | undefined;
   let modalElement: HTMLElement | undefined;
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
@@ -1108,7 +1110,7 @@
         .catch((error) => {
           pending = null;
           onFail();
-          showModal(`Could not open ${name}`, String(error));
+          showDetailsDialog(`Could not open ${name}`, error);
           return false;
         });
       return pending;
@@ -4418,7 +4420,7 @@
         if (!disposed) await consumeLaunchIntents();
       } catch (error) {
         document.documentElement.classList.remove('theme-loading');
-        if (!disposed) showModal('Could not start LocalSR', String(error));
+        if (!disposed) showDetailsDialog('Could not start LocalSR', error);
       } finally {
         booting = false;
       }
@@ -4437,6 +4439,7 @@
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
       if (panelNoteTimer) clearTimeout(panelNoteTimer);
       if (trashNoteTimer) clearTimeout(trashNoteTimer);
+      if (diagnosticsCopiedTimer) clearTimeout(diagnosticsCopiedTimer);
       clearRunThresholdTimers();
       for (const timer of savingTimers.values()) clearTimeout(timer);
       savingTimers.clear();
@@ -5447,7 +5450,7 @@
       closeLibrary();
       await refresh();
     } catch (error) {
-      showModal('Could not run these models', String(error));
+      reportError('Could not run these models', error);
     } finally {
       startingJob = false;
     }
@@ -6678,7 +6681,7 @@
     onSnapshot: (next) => {
       snapshot = next;
     },
-    showModal,
+    reportError,
   });
 
   let consentPath = '';
@@ -7008,10 +7011,9 @@
       const results = await refreshEditMemory();
       const result = results?.find((entry) => entry.model_id === target.model_id);
       if (!result?.plan) {
-        showModal(
-          'Could not check the edit download',
-          result?.message || 'Can’t check memory. Use Fix.',
-        );
+        reportError('Could not check the edit download', '', {
+          message: result?.message || 'Can’t check memory. Use Fix.',
+        });
         return;
       }
     }
@@ -8267,14 +8269,14 @@
       return true;
     } catch (error) {
       if (adding) {
-        noteAdd(String(error));
+        noteAdd(plainError(error).message);
       } else {
         startingJob = false;
         releaseOptimistic();
         await tick();
         const startButton = settings.batch_mode ? '.button.start:not(.scope-one)' : '.button.start';
         document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
-        showModal('Could not start', String(error));
+        reportError('Could not start', error);
       }
       return false;
     } finally {
@@ -8383,8 +8385,8 @@
       }
       return true;
     } catch (error) {
-      if (adding) noteAdd(String(error));
-      else showModal('Could not start the edit', String(error));
+      if (adding) noteAdd(plainError(error).message);
+      else reportError('Could not start the edit', error);
       return false;
     } finally {
       startingJob = false;
@@ -8516,7 +8518,7 @@
       await api.cancelJobsForMedia(mediaId, keepPartial);
       await refresh();
     } catch (error) {
-      showModal('Could not cancel', String(error));
+      reportError('Could not cancel', error);
     } finally {
       cancellingImage = false;
     }
@@ -8559,7 +8561,7 @@
       await api.cancelJobs(keepPartial);
       await refresh();
     } catch (error) {
-      showModal('Could not cancel', String(error));
+      reportError('Could not cancel', error);
     } finally {
       requestingCancel = false;
     }
@@ -8826,6 +8828,7 @@
       stepsReady,
     }),
     showModal: (title, message) => showModal(title, message),
+    reportError,
     setModalDetails: (details) => {
       modalDetails = details;
     },
@@ -8925,13 +8928,13 @@
           }
           const writesBefore = settingsWrites;
           if (!flushTargetSizeDraft()) {
-            showModal('Cannot start yet', startBlockReason);
+            reportError('Cannot start yet', '', { message: startBlockReason });
             break;
           }
           if (settingsWrites !== writesBefore) await tick();
           if (canStart) await start();
           else if (canPrepare) await prepareAndStart();
-          else showModal('Cannot start yet', startBlockReason);
+          else reportError('Cannot start yet', '', { message: startBlockReason });
           break;
         }
         case 'file.cancel':
@@ -8989,7 +8992,7 @@
           break;
       }
     } catch (error) {
-      showModal('Native action failed', String(error));
+      reportError('Native action failed', error);
     }
   }
 
@@ -9011,33 +9014,45 @@
   }
 
   async function showIntegrations(): Promise<void> {
+    clearActionError();
     try {
       integration = await api.integrationStatus();
       showModal($t('integrations.title'), integration.summary, 'integrations');
     } catch (error) {
-      showModal($t('integrations.title'), String(error));
+      reportError($t('integrations.title'), error);
     }
   }
 
   async function changeIntegrations(install: boolean): Promise<void> {
+    clearActionError();
     try {
       integration = install ? await api.installIntegrations() : await api.uninstallIntegrations();
       modalMessage = integration.summary;
     } catch (error) {
-      modalMessage = String(error);
+      reportError($t('integrations.title'), error);
     }
   }
 
   async function copyDiagnostics(): Promise<void> {
+    clearActionError();
+    diagnostics = '';
     try {
       diagnostics = await api.diagnosticSummary(true);
       await navigator.clipboard.writeText(diagnostics);
-      showModal(
-        'Diagnostics copied',
-        'Private file paths and media names were intentionally omitted.',
-      );
+      diagnosticsCopied = true;
+      if (diagnosticsCopiedTimer) clearTimeout(diagnosticsCopiedTimer);
+      diagnosticsCopiedTimer = setTimeout(() => {
+        diagnosticsCopied = false;
+        diagnosticsCopiedTimer = undefined;
+      }, 2000);
     } catch (error) {
-      showModal('Diagnostics', diagnostics || String(error));
+      if (diagnostics) {
+        showDetailsDialog('Diagnostics', diagnostics, {
+          message: 'Could not copy diagnostics to the clipboard.',
+        });
+      } else {
+        reportError('Could not collect diagnostics', error);
+      }
     }
   }
 
@@ -9318,12 +9333,13 @@
     });
   }
 
-  /** Runs a host call the user asked for; a refusal opens the dialog the drop and menu paths use. */
+  /** Runs a host call the user asked for; a refusal surfaces as a Level 2 inline alert. */
   async function attempt(title: string, run: () => Promise<unknown>): Promise<void> {
+    clearActionError();
     try {
       await run();
     } catch (error) {
-      showModal(title, String(error));
+      reportError(title, error);
     }
   }
 
@@ -9399,6 +9415,11 @@
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
+    diagnosticsCopied = false;
+    if (diagnosticsCopiedTimer) {
+      clearTimeout(diagnosticsCopiedTimer);
+      diagnosticsCopiedTimer = undefined;
+    }
     integration = null;
     actionError = null;
     onCancel?.();
@@ -11097,7 +11118,9 @@
     <div class="modal-actions">
       {#if modalKind === 'performance'}<button class="button" on:click={showReport}
           >Report a problem…</button
-        ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
+        ><button class="button" on:click={copyDiagnostics}
+          >{diagnosticsCopied ? $t('common.copied') : 'Copy diagnostics'}</button
+        >{/if}
       {#if modalKind === 'integrations' && integration}<button
           class="button"
           class:danger={integration.installed}
@@ -11131,9 +11154,7 @@
       {/if}
     </div>
   </Dialog>
-{/if}
-
-{#if detailsDialog}
+{/if}{#if detailsDialog}
   <DetailsDialog
     title={detailsDialog.title}
     message={detailsDialog.message}

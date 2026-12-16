@@ -43,7 +43,7 @@ function fixture() {
   };
   const terms: Record<string, boolean> = {};
   const refresh = vi.fn(async () => {});
-  const showModal = vi.fn();
+  const reportError = vi.fn();
   const clearStartAfterDownload = vi.fn();
   const controller = createModelDownloads({
     getSnapshot: () => snapshot,
@@ -55,7 +55,7 @@ function fixture() {
     setPreparation: (patch) => (preparation = { ...preparation, ...patch }),
     clearStartAfterDownload,
     refresh,
-    showModal,
+    reportError,
     attempt: async (_title, run) => {
       await run();
     },
@@ -68,7 +68,7 @@ function fixture() {
     active = snapshot.runtime.downloads ?? [];
     controller.downloadRun.observe(active, 1);
   }
-  return { controller, first, second, worker, terms, showModal, clearStartAfterDownload };
+  return { controller, first, second, worker, terms, reportError, clearStartAfterDownload };
 }
 
 beforeEach(() => {
@@ -177,15 +177,14 @@ describe('model downloads controller', () => {
   });
 
   it('requires terms for a Library download and remembers the terms Start sent per model', async () => {
-    const { controller, first, second, terms, showModal } = fixture();
+    const { controller, first, second, terms, reportError } = fixture();
     first.terms_acceptance_required = true;
 
     await controller.runDownload(first);
     expect(api.downloadModel).not.toHaveBeenCalled();
-    expect(showModal).toHaveBeenCalledWith(
-      'Review the model terms',
-      'Confirm the model-specific license before downloading.',
-    );
+    expect(reportError).toHaveBeenCalledWith('Review the model terms', '', {
+      message: 'Confirm the model-specific license before downloading.',
+    });
 
     terms.first = true;
     await expect(controller.downloadModels([first, second], 'Start')).resolves.toBe(true);

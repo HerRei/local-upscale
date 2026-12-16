@@ -4688,15 +4688,16 @@ describe('LocalSR desktop interface', () => {
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
 
-    it("shows the host's refusal in the dialog", async () => {
+    it("shows the host's refusal in the status bar with Details on demand", async () => {
       const user = await mountStatus(givenUp());
       api.retryEngine.mockRejectedValueOnce(
         'the inference engine is not waiting to be tried again',
       );
       await user.click(screen.getByRole('button', { name: 'Try again' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not restart the engine')).toBeTruthy();
-      expect(within(dialog).getByText(/not waiting to be tried again/)).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not restart the engine');
+      expect(alert.textContent).toContain('not waiting to be tried again');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -6456,8 +6457,10 @@ describe('LocalSR desktop interface', () => {
 
     render(App);
 
-    expect(await screen.findByRole('heading', { name: 'Mixed media needs two runs' })).toBeTruthy();
-    expect(screen.getByText(/They remain in the media list/i)).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Mixed media needs two runs');
+    expect(alert.textContent).toMatch(/They remain in the media list/i);
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.startJobs).not.toHaveBeenCalled();
     expect(screen.getByText('photo.png')).toBeTruthy();
     expect(screen.getAllByText('clip.mp4').length).toBeGreaterThan(0);
@@ -8777,8 +8780,9 @@ describe('Comparing saved results', () => {
         expect(busy.getAttribute('aria-busy')).toBe('true');
 
         resolveSave({ name: 'Cliffs at dusk.png' });
-        const status = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
-        expect(status.getAttribute('role')).toBe('status');
+        const statusText = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
+        const status = statusText.closest('[role="status"]') as HTMLElement;
+        expect(status).toBeTruthy();
 
         const show = within(status).getByRole('button', { name: 'Show' });
         expect(show.getAttribute('title')).toMatch(/^Show it in /);
@@ -9632,14 +9636,20 @@ describe('Dialogs and refused host calls', () => {
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 
-  it('gives an error dialog the keyboard: Tab stays in, Escape closes, focus returns', async () => {
+  it('gives the Details dialog the keyboard: Tab stays in, Escape closes, focus returns', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     await chooseTask(user, /^Upscale & restore$/);
     api.startJobs.mockRejectedValueOnce('No GPU.');
     const start = screen.getByRole('button', { name: 'Upscale' });
     start.focus();
     await user.keyboard('{Enter}');
-    const dialog = await screen.findByRole('dialog');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not start');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const detailsBtn = screen.getByRole('button', { name: 'Details' });
+    detailsBtn.focus();
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: 'Could not start' });
     expect(dialog.contains(document.activeElement)).toBe(true);
     for (let step = 0; step < 4; step++) {
       await user.tab();
@@ -9647,7 +9657,7 @@ describe('Dialogs and refused host calls', () => {
     }
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Upscale' }));
+    expect(document.activeElement).toBe(detailsBtn);
   });
 
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
@@ -9804,15 +9814,12 @@ describe('Dialogs and refused host calls', () => {
         new Error('photo.heic is a HEIC photo, which LocalSR cannot read on Linux.'),
       );
       const user = await mountWith(readySnapshot([image('first', true)]));
-      const launchDialog = await screen.findByRole('dialog', {
-        name: 'Could not open requested media',
-      });
-      expect(
-        within(launchDialog).getByText(
-          'photo.heic is a HEIC photo, which LocalSR cannot read on Linux.',
-        ),
-      ).toBeTruthy();
-      await user.click(within(launchDialog).getByRole('button', { name: 'OK' }));
+      const launchAlert = await screen.findByRole('alert');
+      expect(launchAlert.textContent).toContain('Could not open requested media');
+      expect(launchAlert.textContent).toContain(
+        'photo.heic is a HEIC photo, which LocalSR cannot read on Linux.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
 
       api.chooseMediaFiles.mockResolvedValueOnce([
         '/x/good.jpg',
@@ -10188,9 +10195,10 @@ it('explains why the menu cannot start when the worker is unavailable', async ()
   snapshot.runtime.worker = 'unavailable';
   await mountWith(snapshot);
   await chooseMenuItem('file.start');
-  expect(screen.getByRole('dialog', { name: 'Cannot start yet' }).textContent).toMatch(
-    /engine|worker/i,
-  );
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Cannot start yet');
+  expect(alert.textContent).toMatch(/engine|worker/i);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('asks for a task before applying a preset', async () => {
@@ -10421,9 +10429,11 @@ describe('first-launch setup screen', () => {
     );
 
     await chooseMenuItem('file.start');
-    const blocked = await screen.findByRole('dialog', { name: 'Cannot start yet' });
+    const blocked = await screen.findByRole('alert');
+    expect(blocked.textContent).toContain('Cannot start yet');
     expect(blocked.textContent).not.toContain('not ready yet');
     expect(blocked.textContent).toMatch(/could not start|unavailable/i);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
@@ -21537,10 +21547,11 @@ describe('Image sequence as a video', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
 
     await chooseMenuItem('file.start');
-    const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText('Turn off added frames first: they work on 8-bit pictures.'),
-    ).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'Turn off added frames first: they work on 8-bit pictures.',
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.startJobs).not.toHaveBeenCalled();
   });

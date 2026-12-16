@@ -31,13 +31,13 @@ describe('createHostNotices', () => {
           }),
       ),
     });
-    const showModal = vi.fn();
+    const reportError = vi.fn();
     const notices = createHostNotices({
       getSnapshot: () => snapshot,
       onSnapshot: (next) => {
         snapshot = next;
       },
-      showModal,
+      reportError,
       api,
     });
 
@@ -59,7 +59,7 @@ describe('createHostNotices', () => {
     expect(snapshot.linux_menu_installed).toBe(true);
     expect(snapshot.settings.linux_menu_prompt_dismissed).toBe(true);
     expect(snapshot.gpu_download_notice).toBe('keep-me');
-    expect(showModal).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
   });
 
   it('reports installLinuxMenu errors and clears busy state without updating snapshot', async () => {
@@ -69,14 +69,15 @@ describe('createHostNotices', () => {
       linux_menu_installed: false,
     };
     const onSnapshot = vi.fn();
-    const showModal = vi.fn();
+    const reportError = vi.fn();
+    const err = new Error('permission denied');
     const notices = createHostNotices({
       getSnapshot: () => initial,
       onSnapshot,
-      showModal,
+      reportError,
       api: makeApi({
         installLinuxMenu: vi.fn(async () => {
-          throw new Error('permission denied');
+          throw err;
         }),
       }),
     });
@@ -85,10 +86,7 @@ describe('createHostNotices', () => {
 
     expect(get(notices.linuxMenuBusy)).toBe(false);
     expect(onSnapshot).not.toHaveBeenCalled();
-    expect(showModal).toHaveBeenCalledWith(
-      'Could not add to applications menu',
-      'Error: permission denied',
-    );
+    expect(reportError).toHaveBeenCalledWith('Could not add to applications menu', err);
   });
 
   it('uninstalls the Linux menu entry, guards re-entrancy, and reports errors', async () => {
@@ -106,13 +104,13 @@ describe('createHostNotices', () => {
           }),
       ),
     });
-    const showModal = vi.fn();
+    const reportError = vi.fn();
     const notices = createHostNotices({
       getSnapshot: () => snapshot,
       onSnapshot: (next) => {
         snapshot = next;
       },
-      showModal,
+      reportError,
       api,
     });
 
@@ -128,11 +126,11 @@ describe('createHostNotices', () => {
     expect(snapshot.linux_menu_installed).toBe(false);
     expect(snapshot.settings.linux_menu_prompt_dismissed).toBe(true);
 
-    const failModal = vi.fn();
+    const failReport = vi.fn();
     const failing = createHostNotices({
       getSnapshot: () => snapshot,
       onSnapshot: vi.fn(),
-      showModal: failModal,
+      reportError: failReport,
       api: makeApi({
         uninstallLinuxMenu: vi.fn(async () => {
           throw 'disk busy';
@@ -141,7 +139,7 @@ describe('createHostNotices', () => {
     });
     await failing.removeLinuxMenu();
     expect(get(failing.linuxMenuBusy)).toBe(false);
-    expect(failModal).toHaveBeenCalledWith('Could not remove from applications menu', 'disk busy');
+    expect(failReport).toHaveBeenCalledWith('Could not remove from applications menu', 'disk busy');
   });
 
   it('dismisses the Linux menu prompt locally and persists only under Tauri', async () => {
@@ -155,7 +153,7 @@ describe('createHostNotices', () => {
       onSnapshot: (next) => {
         snapshot = next;
       },
-      showModal: vi.fn(),
+      reportError: vi.fn(),
       api: webApi,
     });
 
@@ -164,10 +162,11 @@ describe('createHostNotices', () => {
     expect(snapshot.settings.linux_menu_prompt_dismissed).toBe(true);
     expect(webApi.dismissLinuxMenuPrompt).not.toHaveBeenCalled();
 
-    const showModal = vi.fn();
+    const reportError = vi.fn();
+    const err = new Error('disk full');
     const tauriApi = makeApi({
       dismissLinuxMenuPrompt: vi.fn(async () => {
-        throw new Error('disk full');
+        throw err;
       }),
     });
     const tauriNotices = createHostNotices({
@@ -175,13 +174,13 @@ describe('createHostNotices', () => {
       onSnapshot: (next) => {
         snapshot = next;
       },
-      showModal,
+      reportError,
       api: tauriApi,
     });
 
     await tauriNotices.dismissLinuxMenu();
     expect(tauriApi.dismissLinuxMenuPrompt).toHaveBeenCalledTimes(1);
-    expect(showModal).toHaveBeenCalledWith('Could not save settings', 'Error: disk full');
+    expect(reportError).toHaveBeenCalledWith('Could not save settings', err);
   });
 
   it('dismisses the GPU download notice and clears offer_after_move when engines exist', async () => {
@@ -202,14 +201,14 @@ describe('createHostNotices', () => {
         offer_after_move: 'cuda',
       },
     };
-    const showModal = vi.fn();
+    const reportError = vi.fn();
     const api = makeApi();
     const notices = createHostNotices({
       getSnapshot: () => snapshot,
       onSnapshot: (next) => {
         snapshot = next;
       },
-      showModal,
+      reportError,
       api,
     });
 
@@ -218,7 +217,7 @@ describe('createHostNotices', () => {
     expect(snapshot.gpu_download_notice).toBeNull();
     expect(snapshot.engines?.offer_after_move).toBeNull();
     expect(api.dismissGpuDownloadNotice).toHaveBeenCalledTimes(1);
-    expect(showModal).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
 
     // When engines is absent and Tauri is false, it skips host persistence cleanly.
     let noEnginesSnap: AppSnapshot = {
@@ -232,7 +231,7 @@ describe('createHostNotices', () => {
       onSnapshot: (next) => {
         noEnginesSnap = next;
       },
-      showModal,
+      reportError,
       api: webApi,
     });
     await webNotices.dismissGpuDownloadNotice();
@@ -240,19 +239,20 @@ describe('createHostNotices', () => {
     expect(noEnginesSnap.gpu_download_notice).toBeNull();
     expect(webApi.dismissGpuDownloadNotice).not.toHaveBeenCalled();
 
-    // Reports host persistence failure via showModal.
-    const failModal = vi.fn();
+    // Reports host persistence failure via reportError.
+    const failReport = vi.fn();
+    const saveErr = new Error('save failed');
     const failNotices = createHostNotices({
       getSnapshot: () => snapshot,
       onSnapshot: vi.fn(),
-      showModal: failModal,
+      reportError: failReport,
       api: makeApi({
         dismissGpuDownloadNotice: vi.fn(async () => {
-          throw new Error('save failed');
+          throw saveErr;
         }),
       }),
     });
     await failNotices.dismissGpuDownloadNotice();
-    expect(failModal).toHaveBeenCalledWith('Could not save settings', 'Error: save failed');
+    expect(failReport).toHaveBeenCalledWith('Could not save settings', saveErr);
   });
 });

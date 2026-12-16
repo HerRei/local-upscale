@@ -71,11 +71,18 @@ test.describe('an engine the host gave up on', () => {
     await expect(bar.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   });
 
-  test('a refusal is shown in a dialog', async ({ page }) => {
+  test('a refusal is shown in the status bar with Details on demand', async ({ page }) => {
     await refuse(page, 'retry_engine', 'the inference engine is not waiting to be tried again');
     await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not restart the engine');
-    await expect(page.getByRole('dialog')).toContainText('not waiting to be tried again');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const bar = page.locator('footer.status-bar');
+    const alert = bar.getByRole('alert');
+    await expect(alert).toContainText('Could not restart the engine');
+    await expect(alert).toContainText('not waiting to be tried again');
+    await bar.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Could not restart the engine' });
+    await expect(dialog).toContainText('not waiting to be tried again');
+    await expect(dialog.getByRole('button', { name: 'Copy details' })).toBeVisible();
   });
 });
 

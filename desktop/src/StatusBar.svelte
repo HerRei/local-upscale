@@ -507,13 +507,13 @@
     {/if}
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
-      <div class="status-line-2">
+      <div class="status-line-2" role={line2.action ? line2.role : undefined}>
         {#if line2.isError}<span class="status-alert-icon" aria-hidden="true"
             ><Icon name="alert" size={12} /></span
           >{/if}<span
           class="status-detail"
           class:is-error={line2.isError}
-          role={line2.role}
+          role={line2.action ? undefined : line2.role}
           title={line2.title}>{line2.text}</span
         >{#if line2.action}<button
             class="link-button status-detail-action"

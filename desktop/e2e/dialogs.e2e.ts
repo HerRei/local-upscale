@@ -21,8 +21,10 @@ const openClear = async (page: Page) => {
   await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
 };
 
-test.describe('a dialog opened over the Clear question', () => {
-  test('replaces it: the question and its Clear button are gone', async ({ page }) => {
+test.describe('a failed drop while the Clear question is open', () => {
+  test('surfaces a status-bar alert instead of an OK-only modal and never clears media', async ({
+    page,
+  }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
     await openClear(page);
@@ -30,9 +32,11 @@ test.describe('a dialog opened over the Clear question', () => {
     await expect(dialog).toContainText('Clear all 2 items');
     await refuse(page, 'add_media', 'The file type is not supported.');
     await dropFiles(page, ['/fixture/bad.xyz']);
-    await expect(dialog).toContainText('Could not add dropped files');
-    await expect(clearButton(dialog)).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: 'OK' })).toBeVisible();
+    const alert = page.locator('footer.status-bar').getByRole('alert');
+    await expect(alert).toContainText('Could not add dropped files');
+    await expect(alert).toContainText('The file type is not supported.');
+    await expect(dialog).toContainText('Clear all 2 items');
+    await expect(dialog.getByRole('button', { name: 'OK', exact: true })).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
   });
 });
@@ -48,14 +52,18 @@ test.describe('the Clear question', () => {
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
   });
 
-  test('tells the user when the host refuses it after the answer', async ({ page }) => {
+  test('tells the user in the status bar when the host refuses it after the answer', async ({
+    page,
+  }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
     await openClear(page);
     await refuse(page, 'clear_media', 'wait for the current queue to finish before changing media');
     await clearButton(dialogOf(page)).click();
-    await expect(dialogOf(page)).toContainText('Could not clear the list');
-    await expect(dialogOf(page)).toContainText('wait for the current queue');
+    await expect(dialogOf(page)).toHaveCount(0);
+    const alert = page.locator('footer.status-bar').getByRole('alert');
+    await expect(alert).toContainText('Could not clear the list');
+    await expect(alert).toContainText('wait for the current queue');
   });
 
   test('counts the list as it is when answered', async ({ page }) => {
@@ -72,7 +80,7 @@ test.describe('dialog keyboard behaviour', () => {
   const insideDialog = (page: Page) =>
     page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
 
-  test('an error dialog takes the focus, keeps Tab inside, closes on Escape and hands the focus back', async ({
+  test('the Details dialog takes the focus, keeps Tab inside, closes on Escape and hands the focus back', async ({
     page,
   }) => {
     await openApp(page, {
@@ -85,6 +93,12 @@ test.describe('dialog keyboard behaviour', () => {
     const start = page.getByRole('button', { name: 'Upscale all 2' });
     await start.focus();
     await page.keyboard.press('Enter');
+    await expect(dialogOf(page)).toHaveCount(0);
+    const bar = page.locator('footer.status-bar');
+    await expect(bar.getByRole('alert')).toContainText('Could not start');
+    const detailsBtn = bar.getByRole('button', { name: 'Details', exact: true });
+    await detailsBtn.focus();
+    await page.keyboard.press('Enter');
     await expect(dialogOf(page)).toContainText('Could not start');
     expect(await insideDialog(page)).toBe(true);
     for (let step = 0; step < 6; step++) {
@@ -93,7 +107,7 @@ test.describe('dialog keyboard behaviour', () => {
     }
     await page.keyboard.press('Escape');
     await expect(dialogOf(page)).toHaveCount(0);
-    await expect(start).toBeFocused();
+    await expect(detailsBtn).toBeFocused();
   });
 
   test('the Clear question opens on Cancel and Escape answers it with Cancel', async ({ page }) => {
@@ -526,4 +540,51 @@ test.describe('dialog dismissal matrix (G-5d)', () => {
       }
     });
   }
+});
+
+test.describe('no OK-only raw error dialogs (G-4)', () => {
+  test('refused host calls surface a plain status-bar alert and open the structured Details dialog on demand', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      installed: [...(withOutputs.installed ?? []), 'realesrgan_x4plus_anime_6b'],
+    });
+    await refuse(page, 'start_jobs', 'Error: No GPU available right now.');
+    await page.getByRole('button', { name: 'Upscale all 2' }).click();
+
+    // No OK-only error dialog opens automatically.
+    await expect(dialogOf(page)).toHaveCount(0);
+
+    // Level 2 status-bar alert strips the raw `Error:` prefix and offers `Details`.
+    const bar = page.locator('footer.status-bar');
+    const alert = bar.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('Could not start');
+    await expect(alert).toContainText('No GPU available right now.');
+    await expect(alert).not.toContainText('Error:');
+
+    // Clicking Details opens the Level 3 structured details dialog (not an OK-only modal).
+    const detailsBtn = bar.getByRole('button', { name: 'Details', exact: true });
+    await expect(detailsBtn).toBeVisible();
+    await detailsBtn.click();
+
+    const dialog = dialogOf(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Could not start' })).toBeVisible();
+    await expect(dialog.locator('.modal-message')).toHaveText('No GPU available right now.');
+    await expect(dialog.getByRole('button', { name: 'OK', exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Copy details', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+
+    const technical = dialog.locator('details.modal-raw-details');
+    await expect(technical).toBeVisible();
+    await expect(technical).not.toHaveAttribute('open', '');
+    await technical.locator('summary').click();
+    await expect(technical.locator('pre')).toContainText('Error: No GPU available right now.');
+
+    await page.keyboard.press('Escape');
+    await expect(dialogOf(page)).toHaveCount(0);
+  });
 });
