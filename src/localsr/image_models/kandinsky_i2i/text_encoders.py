@@ -1105,9 +1105,17 @@ def load_clip_text_encoder(
             target_key = key[len("text_model.") :]
             tensor = reader.get_tensor(key, clone=False)
             if target_key == "embeddings.position_ids":
-                assign_tensor(model, target_key, tensor.to(device=device, dtype=torch.long))
+                assign_tensor(
+                    model,
+                    target_key,
+                    tensor.to(device=device, dtype=torch.long, copy=device.type == "cpu"),
+                )
             else:
-                assign_tensor(model, target_key, tensor.to(device=device, dtype=compute_dtype))
+                assign_tensor(
+                    model,
+                    target_key,
+                    tensor.to(device=device, dtype=compute_dtype, copy=device.type == "cpu"),
+                )
     if model.embeddings.position_ids.device.type == "meta":
         model.embeddings.position_ids = torch.arange(
             cfg.max_position_embeddings, dtype=torch.long, device=device
@@ -1147,6 +1155,13 @@ def _build_qwen_input_ids(
         user_tokens = expanded[cfg.prompt_template_encode_start_idx : vision_start]
         budget = max(0, max_allowed - len(prefix) - len(suffix))
         expanded = prefix + user_tokens[:budget] + suffix
+    if len(expanded) > max_allowed:
+        encoded_len = len(expanded) - cfg.prompt_template_encode_start_idx
+        raise ValueError(
+            f"Qwen2.5-VL conditioning has {encoded_len} tokens ({num_image_tokens} image tokens), "
+            f"exceeding max_sequence_length={max_sequence_length}. "
+            "Resize the conditioning image before encoding."
+        )
     return torch.tensor([expanded], dtype=torch.long)
 
 

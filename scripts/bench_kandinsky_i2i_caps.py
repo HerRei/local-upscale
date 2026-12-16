@@ -200,14 +200,25 @@ def _configure_cap(device: torch.device, cap: float | None) -> int:
     return min(free, int(cap * GIB)) if cap is not None else free
 
 
+def _validate_output_image(rgb: np.ndarray, label: str = "Output") -> None:
+    """Reject non-finite or constant images (such as all-black FP16 overflow outputs)."""
+    if rgb.size == 0 or not np.isfinite(rgb).all():
+        raise ValueError(f"{label} image contains non-finite values.")
+    if bool(np.all(rgb == rgb[0, 0])):
+        sample = tuple(int(v) for v in rgb[0, 0])
+        raise ValueError(f"{label} image is constant ({sample}); refusing to report a valid run.")
+
+
 def _pixel_metrics(output: Path, reference: Path | None) -> tuple[str, float | str | None]:
     with Image.open(output) as image:
         rgb = np.asarray(image.convert("RGB"))
+    _validate_output_image(rgb, "Output")
     digest = hashlib.sha256(rgb.tobytes()).hexdigest()
     if reference is None:
         return digest, None
     with Image.open(reference) as image:
         target = np.asarray(image.convert("RGB"))
+    _validate_output_image(target, "Reference")
     if target.shape != rgb.shape:
         raise ValueError(f"Reference has shape {target.shape}, expected {rgb.shape}.")
     mse = np.mean(np.square(rgb.astype(np.float32) - target))
@@ -245,6 +256,21 @@ def _arguments() -> argparse.Namespace:
     if args.reference and args.output and args.reference.resolve() == args.output.resolve():
         parser.error("--reference and --output must be different files")
     return args
+
+
+def _prepare_bench_input(source: Path, dimension: int, work: Path) -> tuple[Path, int, int]:
+    """Resize ``source`` with ``edit_dimensions`` like ``image_edit.py`` before invoking the engine."""
+    with Image.open(source) as image:
+        width, height = edit_dimensions(image.width, image.height, dimension)
+        if image.size == (width, height):
+            return source, width, height
+        resized = image.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        try:
+            target = work / "input_resized.png"
+            resized.save(target, format="PNG")
+        finally:
+            resized.close()
+    return target, width, height
 
 
 def main() -> int:
@@ -294,8 +320,7 @@ def main() -> int:
                         (grid[0] % 256, grid[1] % 256, (grid[0] + grid[1]) % 256), axis=-1
                     )
                     Image.fromarray(rgb.astype(np.uint8)).save(source)
-                with Image.open(source) as image:
-                    width, height = edit_dimensions(image.width, image.height, args.dimension)
+                prepared_input, width, height = _prepare_bench_input(source, args.dimension, work)
                 row.update(width=width, height=height)
                 if args.weights == "random":
                     files, configs = _random_bundle(work)
@@ -303,7 +328,7 @@ def main() -> int:
                     roles = {f["role"]: Path(args.weights) / f["filename"] for f in entry["files"]}
                     files, configs = _kandinsky_worker_files(roles), {}
                 stats = run_two_phase_edit(
-                    image_path=source,
+                    image_path=prepared_input,
                     output_path=output,
                     files=files,
                     device=str(device),

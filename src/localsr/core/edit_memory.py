@@ -17,6 +17,7 @@ from localsr.core.disk_space import format_size
 from localsr.core.kandinsky_i2i_memory import (
     HOST_STREAM_LIMIT_BYTES,
     HOST_STREAM_NEED_BYTES,
+    default_discrete_backend,
     resident_stream_text,
 )
 from localsr.core.kandinsky_i2i_memory import (
@@ -732,7 +733,7 @@ def plan_edit(
                     f"edit_vram_limit_mb must be at most {max_vram_mb} MiB for this GPU."
                 )
             budget = min(budget, vram_limit_mb * 1024**2)
-        runtime = choose_i2i_plan(budget, requested_limit)
+        runtime = choose_i2i_plan(budget, requested_limit, backend=default_discrete_backend())
         required = (
             HOST_STREAM_NEED_BYTES
             if runtime.block_slots
