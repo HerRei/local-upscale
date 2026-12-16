@@ -151,6 +151,7 @@ class EditJobRequest:
     edit_vram_limit_mb: int = 0
     edit_allow_any_size: bool = False
     edit_allow_over_minimum: bool = False
+    edit_exact_size: bool | None = None
     # "lightning" applies the family's 4-step LoRA at lightning_lora_path, a file the host
     # resolves from the installed catalog item when it sends the job.
     speed: str = "full"
@@ -164,6 +165,8 @@ class EditJobRequest:
         # An optional field left at None is left out: the schema takes its absence, and
         # lightning_lora_path is never null.
         data = {key: value for key, value in asdict(self).items() if value is not None}
+        if not self.edit_exact_size:
+            data.pop("edit_exact_size", None)
         return json.dumps({"type": "edit_job_request", "data": data})
 
 
@@ -695,9 +698,13 @@ class JobFailed:
     restart_required: bool = False
     # The job failed for lack of disk space: the app stops the rest of the queue.
     disk_full: bool = False
+    edit_plan_changed: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_failed", "data": asdict(self)})
+        data = asdict(self)
+        if not self.edit_plan_changed:
+            data.pop("edit_plan_changed")
+        return json.dumps({"type": "job_failed", "data": data})
 
 
 @dataclass
@@ -928,6 +935,17 @@ class ModelSpeedsRequest:
 
     def to_json(self) -> str:
         return json.dumps({"type": "model_speeds_request", "data": asdict(self)})
+
+
+@dataclass
+class EditMemoryPreview:
+    request_id: str
+    device: str
+    results: list[dict]
+    busy: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "edit_memory_preview", "data": asdict(self)})
 
 
 @dataclass

@@ -2139,6 +2139,9 @@ fn granted_request(kind: &str, root: &Path) -> Value {
     for (key, value) in common.as_object().unwrap() {
         request["data"][key] = value.clone();
     }
+    if kind == "edit_job_request" {
+        request["data"]["device"] = json!("mps");
+    }
     request
 }
 

@@ -153,6 +153,7 @@ pub struct AppState {
     /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
     /// before any filesystem metadata check, grant, or media probe occurs.
     pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    pub edit_previews: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
     /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
     /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
     pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
@@ -353,6 +354,7 @@ impl AppState {
             run_outputs: crate::run_report::RunOutputs::default(),
             run_jobs: crate::run_report::RunJobs::default(),
             pending_untrusted_requests: Mutex::new(HashMap::new()),
+            edit_previews: Mutex::default(),
             verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),

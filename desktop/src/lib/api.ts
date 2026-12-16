@@ -449,6 +449,12 @@ export const startJobs = (input: StartBatchInput, pressedAt?: number): Promise<v
 export const reorderQueue = (jobIds: string[]): Promise<string[]> =>
   invoke('reorder_queue', { jobIds });
 export const removeQueued = (jobId: string): Promise<void> => invoke('remove_queued', { jobId });
+export const previewEditMemory = (
+  device: string,
+  candidates: import('./editing').EditPreviewCandidate[],
+  runtimePath: string,
+): Promise<import('./editing').EditMemoryPreviewReply> =>
+  invoke('preview_edit_memory', { device, candidates, runtimePath });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
 export interface AddEditReferencesResult {
   added: number;

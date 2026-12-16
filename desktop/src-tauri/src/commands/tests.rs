@@ -10226,6 +10226,17 @@ mod dereflect {
     /// the catalog's sizes), and the engine's feature.
     fn dereflect_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, PathBuf) {
         let (directory, state) = estimate_state();
+        lock(&state.capabilities)
+            .unwrap()
+            .devices
+            .push(crate::types::DeviceInfo {
+                id: "mps".into(),
+                device_type: "mps".into(),
+                total_memory: 16 << 30,
+                free_memory: 12 << 30,
+                is_integrated: true,
+                ..Default::default()
+            });
         let model_root = state.model_root();
         let models = crate::editing::step_models_in(&model_root).unwrap();
         let q2 = models
@@ -10258,6 +10269,7 @@ mod dereflect {
             batch_mode: true,
             model_id: String::new(),
             output_scale: 1,
+            device: "mps".into(),
             step_stages: vec![dereflect_step("windowseat_q2")],
             ..input("denoise")
         }
@@ -10268,6 +10280,22 @@ mod dereflect {
             .as_array()?
             .iter()
             .find(|stage| stage["step"] == "dereflect")
+    }
+
+    #[test]
+    fn reflections_refuse_cpu_before_the_job_can_queue() {
+        let (_directory, state, _folder) = dereflect_state(true);
+        let mut photo = dereflected_alone(&["a"]);
+        photo.device = "cpu".into();
+        let refusal = start_jobs_checked(&state, photo).unwrap_err().to_string();
+        assert!(
+            refusal.contains("Reflections needs Apple silicon or a CUDA or ROCm graphics card.")
+        );
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
     }
 
     #[test]

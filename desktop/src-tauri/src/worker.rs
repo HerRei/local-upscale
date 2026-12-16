@@ -2759,6 +2759,13 @@ fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
 }
 
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    if envelope.message_type == "edit_memory_preview" {
+        let request = string(&envelope.data, "request_id");
+        if let Some(sender) = lock(&state.edit_previews)?.remove(&request) {
+            let _ = sender.send(envelope.data.clone());
+        }
+        return Ok(());
+    }
     if track_saving(state, envelope)? {
         return Ok(());
     }
@@ -4189,6 +4196,9 @@ pub(crate) fn apply_job_envelope(
         "job_failed" => {
             let id = string(data, "job_id");
             let error = string(data, "error_message");
+            if data["edit_plan_changed"] == true {
+                set_queue_paused_locked(state, true);
+            }
             lock(&state.database)?.finish_job(&id, "failed", "", &error)?;
             let stale = {
                 let mut runtime = lock(&state.runtime)?;
