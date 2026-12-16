@@ -2580,7 +2580,8 @@
               ) ??
               recommendedInFamily(reflectionShown) ??
               sortedRefl.find(
-                (model) => dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
+                (model) =>
+                  dereflectSizeFit(model, snapshot.capabilities, reflectionDevice) !== 'too_heavy',
               ) ??
               sortedRefl[0]}
             {@const anyReflInstalled = reflectionShown.some((model) => model.installed)}
