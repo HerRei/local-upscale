@@ -43,6 +43,16 @@ OPTIONAL_ENGINE_PACKAGES: tuple[str, ...] = (
     "localsr.video_models.seedvr2",
 )
 
+# Apple Silicon implementation modules loaded only after their engine selects MLX.
+OPTIONAL_MLX_MODULES = (
+    "localsr.image_models.vosr.mlx_models",
+    "localsr.video_models.kandinsky_vsr.mlx_dit",
+    "localsr.video_models.kandinsky_vsr.mlx_kvae",
+    "localsr.video_models.kandinsky_vsr.mlx_nabla_attn",
+    "localsr.video_models.rife.mlx_rife",
+    "localsr.video_models.seedvr2.mlx_dit",
+)
+
 
 SUPPORTED_ENVIRONMENTS: tuple[dict[str, str], ...] = tuple(
     {
@@ -294,8 +304,12 @@ def test_classify_dependency_imports_handles_complementary_python_markers() -> N
 
 
 def test_top_level_third_party_imports_are_base_dependencies() -> None:
-    unconditional, marker_gated = _base_import_names(ROOT / "pyproject.toml")
+    pyproject = ROOT / "pyproject.toml"
+    unconditional, marker_gated = _base_import_names(pyproject)
     all_base = unconditional | marker_gated
+    with pyproject.open("rb") as file:
+        video = tomllib.load(file)["project"]["optional-dependencies"]["video"]
+    _, video_marker_gated = _classify_dependency_imports(video)
     violations: list[str] = []
 
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
@@ -307,6 +321,12 @@ def test_top_level_third_party_imports_are_base_dependencies() -> None:
             path.read_text(encoding="utf-8")
         ):
             allowed = all_base if platform_guarded else unconditional
+            if (
+                imported == "mlx"
+                and module in OPTIONAL_MLX_MODULES
+                and imported in video_marker_gated
+            ):
+                continue
             if imported not in allowed:
                 violations.append(
                     f"{rel}:{lineno} imports {imported!r} at module top level, "
@@ -322,11 +342,14 @@ def test_optional_lazy_subpackages_are_not_imported_at_top_level_by_core() -> No
 
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         module = _module_name(path)
-        if _in_packages(module, optional_all):
+        if module in OPTIONAL_MLX_MODULES:
             continue
+        forbidden = OPTIONAL_MLX_MODULES
+        if not _in_packages(module, optional_all):
+            forbidden += optional_all
         rel = path.relative_to(ROOT).as_posix()
         for lineno, target in _top_level_internal_imports(path):
-            if _in_packages(target, optional_all):
+            if _in_packages(target, forbidden):
                 violations.append(
                     f"{rel}:{lineno} imports optional subpackage {target!r} at module top level"
                 )
