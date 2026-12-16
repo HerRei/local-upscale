@@ -345,16 +345,21 @@ fn interrupted_and_cancelled_downloads_never_become_installable() {
         file.url = format!("http://{}/app", listener.local_addr().unwrap());
         let length = bytes.len();
         listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let server_done = Arc::clone(&done);
         let server = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             let mut socket = loop {
+                if server_done.load(Ordering::SeqCst) {
+                    return;
+                }
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         if start.elapsed() > Duration::from_secs(2) {
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(10));
+                        std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("{error}"),
                 }
@@ -376,6 +381,7 @@ fn interrupted_and_cancelled_downloads_never_become_installable() {
             &cancel,
             &mut |_| {},
         ));
+        done.store(true, Ordering::SeqCst);
         assert!(result.is_err());
         assert!(!root.path().join(&file.name).exists());
         assert!(!root.path().join(format!("{}.partial", file.name)).exists());
@@ -1025,6 +1031,7 @@ fn a_planted_partial_link_never_redirects_a_download_or_a_join() {
 #[test]
 fn a_second_appimage_install_waits_for_the_first() {
     use fs2::FileExt;
+    let _immediate = update_storage::fault::immediate_lock_check();
     let swap = SwapFixture::new();
     let held = fs::File::open(&swap.applications).unwrap();
     held.lock_exclusive().unwrap();
@@ -1066,6 +1073,7 @@ fn the_appimage_install_survives_a_failure_or_a_crash_at_every_step() {
         };
         let accepted_at = steps.iter().position(|step| *step == "backup-remove");
         assert_eq!(accepted_at.is_some(), accept, "{steps:?}");
+        let _skip_sync = fault::skip_os_sync();
         for (index, step) in steps.iter().enumerate() {
             for mode in [Mode::Fail, Mode::Crash] {
                 let why = format!("{step} #{index} {mode:?} accept={accept}");
