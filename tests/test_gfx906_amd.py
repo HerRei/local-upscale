@@ -507,7 +507,12 @@ def test_gfx906_never_auto_picks_emulated_bf16_in_helper_or_engines(monkeypatch)
     # FP16-safe video/photo diffusion engines pick fp16 (never bf16) on gfx906.
     assert flashvsr_engine.resolve_torch_dtype("cuda:0", "bf16") == torch.float16
     assert kvsr_engine.compute_dtype(torch.device("cuda:0"), "bf16") == torch.float16
-    dtype_vosr, _ = vosr_sr.configure_device(torch.device("cuda:0"))
+    # Record the original env value even when the worker switch starts unset.
+    with monkeypatch.context() as vosr_env:
+        vosr_env.setenv("TORCHDYNAMO_DISABLE", "0")
+        vosr_env.delenv("TORCHDYNAMO_DISABLE")
+        dtype_vosr, _ = vosr_sr.configure_device(torch.device("cuda:0"))
+        assert os.environ["TORCHDYNAMO_DISABLE"] == "1"
     assert dtype_vosr == torch.float16
 
     # SeedVR2 DiT overflows in fp16 on ROCm (14.3/10.7/10.9/11.0/10.7 dB vs bf16 on Radeon VII
