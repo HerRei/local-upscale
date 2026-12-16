@@ -33,14 +33,19 @@ import torch.nn.functional as F
 RIFE_VECTORIZED_ENV = "LOCALSR_RIFE_VECTORIZED"
 _LEGACY_BATCHED_ENV = "LOCALSR_RIFE_BATCHED_IFNET"
 
-# CUDA default stays per-plane until the L4 / RTX PRO 6000 cuda_kit cells
-# (rife-vectorize-720p, rife-vectorize-1080p) measure eager and regional-compile speedups.
-RIFE_VECTORIZED_CUDA_DEFAULT: bool = False  # to be measured
+# CUDA/ROCm default ON behind the memory gate: RC2 (73f58c412) already ships partial
+# batching on every device, and vectorized is bit-identical and a strict superset of it
+# while dropping to per-plane whenever free VRAM is below required_free_bytes_for_vectorized.
+# The L4 / RTX PRO 6000 cuda_kit cells (rife-vectorize-720p, rife-vectorize-1080p) will
+# confirm or flip this default and evaluate regional compile.
+RIFE_VECTORIZED_CUDA_DEFAULT: bool = True
 # MPS default ON: M1 Pro real-weights FP32 (n=7 interleaved, LOCALSR_RIFE_MLX=0) measured
-# -21.3% (0.1136 -> 0.0894 s/f, +2.5 MiB, 0.0 diff / inf dB) at 720p and -25.0%
-# (0.2365 -> 0.1774 s/f, -7.5 MiB, 0.0 diff / inf dB) at 1080p vs per-plane, with
-# automatic per-plane fallback on short memory.
+# -14.5% vs RC2 partial-batched (0.1056 -> 0.0903 s/f, +0.7 MiB, 0.0 diff / inf dB;
+# -21.3% vs per-plane) at 720p and -16.1% vs RC2 (0.2119 -> 0.1778 s/f, -0.4 MiB, 0.0 diff;
+# -25.0% vs per-plane) at 1080p, with automatic per-plane fallback on short memory.
 RIFE_VECTORIZED_MPS_DEFAULT: bool = True
+# CPU default ON behind the memory gate: ties RC2 partial-batched (1.00x, 0.0 diff) and
+# stays 1.37-1.40x faster than per-plane while stepping down to per-plane on low RAM / 5K+.
 RIFE_VECTORIZED_CPU_DEFAULT: bool = True
 
 # Extra peak full-resolution planes held transiently by the vectorized path vs per-plane:

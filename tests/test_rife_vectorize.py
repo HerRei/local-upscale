@@ -144,18 +144,22 @@ def test_vectorized_cuts_ops_avoids_torch_full_and_caches_base_grid(monkeypatch)
 
 
 def test_vectorized_selection_env_switch_memory_threshold_and_defaults():
-    """Selection respects LOCALSR_RIFE_VECTORIZED=0/1/auto, memory threshold, and CUDA per-plane default."""
+    """Selection respects LOCALSR_RIFE_VECTORIZED=0/1/auto, memory threshold, and device defaults."""
     from localsr.video_models.rife.ifnet import (
+        RIFE_VECTORIZED_CPU_DEFAULT,
         RIFE_VECTORIZED_CUDA_DEFAULT,
         RIFE_VECTORIZED_ENV,
         RIFE_VECTORIZED_MEMORY_SAFETY_FACTOR,
         RIFE_VECTORIZED_MIN_FREE_BYTES,
+        RIFE_VECTORIZED_MPS_DEFAULT,
         required_free_bytes_for_vectorized,
         should_vectorize_rife,
     )
 
     assert RIFE_VECTORIZED_ENV == "LOCALSR_RIFE_VECTORIZED"
-    assert RIFE_VECTORIZED_CUDA_DEFAULT is False
+    assert RIFE_VECTORIZED_CUDA_DEFAULT is True
+    assert RIFE_VECTORIZED_MPS_DEFAULT is True
+    assert RIFE_VECTORIZED_CPU_DEFAULT is True
     assert RIFE_VECTORIZED_MIN_FREE_BYTES > 0
     assert RIFE_VECTORIZED_MEMORY_SAFETY_FACTOR >= 2.0
 
@@ -175,17 +179,34 @@ def test_vectorized_selection_env_switch_memory_threshold_and_defaults():
     with pytest.raises(ValueError, match=RIFE_VECTORIZED_ENV):
         should_vectorize_rife("cpu", 768, 1280, env={RIFE_VECTORIZED_ENV: "bogus"})
 
-    # CUDA default stays per-plane until GPU measurements confirm.
+    # CUDA/ROCm defaults to vectorized behind the memory gate (per-plane when VRAM is short).
     assert should_vectorize_rife("cuda:0", 768, 1280, free_bytes=20 * 1024**3, env={}) == (
-        False,
-        "cuda_default_per_plane",
+        True,
+        "memory_threshold_met",
     )
-    # Explicit auto on CUDA uses memory threshold.
+    assert should_vectorize_rife("cuda:0", 768, 1280, free_bytes=req_720p - 1, env={}) == (
+        False,
+        "insufficient_free_memory",
+    )
     assert should_vectorize_rife(
-        "cuda:0", 768, 1280, free_bytes=req_720p, env={RIFE_VECTORIZED_ENV: "auto"}
+        "cuda:0", 768, 1280, free_bytes=20 * 1024**3, env={}, cuda_default=False
+    ) == (False, "cuda_default_per_plane")
+    # Explicit auto on CUDA uses memory threshold even if cuda_default=False.
+    assert should_vectorize_rife(
+        "cuda:0",
+        768,
+        1280,
+        free_bytes=req_720p,
+        env={RIFE_VECTORIZED_ENV: "auto"},
+        cuda_default=False,
     ) == (True, "memory_threshold_met")
     assert should_vectorize_rife(
-        "cuda:0", 768, 1280, free_bytes=req_720p - 1, env={RIFE_VECTORIZED_ENV: "auto"}
+        "cuda:0",
+        768,
+        1280,
+        free_bytes=req_720p - 1,
+        env={RIFE_VECTORIZED_ENV: "auto"},
+        cuda_default=False,
     ) == (False, "insufficient_free_memory")
 
     # Short memory forces per-plane on CPU and MPS.
