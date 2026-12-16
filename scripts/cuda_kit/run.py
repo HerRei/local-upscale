@@ -6,10 +6,12 @@ import argparse
 import importlib.metadata
 import importlib.util
 import json
+import math
 import os
 import platform
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -82,7 +84,9 @@ def trial_time_limit_seconds(case: Case, trial: Trial, *, remaining_seconds: flo
         or str(opts.get("flash_tuning", "")).startswith("compile")
         or str(opts.get("sparse", "")).startswith("flex")
     ):
-        compile_overhead = 180.0
+        compile_overhead = (
+            240.0 if (opts.get("compile_cache") == "cold" or case.engine == "rife") else 180.0
+        )
     trt_overhead = 180.0 if str(opts.get("provider", "")).startswith("trt") else 0.0
     run_allowance = max(base_estimate * 2.5, base_estimate + 45.0)
     limit = startup_overhead + compile_overhead + trt_overhead + run_allowance
@@ -153,6 +157,78 @@ def _passes_ground_truth(
     ):
         return False
     return True
+
+
+def compile_breakeven_summary(
+    case: Case,
+    trial: Trial,
+    baseline: dict,
+    candidate: dict,
+) -> dict | None:
+    """Compute cold/warm compile overhead and break-even job size (tiles or frames)."""
+    if trial.options.get("compile", "eager") == "eager":
+        return None
+    if case.engine == "imagesr":
+        from localsr.image_models.kandinsky_sr.engine import plan_tiles
+
+        w, h, _ = case.shape
+        unit_name = "tiles"
+        units_per_run = int(plan_tiles(h, w, 2).count)
+    elif case.engine == "rife":
+        unit_name = "interpolated_frames"
+        units_per_run = max(1, int(case.shape[2]) - 1)
+    else:
+        return None
+
+    base_samples = _seconds(baseline)
+    cand_samples = _seconds(candidate)
+    if not base_samples or not cand_samples:
+        return None
+    base_med = float(statistics.median(base_samples))
+    cand_med = float(statistics.median(cand_samples))
+    base_unit = base_med / units_per_run
+    cand_unit = cand_med / units_per_run
+    saved_per_unit = base_unit - cand_unit
+    first_warmup = candidate.get("first_warmup_seconds")
+    first_call_overhead = (
+        max(0.0, float(first_warmup) - cand_med) if isinstance(first_warmup, (int, float)) else None
+    )
+    base_setup = float(baseline.get("setup_seconds") or 0.0)
+    cand_setup = float(candidate.get("setup_seconds") or 0.0)
+    setup_overhead = max(0.0, cand_setup - base_setup)
+    total_overhead = (
+        first_call_overhead + setup_overhead if first_call_overhead is not None else None
+    )
+    breakeven = (
+        math.ceil(first_call_overhead / saved_per_unit)
+        if first_call_overhead is not None and saved_per_unit > 0
+        else None
+    )
+    breakeven_with_setup = (
+        math.ceil(total_overhead / saved_per_unit)
+        if total_overhead is not None and saved_per_unit > 0
+        else None
+    )
+    details = (candidate.get("applied") or {}).get("details") or {}
+    return {
+        "unit_name": unit_name,
+        "units_per_run": units_per_run,
+        "compile_mode": trial.options.get("compile"),
+        "compile_cache_state": trial.options.get("compile_cache", "shared"),
+        "compile_cache_files_before": details.get("compile_cache_files_before"),
+        "compile_cache_files_after": details.get("compile_cache_files_after"),
+        "baseline_median_seconds": base_med,
+        "variant_median_seconds": cand_med,
+        "baseline_seconds_per_unit": base_unit,
+        "variant_seconds_per_unit": cand_unit,
+        "saved_seconds_per_unit": saved_per_unit,
+        "first_warmup_seconds": first_warmup,
+        "first_call_overhead_seconds": first_call_overhead,
+        "setup_overhead_seconds": setup_overhead,
+        "total_first_job_overhead_seconds": total_overhead,
+        "breakeven_units": breakeven,
+        "breakeven_units_including_setup": breakeven_with_setup,
+    }
 
 
 def environment(device_name: str, manifest: Manifest) -> dict:
@@ -296,6 +372,20 @@ def _spawn(
         env["TORCHINDUCTOR_FX_GRAPH_CACHE"] = "1"
         env["TORCHINDUCTOR_CACHE_DIR"] = str(args.cache / "inductor")
         env["TRITON_CACHE_DIR"] = str(args.cache / "triton")
+    cache_mode = trial.options.get("compile_cache")
+    if cache_mode in {"cold", "warm"}:
+        mode_tag = str(trial.options.get("compile", "default"))
+        slot = scratch.parent / "compile-cache" / mode_tag
+        if cache_mode == "cold":
+            shutil.rmtree(slot, ignore_errors=True)
+        inductor_dir = slot / "inductor"
+        triton_dir = slot / "triton"
+        inductor_dir.mkdir(parents=True, exist_ok=True)
+        triton_dir.mkdir(parents=True, exist_ok=True)
+        env["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_dir)
+        env["TRITON_CACHE_DIR"] = str(triton_dir)
+        env["TORCHINDUCTOR_FX_GRAPH_CACHE"] = "1"
+        env["TORCHINDUCTOR_AUTOGRAD_CACHE"] = "1"
     env["CUDA_CACHE_PATH"] = str(args.cache / "cuda-driver")
     env["LOCALSR_CUDA_KIT_TRITON_SMOKE"] = "1" if triton_smoke_ok else "0"
     allocator = trial.options.get("allocator", "default")
@@ -554,24 +644,25 @@ def _compare(args, case, records, workspace):
             "psnr_db": first_sample.get("psnr_db"),
             "normalized_max_abs_error": first_sample.get("normalized_max_abs_error"),
         }
-        _append(
-            args.out / "comparisons.jsonl",
-            {
-                "case": case.name,
-                "variant": trial.name,
-                "initial_baseline": speed,
-                "anchor_baseline": confirmation,
-                "baseline_drift": drift,
-                "quality_gate_mode": gate_mode,
-                "reference_quality_pass": reference_pass,
-                "ground_truth_quality_pass": gt_pass,
-                "quality_pass": bool(quality_pass),
-                "vs_baseline": vs_baseline,
-                "vs_ground_truth": vs_gt,
-                "win_against_both_baselines": win,
-                "peak_reserved_delta_bytes": candidate_peak - baseline_peak,
-            },
-        )
+        breakeven = compile_breakeven_summary(case, trial, baseline, candidate)
+        row = {
+            "case": case.name,
+            "variant": trial.name,
+            "initial_baseline": speed,
+            "anchor_baseline": confirmation,
+            "baseline_drift": drift,
+            "quality_gate_mode": gate_mode,
+            "reference_quality_pass": reference_pass,
+            "ground_truth_quality_pass": gt_pass,
+            "quality_pass": bool(quality_pass),
+            "vs_baseline": vs_baseline,
+            "vs_ground_truth": vs_gt,
+            "win_against_both_baselines": win,
+            "peak_reserved_delta_bytes": candidate_peak - baseline_peak,
+        }
+        if breakeven is not None:
+            row["compile_breakeven"] = breakeven
+        _append(args.out / "comparisons.jsonl", row)
         own_vram = case.engine == "ort" or "nv" in trial.options.get("codec", "")
         if win and not own_vram and candidate_peak <= baseline_peak and case.model is not None:
             _append(

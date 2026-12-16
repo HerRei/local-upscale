@@ -374,6 +374,41 @@ def probe_triton_for_device(
     )
 
 
+def torch_compile_supported_for_device(
+    device: Any,
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+    which: Callable[[str], str | None] = shutil.which,
+    triton_version: str | None = ...,  # type: ignore[assignment]
+    compiler: str | None = ...,  # type: ignore[assignment]
+    platform: str | None = None,
+    require_nvidia_cuda: bool = False,
+) -> tuple[bool, str, TritonCapability]:
+    """Single device-support choke point for ``torch.compile`` across engines.
+
+    Excludes CPU/MPS, ROCm ``gfx906`` (Radeon VII), NVIDIA ``< sm_80``
+    (Pascal/Volta/Turing), missing Triton/C compiler, and env off-switches.
+    When ``require_nvidia_cuda=True``, also excludes ROCm backends so NVIDIA-only
+    compile policies stay off on AMD until measured. Matches lane 165's
+    ``torch_compile_supported_for_device`` seam for an easy swap once landed.
+    """
+    cap = probe_triton_for_device(
+        device,
+        env=env,
+        torch_module=torch_module,
+        which=which,
+        triton_version=triton_version,
+        compiler=compiler,
+        platform=platform,
+    )
+    if not cap.usable:
+        return False, cap.reason, cap
+    if require_nvidia_cuda and cap.backend != "cuda":
+        return False, f"non_nvidia_backend:{cap.backend}", cap
+    return True, "ok", cap
+
+
 @lru_cache(maxsize=8)
 def _cached_triton_usable(device_str: str, env_key: tuple[str, str, str, str, str]) -> bool:
     import torch
@@ -421,17 +456,31 @@ def default_triton_cache_root(
     env: Mapping[str, str] | None = None,
     platform: str | None = None,
 ) -> Path | None:
-    """Resolve the persistent cache root on Linux (or when ``LOCALSR_TRITON_CACHE_ROOT`` is set)."""
+    """Resolve the persistent Triton/Inductor cache root inside LocalSR's app cache folder.
+
+    Never writes into the user's home ``~/.triton`` or ``/tmp/torchinductor_*``:
+    - Linux: ``$XDG_CACHE_HOME/LocalSR/triton-cache`` (or ``~/.cache/LocalSR/triton-cache``)
+    - Windows: ``%LOCALAPPDATA%/LocalSR/triton-cache``
+    - macOS: ``None`` (no CUDA/Triton backend; avoids touching ``~/Library/Caches/LocalSR``)
+    """
     target_env = os.environ if env is None else env
     override = target_env.get(TRITON_CACHE_ROOT_ENV, "").strip()
     if override:
         return Path(override).expanduser()
     eff_platform = platform or sys.platform
-    if eff_platform != "linux":
-        return None
-    xdg = target_env.get("XDG_CACHE_HOME", "").strip()
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
-    return base / "localsr" / "triton-cache"
+    if eff_platform == "linux":
+        xdg = target_env.get("XDG_CACHE_HOME", "").strip()
+        base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+        return base / "LocalSR" / "triton-cache"
+    if eff_platform == "win32":
+        local_app_data = target_env.get("LOCALAPPDATA", "").strip()
+        base = (
+            Path(local_app_data).expanduser()
+            if local_app_data
+            else Path.home() / "AppData" / "Local"
+        )
+        return base / "LocalSR" / "triton-cache"
+    return None
 
 
 def default_verdict_cache_root(
@@ -605,6 +654,50 @@ def _all_finite_output(output: Any) -> bool:
     return True
 
 
+def inductor_cache_is_warm(
+    *,
+    model_key: str,
+    device_key: str,
+    mode: str = "default",
+    regional: bool = False,
+    cache_root: Path | None = None,
+    torch_version: str | None = None,
+    triton_version: str | None = None,
+    driver_version: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True when a passing compile verdict and non-empty Inductor cache exist on disk."""
+    target_env = os.environ if env is None else env
+    eff_root = (
+        Path(cache_root) if cache_root is not None else default_verdict_cache_root(env=target_env)
+    )
+    pt_ver = torch_version if torch_version is not None else _installed_torch_version()
+    t_ver = triton_version if triton_version is not None else installed_triton_version()
+    verdict_file = _verdict_path(
+        eff_root,
+        model_key=model_key,
+        device_key=device_key,
+        torch_version=pt_ver,
+        triton_version=t_ver,
+        driver_version=driver_version,
+        mode=mode,
+        regional=regional,
+    )
+    if not verdict_file.is_file():
+        return False
+    try:
+        saved = json.loads(verdict_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(saved, dict) or saved.get("status") != "ok":
+        return False
+    inductor_env = target_env.get(INDUCTOR_CACHE_DIR_ENV, "").strip()
+    if inductor_env:
+        inductor_dir = Path(inductor_env)
+        return inductor_dir.is_dir() and any(inductor_dir.rglob("*"))
+    return True
+
+
 def safe_compile_module(
     module: Any,
     sample_fn: Callable[[Any], Any],
@@ -678,6 +771,18 @@ def safe_compile_module(
             )
 
     compiler = torch.compile if compile_fn is None else compile_fn
+    if compile_fn is None and env is None:
+        # Ensure live torch.compile writes Inductor/Triton caches into LocalSR's app cache
+        # directory rather than ~/.triton or /tmp/torchinductor_*.
+        configure_triton_cache(
+            env=os.environ,
+            torch_version=t_ver,
+            triton_version=cap.triton_version,
+            arch=cap.arch,
+            driver_version=driver_version,
+            cache_root=eff_cache_root,
+            mkdir=True,
+        )
     compile_mode = "default" if mode == "regional" else mode
     started = time.perf_counter()
     saved_blocks: list[tuple[Any, Any]] | None = None

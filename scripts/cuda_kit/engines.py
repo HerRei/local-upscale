@@ -272,6 +272,30 @@ def _count_quantized_linears(module: torch.nn.Module) -> int:
     return count
 
 
+_FP8_DTYPES = (torch.float8_e4m3fn, torch.float8_e5m2)
+
+
+def _upcast_fp8_linear_params(
+    module: torch.nn.Module,
+    dtype: torch.dtype = torch.bfloat16,
+) -> int:
+    """Upcast plain FP8 Linear weights and biases to ``dtype`` for torchao calibration."""
+    upcast = 0
+    for sub in module.modules():
+        if not isinstance(sub, torch.nn.Linear):
+            continue
+        changed = False
+        if sub.weight is not None and sub.weight.dtype in _FP8_DTYPES:
+            sub.weight.data = sub.weight.data.to(dtype)
+            changed = True
+        if sub.bias is not None and sub.bias.dtype in _FP8_DTYPES:
+            sub.bias.data = sub.bias.data.to(dtype)
+            changed = True
+        if changed:
+            upcast += 1
+    return upcast
+
+
 def _apply_torchao_fp8(module: torch.nn.Module, device: torch.device) -> int:
     if torch.cuda.get_device_capability(device) < (8, 9):
         raise Unavailable("torchao FP8 dynamic quantization requires Ada sm_89 or newer")
@@ -282,15 +306,10 @@ def _apply_torchao_fp8(module: torch.nn.Module, device: torch.device) -> int:
         )
     except ImportError as error:
         raise Unavailable("torchao is not installed") from error
-    # FP8-storage checkpoints store weights as plain float8_e4m3fn tensors; upcast
-    # eligible nn.Linear weights to bf16 so torchao can calibrate and wrap them into
-    # Float8 dynamic-activation + weight scaled-mm tensors.
-    for sub in module.modules():
-        if isinstance(sub, torch.nn.Linear) and sub.weight.dtype in (
-            torch.float8_e4m3fn,
-            torch.float8_e5m2,
-        ):
-            sub.weight.data = sub.weight.data.to(torch.bfloat16)
+    # FP8-storage checkpoints store weights (and biases) as plain float8_e4m3fn tensors;
+    # upcast both weight and bias on nn.Linear to bf16 so torchao can calibrate weights
+    # and _scaled_mm receives a bf16 bias (CUDA rejects float8 bias tensors).
+    _upcast_fp8_linear_params(module, torch.bfloat16)
 
     def _filter_fn(mod: torch.nn.Module, _fqn: str) -> bool:
         return (
@@ -366,6 +385,16 @@ def verify_variant_applied(
                 or applied_details.get("compiled_modules", 0) > 0
             ):
                 missing.append(f"compile={val} compiled 0 blocks/modules")
+        elif key == "compile_cache" and val in ("cold", "warm"):
+            before = int(applied_details.get("compile_cache_files_before", -1))
+            if val == "cold" and before != 0:
+                missing.append(
+                    f"compile_cache=cold expected empty cache before run, found {before} files"
+                )
+            elif val == "warm" and before <= 0:
+                missing.append(
+                    "compile_cache=warm found 0 pre-populated cache files from prior cold run"
+                )
         elif key == "seed_tuning" and val == "torchao_fp8":
             if applied_details.get("torchao_fp8_linears", 0) <= 0:
                 missing.append("seed_tuning=torchao_fp8 quantized 0 nn.Linear layers")

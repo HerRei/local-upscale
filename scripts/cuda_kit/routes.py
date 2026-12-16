@@ -21,6 +21,22 @@ from .engines import Unavailable, image_tensor
 from .weights import files_for
 
 
+def _tensorrt_provider_options(
+    provider_options: dict[str, str],
+    engine_cache: Path,
+    *,
+    fp16: bool,
+) -> dict[str, str]:
+    """Build ORT TensorRT EP options using the 'True'/'False' strings ORT 1.32 requires."""
+    return provider_options | {
+        "trt_engine_cache_enable": "True",
+        "trt_engine_cache_path": str(engine_cache),
+        "trt_timing_cache_enable": "True",
+        "trt_timing_cache_path": str(engine_cache),
+        "trt_fp16_enable": "True" if fp16 else "False",
+    }
+
+
 def onnx(case, options, bundle, device, image, temp, cache):
     from localsr.core.model_adapter import ModelAdapter
     from localsr.core.onnx_runtime import _RawImage
@@ -35,7 +51,7 @@ def onnx(case, options, bundle, device, image, temp, cache):
 
         def run(clock):
             clock.mark("torch_cuda")
-            return model(cpu_tensor.to(device)).float().cpu().numpy()
+            return model(cpu_tensor.to(device)).float().clamp(0, 1).cpu().numpy()
 
         run.applied = lambda: {"provider_applied": route}
         return run
@@ -59,7 +75,8 @@ def onnx(case, options, bundle, device, image, temp, cache):
     except AttributeError as error:
         if "float4_e2m1fn" in str(error) or "ml_dtypes" in str(error):
             raise Unavailable(
-                f"onnx 1.19+ requires ml-dtypes>=0.5 ({error}); install 'ml-dtypes>=0.5'"
+                f"onnx 1.19+ requires ml-dtypes>=0.5 ({error}), which conflicts with "
+                "numpy<2 on Python 3.13; pin 'onnx==1.18.0'"
             ) from error
         raise
 
@@ -101,14 +118,11 @@ def onnx(case, options, bundle, device, image, temp, cache):
             0,
             (
                 primary,
-                provider_options
-                | {
-                    "trt_engine_cache_enable": "1",
-                    "trt_engine_cache_path": str(engine_cache),
-                    "trt_timing_cache_enable": "1",
-                    "trt_timing_cache_path": str(engine_cache),
-                    "trt_fp16_enable": "1" if route == "trt-fp16" else "0",
-                },
+                _tensorrt_provider_options(
+                    provider_options,
+                    engine_cache,
+                    fp16=route == "trt-fp16",
+                ),
             ),
         )
     config = ort.SessionOptions()

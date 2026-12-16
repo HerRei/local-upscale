@@ -38,8 +38,8 @@ The existing Python `onnx` export package and an installed ONNX Runtime build th
 `CUDAExecutionProvider` enable the ORT trials (SPAN and PULSE 256×256 tile). For the ORT /
 TensorRT notebook pass, install `scripts/cuda_kit/requirements-ort.txt`:
 
-- Pin `ml-dtypes>=0.5` with `onnx>=1.19` (fixes `AttributeError: module 'ml_dtypes' has no attribute 'float4_e2m1fn'`).
-- Pin `tensorrt-cu13>=10.0,<11.0` for `onnxruntime-gpu==1.32.*` (ORT 1.32 loads `libnvinfer.so.10`, whereas `tensorrt-cu13==11.5` ships `libnvinfer.so.11`).
+- Pin `onnx==1.18.0` (avoids `onnx>=1.19`'s `ml-dtypes>=0.5` / `float4_e2m1fn` requirement, which needs `numpy>=2.1` on Python 3.13 and conflicts with the lock's `numpy==1.26.4`).
+- Pin `tensorrt-cu13==10.16.1.11` with `--extra-index-url https://pypi.nvidia.com` for `onnxruntime-gpu==1.32.*` (ORT 1.32 loads `libnvinfer.so.10`, whereas `tensorrt-cu13==11.x` ships `libnvinfer.so.11`).
 
 TensorRT trials
 additionally require `TensorrtExecutionProvider`, matching local NVIDIA libraries and a

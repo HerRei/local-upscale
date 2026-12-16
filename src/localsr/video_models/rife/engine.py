@@ -16,9 +16,11 @@ from __future__ import annotations
 import gc
 import logging
 import math
+import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -35,6 +37,48 @@ logger = logging.getLogger(__name__)
 _MODULO = 64
 # Practical-RIFE's Model.inference scale_list for 4.25 and 4.26.
 _SCALE_LIST = (16, 8, 4, 2, 1)
+
+RIFE_COMPILE_ENV = "LOCALSR_RIFE_COMPILE"
+# Flip switch for thresholded CUDA compile default: stays False until the cold/warm
+# Inductor cache kit cells confirm break-even on L4 and RTX PRO 6000.
+RIFE_CUDA_COMPILE_DEFAULT: bool = False
+# Preferred compile mode on CUDA sm_80+ ("reduce-overhead" confirmed +63.6 % pooled on L4
+# vs +54.3 % for "default", with static-shape eager fallback for variable input sizes).
+RIFE_CUDA_COMPILE_MODE: str = "reduce-overhead"
+# Minimum interpolated frames per job before paying cold compile vs warm Inductor cache
+# reload. Current best guesses from L4 Round 4 (~170 s cold / ~11.5 ms saved per 640x384
+# pair); marked "to be measured" until the cold/warm kit cells measure exact break-even.
+RIFE_COMPILE_MIN_FRAMES_COLD: int = 15000  # to be measured
+RIFE_COMPILE_MIN_FRAMES_WARM: int = 120  # to be measured
+
+
+def should_compile_rife(
+    expected_frames: int | None,
+    *,
+    cache_warm: bool = False,
+    env: Mapping[str, str] | None = None,
+    default_enabled: bool = RIFE_CUDA_COMPILE_DEFAULT,
+) -> tuple[str | None, str]:
+    """Decide whether RIFE should compile for a job synthesizing ``expected_frames`` frames."""
+    target_env = os.environ if env is None else env
+    raw = target_env.get(RIFE_COMPILE_ENV, "").strip().lower()
+    if raw in ("0", "false", "no", "off", "eager"):
+        return None, "disabled_by_env"
+    if raw in ("default", "reduce-overhead"):
+        return raw, "forced_by_env"
+    if raw == "":
+        if not default_enabled:
+            return None, "default_off"
+    elif raw != "auto":
+        raise ValueError(
+            f"{RIFE_COMPILE_ENV} must be eager, auto, default, or reduce-overhead, got {raw!r}"
+        )
+    if expected_frames is None:
+        return None, "unknown_frame_count"
+    threshold = RIFE_COMPILE_MIN_FRAMES_WARM if cache_warm else RIFE_COMPILE_MIN_FRAMES_COLD
+    if expected_frames >= threshold:
+        return RIFE_CUDA_COMPILE_MODE, f"threshold_met_{'warm' if cache_warm else 'cold'}"
+    return None, f"below_threshold_{'warm' if cache_warm else 'cold'}"
 
 
 def flow_scale_for(height: int, width: int) -> float:
@@ -79,12 +123,23 @@ class RifeSynthesizer:
         *,
         status_callback: Callable[[str], None] | None = None,
         note_callback: Callable[[str], None] | None = None,
+        expected_frames: int | None = None,
+        compile_cache_root: Path | None = None,
+        compile_env: Mapping[str, str] | None = None,
     ):
         self.status_callback = status_callback
         self.note_callback = note_callback
         # Frees graphics memory held by the job's other models; returns whether it did.
         self.memory_relief: Callable[[], bool] | None = None
         self._relieve_each_pair = False
+        self._expected_frames = expected_frames
+        self._compile_cache_root = compile_cache_root
+        self._compile_env = compile_env
+        self._compiled_model: Any = None
+        self._compiled_signature: tuple[int, int, bool, float] | None = None
+        self._compile_attempted = False
+        self._compile_disabled = False
+        self._shape_fallback_logged = False
         self.device = torch_device_for(device_str)
         configure_rocm_env_for_device(
             self.device.type, getattr(self.device, "index", None), torch_module=torch
@@ -154,9 +209,111 @@ class RifeSynthesizer:
         self._move_to_cpu(first.shape[0], first.shape[1])
         return self._synthesize(first, second, timesteps, cancel_event)
 
+    def configure_for_job(self, expected_frames: int | None) -> None:
+        """Record the current job's expected synthesized frame count for compile thresholding."""
+        self._expected_frames = expected_frames
+        if self._compiled_model is None and not self._compile_disabled:
+            self._compile_attempted = False
+
+    def maybe_compile_for_shape(
+        self,
+        padded: tuple[int, int],
+        reuse_features: bool,
+        scale: float,
+        *,
+        compile_fn: Callable[..., Any] | None = None,
+        default_enabled: bool = RIFE_CUDA_COMPILE_DEFAULT,
+    ):
+        """Optionally compile IFNet for a static padded shape on NVIDIA CUDA sm_80+.
+
+        ``reduce-overhead`` uses CUDA graphs and requires static tensor shapes, so the
+        compiled callable is pinned to ``(padded_h, padded_w, reuse_features, scale)``;
+        variable-size inputs fall back cleanly to the eager ``self.model``.
+        """
+        if self._compile_disabled or self._compile_attempted or self._compiled_model is not None:
+            return None
+        self._compile_attempted = True
+        pre_mode, _ = should_compile_rife(
+            self._expected_frames,
+            cache_warm=True,
+            env=self._compile_env,
+            default_enabled=default_enabled,
+        )
+        if pre_mode is None:
+            return None
+
+        from localsr.core.triton_runtime import (
+            inductor_cache_is_warm,
+            safe_compile_module,
+            torch_compile_supported_for_device,
+        )
+
+        supported, _reason, cap = torch_compile_supported_for_device(
+            self.device,
+            env=self._compile_env,
+            torch_module=torch,
+            require_nvidia_cuda=True,
+        )
+        if not supported:
+            return None
+        device_key = f"cuda-{cap.arch or 'unknown'}"
+        model_key = f"rife_ifnet_{padded[0]}x{padded[1]}_{'reuse' if reuse_features else 'single'}"
+        cache_warm = inductor_cache_is_warm(
+            model_key=model_key,
+            device_key=device_key,
+            mode=RIFE_CUDA_COMPILE_MODE,
+            regional=False,
+            cache_root=self._compile_cache_root,
+            torch_version=str(torch.__version__),
+            triton_version=cap.triton_version,
+            env=self._compile_env,
+        )
+        mode, _decision = should_compile_rife(
+            self._expected_frames,
+            cache_warm=cache_warm,
+            env=self._compile_env,
+            default_enabled=default_enabled,
+        )
+        if mode is None:
+            return None
+
+        dtype = torch.float16 if self.half else torch.float32
+        scales = [level / scale for level in _SCALE_LIST]
+
+        def _sample(mod):
+            dummy0 = torch.zeros((1, 3, padded[0], padded[1]), device=self.device, dtype=dtype)
+            dummy1 = torch.zeros((1, 3, padded[0], padded[1]), device=self.device, dtype=dtype)
+            f0 = self.model.encode(dummy0) if reuse_features else None
+            f1 = self.model.encode(dummy1) if reuse_features else None
+            out = mod(dummy0, dummy1, 0.5, scales, f0, f1)
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            return out
+
+        outcome = safe_compile_module(
+            self.model,
+            _sample,
+            model_key=model_key,
+            device_key=device_key,
+            cache_root=self._compile_cache_root,
+            capability=cap,
+            mode=mode,
+            compile_fn=compile_fn,
+            env=self._compile_env,
+        )
+        if outcome.compiled:
+            self._compiled_model = outcome.module
+            self._compiled_signature = (padded[0], padded[1], reuse_features, scale)
+        else:
+            self._compile_disabled = True
+        return outcome
+
     def _move_to_cpu(self, height: int, width: int) -> None:
         """Run the rest of this job's interpolation on the CPU, in FP32, and say so."""
         previous = self.device
+        self._compiled_model = None
+        self._compiled_signature = None
+        self._compile_disabled = True
         self.model = self.model.to("cpu", torch.float32)
         self.device = torch.device("cpu")
         self.half = False
@@ -187,6 +344,22 @@ class RifeSynthesizer:
         # For a single timestep (e.g. x2), let IFNet compute and release f0/f1 before the
         # final full-resolution warp instead of pinning 268 MB across the whole call at 4K.
         reuse_features = len(timesteps) > 1
+        signature = (padded[0], padded[1], reuse_features, scale)
+        if not self._compile_attempted and self._compiled_model is None:
+            self.maybe_compile_for_shape(padded, reuse_features, scale)
+        use_compiled = self._compiled_model is not None and signature == self._compiled_signature
+        if (
+            self._compiled_model is not None
+            and not use_compiled
+            and not self._shape_fallback_logged
+        ):
+            self._shape_fallback_logged = True
+            logger.info(
+                "RIFE input shape/mode %s differs from compiled static shape %s; "
+                "falling back cleanly to eager for mismatched frames.",
+                signature,
+                self._compiled_signature,
+            )
         f0 = self.model.encode(img0) if reuse_features else None
         f1 = self.model.encode(img1) if reuse_features else None
         scales = [level / scale for level in _SCALE_LIST]
@@ -194,7 +367,22 @@ class RifeSynthesizer:
         for idx, step in enumerate(timesteps):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
-            merged = self.model(img0, img1, float(step), scales, f0, f1)
+            if use_compiled:
+                try:
+                    merged = self._compiled_model(img0, img1, float(step), scales, f0, f1)
+                except RuntimeError as error:
+                    if is_device_out_of_memory(error):
+                        raise
+                    logger.warning(
+                        "RIFE compiled execution failed (%s); falling back to eager.", error
+                    )
+                    self._compiled_model = None
+                    self._compiled_signature = None
+                    self._compile_disabled = True
+                    use_compiled = False
+                    merged = self.model(img0, img1, float(step), scales, f0, f1)
+            else:
+                merged = self.model(img0, img1, float(step), scales, f0, f1)
             if idx + 1 == len(timesteps):
                 # Drop pair tensors before materialising the output frame on CPU.
                 f0 = f1 = None
@@ -206,4 +394,14 @@ class RifeSynthesizer:
         return frames
 
 
-__all__ = ["RifeSynthesizer", "flow_scale_for", "torch_device_for"]
+__all__ = [
+    "RIFE_COMPILE_ENV",
+    "RIFE_COMPILE_MIN_FRAMES_COLD",
+    "RIFE_COMPILE_MIN_FRAMES_WARM",
+    "RIFE_CUDA_COMPILE_DEFAULT",
+    "RIFE_CUDA_COMPILE_MODE",
+    "RifeSynthesizer",
+    "flow_scale_for",
+    "should_compile_rife",
+    "torch_device_for",
+]

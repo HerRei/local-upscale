@@ -85,7 +85,7 @@ def test_manifests_run_from_source_without_torch_or_downloads(kit, tmp_path):
             assert all(len(file.sha256) == 64 for file in kit.files_for(case.engine, case.model))
         if name == "rtxpro6000":
             assert manifest.minutes <= 90
-            assert len(manifest.cases) <= 5
+            assert len(manifest.cases) <= 6
         else:
             from scripts.cuda_kit.plan import ENGINES
 
@@ -544,3 +544,170 @@ def test_kandinsky_imagesr_compile_switch_defaults_to_eager():
         maybe_compile_kandinsky_imagesr(
             fake_pipe, env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "bogus"}
         )
+
+
+def test_requirements_ort_resolves_against_lock_for_py311_and_py313():
+    """requirements-ort.txt must be compatible with uv.lock's numpy 1.26.4 on py3.11 and py3.13."""
+    import tomllib
+
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    locked_numpy = Version(locked["numpy"])
+    locked_ort = Version(locked["onnxruntime"])
+    assert locked_numpy < Version("2.0")
+
+    lines = [
+        line.strip()
+        for line in (ROOT / "scripts/cuda_kit/requirements-ort.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    index_flags = [line for line in lines if line.startswith("--")]
+    reqs = {
+        Requirement(line).name.lower(): Requirement(line)
+        for line in lines
+        if not line.startswith("--")
+    }
+
+    # ml-dtypes>=0.5 requires numpy>=2.1 on Python 3.13, conflicting with uv.lock's numpy 1.26.4.
+    if "ml-dtypes" in reqs:
+        assert Version("0.4.1") in reqs["ml-dtypes"].specifier
+        assert Version("0.5.0") not in reqs["ml-dtypes"].specifier
+    assert "onnx" in reqs
+    assert Version("1.18.0") in reqs["onnx"].specifier
+    assert Version("1.19.0") not in reqs["onnx"].specifier
+    assert "onnxruntime-gpu" in reqs
+    assert locked_ort in reqs["onnxruntime-gpu"].specifier
+    assert "tensorrt-cu13" in reqs
+    assert Version("10.16.1.11") in reqs["tensorrt-cu13"].specifier
+    assert Version("11.0.0") not in reqs["tensorrt-cu13"].specifier
+    assert any("pypi.nvidia.com" in flag for flag in index_flags)
+
+
+def test_tensorrt_provider_options_use_ort_boolean_strings(kit, tmp_path):
+    """ORT 1.32 rejects '1'/'0' for TensorRT boolean options and requires 'True'/'False'."""
+    from scripts.cuda_kit.routes import _tensorrt_provider_options
+
+    opts_fp16 = _tensorrt_provider_options({"device_id": "0"}, tmp_path, fp16=True)
+    opts_fp32 = _tensorrt_provider_options({"device_id": "0"}, tmp_path, fp16=False)
+    assert opts_fp16["trt_engine_cache_enable"] == "True"
+    assert opts_fp16["trt_timing_cache_enable"] == "True"
+    assert opts_fp16["trt_fp16_enable"] == "True"
+    assert opts_fp32["trt_engine_cache_enable"] == "True"
+    assert opts_fp32["trt_timing_cache_enable"] == "True"
+    assert opts_fp32["trt_fp16_enable"] == "False"
+
+
+def test_apply_torchao_fp8_upcasts_fp8_bias_as_well_as_weight_on_cpu(kit, monkeypatch):
+    """SeedVR2 FP8-storage checkpoints store bias in float8_e4m3fn; torchao needs bf16 bias."""
+    import types
+
+    import torch
+    import torch.nn.functional as F
+
+    from scripts.cuda_kit.engines import _apply_torchao_fp8
+
+    linear = torch.nn.Linear(16, 16, bias=True)
+    with torch.no_grad():
+        linear.weight.data = linear.weight.data.to(torch.float8_e4m3fn)
+        linear.bias.data = linear.bias.data.to(torch.float8_e4m3fn)
+
+    class _FakeFP8Tensor(torch.Tensor):
+        pass
+
+    def fake_quantize_(module, _config, filter_fn=None):
+        x = torch.randn(2, 16, dtype=torch.bfloat16)
+        for name, sub in module.named_modules():
+            if filter_fn is not None and not filter_fn(sub, name):
+                continue
+            if isinstance(sub, torch.nn.Linear):
+                assert sub.weight.dtype == torch.bfloat16
+                assert sub.bias is not None and sub.bias.dtype == torch.bfloat16
+                # Confirm the upcast linear executes cleanly with bf16 activations and bias.
+                out = F.linear(x, sub.weight, sub.bias)
+                assert out.dtype == torch.bfloat16
+                sub.weight = torch.nn.Parameter(sub.weight.data.as_subclass(_FakeFP8Tensor))
+
+    fake_quant = types.ModuleType("torchao.quantization")
+    fake_quant.Float8DynamicActivationFloat8WeightConfig = lambda: object()
+    fake_quant.quantize_ = fake_quantize_
+    fake_torchao = types.ModuleType("torchao")
+    fake_torchao.quantization = fake_quant
+    monkeypatch.setitem(sys.modules, "torchao", fake_torchao)
+    monkeypatch.setitem(sys.modules, "torchao.quantization", fake_quant)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev=None: (8, 9))
+
+    count = _apply_torchao_fp8(linear, torch.device("cpu"))
+    assert count == 1
+    assert linear.bias.dtype == torch.bfloat16
+
+
+def test_compile_cache_cells_and_breakeven_calculation(kit):
+    """Kit supports cold/warm compile cache cells, validates warm hits, and computes break-even."""
+    from scripts.cuda_kit.engines import VariantNotAppliedError, verify_variant_applied
+    from scripts.cuda_kit.plan import Case, Trial
+    from scripts.cuda_kit.run import compile_breakeven_summary
+
+    for name in ("t4", "l4", "rtxpro6000"):
+        manifest = kit.load_manifest(ROOT / f"scripts/cuda_kit/manifests/{name}.yaml")
+        by_name = {c.name: c for c in manifest.cases}
+        assert "imagesr-compile-cache" in by_name
+        assert "rife-compile-cache" in by_name
+        img_trials = {t.name: t.options for t in by_name["imagesr-compile-cache"].trials}
+        assert img_trials["regional-cold"]["compile_cache"] == "cold"
+        assert img_trials["regional-warm"]["compile_cache"] == "warm"
+        rife_trials = {t.name: t.options for t in by_name["rife-compile-cache"].trials}
+        assert rife_trials["reduce-overhead-cold"]["compile_cache"] == "cold"
+        assert rife_trials["reduce-overhead-warm"]["compile_cache"] == "warm"
+        if name == "rtxpro6000":
+            assert manifest.minutes <= 90
+
+    case = Case(
+        "imagesr-compile-cache",
+        "imagesr",
+        "kandinsky_imagesr_2_q8",
+        (1024, 576, 1),
+        90,
+        2,
+        3,
+        38,
+        0.1,
+        (
+            Trial("baseline", {}),
+            Trial("regional-cold", {"compile": "regional", "compile_cache": "cold"}),
+            Trial("regional-warm", {"compile": "regional", "compile_cache": "warm"}),
+        ),
+        0,
+    )
+    # Warm variant with 0 pre-existing cache files must fail the applied check.
+    with pytest.raises(VariantNotAppliedError, match="compile_cache=warm"):
+        verify_variant_applied(
+            case,
+            case.trials[2],
+            {},
+            {"compiled_blocks": 50, "compile_cache_files_before": 0},
+            {},
+        )
+
+    baseline_rec = {
+        "setup_seconds": 8.0,
+        "first_warmup_seconds": 14.5,
+        "samples": [{"seconds": 14.16}, {"seconds": 14.16}, {"seconds": 14.16}],
+    }
+    cold_rec = {
+        "setup_seconds": 8.5,
+        "first_warmup_seconds": 20.14,
+        "samples": [{"seconds": 10.14}, {"seconds": 10.14}, {"seconds": 10.14}],
+        "applied": {"details": {"compile_cache_files_before": 0, "compile_cache_files_after": 42}},
+    }
+    be = compile_breakeven_summary(case, case.trials[1], baseline_rec, cold_rec)
+    assert be is not None
+    assert be["unit_name"] == "tiles"
+    assert be["units_per_run"] == 6
+    assert be["saved_seconds_per_unit"] == pytest.approx((14.16 - 10.14) / 6, rel=1e-4)
+    assert be["first_call_overhead_seconds"] == pytest.approx(10.0, rel=1e-4)
+    assert be["breakeven_units"] == 15

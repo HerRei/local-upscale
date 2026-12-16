@@ -357,3 +357,227 @@ def test_seedvr2_vendor_does_not_check_dit_truthiness_on_optimized_module():
     ).read_text(encoding="utf-8")
     assert "if runner.dit and next(runner.dit.parameters())" not in phases
     assert "if hasattr(runner, 'dit') and runner.dit:" not in config
+
+
+def test_inductor_cache_root_lives_in_app_cache_folder_never_user_home(tmp_path):
+    """Inductor and Triton cache roots live under LocalSR's app cache dir on Linux/Windows."""
+    from localsr.core.triton_runtime import default_triton_cache_root
+
+    linux_root = default_triton_cache_root(
+        env={"XDG_CACHE_HOME": str(tmp_path / "xdg")},
+        platform="linux",
+    )
+    assert linux_root == tmp_path / "xdg" / "LocalSR" / "triton-cache"
+
+    win_root = default_triton_cache_root(
+        env={"LOCALAPPDATA": str(tmp_path / "localappdata")},
+        platform="win32",
+    )
+    assert win_root == tmp_path / "localappdata" / "LocalSR" / "triton-cache"
+
+    assert default_triton_cache_root(env={}, platform="darwin") is None
+
+
+def test_torch_compile_supported_for_device_blocks_gfx906_and_pre_ampere():
+    """Single device-support helper rejects gfx906, Turing/Pascal, and non-NVIDIA when requested."""
+    from localsr.core.triton_runtime import torch_compile_supported_for_device
+
+    ok_l4, reason_l4, _ = torch_compile_supported_for_device(
+        "cuda:0",
+        env={},
+        torch_module=_fake_torch(hip=None, cc=(8, 9)),
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+        require_nvidia_cuda=True,
+    )
+    assert ok_l4 is True
+    assert reason_l4 == "ok"
+
+    ok_t4, reason_t4, _ = torch_compile_supported_for_device(
+        "cuda:0",
+        env={},
+        torch_module=_fake_torch(hip=None, cc=(7, 5)),
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+        require_nvidia_cuda=True,
+    )
+    assert ok_t4 is False
+    assert reason_t4 == "unsupported_cuda_arch"
+
+    ok_vii, reason_vii, _ = torch_compile_supported_for_device(
+        "cuda:0",
+        env={},
+        torch_module=_fake_torch(hip="7.2", gfx="gfx906:sramecc+:xnack-"),
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+    )
+    assert ok_vii is False
+    assert reason_vii == "unsupported_rocm_arch"
+
+    ok_rocm_nvidia_only, reason_rocm, _ = torch_compile_supported_for_device(
+        "cuda:0",
+        env={},
+        torch_module=_fake_torch(hip="7.2", gfx="gfx1200"),
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+        require_nvidia_cuda=True,
+    )
+    assert ok_rocm_nvidia_only is False
+    assert "rocm" in reason_rocm
+
+
+def test_kandinsky_imagesr_per_job_compile_threshold_and_default_off():
+    """ImageSR compile stays off by default and gates on cold vs warm tile count under auto."""
+    from localsr.image_models.kandinsky_sr.engine import (
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD,
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM,
+        KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
+        should_compile_kandinsky_imagesr,
+    )
+
+    assert KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT is False
+    assert KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD > KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM >= 1
+
+    # Default off even on a large multi-tile photo until measurements confirm.
+    mode, reason = should_compile_kandinsky_imagesr(64, cache_warm=True, env={})
+    assert mode is None
+    assert reason == "default_off"
+
+    # Under auto (or when default_enabled is flipped True), cold vs warm thresholds apply.
+    mode_small_cold, _ = should_compile_kandinsky_imagesr(
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD - 1,
+        cache_warm=False,
+        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    )
+    assert mode_small_cold is None
+
+    mode_big_cold, _ = should_compile_kandinsky_imagesr(
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD,
+        cache_warm=False,
+        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    )
+    assert mode_big_cold == "regional"
+
+    mode_warm, _ = should_compile_kandinsky_imagesr(
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM,
+        cache_warm=True,
+        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "auto"},
+    )
+    assert mode_warm == "regional"
+
+    # Explicit off-switch wins even when default_enabled=True.
+    mode_off, _ = should_compile_kandinsky_imagesr(
+        64,
+        cache_warm=True,
+        env={"LOCALSR_KANDINSKY_IMAGESR_COMPILE": "0"},
+        default_enabled=True,
+    )
+    assert mode_off is None
+
+
+def test_rife_per_job_compile_threshold_and_variable_shape_fallback():
+    """RIFE compile stays off by default, gates on frame count, and falls back on variable sizes."""
+    import numpy as np
+
+    from localsr.video_models.rife.engine import (
+        RIFE_COMPILE_MIN_FRAMES_COLD,
+        RIFE_COMPILE_MIN_FRAMES_WARM,
+        RIFE_CUDA_COMPILE_DEFAULT,
+        RifeSynthesizer,
+        should_compile_rife,
+    )
+
+    assert RIFE_CUDA_COMPILE_DEFAULT is False
+    assert RIFE_COMPILE_MIN_FRAMES_COLD > RIFE_COMPILE_MIN_FRAMES_WARM >= 1
+
+    mode, reason = should_compile_rife(100000, cache_warm=True, env={})
+    assert mode is None
+    assert reason == "default_off"
+
+    assert (
+        should_compile_rife(
+            RIFE_COMPILE_MIN_FRAMES_COLD - 1,
+            cache_warm=False,
+            env={"LOCALSR_RIFE_COMPILE": "auto"},
+        )[0]
+        is None
+    )
+    assert (
+        should_compile_rife(
+            RIFE_COMPILE_MIN_FRAMES_COLD,
+            cache_warm=False,
+            env={"LOCALSR_RIFE_COMPILE": "auto"},
+        )[0]
+        == "reduce-overhead"
+    )
+    assert (
+        should_compile_rife(
+            RIFE_COMPILE_MIN_FRAMES_WARM,
+            cache_warm=True,
+            env={"LOCALSR_RIFE_COMPILE": "auto"},
+        )[0]
+        == "reduce-overhead"
+    )
+
+    # Variable-size frames must fall back cleanly from static-shape compiled model to eager.
+    class _StubIFNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def encode(self, x):
+            return x
+
+        def forward(self, img0, img1, step, _scales, _f0, _f1):
+            self.calls += 1
+            return img0 * (1.0 - step) + img1 * step
+
+    eager = _StubIFNet()
+    compiled_calls = 0
+
+    def fake_compiled(img0, img1, step, scales, f0, f1):
+        nonlocal compiled_calls
+        compiled_calls += 1
+        return img0 * (1.0 - step) + img1 * step
+
+    synth = object.__new__(RifeSynthesizer)
+    synth.status_callback = None
+    synth.note_callback = None
+    synth.memory_relief = None
+    synth._relieve_each_pair = False
+    synth.device = torch.device("cpu")
+    synth.half = False
+    synth.model = eager
+    synth._compiled_model = fake_compiled
+    synth._compiled_signature = (64, 64, False, 1.0)
+    synth._compile_attempted = True
+    synth._compile_disabled = False
+    synth._expected_frames = 20000
+    synth._compile_cache_root = None
+    synth._compile_env = None
+    synth._shape_fallback_logged = False
+
+    frame_a = np.full((64, 64, 3), 100, dtype=np.uint8)
+    frame_b = np.full((64, 64, 3), 200, dtype=np.uint8)
+    out_match = synth.synthesize(frame_a, frame_b, [0.5])
+    assert len(out_match) == 1
+    assert compiled_calls == 1
+    assert eager.calls == 0
+
+    # Different resolution -> must NOT invoke the static-shape compiled runner; runs eager.
+    var_a = np.full((128, 64, 3), 100, dtype=np.uint8)
+    var_b = np.full((128, 64, 3), 200, dtype=np.uint8)
+    out_var = synth.synthesize(var_a, var_b, [0.5])
+    assert len(out_var) == 1 and out_var[0].shape == (128, 64, 3)
+    assert compiled_calls == 1
+    assert eager.calls == 1
+
+    # Runtime error in compiled runner (e.g. CUDA graph replay failure) -> disables and retries eager.
+    def broken_compiled(*_args):
+        raise RuntimeError("CUDA graph replay shape mismatch")
+
+    synth._compiled_model = broken_compiled
+    out_recover = synth.synthesize(frame_a, frame_b, [0.5])
+    assert len(out_recover) == 1
+    assert synth._compiled_model is None
+    assert eager.calls == 2

@@ -672,6 +672,7 @@ class KandinskyImageSR(nn.Module):
         # Set after a flash/mem-efficient SDPA kernel failure so the rest of the job stays on math.
         self.force_math_sdpa = False
         self._sdpa_kernel_logged = False
+        self._compiled_mode: str | None = None
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
         vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
@@ -812,6 +813,10 @@ class KandinskyImageSR(nn.Module):
         plan = plan_tiles(
             height, width, factor, tile_size=self.tile_size, reduce_overlap=self.uses_mlx
         )
+        if self._compiled_mode is None and (
+            self.low_memory is None or not self.low_memory.stream_blocks
+        ):
+            maybe_compile_kandinsky_imagesr(self, tile_count=plan.count)
         padded, _, _ = pad_to_min_tile(picture.unsqueeze(0), plan.lq_tile)
         tile = self.tile_size
         blend = _RowBlend(plan.padded_width * factor, tile)
@@ -914,37 +919,116 @@ def load_bundle(
 
 
 KANDINSKY_IMAGESR_COMPILE_ENV = "LOCALSR_KANDINSKY_IMAGESR_COMPILE"
+# Flip switch for thresholded CUDA compile default: stays False until the cold/warm
+# Inductor cache kit cells confirm break-even on L4 and RTX PRO 6000.
+KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT: bool = False
+# Regional block compile cuts L4 cold compile from ~87 s to ~10 s while keeping the full
+# +28.2 % per-tile speedup over eager.
+KANDINSKY_IMAGESR_CUDA_COMPILE_MODE: str = "regional"
+# Minimum output tiles per job before paying cold compile vs warm Inductor cache reload.
+# Current best guesses from L4 Round 4 (~10.0 s cold / ~0.67 s saved per tile);
+# marked "to be measured" until the cold/warm kit cells confirm exact break-even.
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD: int = 16  # to be measured
+KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM: int = 2  # to be measured
+
+
+def should_compile_kandinsky_imagesr(
+    tile_count: int | None,
+    *,
+    cache_warm: bool = False,
+    env: Mapping[str, str] | None = None,
+    default_enabled: bool = KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
+) -> tuple[str | None, str]:
+    """Decide whether Kandinsky ImageSR should compile for a job of ``tile_count`` tiles."""
+    target_env = os.environ if env is None else env
+    raw = target_env.get(KANDINSKY_IMAGESR_COMPILE_ENV, "").strip().lower()
+    if raw in ("0", "false", "no", "off", "eager"):
+        return None, "disabled_by_env"
+    if raw in ("regional", "default"):
+        return raw, "forced_by_env"
+    if raw == "":
+        if not default_enabled:
+            return None, "default_off"
+    elif raw != "auto":
+        raise ValueError(
+            f"{KANDINSKY_IMAGESR_COMPILE_ENV} must be eager, auto, regional, or default, "
+            f"got {raw!r}"
+        )
+    if tile_count is None:
+        return None, "deferred_until_tile_plan"
+    threshold = (
+        KANDINSKY_IMAGESR_COMPILE_MIN_TILES_WARM
+        if cache_warm
+        else KANDINSKY_IMAGESR_COMPILE_MIN_TILES_COLD
+    )
+    if tile_count >= threshold:
+        return (
+            KANDINSKY_IMAGESR_CUDA_COMPILE_MODE,
+            f"threshold_met_{'warm' if cache_warm else 'cold'}",
+        )
+    return None, f"below_threshold_{'warm' if cache_warm else 'cold'}"
 
 
 def maybe_compile_kandinsky_imagesr(
     pipeline: KandinskyImageSR,
     *,
+    tile_count: int | None = None,
     env: Mapping[str, str] | None = None,
     cache_root: Path | None = None,
+    default_enabled: bool = KANDINSKY_IMAGESR_CUDA_COMPILE_DEFAULT,
 ):
     """Optionally compile Kandinsky ImageSR's resident transformer on CUDA sm_80+.
 
-    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (``"eager"``/``"0"`` default,
-    ``"regional"``, or ``"default"``). Uses ``safe_compile_module`` so any Dynamo/Inductor
-    failure falls back cleanly to eager and caches the verdict.
+    Controlled by ``LOCALSR_KANDINSKY_IMAGESR_COMPILE`` (default off until measured;
+    ``"auto"`` applies the per-job tile-count threshold; ``"regional"``/``"default"``
+    force compile; ``"eager"``/``"0"`` disable). Uses ``torch_compile_supported_for_device``
+    (off on ROCm gfx906 and pre-Ampere CUDA) and ``safe_compile_module`` with Inductor
+    caches inside LocalSR's app cache directory.
     """
     target_env = os.environ if env is None else env
-    mode = target_env.get(KANDINSKY_IMAGESR_COMPILE_ENV, "eager").strip().lower()
-    if mode in ("", "0", "false", "no", "off", "eager"):
+    # Validate env value eagerly even on CPU so misconfiguration surfaces immediately.
+    pre_mode, _pre_reason = should_compile_kandinsky_imagesr(
+        tile_count, cache_warm=True, env=target_env, default_enabled=default_enabled
+    )
+    if pre_mode is None:
         return None
-    if mode not in ("regional", "default"):
-        raise ValueError(
-            f"{KANDINSKY_IMAGESR_COMPILE_ENV} must be eager, regional, or default, got {mode!r}"
-        )
-    if pipeline.device.type != "cuda" or getattr(torch.version, "hip", None):
+    if getattr(pipeline, "_compiled_mode", None) is not None:
         return None
     if pipeline.low_memory is not None and pipeline.low_memory.stream_blocks:
         return None
 
-    from localsr.core.triton_runtime import probe_triton_for_device, safe_compile_module
+    from localsr.core.triton_runtime import (
+        inductor_cache_is_warm,
+        safe_compile_module,
+        torch_compile_supported_for_device,
+    )
 
-    cap = probe_triton_for_device(pipeline.device, env=target_env, torch_module=torch)
-    if not cap.usable:
+    supported, _reason, cap = torch_compile_supported_for_device(
+        pipeline.device,
+        env=target_env,
+        torch_module=torch,
+        require_nvidia_cuda=True,
+    )
+    if not supported:
+        return None
+    device_key = f"cuda-{cap.arch or 'unknown'}"
+    cache_warm = inductor_cache_is_warm(
+        model_key="kandinsky_imagesr_transformer",
+        device_key=device_key,
+        mode=KANDINSKY_IMAGESR_CUDA_COMPILE_MODE,
+        regional=KANDINSKY_IMAGESR_CUDA_COMPILE_MODE == "regional",
+        cache_root=cache_root,
+        torch_version=str(torch.__version__),
+        triton_version=cap.triton_version,
+        env=target_env,
+    )
+    mode, _decision = should_compile_kandinsky_imagesr(
+        tile_count,
+        cache_warm=cache_warm,
+        env=target_env,
+        default_enabled=default_enabled,
+    )
+    if mode is None:
         return None
     blocks = (
         getattr(pipeline.transformer, "visual_transformer_blocks", None)
@@ -968,15 +1052,17 @@ def maybe_compile_kandinsky_imagesr(
         pipeline.transformer,
         _sample,
         model_key="kandinsky_imagesr_transformer",
-        device_key=f"cuda-{cap.arch or 'unknown'}",
+        device_key=device_key,
         cache_root=cache_root,
         capability=cap,
         mode=mode,
         regional_blocks=blocks,
         env=target_env,
     )
-    if outcome.compiled and blocks is None:
-        pipeline.transformer = outcome.module
+    if outcome.compiled:
+        if blocks is None:
+            pipeline.transformer = outcome.module
+        pipeline._compiled_mode = mode
     return outcome
 
 

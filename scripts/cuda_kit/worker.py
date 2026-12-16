@@ -112,6 +112,18 @@ def _log(case: Case, trial: Trial, message: str) -> None:
     print(f"[worker {case.name}/{trial.name}] {message}", flush=True)
 
 
+def _count_compile_cache_files() -> int:
+    total = 0
+    for env_key in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR"):
+        raw = os.environ.get(env_key, "").strip()
+        if not raw:
+            continue
+        root = Path(raw)
+        if root.is_dir():
+            total += sum(1 for item in root.rglob("*") if item.is_file())
+    return total
+
+
 def run_trial(
     case: Case,
     trial: Trial,
@@ -189,6 +201,10 @@ def run_trial(
     # internal sdpa_attention_context is a no-op on NVIDIA CUDA).
     attention = options.get("attention", "auto")
     attention_state: dict = {}
+    compile_cache_mode = options.get("compile_cache")
+    compile_cache_files_before = (
+        _count_compile_cache_files() if compile_cache_mode in {"cold", "warm"} else None
+    )
     seed_ctx, seed_tuning_applied = _seed_tuning(options, device)
     try:
         with (
@@ -284,9 +300,17 @@ def run_trial(
                     )
 
             observed = math_mode | getattr(run, "observed", lambda: {})()
+            compile_cache_details: dict = {}
+            if compile_cache_mode in {"cold", "warm"}:
+                compile_cache_details = {
+                    "compile_cache_state": compile_cache_mode,
+                    "compile_cache_files_before": compile_cache_files_before,
+                    "compile_cache_files_after": _count_compile_cache_files(),
+                }
             applied_details = (
                 getattr(run, "applied", lambda: {})()
                 | attention_state
+                | compile_cache_details
                 | ({"seed_tuning_applied": True} if seed_tuning_applied else {})
                 | ({"memory_cap_applied": True} if memory_cap_applied else {})
             )

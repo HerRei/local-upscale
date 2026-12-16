@@ -33,6 +33,7 @@ TEXT_OPTIONS = {
     "precision": {"auto", "fp32", "fp16", "bf16", "tf32", "fp8", "nvfp4"},
     "attention": {"auto", "flash", "efficient", "cudnn", "math", "sage", "sage3"},
     "compile": {"eager", "default", "regional", "reduce-overhead", "max-autotune-no-cudagraphs"},
+    "compile_cache": {"shared", "cold", "warm"},
     "provider": {"torch", "cuda", "cuda-binding", "trt", "trt-fp16"},
     "codec": {
         "software",
@@ -69,11 +70,11 @@ BOOL_OPTIONS = {
 ENGINE_OPTIONS = {
     "seedvr2": {"tile", "batch", "resident", "compile", "attention", "precision", "seed_tuning"},
     "flashvsr": {"tile", "attention", "precision", "sparse", "flash_tuning", "compile"},
-    "imagesr": {"tile", "memory_mib", "attention", "precision", "compile"},
+    "imagesr": {"tile", "memory_mib", "attention", "precision", "compile", "compile_cache"},
     "kvsr": {"block", "batch", "attention", "precision", "resident", "scale", "compile"},
     "i2i": {"attention", "stream_weights", "steps"},
     "vosr": {"tile", "attention"},
-    "rife": {"precision", "channels_last", "compile", "benchmark"},
+    "rife": {"precision", "channels_last", "compile", "compile_cache", "benchmark"},
     "photo": {"precision", "channels_last", "compile", "tile", "benchmark", "graph", "queue_tiles"},
     "ort": {"provider"},
     "faces": {"precision", "batch", "channels_last", "benchmark"},
