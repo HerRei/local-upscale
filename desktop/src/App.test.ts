@@ -954,9 +954,7 @@ describe('Edit task', () => {
     await waitFor(() =>
       expect(screen.getByText(/768 px needs more free memory. Use 512 px./)).toBeTruthy(),
     );
-    expect(
-      (screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
     expect((prompt as HTMLTextAreaElement).value).toBe('Keep the framing.');
     expect(api.startEdit).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalledWith(
@@ -964,17 +962,19 @@ describe('Edit task', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Use 512 px' }));
     await waitFor(() =>
-      expect(
-        (screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled,
-      ).toBe(false),
+      expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
     );
     await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        max_dimension: 512,
-        model_id: 'qwen_edit_2511_q6_k',
-        prompt: 'Keep the framing.',
-      }),
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          max_dimension: 512,
+          model_id: 'qwen_edit_2511_q6_k',
+          prompt: 'Keep the framing.',
+        }),
+      ),
     );
   });
 
@@ -1108,13 +1108,17 @@ describe('Edit task', () => {
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
-    expect(api.startEdit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        device: 'cpu',
-        model_id: 'mage_flow_edit_turbo_q6_k',
-        max_dimension: 512,
-      }),
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device: 'cpu',
+          model_id: 'mage_flow_edit_turbo_q6_k',
+          max_dimension: 512,
+        }),
+      ),
     );
     expect(api.saveSettings).not.toHaveBeenCalledWith(
       expect.objectContaining({ device_id: 'cpu' }),
