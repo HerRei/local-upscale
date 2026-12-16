@@ -544,6 +544,29 @@ describe('FinishList', () => {
       await user.click(screen.getByRole('button', { name: 'Whole photo' }));
       expect(start.clearArea).toHaveBeenCalledWith('sharpen');
     });
+
+    it('an inverted area reads Everything but the paint', async () => {
+      const user = userEvent.setup();
+      const start = areaProps(
+        'image',
+        [{ step: 'sharpen' }],
+        { sharpen: 2 },
+        {
+          areas: {
+            offered: true,
+            open: true,
+            painted: { sharpen: 2 },
+            inverted: { sharpen: true },
+          },
+        },
+      );
+      render(FinishList, start);
+      const trigger = screen.getByRole('button', { name: /^Natural sharpen options/ });
+      await user.click(trigger);
+      expect(
+        screen.getByText('Everything but the paint', { selector: '.area-value' }),
+      ).toBeTruthy();
+    });
   });
 
   describe('Faces', () => {

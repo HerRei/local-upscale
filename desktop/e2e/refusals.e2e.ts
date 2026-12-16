@@ -193,3 +193,45 @@ test.describe('generative size limit', () => {
     await expect(start).toBeEnabled();
   });
 });
+
+test('WebP 4× of a 24 MP photo in a batch of three: two run, one is skipped with its reason', async ({
+  page,
+}) => {
+  const reason = 'A WebP image holds at most 16383 pixels on a side.';
+  await openApp(page, {
+    ...webpTooBig,
+    photos: 3,
+    sizes: {
+      1: { width: 1000, height: 1000 },
+      2: { width: 1000, height: 1000 },
+      3: { width: 6000, height: 4000 },
+    },
+    startRuns: true,
+    settings: {
+      ...webpTooBig.settings,
+      task: 'upscale',
+      output_scale: 4,
+      output_format: 'webp',
+      target_size: null,
+    },
+  });
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  const allBtn = page.getByRole('button', { name: 'Upscale all 3' });
+  await expect(allBtn).toBeEnabled();
+  await expect(allBtn).toHaveAttribute('title', new RegExp(`1 photo is skipped: ${reason.replace('.', '\\.')}`));
+
+  await allBtn.click();
+  await expect(page.locator('.status-bar .status-detail')).toContainText(
+    `1 photo is skipped: ${reason}`,
+  );
+  await showPane(page, 'media');
+  const skippedState = page.locator('.media-row').nth(2).locator('.queue-state.skipped');
+  await expect(skippedState).toHaveText('Skipped');
+  await expect(skippedState).toHaveAttribute('title', reason);
+  // The other two photos were started (not skipped).
+  await expect(page.locator('.media-row').nth(0).locator('.queue-state.skipped')).toHaveCount(0);
+  await expect(page.locator('.media-row').nth(1).locator('.queue-state.skipped')).toHaveCount(0);
+});

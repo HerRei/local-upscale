@@ -42,6 +42,17 @@
     pressedButton = null;
   }
 
+  $: showingQueueSummary = Boolean(
+    view.queueEndSummary &&
+    !view.booting &&
+    !view.startingEngine &&
+    !view.savingShown &&
+    !view.runtime.active_job_id &&
+    !view.optimisticRun &&
+    !view.downloadStatus &&
+    !(!view.preparing && view.downloadFailureLine),
+  );
+
   // Line 1: single-line state summary; while running, route note and hardware hint live in its title (D78).
   $: line1Text = view.booting
     ? ''
@@ -69,7 +80,9 @@
               ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? 'Resuming…' : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
-                : view.effectiveStatusTitle;
+                : showingQueueSummary
+                  ? (view.queueEndSummary ?? '')
+                  : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [
@@ -153,6 +166,9 @@
           },
         };
       }
+      if (view.skippedStartNote) {
+        return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
+      }
       if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
       if (view.resumedQueueNote) {
         return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
@@ -235,6 +251,9 @@
         },
       };
     }
+    if (view.skippedStartNote) {
+      return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
+    }
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
     if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
@@ -243,6 +262,7 @@
       return { text: view.folderScanNote, title: view.folderScanNote, role: 'status' };
     const fallbackNote = view.runtime.output_fallbacks?.[0]?.message ?? '';
     if (fallbackNote) return { text: fallbackNote, title: fallbackNote, role: 'status' };
+    if (showingQueueSummary) return { text: '' };
     if (view.downloadedNote)
       return { text: view.downloadedNote, title: view.downloadedNote, role: 'status' };
     if (view.visibleStoppedNote)
@@ -423,10 +443,14 @@
 
 <footer class="status-bar">
   <div class="status-copy">
-    <i
-      class:working={Boolean(view.runtime.active_job_id && view.showJobProgress) ||
-        view.startingEngine}
-    ></i>
+    {#if showingQueueSummary}
+      <b class="status-check" aria-hidden="true"><Icon name="check" size={12} /></b>
+    {:else}
+      <i
+        class:working={Boolean(view.runtime.active_job_id && view.showJobProgress) ||
+          view.startingEngine}
+      ></i>
+    {/if}
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
       <div class="status-line-2">
@@ -659,7 +683,7 @@
             void actions.startScope(true);
           }}
           >{view.canPrepareAll
-            ? `Download ${formatBytes(view.downloads.bytes)}, then ${view.allPhrase}`
+            ? `Download ${formatBytes((view.allDownloads ?? view.downloads).bytes)}, then ${view.allPhrase}`
             : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}</button
         >
         {#if view.offerEditRest}

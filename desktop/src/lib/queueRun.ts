@@ -1,4 +1,4 @@
-import type { JobRecord, MediaItem } from './types';
+import type { JobRecord, MediaItem, QueueSummary } from './types';
 
 const INFLIGHT = ['queued', 'starting', 'running', 'cancelling'];
 
@@ -116,4 +116,48 @@ export function unqueued(media: readonly MediaItem[], jobs: readonly JobRecord[]
     }
   }
   return media.filter((item) => !covered.has(item.id));
+}
+
+function formatSummaryDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 1) return 'under 1 s';
+  const total = Math.round(seconds);
+  if (total < 60) return `${total} s`;
+  const totalMinutes = Math.round(total / 60);
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+}
+
+/**
+ * One-line summary shown in the status bar after a queue of two or more jobs ends (W-26).
+ * Parts with a count of 0 are omitted; order is done, failed, cancelled, skipped, time.
+ */
+export function queueSummary(summary: QueueSummary | undefined | null): string {
+  if (!summary) return '';
+  const parts: string[] = [];
+  if (summary.done > 0) parts.push(`${summary.done} done`);
+  if (summary.failed > 0) parts.push(`${summary.failed} failed`);
+  if (summary.cancelled > 0) parts.push(`${summary.cancelled} cancelled`);
+  if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+  const time = formatSummaryDuration(summary.seconds);
+  if (time) parts.push(time);
+  return parts.join(' · ');
+}
+
+/**
+ * Status note and Start-all tooltip wording when Start leaves one or more files out (W-26).
+ */
+export function skippedNote(
+  reasons: readonly string[],
+  noun: 'photo' | 'video' | 'file' = 'photo',
+): string {
+  const clean = reasons.map((reason) => reason.trim()).filter(Boolean);
+  if (clean.length === 0) return '';
+  const plural = `${noun}s`;
+  if (clean.length === 1) return `1 ${noun} is skipped: ${clean[0]}`;
+  const unique = new Set(clean);
+  if (unique.size === 1) return `${clean.length} ${plural} are skipped: ${clean[0]}`;
+  return `${clean.length} ${plural} are skipped. Their rows say why.`;
 }

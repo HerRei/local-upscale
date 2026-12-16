@@ -28,6 +28,8 @@ export interface StatusBarView {
     inPlan: boolean;
   } | null;
   effectiveStatusTitle: string;
+  /** End-of-queue summary (`14 done · 2 cancelled · 9 min`) until selection, edit, or next start (W-26). */
+  queueEndSummary?: string;
   queuedCount: number;
   activityDetail: string;
   downloadedNote: string;
@@ -41,6 +43,8 @@ export interface StatusBarView {
   addNote: string;
   /** Short 3 s status announcement for scope drop (W-24) and panel Undo/Redo (W-09). */
   panelNote?: string;
+  /** Files left out when Start ran (`1 photo is skipped: …`, W-26). */
+  skippedStartNote?: string;
   skippedUnreadableNote: string;
   allBlockedNote: string;
   savedCopyNote: string;
@@ -99,6 +103,8 @@ export interface StatusBarView {
   allTitle: string;
   allBlockReason: string;
   downloads: PendingDownloads;
+  /** Union of downloads across all queued items when items have their own settings (W-25). */
+  allDownloads?: PendingDownloads;
   allPhrase: string;
   canStartRest: boolean;
   editBatchLeft: readonly MediaItem[];

@@ -154,6 +154,8 @@ export interface AreaFacts {
   open: boolean;
   /** The open photo's `step_areas`: strokes of each painted area. */
   painted: Record<string, number>;
+  /** Steps whose painted area is inverted on the open photo (`paintBounds(...).inverted`). */
+  inverted?: Record<string, boolean>;
 }
 
 export const NO_AREAS: AreaFacts = { offered: false, open: false, painted: {} };
@@ -427,6 +429,11 @@ export function paintBounds(strokes: readonly RepairStroke[], image: Size): Pain
   const cb = Math.min(height, bottom);
   if (cl >= cr || ct >= cb) return null;
   return { left: cl, top: ct, right: cr, bottom: cb, inverted: false };
+}
+
+/** True when a step's stroke list on `image` was inverted (`Everything but the paint`, W-26). */
+export function isAreaInverted(strokes: readonly RepairStroke[], image: Size): boolean {
+  return Boolean(paintBounds(strokes, image)?.inverted);
 }
 
 /** The `title` of a paint control on the photo a running job is processing (EQ-1). */

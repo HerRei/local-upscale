@@ -556,7 +556,7 @@ const detailDefaults = {
   effectiveStatusTitle: 'Ready',
 };
 const readyDetail = 'The isolated inference engine is ready.';
-const outputWritten = 'The output was written successfully.';
+const outputWritten = 'Saved.';
 
 cases('effective status detail', status.effectiveStatusDetail, detailDefaults, [
   ['uses the running detail by default', {}, 'Working.'],

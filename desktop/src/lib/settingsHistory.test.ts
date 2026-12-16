@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createHistory,
   describeChange,
+  pruneMedia,
   push,
   redo,
   undo,
@@ -140,6 +141,33 @@ describe('settingsHistory', () => {
     const r2 = redo(r1.history)!;
     expect(r2.scope).toEqual(itemScope);
     expect(r2.settings).toEqual(item1);
+  });
+
+  it('undo restores into the scope the change was made in', () => {
+    const shared0 = base({ output_scale: 2 });
+    const shared1 = base({ output_scale: 4 });
+    const own0 = base({ output_scale: 4 });
+    const own1 = base({
+      output_scale: 4,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    const photoA: SettingsScope = { kind: 'item', mediaId: 'photo-a' };
+    const photoB: SettingsScope = { kind: 'item', mediaId: 'photo-b' };
+
+    let history = createHistory();
+    history = push(history, shared0, shared1, { scope: { kind: 'shared' }, now: 1000 });
+    history = push(history, own0, own1, { scope: photoA, now: 2000 });
+    history = push(history, own0, base({ output_scale: 3 }), { scope: photoB, now: 3000 });
+
+    // Removing photo-b drops its entries while keeping photo-a and shared intact.
+    history = pruneMedia(history, 'photo-b');
+    const firstUndo = undo(history)!;
+    expect(firstUndo.scope).toEqual(photoA);
+    expect(firstUndo.settings).toEqual(own0);
+    const secondUndo = undo(firstUndo.history)!;
+    expect(secondUndo.scope).toEqual({ kind: 'shared' });
+    expect(secondUndo.settings).toEqual(shared0);
   });
 
   it('keeps at most the last 30 entries', () => {

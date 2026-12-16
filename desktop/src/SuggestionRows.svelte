@@ -36,6 +36,7 @@
   import { formatBytes, formatRoughDuration } from './lib/format';
   import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
   import { displayName } from './lib/plan';
+  import { isMixedMedia, scopeLabel, showScopeSwitch } from './lib/ownSettings';
   import { strengthLabel, strengthOf } from './lib/fixRows';
   import { FIX_LABELS } from './lib/steps';
   import { keepsSteps } from './lib/videoEngines';
@@ -540,6 +541,17 @@
       ? settings.suggest_look
       : 'natural';
   $: appliedHere = Boolean(plan?.applied && plan.applied.media_id === plan.media_id);
+  $: sharedUseTitle = (() => {
+    if (
+      !selectedMedia ||
+      selectedMedia.own_settings ||
+      !showScopeSwitch(settings.task, snapshot.media, selectedMedia)
+    ) {
+      return '';
+    }
+    const labels = scopeLabel(selectedMedia.kind, isMixedMedia(snapshot.media));
+    return `Changes the settings of every ${labels.noun}. Choose ${labels.one} above to change only this one.`;
+  })();
   $: showLook = Boolean(
     !isVideo &&
     plan?.check === 'checked' &&
@@ -1084,7 +1096,7 @@
               type="button"
               class="button compact suggestion-use"
               disabled={locked}
-              title={locked ? lockedTitle : undefined}
+              title={locked ? lockedTitle : sharedUseTitle || undefined}
               on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
             >
           </div>
@@ -1320,7 +1332,7 @@
                   ? lockedTitle
                   : addedOffers.length === 0
                     ? 'Add an offer above to use it.'
-                    : undefined}
+                    : sharedUseTitle || undefined}
                 on:click={() => void doUse(plan?.plan_id ?? '', addedOffers)}>Use</button
               >
             </div>
@@ -1358,9 +1370,14 @@
                     aria-label="Use the quicker plan"
                     title={locked
                       ? lockedTitle
-                      : quicker.sets_preset === 'quick'
-                        ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
-                        : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`}
+                      : [
+                          quicker.sets_preset === 'quick'
+                            ? 'Switches Preset to Quick and uses this plan. Size, content and output stay.'
+                            : `Leaves out ${String(quicker.notes.find((n) => n.code === 'removed_fix')?.args.fix ?? 'a step')}. Everything else stays.`,
+                          sharedUseTitle,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
                     on:click={() => void doUse(quicker.plan_id)}>Use</button
                   >
                 </span>
@@ -1400,7 +1417,10 @@
                     disabled={locked}
                     aria-label="Use the plan with more detail"
                     aria-describedby="instead-more-detail-warning"
-                    title={locked ? lockedTitle : moreDetailCopy.useTitle}
+                    title={locked
+                      ? lockedTitle
+                      : [moreDetailCopy.useTitle, sharedUseTitle].filter(Boolean).join(' ') ||
+                        undefined}
                     on:click={() => void doUse(moreDetail.plan_id)}>Use</button
                   >
                 </span>
@@ -1498,7 +1518,7 @@
                 type="button"
                 class="button compact primary"
                 disabled={locked}
-                title={locked ? lockedTitle : undefined}
+                title={locked ? lockedTitle : sharedUseTitle || undefined}
                 on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
               >
             </div>
