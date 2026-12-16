@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -598,6 +599,9 @@ class KandinskyImageSR(nn.Module):
         self.tile_size = tile_size
         # Set once a whole-tile VAE pass ran out of memory: the VAE then works in its own tiles.
         self.vae_tiled = False
+        self.vae_tile_size = VAE_TILE
+        # Move the VAE to CPU outside encode/decode so it does not stack with DiT memory.
+        self.stage_vae = False
         # The memory savers in use (lowmem.LowMemoryPlan); None is the resident pipeline.
         self.low_memory = None
         self.uses_mlx = False
@@ -606,21 +610,35 @@ class KandinskyImageSR(nn.Module):
         self.force_math_sdpa = False
         self._sdpa_kernel_logged = False
 
+    @contextmanager
+    def _vae_on_device(self):
+        if not self.stage_vae or self.device.type == "cpu":
+            yield
+            return
+        self.vae.to(self.device)
+        try:
+            yield
+        finally:
+            self.vae.to("cpu")
+            _release_cached(self.device)
+
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
-        vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
-        encoded = self.vae.encode(vae_input)
-        latent_dist = encoded.latent_dist if hasattr(encoded, "latent_dist") else encoded[0]
-        return latent_dist.mode().float() * self.scaling_factor
+        with self._vae_on_device():
+            vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
+            encoded = self.vae.encode(vae_input)
+            latent_dist = encoded.latent_dist if hasattr(encoded, "latent_dist") else encoded[0]
+            return latent_dist.mode().float() * self.scaling_factor
 
     def _decode(self, latents: torch.Tensor) -> torch.Tensor:
-        scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
-        with _autocast(self.device, self.vae_dtype):
-            decoded = self.vae.decode(scaled)
-        if hasattr(decoded, "sample"):
-            decoded = decoded.sample
-        elif isinstance(decoded, tuple):
-            decoded = decoded[0]
-        return (decoded.float().clamp(-1.0, 1.0) + 1.0) * 0.5
+        with self._vae_on_device():
+            scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
+            with _autocast(self.device, self.vae_dtype):
+                decoded = self.vae.decode(scaled)
+            if hasattr(decoded, "sample"):
+                decoded = decoded.sample
+            elif isinstance(decoded, tuple):
+                decoded = decoded[0]
+            return (decoded.float().clamp(-1.0, 1.0) + 1.0) * 0.5
 
     def _vae_pass(self, work: Callable[[], torch.Tensor]) -> torch.Tensor:
         """A VAE encode or decode of a whole tile; one that runs out of memory is done again
@@ -633,8 +651,8 @@ class KandinskyImageSR(nn.Module):
                 raise
         _release_cached(self.device)
         self.vae.enable_tiling()
-        self.vae.tile_sample_min_size = VAE_TILE
-        self.vae.tile_latent_min_size = VAE_TILE // 8
+        self.vae.tile_sample_min_size = self.vae_tile_size
+        self.vae.tile_latent_min_size = self.vae_tile_size // 8
         self.vae_tiled = True
         return work()
 
