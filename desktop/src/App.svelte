@@ -1160,7 +1160,7 @@
       cacheSize = await api.getCacheSize();
     } catch (error) {
       cacheSize = null;
-      showModal('Could not read the cache', String(error));
+      reportError('Could not read the cache', error);
     }
   }
 
@@ -1188,6 +1188,7 @@
 
   async function clearCache(): Promise<void> {
     if (clearingCache) return;
+    clearActionError();
     clearingCache = true;
     try {
       cacheSize = await api.clearCache();
@@ -1198,7 +1199,7 @@
       compareRevision += 1;
       await refresh();
     } catch (error) {
-      showModal('Could not clear the cache', String(error));
+      reportError('Could not clear the cache', error);
     } finally {
       clearingCache = false;
     }
@@ -5499,13 +5500,14 @@
   }
 
   async function removeModel(model: CatalogModel | CatalogVideoModel | EditModel): Promise<void> {
+    clearActionError();
     try {
       await api.removeModel(model.model_id);
       if (benchmarkAddedIds.includes(model.model_id))
         setBenchmarkAdded(benchmarkAddedIds.filter((id) => id !== model.model_id));
       await refresh();
     } catch (error) {
-      showModal('Could not remove the model', String(error));
+      reportError('Could not remove the model', error);
     }
   }
 
@@ -5745,7 +5747,7 @@
     if (api.isTauri()) {
       const saved = api
         .setMediaSettings(mediaId, next)
-        .catch((error) => showModal('Could not save settings', String(error)));
+        .catch((error) => reportError('Could not save settings', error));
       pendingSettingsSaves.add(saved);
       void saved.then(() => pendingSettingsSaves.delete(saved));
     }
@@ -5866,7 +5868,7 @@
         .then(() => {
           if (snapshot.settings.suggestions) scheduleRefresh();
         })
-        .catch((error) => showModal('Could not save settings', String(error)));
+        .catch((error) => reportError('Could not save settings', error));
       pendingSettingsSaves.add(saved);
       void saved.then(() => pendingSettingsSaves.delete(saved));
     }
@@ -5893,7 +5895,7 @@
     if ('low_priority' in patch) {
       void api
         .setRunLowPriority(Boolean(patch.low_priority))
-        .catch((error) => showModal('Could not change the priority', String(error)));
+        .catch((error) => reportError('Could not change the priority', error));
     }
     sessionChoice = next;
     if (
@@ -5914,7 +5916,7 @@
     if ('low_priority' in sessionChoice) {
       void api
         .setRunLowPriority(Boolean(snapshot.settings.low_priority))
-        .catch((error) => showModal('Could not change the priority', String(error)));
+        .catch((error) => reportError('Could not change the priority', error));
     }
     sessionChoice = {};
   }
@@ -5986,7 +5988,7 @@
         themeForRefresh(snapshot.settings);
       }
     } catch (error) {
-      showModal('Could not save settings', String(error));
+      reportError('Could not save settings', error);
     } finally {
       scheduleRefresh();
       if (name === 'crash_reports') void refreshCrashReports();
@@ -6603,6 +6605,7 @@
 
   async function chooseModelFolder(): Promise<void> {
     if (movingModels || workLocked || Boolean(activeDownload)) return;
+    clearActionError();
     try {
       const path = await api.chooseModelDirectory(settings.model_directory ?? '');
       if (!path) return;
@@ -6611,7 +6614,7 @@
       await api.setModelDirectory(path);
       await refresh();
     } catch (error) {
-      showModal('Could not move the model folder', String(error));
+      reportError('Could not move the model folder', error);
     } finally {
       movingModels = false;
       modelMoveProgress = null;
@@ -6621,13 +6624,14 @@
 
   async function resetModelFolder(): Promise<void> {
     if (movingModels || workLocked || Boolean(activeDownload)) return;
+    clearActionError();
     try {
       movingModels = true;
       modelMoveProgress = null;
       await api.resetModelDirectory();
       await refresh();
     } catch (error) {
-      showModal('Could not reset the model folder', String(error));
+      reportError('Could not reset the model folder', error);
     } finally {
       movingModels = false;
       modelMoveProgress = null;
@@ -6712,7 +6716,7 @@
     } catch (error) {
       if (request === consentRequest && settings.custom_model_path === path) {
         updateSettings({ allow_unsafe_pickle_model: false });
-        showModal('Could not save checkpoint confirmation', String(error));
+        reportError('Could not save checkpoint confirmation', error);
       }
     }
   }
@@ -6749,8 +6753,9 @@
   }
 
   async function chooseCustomModel(): Promise<void> {
+    clearActionError();
     const path = await api.chooseCustomModel().catch((error) => {
-      showModal('Could not choose the model', errorMessageText(error));
+      reportError('Could not choose the model', error);
       return null;
     });
     if (path) selectCustomModel(path);
@@ -6913,21 +6918,21 @@
   /** A preset, recipe or workflow changes the settings, which a run locks: nothing of it is
    *  applied then (not even which recipe Update would save to), and the lock says why. */
   function refusedWhileLocked(): boolean {
-    if (settingsLocked) showModal('Settings are locked', lockReason);
+    if (settingsLocked) reportError('Settings are locked', '', { message: lockReason });
     return settingsLocked;
   }
 
   function applyPreset(kind: 'quick' | 'best', preserveSize = false): void {
     if (refusedWhileLocked()) return;
     if (settings.task === 'edit') {
-      showModal(
-        'No Quick or Best here',
-        'Edit has no Quick or Best presets. Use Lightning under the prompt when the model offers it.',
-      );
+      reportError('No Quick or Best here', '', {
+        message:
+          'Edit has no Quick or Best presets. Use Lightning under the prompt when the model offers it.',
+      });
       return;
     }
     if (!settings.task) {
-      showModal('Choose a task', 'Choose a task before applying a preset.');
+      reportError('Choose a task', '', { message: 'Choose a task before applying a preset.' });
       return;
     }
     upscalerBeforeSameSize = '';
@@ -8387,8 +8392,9 @@
   }
 
   async function chooseEditRuntime(): Promise<void> {
+    clearActionError();
     const path = await api.chooseEditRuntime().catch((error) => {
-      showModal('Could not choose the editing runtime', String(error));
+      reportError('Could not choose the editing runtime', error);
       return null;
     });
     if (path) editRuntimeOverride = path;
@@ -8653,10 +8659,11 @@
     if (!name) return;
     const recipe = buildCurrentRecipe(crypto.randomUUID(), name);
     if (!recipe) return;
+    clearActionError();
     try {
       await api.saveRecipe(recipe);
     } catch (error) {
-      showModal('Could not save the recipe', String(error));
+      reportError('Could not save the recipe', error);
       return;
     }
     recipeName = '';
@@ -8676,10 +8683,11 @@
     if (!target) return;
     const recipe = buildCurrentRecipe(target.id, target.name);
     if (!recipe || (target.task === 'video') !== (recipe.task === 'video')) return;
+    clearActionError();
     try {
       await api.saveRecipe(recipe);
     } catch (error) {
-      showModal('Could not save the recipe', String(error));
+      reportError('Could not save the recipe', error);
       return;
     }
     if (api.isTauri()) await refresh();
@@ -8717,10 +8725,9 @@
   function applyRecipe(recipe: Recipe): void {
     if (refusedWhileLocked()) return;
     if (selectedMedia && (recipe.task === 'video') !== (selectedMedia.kind === 'video')) {
-      showModal(
-        'Recipe does not match this media',
-        `Select a ${recipe.task === 'video' ? 'video' : 'photo'} before applying “${recipe.name}”.`,
-      );
+      reportError('Recipe does not match this media', '', {
+        message: `Select a ${recipe.task === 'video' ? 'video' : 'photo'} before applying “${recipe.name}”.`,
+      });
       return;
     }
     upscalerBeforeSameSize = '';
@@ -8760,10 +8767,9 @@
   function applyWorkflow(workflow: Workflow): void {
     if (refusedWhileLocked()) return;
     if (selectedMedia && (workflow.media === 'video') !== (selectedMedia.kind === 'video')) {
-      showModal(
-        'Workflow does not match this media',
-        `Select a ${workflow.media === 'video' ? 'video' : 'photo'} before using “${workflow.name}”.`,
-      );
+      reportError('Workflow does not match this media', '', {
+        message: `Select a ${workflow.media === 'video' ? 'video' : 'photo'} before using “${workflow.name}”.`,
+      });
       return;
     }
     upscalerBeforeSameSize = '';
@@ -8789,13 +8795,14 @@
     );
     const name = taken ? duplicateName(workflow.name, snapshot.recipes) : workflow.name;
     const recipe = workflowRecipe(workflow, snapshot, settings, crypto.randomUUID(), name);
+    clearActionError();
     try {
       await api.saveRecipe(recipe);
       if (api.isTauri()) await refresh();
       else snapshot = { ...snapshot, recipes: [...snapshot.recipes, recipe] };
       return recipe.id;
     } catch (error) {
-      showModal('Could not save the recipe', String(error));
+      reportError('Could not save the recipe', error);
       return undefined;
     }
   }
@@ -9210,10 +9217,9 @@
     const notice = ffmpegNotice;
     ffmpegNotice = null;
     if (workLocked) {
-      showModal(
-        'Settings are locked',
-        'Wait for the running job to finish, then select FFmpeg under Settings → Storage.',
-      );
+      reportError('Settings are locked', '', {
+        message: 'Wait for the running job to finish, then select FFmpeg under Settings → Storage.',
+      });
       return;
     }
     snapshot = { ...snapshot, settings: { ...snapshot.settings, external_ffmpeg_path: path } };
@@ -9221,7 +9227,7 @@
     try {
       if (api.isTauri()) await api.saveSettings(snapshot.settings);
     } catch (error) {
-      showModal('Could not save settings', String(error));
+      reportError('Could not save settings', error);
       return;
     }
     if (notice?.context !== 'open') return;
@@ -9785,6 +9791,7 @@
 
   async function duplicateRecipe(recipe: Recipe): Promise<string | undefined> {
     if (snapshot.recipes.length >= 100) return undefined;
+    clearActionError();
     const copy: Recipe = {
       ...structuredClone(recipe),
       id: crypto.randomUUID(),
@@ -9796,7 +9803,7 @@
       else snapshot = { ...snapshot, recipes: [...snapshot.recipes, copy] };
       return copy.id;
     } catch (error) {
-      showModal('Could not save the recipe', String(error));
+      reportError('Could not save the recipe', error);
       return undefined;
     }
   }
@@ -9804,6 +9811,7 @@
   async function renameRecipe(recipe: Recipe, name: string): Promise<boolean> {
     const trimmed = name.trim().slice(0, 60);
     if (!trimmed) return false;
+    clearActionError();
     const updated: Recipe = { ...structuredClone(recipe), name: trimmed };
     try {
       await api.saveRecipe(updated);
@@ -9816,12 +9824,13 @@
       }
       return true;
     } catch (error) {
-      showModal('Could not save the recipe', String(error));
+      reportError('Could not save the recipe', error);
       return false;
     }
   }
 
   async function deleteRecipe(recipeId: string): Promise<boolean> {
+    clearActionError();
     try {
       await api.deleteRecipe(recipeId);
       if (api.isTauri()) await refresh();
@@ -9838,7 +9847,7 @@
       }
       return true;
     } catch (error) {
-      showModal('Could not delete the recipe', String(error));
+      reportError('Could not delete the recipe', error);
       return false;
     }
   }
@@ -10044,11 +10053,12 @@
     chooseOutput,
     openSettings,
     refreshCapabilities: async () => {
+      clearActionError();
       try {
         await api.refreshCapabilities();
         return true;
       } catch (error) {
-        showModal('Could not refresh the hardware', String(error));
+        reportError('Could not refresh the hardware', error);
         return false;
       }
     },
@@ -10817,13 +10827,21 @@
     clearCache={askClearCache}
     loadCacheSize={() => void loadCacheSize()}
     loadDataFolder={() => void refresh()}
-    revealDataFolder={() => attempt('Could not show the data folder', () => api.revealDataFolder())}
+    revealDataFolder={async () => {
+      clearActionError();
+      try {
+        await api.revealDataFolder();
+      } catch (error) {
+        reportError('Could not show the data folder', error);
+      }
+    }}
     refreshCapabilities={async () => {
+      clearActionError();
       try {
         await api.refreshCapabilities();
         return true;
       } catch (error) {
-        showModal('Could not refresh the hardware', String(error));
+        reportError('Could not refresh the hardware', error);
         return false;
       }
     }}

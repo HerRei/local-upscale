@@ -9939,9 +9939,10 @@ describe('Dialogs and refused host calls', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       expect(api.deleteRecipe).toHaveBeenCalledWith('jens67');
-      const errDialog = await screen.findByRole('dialog', { name: 'Could not delete the recipe' });
-      expect(errDialog.textContent).toContain(refusal);
-      await user.click(within(errDialog).getByRole('button', { name: 'OK' }));
+      const errAlert = await within(dialog).findByRole('alert');
+      expect(errAlert.textContent).toContain('Could not delete the recipe');
+      expect(errAlert.textContent).toContain(refusal);
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
 
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
       await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
@@ -10195,9 +10196,9 @@ it('explains why the menu cannot start when the worker is unavailable', async ()
 it('asks for a task before applying a preset', async () => {
   await mountWith(readySnapshot());
   await chooseMenuItem('preset.quick');
-  expect(screen.getByRole('dialog', { name: 'Choose a task' }).textContent).toContain(
-    'Choose a task before applying a preset.',
-  );
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Choose a task before applying a preset.');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('does not ask for a catalog model under Your own file', async () => {
@@ -12353,11 +12354,13 @@ describe('custom checkpoint library', () => {
     await openGreen2UpscalerLibrary(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Could not choose the model' });
-    expect(
-      within(dialog).getByText('garbage_model.pth is not a model file LocalSR can read.'),
-    ).toBeTruthy();
-    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    const libraryDialog = screen.getByRole('dialog', { name: 'Model library' });
+    const inlineAlert = await within(libraryDialog).findByRole('alert');
+    expect(inlineAlert.textContent).toContain('Could not choose the model');
+    expect(inlineAlert.textContent).toContain(
+      'garbage_model.pth is not a model file LocalSR can read.',
+    );
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(
       api.saveSettings.mock.calls.some(
         (call) =>
@@ -16211,8 +16214,10 @@ describe('Quick and Best shortcuts in Edit', () => {
     const sw = screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
     expect(sw.checked).toBe(true);
     await chooseMenuItem('preset.best');
-    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
-    expect(dialog.textContent).not.toContain('Choose a task');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('No Quick or Best here');
+    expect(alert.textContent).not.toContain('Choose a task');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(sw.checked).toBe(true);
   });
 
@@ -16220,8 +16225,10 @@ describe('Quick and Best shortcuts in Edit', () => {
     const snapshot = qualitySnapshot(16, ['model', 'file'], 'flux2_klein_4b_q4_0');
     await mountWith(snapshot);
     await chooseMenuItem('preset.quick');
-    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
-    expect(dialog.textContent).not.toContain('Choose a task');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('No Quick or Best here');
+    expect(alert.textContent).not.toContain('Choose a task');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
