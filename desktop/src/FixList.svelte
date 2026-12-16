@@ -1370,6 +1370,8 @@
               <button
                 class="link-button"
                 type="button"
+                disabled={settingsLocked}
+                title={settingsLocked ? 'Finish or cancel the run to change settings.' : undefined}
                 on:click={() => {
                   close(true);
                   if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);

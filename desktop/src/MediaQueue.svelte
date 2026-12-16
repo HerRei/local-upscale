@@ -22,7 +22,7 @@
   import { type OutputGroup } from './lib/compareOutputs';
   import type { ComparePick } from './lib/types';
   import { formatDuration } from './lib/format';
-  import { jobFailureSentence } from './lib/plainError';
+  import { jobFailureSentence, probeErrorSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
   import { needThumbnail } from './lib/needThumbnail';
   import type { JobRecord, JobStep, MediaItem } from './lib/types';
@@ -746,6 +746,7 @@
         {@const removeBlocked = state.worked || (inflight.has(media.id) && !waitingJobId)}
         {@const gap = gapBefore(index)}
         {@const isStop = drawnIndexes[index] === activeRowIndex}
+        {@const probeError = media.probe_status === 'failed' ? probeErrorSentence(media) : ''}
         {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
@@ -804,10 +805,12 @@
                   ></span>{/if}<FileName name={media.name} /></strong
               >
               <span
+                class:probe-error={media.probe_status === 'failed'}
+                title={probeError || undefined}
                 >{media.probe_status === 'pending'
                   ? 'Preparing preview…'
                   : media.probe_status === 'failed'
-                    ? media.error
+                    ? probeError
                     : media.width
                       ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
                       : 'Preparing preview…'}</span

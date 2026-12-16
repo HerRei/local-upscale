@@ -888,7 +888,7 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
       const menu = page.getByRole('menu', { name: 'Preview options' });
       await expect(menu).toBeVisible();
       await expect(menu.getByRole('menuitem')).toHaveCount(2);
-      await menu.getByRole('menuitem', { name: /A few seconds of video/ }).click();
+      await menu.getByRole('menuitem', { name: /Preview section/ }).click();
       await expect(page.locator('.section-bar')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.locator('.section-bar')).toHaveCount(0);

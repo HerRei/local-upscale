@@ -9,7 +9,12 @@
   import StepChips from './StepChips.svelte';
   import { formatEta } from './lib/eta-display';
   import type { StepChip } from './lib/jobSteps';
-  import { sectionLabel, type SectionPhase, type SectionRange } from './lib/videoSection';
+  import {
+    isCancelledSectionError,
+    sectionLabel,
+    type SectionPhase,
+    type SectionRange,
+  } from './lib/videoSection';
 
   export let range: SectionRange;
   export let phase: SectionPhase = { kind: 'ready', seconds: null };
@@ -29,8 +34,16 @@
     { id: 'enhanced', label: 'Result', title: 'Show only the result · hold M for the original' },
   ] as const;
 
+  $: effectivePhase = (
+    phase.kind === 'failed' && isCancelledSectionError(phase.error)
+      ? { kind: 'ready', seconds: null }
+      : phase
+  ) as SectionPhase;
   $: chips = VIEWS.map((entry): StepChip => ({ ...entry, pressed: entry.id === view }));
-  $: eta = phase.kind === 'ready' || phase.kind === 'done' ? formatEta(phase.seconds ?? 0) : null;
+  $: eta =
+    effectivePhase.kind === 'ready' || effectivePhase.kind === 'done'
+      ? formatEta(effectivePhase.seconds ?? 0)
+      : null;
 </script>
 
 <div
@@ -43,27 +56,27 @@
   <div class="patch-bar-line">
     <span class="section-range">{sectionLabel(range)}</span>
     <span class="patch-bar-state" role="status">
-      {#if phase.kind === 'empty'}
-        {phase.reason}
-      {:else if phase.kind === 'running'}
+      {#if effectivePhase.kind === 'empty'}
+        {effectivePhase.reason}
+      {:else if effectivePhase.kind === 'running'}
         <span class="patch-bar-running"
-          ><span class="activity-dot" aria-hidden="true"></span>Frame {phase.frame} of {phase.frames}{phase.seconds
-            ? ` · ${formatEta(phase.seconds)} left`
+          ><span class="activity-dot" aria-hidden="true"></span>Frame {effectivePhase.frame} of {effectivePhase.frames}{effectivePhase.seconds
+            ? ` · ${formatEta(effectivePhase.seconds)} left`
             : ''}</span
         >
         <button type="button" class="patch-action" on:click={onStop}>Stop</button>
-      {:else if phase.kind === 'failed'}
-        <span title={phase.error || undefined}>Preview failed.</span>
-        {#if phase.error}<span class="section-failure">{phase.error}</span>{/if}
+      {:else if effectivePhase.kind === 'failed'}
+        <span title={effectivePhase.error || undefined}>Preview failed.</span>
+        {#if effectivePhase.error}<span class="section-failure">{effectivePhase.error}</span>{/if}
         <button type="button" class="patch-link" on:click={onRun}>Try again</button>
-      {:else if phase.kind === 'done'}
+      {:else if effectivePhase.kind === 'done'}
         <StepChips
           {chips}
           label="Showing"
           ariaLabel="Showing"
           onSelect={(id) => onView(id as typeof view)}
         />
-        {#if phase.stale}
+        {#if effectivePhase.stale}
           <span>Out of date</span>
           <button type="button" class="patch-action" on:click={onRun}
             >Preview again{eta ? ` · about ${eta}` : ''}</button
@@ -71,8 +84,8 @@
         {/if}
       {:else}
         <button type="button" class="patch-action" on:click={onRun}
-          >{phase.kind === 'ready' && phase.download
-            ? `Download ${phase.download}, then preview`
+          >{effectivePhase.kind === 'ready' && effectivePhase.download
+            ? `Download ${effectivePhase.download}, then preview`
             : `Preview${eta ? ` · about ${eta}` : ''}`}</button
         >
       {/if}

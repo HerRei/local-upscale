@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+from localsr.core.sequence_proxy import make_sequence_proxy
 from localsr.core.video_playback import CompareSource, prepare_compare_playback
 
 OUT_DIR = Path(__file__).resolve().parent / "video-fixtures"
@@ -80,6 +81,25 @@ def make_video(
     container.close()
 
 
+def write_sequence_frames(
+    folder: Path,
+    *,
+    fps: int,
+    frames: int,
+    bg: tuple[int, int, int],
+) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(frames):
+        img = Image.new("RGB", (128, 72), bg)
+        draw = ImageDraw.Draw(img)
+        draw.text((8, 10), f"F{i:03d} @{fps}", fill=(240, 240, 240))
+        for bit in range(8):
+            val = 235 if ((i >> (7 - bit)) & 1) else 20
+            x0 = bit * 16
+            draw.rectangle([x0, 48, x0 + 15, 63], fill=(val, val, val))
+        img.save(folder / f"frame_{i + 1:04d}.png")
+
+
 def main() -> None:
     specs = [
         ("orig_30.mp4", 30, 90, 3.0, (24, 38, 60)),
@@ -126,6 +146,30 @@ def main() -> None:
         manifest = prepare_compare_playback(sources, OUT_DIR / f"{name}.webm")
         (OUT_DIR / f"{name}.json").write_text(json.dumps({"keys": ordered, **manifest}))
         print(f"{name}.webm: {(OUT_DIR / f'{name}.webm').stat().st_size} B")
+
+    # Sequence source and result playback proxies built from PNG frames in Python (no ffmpeg).
+    with tempfile.TemporaryDirectory() as seq_tmp:
+        seq_root = Path(seq_tmp)
+        src_frames = seq_root / "source"
+        res_frames = seq_root / "result"
+        write_sequence_frames(src_frames, fps=24, frames=48, bg=(24, 38, 60))
+        write_sequence_frames(res_frames, fps=24, frames=48, bg=(48, 28, 52))
+        seq_src_mp4 = OUT_DIR / "seq_source_24.mp4"
+        seq_res_mp4 = OUT_DIR / "seq_result_24.mp4"
+        make_sequence_proxy(src_frames, seq_src_mp4, fps=24.0, max_dimension=128)
+        make_sequence_proxy(res_frames, seq_res_mp4, fps=24.0, max_dimension=128)
+        seq_manifest = prepare_compare_playback(
+            [CompareSource(seq_src_mp4), CompareSource(seq_res_mp4)],
+            OUT_DIR / "sync_original__seq-result.webm",
+        )
+        (OUT_DIR / "sync_original__seq-result.json").write_text(
+            json.dumps({"keys": ["original", "seq-result"], **seq_manifest})
+        )
+        print(
+            f"seq_source_24.mp4: {seq_src_mp4.stat().st_size} B, "
+            f"seq_result_24.mp4: {seq_res_mp4.stat().st_size} B, "
+            f"sync_original__seq-result.webm: {(OUT_DIR / 'sync_original__seq-result.webm').stat().st_size} B"
+        )
 
     b64_clips = re.findall(r"'data:video/mp4;base64,([^']+)'", FAKE_HOST.read_text())
     assert len(b64_clips) == 3, f"expected 3 inline videoFixtures, got {len(b64_clips)}"

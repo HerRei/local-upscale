@@ -1746,7 +1746,10 @@ export interface ResultSummary {
   /** Current file size in bytes, or 0 when unavailable. */
   size_bytes?: number;
   output_duration_seconds?: number;
+  /** Output frame rate when this result is a video. */
   output_fps?: number;
+  /** Low-resolution playback copy for a sequence result (C16). */
+  proxy?: SequenceProxyStatus;
   /** The clip of a run of a part of a video (`StartBatchInput.video_range`): a preview in LocalSR's cache, not a result of the video. The host leaves it out of a media's `completed_count`, `available_count` and `default_result_id`. */
   section?: boolean;
   /** Stopped before the end and kept: a video's first frames, or a photo's finished tiles. */

@@ -1882,4 +1882,39 @@ describe('F2 fast-job saving & silent idle reducer (F-2, F-4a)', () => {
     expect(warmed.runtime.status_detail).toBe('');
     expect(warmed.runtime.hardware_note).toBe('');
   });
+
+  it('no ETA while saving', () => {
+    let state = demoSnapshot();
+    state.runtime.active_job_id = 'vid-save';
+    state.runtime.estimated_remaining_seconds = 35;
+
+    state = applyWorkerEnvelope(state, {
+      type: 'video_stage_progress',
+      data: {
+        job_id: 'vid-save',
+        stage: 'saving',
+        estimated_remaining_seconds: 12,
+      },
+    });
+    expect(state.runtime.status_detail).toBe('Saving the result…');
+    expect(state.runtime.status_detail).not.toContain('ETA');
+    expect(state.runtime.estimated_remaining_seconds).toBe(0);
+
+    let photoState = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'img-save' },
+    });
+    photoState = applyWorkerEnvelope(photoState, {
+      type: 'progress',
+      data: {
+        job_id: 'img-save',
+        percentage: 100,
+        detail: 'Saving the result',
+        estimated_remaining_seconds: 8,
+      },
+    });
+    expect(photoState.runtime.status_detail).toBe('Saving the result…');
+    expect(photoState.runtime.status_detail).not.toContain('ETA');
+    expect(photoState.runtime.estimated_remaining_seconds).toBe(0);
+  });
 });

@@ -147,7 +147,9 @@ it('cancels preparation without replacing the selection with its late completion
   expect(api.cancelVideoComparison).toHaveBeenCalled();
   work.resolve({ original_url: 'late', enhanced_url: 'late' });
   await waitFor(() =>
-    expect(screen.getByRole('alert').textContent).toContain('Playback conversion cancelled'),
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Stopped making the playback copy. The saved file is not affected.',
+    ),
   );
   expect(view.container.querySelector('video')).toBeNull();
   vi.mocked(api.prepareVideoComparison).mockResolvedValueOnce({

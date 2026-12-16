@@ -119,7 +119,7 @@
       "stage": { "kind": "audio_denoise", "role": "audio_denoise", "label": "Clean up audio" },
       "settings": { "task": "video" },
       "video": true,
-      "name": "Clean audio"
+      "name": "Audio noise"
     },
     {
       "stage": { "kind": "grain", "role": "step", "label": "Film grain" },

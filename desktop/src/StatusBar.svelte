@@ -323,7 +323,7 @@
           });
           items.push({
             id: 'preview-section',
-            label: 'A few seconds of video',
+            label: 'Preview section',
             shortcut: '⇧P',
             disabled: view.sectionDisabled,
             title: view.sectionDisabledReason || undefined,
@@ -551,7 +551,7 @@
                   void actions.openSectionPreview();
                 }}
               >
-                <span>A few seconds of video</span>
+                <span>Preview section</span>
                 <kbd>⇧P</kbd>
               </button>
             </div>

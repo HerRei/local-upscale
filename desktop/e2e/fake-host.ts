@@ -178,6 +178,13 @@ export interface Scenario {
     keptFrames?: number;
     keptSeconds?: number;
     sequence?: boolean;
+    /** Optional playback copy state for a sequence result (C16). */
+    proxy?: {
+      state?: 'none' | 'making' | 'ready' | 'failed';
+      progress?: number;
+      url?: string;
+      message?: string;
+    };
   }[];
   /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
   routeFiles?: Record<string, string>;
@@ -2060,6 +2067,16 @@ function hostScript(scenario: Scenario): void {
                       kept_seconds: entry.keptSeconds ?? entry.duration,
                     }
                   : {}),
+                ...(entry.proxy
+                  ? {
+                      proxy: {
+                        state: entry.proxy.state ?? 'ready',
+                        progress: entry.proxy.progress ?? 100,
+                        ...(entry.proxy.url ? { url: entry.proxy.url } : {}),
+                        ...(entry.proxy.message ? { message: entry.proxy.message } : {}),
+                      },
+                    }
+                  : {}),
                 ui: null,
               })),
               total_count: scenario.videoResults.length,
@@ -2070,7 +2087,7 @@ function hostScript(scenario: Scenario): void {
             },
           ]
         : []),
-      ...(scenario.videoSyncCompare
+      ...(scenario.videoSyncCompare && !scenario.videoResults
         ? [
             {
               media_id: 'video-1',
@@ -4629,7 +4646,10 @@ function hostScript(scenario: Scenario): void {
         }
         media.proxy = { state: 'making', progress: 0 };
         emit('state-changed', null);
-        const readyUrl = scenario.sequenceProxy?.url ?? videoFixtures[0];
+        const readyUrl =
+          scenario.sequenceProxy?.url ??
+          scenario.playbackFixtureMap?.['seq-source'] ??
+          videoFixtures[0];
         const timer = setTimeout(() => {
           proxyTimers.delete(media.id);
           if (media.proxy?.state !== 'making') return;
@@ -4794,6 +4814,8 @@ function loadSyncFixtures(): Record<string, string> {
     'video-part-1s': mp4('part_30_1s.mp4'),
     'video-part-overhang': mp4('part_30_overhang.mp4'),
     'video-part-24': mp4('part_24_1s.mp4'),
+    'seq-source': mp4('seq_source_24.mp4'),
+    'seq-result': mp4('seq_result_24.mp4'),
   };
 }
 
@@ -4805,6 +4827,10 @@ function loadCompareFixtures(): {
   const meta: NonNullable<Scenario['compareFixtures']> = {};
   const bytes: Record<string, Buffer> = {};
   for (const name of readdirSync(dir)) {
+    if (name.endsWith('.mp4') && name.startsWith('seq_')) {
+      bytes[name] = readFileSync(resolve(dir, name));
+      continue;
+    }
     if (!name.endsWith('.json') || (!name.startsWith('sync_') && !name.startsWith('cmp_')))
       continue;
     const stem = name.slice(0, -5);

@@ -729,7 +729,7 @@
     if (stage.kind === 'restore') return 'Fix';
     if (stage.kind === 'edit') return 'Edit';
     if (stage.kind === 'interpolate') return 'Frames';
-    if (stage.kind === 'audio_denoise') return 'Clean audio';
+    if (stage.kind === 'audio_denoise') return 'Audio noise';
     return stage.label;
   }
 

@@ -226,7 +226,12 @@
   } from './lib/maskPaint';
   import { createPaintSession } from './lib/paintSession';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
-  import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
+  import {
+    splitSections,
+    sequenceFps,
+    type FrameRange,
+    type SectionRange,
+  } from './lib/videoSection';
   import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
     NO_PICKS,
@@ -322,6 +327,8 @@
     patchSlotStageFor,
     patchStageLimitFor,
     patchSyncPlanFor,
+    isPlayableSequence,
+    isSequenceProxyReady,
     previewMediaReasonFor,
     sectionDisabledReasonFor,
     squareDisabledReasonFor,
@@ -2950,14 +2957,63 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
-  // An image sequence, as the source or as a video's result, is shown by its first frame.
-  $: sequenceNote =
-    selectedMedia?.kind === 'video' &&
-    // While its frames are being worked on, the live frames show instead.
-    ((selectedMedia.image_sequence && !inflightMediaIds.has(selectedMedia.id)) ||
-      (videoChoice.showing !== ORIGINAL && videoResult && isSequenceName(videoResult.output_name)))
-      ? 'An image sequence is shown by its first frame.'
-      : '';
+  // W-20: Opening a playable image sequence starts a background playback copy unless one is ready
+  // or the user stopped it; Clear cache drops the ready copy so it is remade when needed.
+  let stoppedSequenceProxies = new Set<string>();
+  let requestedSequenceProxies = new Set<string>();
+  let readySequenceProxies = new Set<string>();
+  async function requestSequenceProxy(mediaId: string): Promise<void> {
+    if (stoppedSequenceProxies.has(mediaId)) {
+      const next = new Set(stoppedSequenceProxies);
+      next.delete(mediaId);
+      stoppedSequenceProxies = next;
+    }
+    requestedSequenceProxies.add(mediaId);
+    if (!api.isTauri()) return;
+    try {
+      await api.makeSequenceProxy(mediaId);
+    } catch {
+      requestedSequenceProxies.delete(mediaId);
+    }
+  }
+  async function cancelSequenceProxy(mediaId: string): Promise<void> {
+    stoppedSequenceProxies = new Set([...stoppedSequenceProxies, mediaId]);
+    requestedSequenceProxies.delete(mediaId);
+    if (!api.isTauri()) return;
+    try {
+      await api.cancelSequenceProxy(mediaId);
+    } catch {
+      // Host state refresh will settle if the request had already ended.
+    }
+  }
+  $: if (
+    !booting &&
+    selectedMedia &&
+    isPlayableSequence(selectedMedia) &&
+    selectedMedia.probe_status === 'ready'
+  ) {
+    const proxyState = selectedMedia.proxy?.state ?? 'none';
+    if (proxyState === 'ready') {
+      readySequenceProxies.add(selectedMedia.id);
+      if (stoppedSequenceProxies.has(selectedMedia.id)) {
+        const next = new Set(stoppedSequenceProxies);
+        next.delete(selectedMedia.id);
+        stoppedSequenceProxies = next;
+      }
+    } else if (proxyState === 'none' && readySequenceProxies.has(selectedMedia.id)) {
+      readySequenceProxies.delete(selectedMedia.id);
+      requestedSequenceProxies.delete(selectedMedia.id);
+    }
+    if (
+      api.isTauri() &&
+      snapshot.engine?.features.includes('sequence_proxy') &&
+      proxyState === 'none' &&
+      !stoppedSequenceProxies.has(selectedMedia.id) &&
+      !requestedSequenceProxies.has(selectedMedia.id)
+    ) {
+      void requestSequenceProxy(selectedMedia.id);
+    }
+  }
   $: selectedMediaSaving = Boolean(
     selectedMedia &&
     !pairChoices[selectedMedia.id]?.pinned &&
@@ -3432,9 +3488,31 @@
     (device) => device.id === settings.device_id,
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
+  let seenSectionJobIds = new Set<string>();
+  $: if (sectionRun?.jobId && !seenSectionJobIds.has(sectionRun.jobId)) {
+    seenSectionJobIds = new Set([...seenSectionJobIds, sectionRun.jobId]);
+  }
+  $: sectionJobIds = (() => {
+    const ids = new Set<string>(seenSectionJobIds);
+    for (const list of Object.values(sectionClips)) {
+      for (const row of list) ids.add(row.job_id);
+    }
+    return ids;
+  })();
+  $: sectionOutputPaths = (() => {
+    const paths = new Set<string>();
+    for (const list of Object.values(sectionClips)) {
+      for (const row of list) if (row.output_path) paths.add(row.output_path);
+    }
+    return paths;
+  })();
   let lastCompletedMediaId = '';
   let lastFailureMediaId = '';
-  $: selectedLatestJob = statusText.selectedLatestJob({ selectedMedia, snapshot });
+  $: selectedLatestJob = statusText.selectedLatestJob({
+    selectedMedia,
+    snapshot,
+    excludeJobIds: sectionJobIds,
+  });
   $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
   $: completeBelongsElsewhere = statusText.completeBelongsElsewhere({
     snapshot,
@@ -3547,12 +3625,29 @@
     selectedPinned,
     outcomeFromOtherTask,
   });
-  $: statusOutcomeElsewhere = statusText.statusOutcomeElsewhere({
-    completeBelongsElsewhere,
-    snapshot,
-    failureBelongsElsewhere,
-    selectedCancelled,
-  });
+  $: runtimeIsSectionOutcome = Boolean(
+    !snapshot.runtime.active_job_id &&
+    ((snapshot.runtime.last_output_path &&
+      sectionOutputPaths.has(snapshot.runtime.last_output_path)) ||
+      (lastFailureJobId && sectionJobIds.has(lastFailureJobId)) ||
+      (snapshot.runtime.status_title === 'Complete' &&
+        !selectedOutputPath &&
+        selectedMedia &&
+        snapshot.jobs.some(
+          (job) =>
+            job.media_id === selectedMedia.id &&
+            sectionJobIds.has(job.id) &&
+            job.status === 'completed',
+        ))),
+  );
+  $: statusOutcomeElsewhere =
+    statusText.statusOutcomeElsewhere({
+      completeBelongsElsewhere,
+      snapshot,
+      failureBelongsElsewhere,
+      selectedCancelled,
+    }) ||
+    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }));
   $: selectedKeptTitle = statusText.selectedKeptTitle({
     selectedOutputPath,
     outcomeFromOtherTask,
@@ -4334,9 +4429,11 @@
       !offScreen &&
       (message.type === 'job_completed' || message.type === 'video_job_completed')
     ) {
-      lastCompletedMediaId =
-        snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
-        (String(message.data.media_id ?? '') || selectedMedia?.id || '');
+      if (!sectionJobIds.has(messageJob) && sectionRun?.jobId !== messageJob) {
+        lastCompletedMediaId =
+          snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+          (String(message.data.media_id ?? '') || selectedMedia?.id || '');
+      }
       livePreviewWarning = '';
       resetProgressivePreview();
       if (isOpenPhoto) previewPane?.landInSplit();
@@ -4344,7 +4441,11 @@
       lastCompletedMediaId = '';
       livePreviewWarning = '';
       resetProgressivePreview();
-      if (message.type === 'job_failed') {
+      if (
+        message.type === 'job_failed' &&
+        !sectionJobIds.has(messageJob) &&
+        sectionRun?.jobId !== messageJob
+      ) {
         lastFailureJobId = messageJob;
         lastFailureMediaId =
           snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
@@ -6534,12 +6635,12 @@
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
     (settings.task === 'upscale' || settings.task === 'denoise' || settings.task === 'video') &&
     !patchSettling;
-  // The host cuts a square from one file; an image sequence is a folder of frames it cannot
-  // cut from, so no square is offered for it.
+  // An image sequence waits for its playback copy before the square on a frame is enabled (W-20).
   $: patchSequence = Boolean(
     patchAvailable &&
     selectedMedia?.kind === 'video' &&
     selectedMedia.image_sequence &&
+    !isSequenceProxyReady(selectedMedia) &&
     settings.task === 'video' &&
     !usingTemporalVideo,
   );
@@ -6660,7 +6761,30 @@
   const startSection = (): Promise<void> => sectionPreview.start();
   const stopSection = (): Promise<void> => sectionPreview.stop();
   const endSection = (): void => sectionPreview.end();
-  $: if (!sectionOn) endSection();
+  let sectionWasOn = false;
+  function restoreStatusAfterPreview(): void {
+    livePreviewWarning = '';
+    panelNote = '';
+    downloadedNote = '';
+    if (
+      !snapshot.runtime.active_job_id &&
+      (snapshot.runtime.status_title === 'Model ready' || runtimeIsSectionOutcome)
+    ) {
+      snapshot = {
+        ...snapshot,
+        runtime: { ...snapshot.runtime, status_title: 'Ready', status_detail: '' },
+      };
+    }
+  }
+  $: if (!sectionOn) {
+    endSection();
+    if (sectionWasOn) {
+      sectionWasOn = false;
+      restoreStatusAfterPreview();
+    }
+  } else {
+    sectionWasOn = true;
+  }
   $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
     sectionOn = false;
   }
@@ -7016,7 +7140,10 @@
     patchCompareEnded = '';
     previewSquare.patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
-    if (wasOn) void queuePatchShown(false);
+    if (wasOn) {
+      restoreStatusAfterPreview();
+      void queuePatchShown(false);
+    }
   }
 
   // The host keeps one saved value for the preview. Writes go one after the other and only the
@@ -9552,9 +9679,10 @@
           singleFrame={shownView.singleFrame}
           showingUnfinished={shownView.showingUnfinished}
           referenceUnfinished={shownView.referenceUnfinished}
-          videoFps={(completedVideoOutput && videoResult?.output_fps) || selectedMedia?.fps || 0}
+          videoFps={(completedVideoOutput && videoResult?.output_fps) ||
+            (selectedMedia ? sequenceFps(selectedMedia) : 0)}
           loadingLabel={pairLoadingLabel}
-          comparisonNote={comparisonNote || sequenceNote || videoPatchMotionNote}
+          comparisonNote={comparisonNote || videoPatchMotionNote}
           showLiveTiles={selectedMedia?.kind === 'video' ? !videoChoice.pinned : !choice.pinned}
           comparisonError={selectedComparisonError}
           {completedVideoOutput}
@@ -9562,6 +9690,9 @@
             isSlowMotionResult(videoResult, selectedMedia)}
           {stabilisedVideoResult}
           {videoResultId}
+          videoResultProxy={videoResult?.proxy ?? null}
+          onMakeSequenceProxy={(id) => void requestSequenceProxy(id)}
+          onCancelSequenceProxy={(id) => void cancelSequenceProxy(id)}
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
           addFolder={() => void addFolder()}
