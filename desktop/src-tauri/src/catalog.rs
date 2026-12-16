@@ -29,7 +29,14 @@ pub fn load_catalog(paths: &AppPaths) -> AppResult<CatalogManifest> {
 
 /// The catalog shipped with this build, without install state.
 pub fn bundled_catalog() -> AppResult<CatalogManifest> {
-    Ok(serde_json::from_str(CATALOG_JSON)?)
+    static BUNDLED: std::sync::LazyLock<Result<CatalogManifest, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string())
+        });
+    BUNDLED
+        .as_ref()
+        .cloned()
+        .map_err(|message| AppError::Validation(format!("bundled catalog is invalid: {message}")))
 }
 
 pub struct RetiredCatalogModel {

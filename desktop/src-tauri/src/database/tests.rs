@@ -281,17 +281,22 @@ fn history_is_paginated_independently_of_the_bounded_snapshot() {
         .unwrap();
     let kept = directory.path().join("kept.png");
     std::fs::write(&kept, "pixels").unwrap();
-    for index in 0..250 {
-        let id = format!("result-{index:03}");
-        db.insert_job(&id, "m", r#"{"type":"job_request","data":{"output_scale":2,"model_path":"/models/swinir.pth","stages":[{"kind":"upscale","model_id":"swinir","model_path":"/models/swinir.pth"}]}}"#).unwrap();
-        let output = if index == 3 {
-            kept.to_str().unwrap()
-        } else {
-            "/tmp/no-such-output.png"
-        };
-        db.finish_job(&id, "completed", output, "Blur fix skipped")
-            .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..250 {
+            let id = format!("result-{index:03}");
+            db.insert_job(&id, "m", r#"{"type":"job_request","data":{"output_scale":2,"model_path":"/models/swinir.pth","stages":[{"kind":"upscale","model_id":"swinir","model_path":"/models/swinir.pth"}]}}"#)?;
+            let output = if index == 3 {
+                kept.to_str().unwrap()
+            } else {
+                "/tmp/no-such-output.png"
+            };
+            db.finish_job(&id, "completed", output, "Blur fix skipped")?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     // Every job finished in the same millisecond: insertion order decides,
     // not the job id (result-249 sorts after result-25 as text).
     db.connection
@@ -797,14 +802,19 @@ fn queue_timings_migrate_and_large_batches_keep_all_pending_and_owned_results() 
         .unwrap();
     db.finish_job("finished", "completed", "/tmp/result.png", "")
         .unwrap();
-    for index in 0..250 {
-        db.insert_job(
-            &format!("pending-{index}"),
-            "batch",
-            r#"{"type":"job_request","data":{}}"#,
-        )
-        .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..250 {
+            db.insert_job(
+                &format!("pending-{index}"),
+                "batch",
+                r#"{"type":"job_request","data":{}}"#,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     db.connection
         .execute("ALTER TABLE jobs DROP COLUMN elapsed_seconds", [])
         .unwrap();
@@ -1749,12 +1759,17 @@ fn a_sections_result_is_never_a_photos_latest_result() {
     db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
         .unwrap();
     // Newer sections, more than the job list's window of recent jobs.
-    for index in 0..205 {
-        let id = format!("section-{index}");
-        db.insert_job(&id, "v", section).unwrap();
-        db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")
-            .unwrap();
-    }
+    db.durable(|| {
+        let tx = db.connection.unchecked_transaction()?;
+        for index in 0..205 {
+            let id = format!("section-{index}");
+            db.insert_job(&id, "v", section)?;
+            db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         db.latest_completed_output_for_media("v")
             .unwrap()
