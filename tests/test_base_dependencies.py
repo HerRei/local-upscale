@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = ROOT / "src"
@@ -43,21 +44,54 @@ OPTIONAL_ENGINE_PACKAGES: tuple[str, ...] = (
 )
 
 
+SUPPORTED_ENVIRONMENTS: tuple[dict[str, str], ...] = tuple(
+    {
+        "sys_platform": sys_platform,
+        "os_name": os_name,
+        "platform_system": platform_system,
+        "platform_machine": machine,
+        "python_version": py_ver,
+        "python_full_version": f"{py_ver}.0",
+        "implementation_name": "cpython",
+    }
+    for sys_platform, os_name, platform_system, machines in (
+        ("linux", "posix", "Linux", ("x86_64", "aarch64")),
+        ("darwin", "posix", "Darwin", ("x86_64", "arm64")),
+        ("win32", "nt", "Windows", ("AMD64", "ARM64")),
+    )
+    for machine in machines
+    for py_ver in ("3.11", "3.12", "3.13", "3.14")
+)
+
+
 def _dist_name(requirement: str) -> str:
     return re.split(r"[<>=!~;\s\[]", requirement, maxsplit=1)[0].strip().lower().replace("_", "-")
+
+
+def _classify_dependency_imports(requirements: list[str]) -> tuple[set[str], set[str]]:
+    by_dist: dict[str, list[Requirement]] = {}
+    for raw in requirements:
+        req = Requirement(raw)
+        dist = _dist_name(req.name)
+        by_dist.setdefault(dist, []).append(req)
+
+    unconditional: set[str] = set()
+    marker_gated: set[str] = set()
+    for dist, reqs in by_dist.items():
+        imports = DIST_TO_IMPORTS.get(dist, (dist.replace("-", "_"),))
+        covers_all = all(
+            any(req.marker is None or req.marker.evaluate(env) for req in reqs)
+            for env in SUPPORTED_ENVIRONMENTS
+        )
+        target = unconditional if covers_all else marker_gated
+        target.update(imports)
+    return unconditional, marker_gated
 
 
 def _base_import_names(pyproject_path: Path) -> tuple[set[str], set[str]]:
     """Return (unconditional_imports, marker_gated_imports) declared in [project].dependencies."""
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    unconditional: set[str] = set()
-    marker_gated: set[str] = set()
-    for requirement in data["project"]["dependencies"]:
-        dist = _dist_name(requirement)
-        imports = DIST_TO_IMPORTS.get(dist, (dist.replace("-", "_"),))
-        target = marker_gated if ";" in requirement else unconditional
-        target.update(imports)
-    return unconditional, marker_gated
+    return _classify_dependency_imports(data["project"]["dependencies"])
 
 
 def _module_name(path: Path) -> str:
@@ -243,6 +277,20 @@ def _top_level_internal_imports(path: Path) -> list[tuple[int, str]]:
 )
 def test_ast_scanner_examples(source: str, expected: list[tuple[int, str, bool]]) -> None:
     assert top_level_third_party_imports(source) == expected
+
+
+def test_classify_dependency_imports_handles_complementary_python_markers() -> None:
+    unconditional, marker_gated = _classify_dependency_imports(
+        [
+            "opencv-python-headless==4.10.0.84",
+            "numpy>=1.24.0,<2.0; python_version < '3.13'",
+            "numpy>=2.1.0,<3.0; python_version >= '3.13'",
+            "tomli>=2.0; python_version < '3.12'",
+            "coremltools>=9.0,<10; sys_platform == 'darwin' and platform_machine == 'arm64'",
+        ]
+    )
+    assert unconditional == {"cv2", "numpy"}
+    assert marker_gated == {"tomli", "coremltools"}
 
 
 def test_top_level_third_party_imports_are_base_dependencies() -> None:
