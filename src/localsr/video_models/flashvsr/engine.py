@@ -48,7 +48,6 @@ MAC_COMPACT_LARGE_OUTPUT_TILE = (384, 384)
 MAC_COMPACT_WINDOW = 13
 MAC_COMPACT_STANDARD_OUTPUT = (1920, 1080)
 MAC_COMPACT_OUTPUT = (3842, 2160)
-MAC_COMPACT_MODEL_OUTPUT = (3416, 1920)
 
 # FlashVSR outputs 8n - 3 frames when fed 8n + 1 frames (n >= 3).
 # Window 37 + 4 repeated tail frames = 41 = 8*5 + 1, yielding 37 outputs with
@@ -569,22 +568,14 @@ def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, in
 
 def compact_mac_output_issue(in_width: int, in_height: int, resolution: int) -> str | None:
     """Only admit the compact plan's measured output envelope and recommend a target that fits."""
-
-    def fits(width: int, height: int) -> bool:
-        work_w, work_h = model_size(in_width, in_height, width, height)
-        return (
-            max(width, height) <= MAC_COMPACT_OUTPUT[0]
-            and min(width, height) <= MAC_COMPACT_OUTPUT[1]
-            and max(work_w, work_h) <= MAC_COMPACT_MODEL_OUTPUT[0]
-            and min(work_w, work_h) <= MAC_COMPACT_MODEL_OUTPUT[1]
-        )
-
     out_width, out_height = output_size(in_width, in_height, resolution)
-    if fits(out_width, out_height):
+    long_edge, short_edge = MAC_COMPACT_OUTPUT
+    if max(out_width, out_height) <= long_edge and min(out_width, out_height) <= short_edge:
         return None
     detail = f"{min(out_width, out_height)} px won’t fit right now."
-    for target in (MAC_COMPACT_OUTPUT[1], 1440, 1080, 720, 512, 256):
-        if fits(*output_size(in_width, in_height, target)):
+    for target in (short_edge, 1440, 1080, 720, 512, 256):
+        width, height = output_size(in_width, in_height, target)
+        if max(width, height) <= long_edge:
             return f"{detail} Use {target} px."
     return f"{detail} Use Per frame with Real-ESRGAN."
 

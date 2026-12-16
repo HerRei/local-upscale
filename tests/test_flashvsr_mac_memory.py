@@ -32,14 +32,12 @@ def test_busy_mac_names_free_memory_and_alternative(device):
     )
 
 
-@pytest.mark.parametrize(
-    ("width", "height", "maximum"), [(854, 480, 2160), (1280, 720, 1440), (720, 1280, 1440)]
-)
-def test_compact_output_refusal_names_an_admitted_target(width, height, maximum):
+@pytest.mark.parametrize(("width", "height"), [(854, 480), (1280, 720), (720, 1280)])
+def test_compact_output_refusal_names_an_admitted_target(width, height):
     assert engine.compact_mac_output_issue(width, height, 1080) is None
     assert engine.compact_mac_output_issue(width, height, 1440) is None
     assert engine.compact_mac_output_issue(width, height, 2880) == (
-        f"2880 px won’t fit right now. Use {maximum} px."
+        "2880 px won’t fit right now. Use 2160 px."
     )
 
 
@@ -47,10 +45,8 @@ def test_compact_output_accepts_2160p_for_480p_input():
     assert engine.compact_mac_output_issue(854, 480, 2160) is None
 
 
-def test_compact_output_refuses_2160p_for_720p_input():
-    assert engine.compact_mac_output_issue(1280, 720, 2160) == (
-        "2160 px won’t fit right now. Use 1440 px."
-    )
+def test_compact_output_accepts_2160p_for_720p_input():
+    assert engine.compact_mac_output_issue(1280, 720, 2160) is None
 
 
 @pytest.mark.parametrize(
@@ -62,6 +58,8 @@ def test_compact_output_refuses_2160p_for_720p_input():
         (854, 480, 2160, (384, 384)),
         (1280, 720, 1440, (384, 384)),
         (720, 1280, 1440, (384, 384)),
+        (1280, 720, 2160, (384, 384)),
+        (720, 1280, 2160, (384, 384)),
     ],
 )
 def test_compact_engine_uses_measured_tiles(monkeypatch, width, height, resolution, expected_tile):
