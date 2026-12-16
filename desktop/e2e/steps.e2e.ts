@@ -390,7 +390,7 @@ test('Preview ends painting and opens the square on the paint with Remove object
   expect(lastPatch.region.y).toBeLessThan(350);
 });
 
-test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
+test('the bar keeps ? and Done together and inside the viewer at 1024', async ({ page }) => {
   await openApp(page, objects);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
@@ -398,13 +398,20 @@ test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
   await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
   const bar = page.getByRole('toolbar', { name: 'Remove objects' });
   await expect(bar).toBeVisible();
-  const barTop = (await bar.boundingBox())!.y;
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
+  const barBox = (await bar.boundingBox())!;
   const helpBox = (await bar.getByRole('button', { name: 'About Remove objects' }).boundingBox())!;
   const doneBox = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const previewBox = (await bar.getByRole('button', { name: 'Preview' }).boundingBox())!;
+  expect(barBox.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(barBox.x + barBox.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
   expect(Math.abs(helpBox.y - doneBox.y)).toBeLessThanOrEqual(4);
-  expect(helpBox.y - barTop).toBeLessThan(20);
-  expect(previewBox.x).toBeLessThan(helpBox.x);
+  if (viewerBox.width >= 560) {
+    expect(helpBox.y - barBox.y).toBeLessThan(20);
+    expect(previewBox.x).toBeLessThan(helpBox.x);
+  } else {
+    expect(barBox.height).toBeLessThan(84);
+  }
   expect(helpBox.x).toBeLessThan(doneBox.x);
 });
 
@@ -563,15 +570,20 @@ test('Text: Check… shows outlines, Not text paints hatch -> Edited, M hides bo
   await expect(bar.getByRole('button', { name: /2 lines/ })).toBeVisible();
   await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(2);
 
-  // At every viewport (including 1024px) the bar stays inside the viewer with ? and Done on row 1.
-  const view = page.viewportSize()!;
+  // The bar stays inside the viewer; single-row at >= 560 px viewer, clean two-row wrap below.
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
   const box = (await bar.boundingBox())!;
   const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const help = (await bar.getByRole('button', { name: 'About Text' }).boundingBox())!;
-  expect(done.y).toBeLessThan(box.y + 40);
-  expect(help.y).toBeLessThan(box.y + 40);
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(Math.abs(help.y - done.y)).toBeLessThanOrEqual(4);
+  if (viewerBox.width >= 560) {
+    expect(done.y).toBeLessThan(box.y + 40);
+    expect(help.y).toBeLessThan(box.y + 40);
+  } else {
+    expect(box.height).toBeLessThan(84);
+  }
+  expect(box.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
 
   // Paint Not text over a region, verify M hides layers, then Done updates row to Edited.
   const stage = (await page.locator('.image-stage').boundingBox())!;
@@ -635,10 +647,11 @@ test('Text: sensitivity stops rerun detection within viewport bounds and keep st
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
 
-  // The toolbar stays on one row, the slider is custom-styled,
-  // and the Find text popover does not overlap the found text outlines.
+  // The toolbar stays on one row at >= 560 px viewer (or wraps cleanly to two rows below),
+  // the slider is custom-styled, and the Find text popover stays clear of found text outlines.
+  const viewerWidth = (await page.locator('.preview-pane').boundingBox())!.width;
   const barBox = (await bar.boundingBox())!;
-  expect(barBox.height).toBeLessThan(48);
+  expect(barBox.height).toBeLessThan(viewerWidth >= 560 ? 48 : 84);
   const sliderAppearance = await bar
     .locator('.paint-size input[type="range"]')
     .evaluate((el) => getComputedStyle(el).webkitAppearance);
@@ -681,7 +694,8 @@ test('Text: failed search offers Try again and queue refusal shows host text', a
   await expect(status).toContainText('Could not find the text.');
   const tryAgain = status.getByRole('button', { name: 'Try again' });
   await expect(tryAgain).toBeVisible();
-  expect((await bar.boundingBox())!.height).toBeLessThan(48);
+  const viewerWidth = (await page.locator('.preview-pane').boundingBox())!.width;
+  expect((await bar.boundingBox())!.height).toBeLessThan(viewerWidth >= 560 ? 48 : 84);
   const statusColor = await status.evaluate((el) => getComputedStyle(el).color);
   const linkColor = await tryAgain.evaluate((el) => getComputedStyle(el).color);
   expect(linkColor).not.toBe(statusColor);

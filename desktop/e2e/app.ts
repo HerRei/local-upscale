@@ -28,7 +28,12 @@ export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   expect(errors).toEqual([]);
 }
 
-/** Below 1280 px the three panes become pages behind the Workspace navigation. */
+/** True when the shell is in compact layout (Enhance drawer or single-page mode). */
+export async function isCompactLayout(page: Page): Promise<boolean> {
+  return page.evaluate(() => document.documentElement.getAttribute('data-layout') !== 'wide');
+}
+
+/** In compact layouts the panes switch behind the Workspace navigation. */
 export async function showPane(page: Page, pane: Pane): Promise<void> {
   const label = { media: 'Media', preview: 'Viewer', enhance: 'Enhance' }[pane];
   const button = page

@@ -872,9 +872,26 @@
 
   // Reveal a newly inserted refusal without moving keyboard focus or animating the inspector.
   function revealRefusal(node: HTMLElement): void {
-    requestAnimationFrame(() => {
-      if (node.isConnected)
+    const reveal = () => {
+      if (!node.isConnected) return;
+      const scroller = node.closest<HTMLElement>('.inspector-scroll');
+      if (scroller) {
+        const sr = scroller.getBoundingClientRect();
+        const nr = node.getBoundingClientRect();
+        const top = sr.top + scroller.clientTop;
+        const bottom = top + scroller.clientHeight;
+        if (nr.bottom > bottom) {
+          scroller.scrollTop += nr.bottom - bottom + 8;
+        } else if (nr.top < top) {
+          scroller.scrollTop -= top - nr.top + 8;
+        }
+      } else {
         node.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    };
+    requestAnimationFrame(() => {
+      reveal();
+      requestAnimationFrame(reveal);
     });
   }
 

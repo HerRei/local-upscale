@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane, openUpscalerLibrary } from './app';
+import { isCompactLayout, openApp, showPane, openUpscalerLibrary } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 import type { Estimate } from '../src/lib/types';
@@ -57,7 +57,7 @@ const scenario = (): Scenario => ({
 async function open(page: Page, scene = scenario()) {
   await page.clock.setFixedTime(new Date('2026-12-13T12:00:00Z'));
   await openApp(page, scene);
-  if ((page.viewportSize()?.width ?? 1440) < 1280) {
+  if (await isCompactLayout(page)) {
     await expect(page.getByRole('navigation', { name: 'Workspace' })).toBeVisible();
   }
   await showPane(page, 'enhance');
@@ -148,11 +148,11 @@ test('opening Preview stops a measurement before asking the host for the square'
   const line = page.locator('.foot-cost');
   await line.getByRole('button', { name: 'Improve estimate' }).click();
   await expect(line).toContainText('Measuring LocalSR Photo S');
-  if ((page.viewportSize()?.width ?? 1440) < 1280) await showPane(page, 'preview');
-  const preview =
-    (page.viewportSize()?.width ?? 1440) < 1280
-      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
-      : page.locator('.foot-preview-btn');
+  const compact = await isCompactLayout(page);
+  if (compact) await showPane(page, 'preview');
+  const preview = compact
+    ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+    : page.locator('.foot-preview-btn');
   await preview.click();
   await expect.poll(async () => (await hostCalls(page, 'cancel_improve_estimate')).length).toBe(1);
   await expect

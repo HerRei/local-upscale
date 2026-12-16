@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { layoutFor } from '../src/lib/layoutMode';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
 import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
@@ -26,7 +27,7 @@ const patchScenario = {
   },
 };
 
-const isCompact = (page: Page) => (page.viewportSize()?.width ?? 1024) < 1280;
+const isCompact = (page: Page) => layoutFor(page.viewportSize()?.width ?? 1024, 100).compact;
 const previewButton = (page: Page) =>
   isCompact(page)
     ? page.getByRole('button', { name: 'Preview on photo', exact: true })
@@ -561,7 +562,10 @@ test.describe('preview patch, lifecycle', () => {
   test('closing puts the view back', async ({ page }) => {
     await openApp(page, { ...patchScenario, photoSize: { width: 6000, height: 4000 } });
     await showPane(page, 'preview');
-    const zoomText = () => page.locator('.preview-pane .zoom-readout').first().textContent();
+    const zoomText = () =>
+      page.locator('.preview-pane .zoom-readout:visible').first().textContent();
+    const oneToOne = () =>
+      page.locator('.preview-pane button:visible', { hasText: /^1:1$/ }).first();
     await page.locator('.canvas-well').hover();
     expect(await zoomText()).toBe('100%');
     const fitted = await box(page.locator('.image-stage .source-image').first());
@@ -571,7 +575,7 @@ test.describe('preview patch, lifecycle', () => {
     await page.locator('.canvas-well').hover();
     expect(await zoomText()).toBe('100%');
     // Zooming to 1:1 while open goes far above Fit, and closing restores the Fit view.
-    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
+    await oneToOne().click();
     await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
     await squareControls(page).getByRole('button', { name: 'Close preview' }).click();
     await expect(squareControls(page)).toHaveCount(0);
@@ -584,7 +588,8 @@ test.describe('preview patch, lifecycle', () => {
     await expect(previewButton(page)).toBeFocused();
     await previewButton(page).click();
     await expect(frame(page)).toBeVisible();
-    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
+    await page.locator('.canvas-well').hover();
+    await oneToOne().click();
     await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
     await page.keyboard.press('Escape');
     await expect(squareControls(page)).toHaveCount(0);
@@ -641,7 +646,8 @@ test.describe('preview patch, lifecycle', () => {
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     // Zoom in to 1:1 so the photo has room to pan (opening stays at Fit).
-    await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
+    await page.locator('.canvas-well').hover();
+    await page.locator('.preview-pane button:visible', { hasText: /^1:1$/ }).first().click();
     const photo = page.locator('.image-stage .source-image').first();
     const start = await box(photo);
     const from = await pointOnPhoto(page, 0.5, 0.55);
@@ -753,7 +759,8 @@ test.describe('preview patch, lifecycle', () => {
       });
       await showPane(page, 'preview');
       // Zoom to 1:1 first (>= 240 px square): opening keeps 1:1 and scrolls the square into view.
-      await page.locator('.preview-pane').getByRole('button', { name: '1:1' }).first().click();
+      await page.locator('.canvas-well').hover();
+      await page.locator('.preview-pane button:visible', { hasText: /^1:1$/ }).first().click();
       await turnOn(page);
       await expect(frame(page)).toBeVisible();
       if (name === 'dashed') {
@@ -765,7 +772,7 @@ test.describe('preview patch, lifecycle', () => {
       } else {
         await expect(frame(page)).not.toHaveClass(/dashed/);
       }
-      const readout = page.locator('.preview-pane .zoom-readout').first();
+      const readout = page.locator('.preview-pane .zoom-readout:visible').first();
       await page.locator('.canvas-well').hover();
       await expect
         .poll(async () => parseInt((await readout.textContent()) ?? '0'))
@@ -779,7 +786,8 @@ test.describe('preview patch, lifecycle', () => {
   test('Back to Noise returns to the Enhance page with focus on the Noise row', async ({
     page,
   }) => {
-    test.skip(!test.info().project.name.endsWith('-1024'), 'one page at a time below 1280 px');
+    test.skip(!test.info().project.name.endsWith('-1024'), 'compact drawer layout test');
+    await page.setViewportSize({ width: 960, height: 700 });
     await openApp(page, patchScenario);
     await showPane(page, 'enhance');
     await dismissBanner(page);
@@ -807,6 +815,8 @@ test.describe('preview patch, lifecycle', () => {
   test('the status pill names the file a model needs, and leads to the panel when it is a page of its own', async ({
     page,
   }) => {
+    const compactCase = test.info().project.name.endsWith('-1024');
+    if (compactCase) await page.setViewportSize({ width: 960, height: 700 });
     await openApp(page, {
       ...patchScenario,
       installed: [QUICK],
@@ -818,7 +828,7 @@ test.describe('preview patch, lifecycle', () => {
     await expect(pill).toContainText('Noise needs your file');
     await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
     const open = pill.getByRole('button', { name: 'Open Enhance' });
-    if (test.info().project.name.endsWith('-1024')) {
+    if (compactCase) {
       await open.click();
       await expect(fix(page, 'Noise')).toBeVisible();
     } else {

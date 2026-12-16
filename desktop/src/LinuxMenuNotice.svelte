@@ -88,13 +88,11 @@
     background: var(--accent);
     color: var(--on-accent);
   }
-  @media (max-width: 1279px) {
-    .gpu-download-notice {
-      grid-template-columns: auto minmax(0, 1fr);
-    }
-    .buttons {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-    }
+  :global(:root:not([data-layout='wide'])) .gpu-download-notice {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  :global(:root:not([data-layout='wide'])) .buttons {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 </style>

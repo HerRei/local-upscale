@@ -15177,7 +15177,7 @@ describe('Fix list', () => {
 
     const section = screen.getByRole('region', { name: 'Clean up' });
     expect(within(section).getByText('Clean up')).toBeTruthy();
-    expect(screen.getByText('1600 × 1067 · JPEG')).toBeTruthy();
+    expect(screen.getByText('JPEG')).toBeTruthy();
 
     const group = screen.getByRole('group', { name: 'Clean up' });
     const boxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
@@ -15246,7 +15246,7 @@ describe('Fix list', () => {
     snapshot.settings.selected_model_id = 'hat_s_x4';
     const user = await mountWith(snapshot);
 
-    expect(screen.getByText('1920 × 1080 · 24 fps · 12 s · HLG')).toBeTruthy();
+    expect(screen.getByText('24 fps · 12 s · HLG')).toBeTruthy();
     const content = green2Content();
     expect([...content.options].map((option) => option.textContent?.trim())).toEqual(
       expect.arrayContaining([
@@ -17379,14 +17379,7 @@ describe('Patch lifecycle', () => {
   });
 
   it('on a page of its own, the preview opened from a row says Back to it, and goes there with focus on it', async () => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn(() => ({
-        matches: true,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      })),
-    );
+    vi.stubGlobal('innerWidth', 880);
     const snapshot = lifecycleSnapshot([image('photo', true)], {
       fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
       fixes: ['noise'],

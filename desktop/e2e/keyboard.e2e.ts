@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary, showPane } from './app';
+import { isCompactLayout, openApp, openUpscalerLibrary, showPane } from './app';
 import { dusty, noisyClip, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
@@ -204,7 +204,7 @@ test.describe('keyboard navigation, the preview on the photo', () => {
         fixes: ['noise'],
       },
     });
-    const compact = (page.viewportSize()?.width ?? 1024) < 1280;
+    const compact = await isCompactLayout(page);
     const headLead = compact
       ? page.getByRole('button', { name: 'Preview on photo', exact: true })
       : page.locator('.preview-header button:visible:not(:disabled)').last();

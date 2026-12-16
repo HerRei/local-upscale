@@ -107,24 +107,23 @@ function photoTypeFromName(name: string): string {
   return PHOTO_EXTENSION_NAMES[ext] ?? ext.toUpperCase();
 }
 
-/** One-line facts for the Your photo / Your video section head. */
+/** One-line facts for the Enhance pane header (dimensions live in the viewer header). */
 export function mediaFacts(media: MediaItem | undefined): string {
   if (!media || media.probe_status !== 'ready' || media.width <= 0 || media.height <= 0) {
     return '';
   }
-  const size = `${media.width} × ${media.height}`;
   if (media.kind === 'video') {
     const fps = media.fps > 0 ? `${Number(media.fps.toFixed(3))} fps` : '';
     const duration = media.duration_seconds > 0 ? formatDuration(media.duration_seconds) : '';
     const hdr = media.hdr_format || '';
-    return [size, fps, duration, hdr].filter(Boolean).join(' · ');
+    return [fps, duration, hdr].filter(Boolean).join(' · ');
   }
+  const bits = media.bits ? `${media.bits}-bit` : '';
   if (media.source_format === 'fits' || isFitsName(media.name)) {
-    const bits = media.bits ? `${media.bits}-bit` : '';
     const mono = media.fits?.mono ? 'mono' : '';
-    return [size, 'FITS', bits, mono].filter(Boolean).join(' · ');
+    return ['FITS', bits, mono].filter(Boolean).join(' · ');
   }
-  return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
+  return [photoTypeFromName(media.name), bits].filter(Boolean).join(' · ');
 }
 
 function outputFolder(

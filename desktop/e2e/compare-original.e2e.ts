@@ -56,10 +56,10 @@ test.describe('Compare on small windows: hide the original', () => {
     {
       width: 1024,
       height: 700,
-      canvas: { width: 748, height: 427 },
-      before: { width: 262, height: 175 },
-      after: { width: 361, height: 241 },
-      stacked: false,
+      canvas: { width: 465, height: 447 },
+      before: { width: 220, height: 146 },
+      after: { width: 277, height: 185 },
+      stacked: true,
     },
     {
       width: 1280,

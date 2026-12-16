@@ -34,10 +34,8 @@
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  @media (min-width: 1280px) {
-    :global(.app-shell.mac) .gpu-download-notice {
-      padding-left: 84px;
-    }
+  :global([data-layout='wide'] .app-shell.mac) .gpu-download-notice {
+    padding-left: 84px;
   }
   .glyph {
     display: grid;
