@@ -584,6 +584,13 @@ author sets those.
 
 ## Video restoration (Labs)
 
+### FlashVSR v1.1 Tiny
+
+- The bundled Triton block-sparse attention kernel is adapted from OpenImagingLab's
+  Apache-2.0 `operators/flashvsr_attn` source at revision
+  `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`. The adaptation uses the existing FlashVSR
+  v1.1 weights. [Upstream source](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/operators/flashvsr_attn)
+
 ### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
 
 - Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),
