@@ -288,7 +288,7 @@ def test_hosted_pr_workflows_run_in_parallel_on_fresh_runners() -> None:
         assert "--system-site-packages" not in workflow
 
     assert "needs:" not in ci
-    assert ci.count("runs-on: ubuntu-24.04") == 4
+    assert ci.count("runs-on: ubuntu-24.04") == 5
     assert "runs-on: windows-2022" in ci
     assert "runs-on: macos-latest" in ci
     assert preview.count("needs:") == 1
@@ -304,6 +304,15 @@ def test_hosted_lint_checks_workflows_in_the_checkout() -> None:
     assert "rsync" not in ci
     assert "-config-file .github/actionlint.yaml" in ci
     assert ".github/workflows/*.yml" in ci
+
+
+def test_ci_visual_job_uses_pinned_playwright_container_matching_package_json() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
+    pw_version = package["devDependencies"]["@playwright/test"]
+    visual = ci.split("  e2e-visual:\n", 1)[1]
+    assert f"image: mcr.microsoft.com/playwright:v{pw_version}-noble" in visual
+    assert "npx playwright test --grep @visual" in visual
 
 
 def test_rust_and_npm_forbidden_plugin_names_cover_both_ecosystems() -> None:

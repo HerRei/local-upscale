@@ -23,6 +23,7 @@ const RUNS: {
 // that goes missing or a run that stops being generated changes these numbers and fails here.
 const EXPECTED_STATES = 29;
 const EXPECTED_AXE_CASES = 58;
+const BLOCKING_IMPACTS = new Set(['critical', 'serious']);
 const ZERO_VIOLATION_RULES = new Set([
   'aria-allowed-attr',
   'label-content-name-mismatch',
@@ -38,6 +39,7 @@ test('the audit covers every state and runs 58 axe cases', () => {
   expect(new Set(ids).size).toBe(ids.length);
   expect(ids).toHaveLength(EXPECTED_STATES);
   expect(STATES.length * RUNS.filter((r) => r.axe).length).toBe(EXPECTED_AXE_CASES);
+  if (process.env.CI) expect(only, 'U1_ONLY must not filter CI audit runs').toBeNull();
 });
 
 const only = process.env.U1_ONLY ? new RegExp(process.env.U1_ONLY) : null;
@@ -89,12 +91,22 @@ for (const spec of STATES) {
       if (run.axe) {
         const axe = record.axe as {
           passes: number;
-          violations: Array<{ id: string; count: number; nodes: Array<{ target: string }> }>;
+          violations: Array<{
+            id: string;
+            impact: string | null;
+            count: number;
+            nodes: Array<{ target: string }>;
+          }>;
         };
         expect(axe.passes, 'axe ran').toBeGreaterThan(0);
-        const failures = axe.violations.filter((v) => ZERO_VIOLATION_RULES.has(v.id));
+        const failures = axe.violations.filter(
+          (v) => BLOCKING_IMPACTS.has(v.impact ?? '') || ZERO_VIOLATION_RULES.has(v.id),
+        );
         expect(
-          failures.map((v) => `${v.id} (${v.count}): ${v.nodes.map((n) => n.target).join(', ')}`),
+          failures.map(
+            (v) =>
+              `${v.impact ?? 'unknown'}:${v.id} (${v.count}): ${v.nodes.map((n) => n.target).join(', ')}`,
+          ),
           `axe violations in ${spec.id} (${run.theme})`,
         ).toEqual([]);
       }
