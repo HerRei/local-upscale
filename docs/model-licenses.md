@@ -7,6 +7,19 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
 Desktop model runtimes use edition-specific Torch locks. The runtime licenses and the
 CUDA CCCL build dependency are listed in [Third-party notices](../THIRD_PARTY_NOTICES.md).
 
+## Bundled desktop font
+
+Atkinson Hyperlegible Next is copyright 2020–2024 The Atkinson Hyperlegible Next Project
+Authors (Braille Institute of America, Inc.) under the SIL Open Font License 1.1.
+The desktop bundles the variable WOFF2 and license text from
+[upstream revision `7925f50f649b3813257faf2f4c0b381011f434f1`](https://github.com/googlefonts/atkinson-hyperlegible-next/tree/7925f50f649b3813257faf2f4c0b381011f434f1)
+(version 2.001).
+
+| Bundled file in `desktop/src/assets/fonts/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `AtkinsonHyperlegibleNext[wght].woff2` | 48,188 | `abde1ad5cf78b9ac575ef90d991f2e9101eb0b3b6668bde9a00e2e1e27d99afd` |
+| `AtkinsonHyperlegibleNext-OFL.txt` | 4,431 | `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030` |
+
 ## Detector and restoration checkpoints
 
 ### Face Landmarker bundle (`face_landmarker_bundle`)

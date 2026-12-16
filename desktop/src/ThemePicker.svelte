@@ -13,6 +13,7 @@
 
   const APPEARANCES: { id: Appearance; key: MessageKey }[] = [
     { id: 'dark', key: 'settings.appearance.theme.dark' },
+    { id: 'black', key: 'settings.appearance.theme.black' },
     { id: 'light', key: 'settings.appearance.theme.light' },
     { id: 'system', key: 'settings.appearance.theme.system' },
     { id: 'christmas', key: 'settings.appearance.theme.christmas' },

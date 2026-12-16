@@ -12,7 +12,7 @@ export const DATA = join(NOTES, 'data');
 mkdirSync(SHOTS, { recursive: true });
 mkdirSync(DATA, { recursive: true });
 
-export type Theme = 'dark' | 'light';
+export type Theme = 'dark' | 'light' | 'black';
 
 export function themed(
   base: Scenario,

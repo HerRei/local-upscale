@@ -1184,4 +1184,34 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
     expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
   });
+
+  it('Font has two choices and writes interface_font', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up.',
+    );
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+    ]);
+    expect(select.value).toBe('plex');
+    await user.selectOptions(select, 'legible');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'plex');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
+  });
+
+  it('offers Black appearance and 150% interface text scale', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    await user.click(screen.getByRole('radio', { name: 'Black' }));
+    expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
+
+    const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
+    expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
+    await user.selectOptions(scale, '150');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
+  });
 });
