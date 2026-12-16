@@ -18,6 +18,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ from diffusers.models.transformers import Kandinsky5Transformer3DModel
 from diffusers.models.transformers.transformer_kandinsky import (
     Kandinsky5RoPE1D,
     Kandinsky5RoPE3D,
+    dispatch_attention_fn,
+    fractal_flatten,
+    fractal_unflatten,
     get_freqs,
 )
 from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
@@ -628,6 +632,158 @@ def _flush_cache(
         on_empty_cache(phase)
 
 
+BATCHED_CFG_ENV = "LOCALSR_KANDINSKY_BATCHED_CFG"
+
+
+@dataclass(frozen=True)
+class _DitStepCache:
+    """Step-invariant embeddings and RoPE tables precomputed once per edit."""
+
+    pos_text_embed: torch.Tensor
+    pos_pooled_embed: torch.Tensor
+    pos_text_rope: torch.Tensor
+    neg_text_embed: torch.Tensor | None
+    neg_pooled_embed: torch.Tensor | None
+    neg_text_rope: torch.Tensor | None
+    visual_shape: tuple[int, int, int, int]
+    visual_rope: torch.Tensor
+    visual_rope_flat: torch.Tensor
+
+
+def _batched_cfg_enabled() -> bool:
+    return os.environ.get(BATCHED_CFG_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _prepare_dit_step_cache(
+    transformer: Kandinsky5Transformer3DModel,
+    prompt_qwen: torch.Tensor,
+    prompt_clip: torch.Tensor,
+    neg_qwen: torch.Tensor | None,
+    neg_clip: torch.Tensor | None,
+    visual_rope_pos: list[torch.Tensor],
+    text_rope_pos: torch.Tensor,
+    neg_text_rope_pos: torch.Tensor | None,
+    visual_shape: tuple[int, int, int, int],
+) -> _DitStepCache:
+    pos_text_embed = transformer.text_embeddings(prompt_qwen)
+    pos_pooled_embed = transformer.pooled_text_embeddings(prompt_clip)
+    pos_text_rope = transformer.text_rope_embeddings(text_rope_pos).unsqueeze(0)
+    neg_text_embed = transformer.text_embeddings(neg_qwen) if neg_qwen is not None else None
+    neg_pooled_embed = (
+        transformer.pooled_text_embeddings(neg_clip) if neg_clip is not None else None
+    )
+    neg_text_rope = (
+        transformer.text_rope_embeddings(neg_text_rope_pos).unsqueeze(0)
+        if neg_text_rope_pos is not None
+        else None
+    )
+    visual_rope = transformer.visual_rope_embeddings(visual_shape, visual_rope_pos, (1.0, 1.0, 1.0))
+    _, visual_rope_flat = fractal_flatten(
+        torch.empty((*visual_shape, 1), device=prompt_qwen.device, dtype=prompt_qwen.dtype),
+        visual_rope,
+        visual_shape,
+        block_mask=False,
+    )
+    return _DitStepCache(
+        pos_text_embed=pos_text_embed,
+        pos_pooled_embed=pos_pooled_embed,
+        pos_text_rope=pos_text_rope,
+        neg_text_embed=neg_text_embed,
+        neg_pooled_embed=neg_pooled_embed,
+        neg_text_rope=neg_text_rope,
+        visual_shape=visual_shape,
+        visual_rope=visual_rope,
+        visual_rope_flat=visual_rope_flat,
+    )
+
+
+def _predict_velocity_batched_cfg(
+    transformer: Kandinsky5Transformer3DModel,
+    latents: torch.Tensor,
+    timestep: torch.Tensor,
+    compute_dtype: torch.dtype,
+    cfg_scale: float,
+    cache: _DitStepCache,
+) -> torch.Tensor:
+    """Run conditional and unconditional CFG branches together across all visual blocks.
+
+    Visual self-attention, cross-attention Q/O, and feed-forward run at batch=2, while
+    variable-length positive and negative text streams are concatenated along sequence length
+    for cross-attention K/V projections and split for exact SDPA — halving Q8 weight
+    dequantization and DRAM reads with zero padding or approximation.
+    """
+    assert cache.neg_text_embed is not None
+    assert cache.neg_pooled_embed is not None
+    assert cache.neg_text_rope is not None
+
+    time_base = transformer.time_embeddings(timestep.to(compute_dtype))
+    pos_time = time_base + cache.pos_pooled_embed
+    neg_time = time_base + cache.neg_pooled_embed
+
+    pos_text = cache.pos_text_embed
+    neg_text = cache.neg_text_embed
+    for text_block in transformer.text_transformer_blocks:
+        pos_text = text_block(pos_text, pos_time, cache.pos_text_rope)
+        neg_text = text_block(neg_text, neg_time, cache.neg_text_rope)
+
+    visual_1 = transformer.visual_embeddings(latents.to(compute_dtype))
+    visual_flat_1, _ = fractal_flatten(
+        visual_1, cache.visual_rope, cache.visual_shape, block_mask=False
+    )
+    visual_2 = visual_flat_1.expand(2, -1, -1).contiguous()
+    time_2 = torch.cat([pos_time, neg_time], dim=0)
+    pos_len = int(pos_text.shape[1])
+    text_cat = torch.cat([pos_text, neg_text], dim=1)
+
+    for visual_block in transformer.visual_transformer_blocks:
+        self_attn_params, cross_attn_params, ff_params = torch.chunk(
+            visual_block.visual_modulation(time_2).unsqueeze(dim=1), 3, dim=-1
+        )
+        shift, scale, gate = torch.chunk(self_attn_params, 3, dim=-1)
+        visual_out = (
+            visual_block.self_attention_norm(visual_2.float()) * (scale.float() + 1.0)
+            + shift.float()
+        ).type_as(visual_2)
+        visual_out = visual_block.self_attention(
+            visual_out, rotary_emb=cache.visual_rope_flat, sparse_params=None
+        )
+        visual_2 = (visual_2.float() + gate.float() * visual_out.float()).type_as(visual_2)
+
+        shift, scale, gate = torch.chunk(cross_attn_params, 3, dim=-1)
+        visual_out = (
+            visual_block.cross_attention_norm(visual_2.float()) * (scale.float() + 1.0)
+            + shift.float()
+        ).type_as(visual_2)
+        ca = visual_block.cross_attention
+        q = ca.to_query(visual_out).reshape(2, visual_out.shape[1], ca.num_heads, -1)
+        k_cat = ca.to_key(text_cat).reshape(1, text_cat.shape[1], ca.num_heads, -1)
+        v_cat = ca.to_value(text_cat).reshape(1, text_cat.shape[1], ca.num_heads, -1)
+        q = ca.query_norm(q.float()).type_as(q)
+        k_cat = ca.key_norm(k_cat.float()).type_as(k_cat)
+        attn_pos = dispatch_attention_fn(q[0:1], k_cat[:, :pos_len], v_cat[:, :pos_len])
+        attn_neg = dispatch_attention_fn(q[1:2], k_cat[:, pos_len:], v_cat[:, pos_len:])
+        attn_both = torch.cat([attn_pos, attn_neg], dim=0).flatten(-2, -1)
+        visual_out = ca.out_layer(attn_both)
+        visual_2 = (visual_2.float() + gate.float() * visual_out.float()).type_as(visual_2)
+
+        shift, scale, gate = torch.chunk(ff_params, 3, dim=-1)
+        visual_out = (
+            visual_block.feed_forward_norm(visual_2.float()) * (scale.float() + 1.0) + shift.float()
+        ).type_as(visual_2)
+        visual_out = visual_block.feed_forward(visual_out)
+        visual_2 = (visual_2.float() + gate.float() * visual_out.float()).type_as(visual_2)
+
+    out_shape = (2, cache.visual_shape[1], cache.visual_shape[2], cache.visual_shape[3])
+    visual_unflat = fractal_unflatten(visual_2, out_shape, block_mask=False)
+    out_2 = transformer.out_layer(visual_unflat, None, time_2)
+    return out_2[1:2] + cfg_scale * (out_2[0:1] - out_2[1:2])
+
+
 def _predict_velocity(
     transformer: Kandinsky5Transformer3DModel,
     latents: torch.Tensor,
@@ -643,7 +799,17 @@ def _predict_velocity(
     neg_qwen: torch.Tensor | None,
     neg_clip: torch.Tensor | None,
     neg_text_rope_pos: torch.Tensor | None,
+    step_cache: _DitStepCache | None = None,
 ) -> torch.Tensor:
+    if (
+        do_cfg
+        and step_cache is not None
+        and step_cache.neg_text_embed is not None
+        and _batched_cfg_enabled()
+    ):
+        return _predict_velocity_batched_cfg(
+            transformer, latents, timestep, compute_dtype, cfg_scale, step_cache
+        )
     pred = transformer(
         hidden_states=latents.to(compute_dtype),
         encoder_hidden_states=prompt_qwen,
@@ -820,6 +986,7 @@ def run_two_phase_edit(
     visual_rope_pos: Any = None
     text_rope_pos: Any = None
     neg_text_rope_pos: Any = None
+    step_cache: Any = None
     scheduler: Any = None
     timesteps: Any = None
     t: Any = None
@@ -1020,6 +1187,28 @@ def run_two_phase_edit(
             neg_text_rope_pos = torch.arange(neg_len, device=torch_device)
         else:
             neg_text_rope_pos = None
+        # Precompute step-invariant text embeddings and RoPE once before the denoising loop
+        # (only when visual blocks are resident so low-VRAM block-streaming hooks still fire).
+        step_cache = (
+            _prepare_dit_step_cache(
+                transformer,
+                prompt_qwen,
+                prompt_clip,
+                neg_qwen,
+                neg_clip,
+                visual_rope_pos,
+                text_rope_pos,
+                neg_text_rope_pos,
+                (1, 1, latent_h // patch_h, latent_w // patch_w),
+            )
+            if (
+                do_cfg
+                and not stream_dit_blocks
+                and _batched_cfg_enabled()
+                and isinstance(transformer, Kandinsky5Transformer3DModel)
+            )
+            else None
+        )
 
         step_times: list[float] = []
         log("sampling started:")
@@ -1046,6 +1235,7 @@ def run_two_phase_edit(
                     neg_qwen=neg_qwen,
                     neg_clip=neg_clip,
                     neg_text_rope_pos=neg_text_rope_pos,
+                    step_cache=step_cache,
                 )
             )
 
@@ -1075,7 +1265,7 @@ def run_two_phase_edit(
         latents = None
         prompt_qwen = prompt_clip = prompt_cu = None
         neg_qwen = neg_clip = neg_cu = None
-        visual_rope_pos = text_rope_pos = neg_text_rope_pos = None
+        visual_rope_pos = text_rope_pos = neg_text_rope_pos = step_cache = None
         scheduler = timesteps = t = timestep = pred_velocity = None
         gc.collect()
         _flush_cache(device, "before_vae_decode", on_empty_cache)
@@ -1158,7 +1348,7 @@ def run_two_phase_edit(
             latents = final_latents = decoded = None
             prompt_qwen = prompt_clip = prompt_cu = None
             neg_qwen = neg_clip = neg_cu = None
-            visual_rope_pos = text_rope_pos = neg_text_rope_pos = None
+            visual_rope_pos = text_rope_pos = neg_text_rope_pos = step_cache = None
             scheduler = timesteps = t = timestep = pred_velocity = None
             gc.collect()
             _flush_cache(device, "after_edit", on_empty_cache)

@@ -828,10 +828,52 @@ def edit_dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
 
 
 # A masked edit crops a window around the paint, padded by this share of the mask's own
-# span (and at least a quarter of the Edit size) on each side. Masks wider than
+# span (and at least MASK_WINDOW_MIN_CONTEXT px) on each side, with a minimum window side
+# of min(max_dimension, MASK_WINDOW_MIN_SIDE) so small masks on 1024 px GPUs avoid running
+# full 1024 px token grids while preserving surrounding scene context. Masks wider than
 # MASK_SOFTER_RATIO * edit_size show the softer-output note in the desktop panel.
 MASK_WINDOW_MARGIN = 0.25
 MASK_SOFTER_RATIO = 1.5
+MASK_WINDOW_MIN_CONTEXT = 96
+MASK_WINDOW_MIN_SIDE = 512
+TIGHT_MASK_WINDOW_ENV = "LOCALSR_EDIT_TIGHT_MASK_WINDOW"
+VAE_TILE_OVERLAP_ENV = "LOCALSR_EDIT_VAE_TILE_OVERLAP"
+DEFAULT_VAE_TILE_OVERLAP = "0.25"
+CPU_EDIT_THREADS_ENV = "LOCALSR_EDIT_CPU_THREADS"
+
+
+def vae_tile_overlap() -> str:
+    """Fraction of VAE tile size overlapped between adjacent 256 px tiles (default 0.25)."""
+    raw = os.environ.get(VAE_TILE_OVERLAP_ENV, "").strip()
+    if not raw:
+        return DEFAULT_VAE_TILE_OVERLAP
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_VAE_TILE_OVERLAP
+    if not (0.0 < value <= 0.5):
+        return DEFAULT_VAE_TILE_OVERLAP
+    return f"{value:g}"
+
+
+def cpu_edit_threads() -> int | None:
+    """Thread count for CPU-only native edits (pins to Performance cores on Apple Silicon)."""
+    raw = os.environ.get(CPU_EDIT_THREADS_ENV, "").strip().lower()
+    if raw in {"0", "off", "false", "auto"}:
+        return None
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            parsed = 0
+        return parsed if parsed > 0 else None
+    if sys.platform == "darwin":
+        from localsr.core import edit_memory
+
+        perf_cores = edit_memory._sysctl_int("hw.perflevel0.physicalcpu")
+        if perf_cores is not None and perf_cores > 0:
+            return perf_cores
+    return None
 
 
 def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, int] | None:
@@ -844,10 +886,22 @@ def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, in
     height, width = mask.shape
     x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
     box_w, box_h = x1 - x0, y1 - y0
-    pad_x = max(max_dimension // 4, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
-    pad_y = max(max_dimension // 4, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
-    win_w = min(width, max(max_dimension, box_w + 2 * pad_x))
-    win_h = min(height, max(max_dimension, box_h + 2 * pad_y))
+    tight = os.environ.get(TIGHT_MASK_WINDOW_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    if tight:
+        min_pad = min(max_dimension // 4, MASK_WINDOW_MIN_CONTEXT)
+        min_side = min(max_dimension, MASK_WINDOW_MIN_SIDE)
+    else:
+        min_pad = max_dimension // 4
+        min_side = max_dimension
+    pad_x = max(min_pad, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
+    pad_y = max(min_pad, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
+    win_w = min(width, max(min_side, box_w + 2 * pad_x))
+    win_h = min(height, max(min_side, box_h + 2 * pad_y))
     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
     left = max(0, min(width - win_w, cx - win_w // 2))
     top = max(0, min(height - win_h, cy - win_h // 2))
@@ -971,6 +1025,8 @@ def build_edit_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--conditioning-cache-size",
         "0",
         "--backend",
@@ -980,6 +1036,10 @@ def build_edit_command(
         "--cfg-scale",
         f"{guidance:g}",
     ]
+    if use_cpu:
+        threads = cpu_edit_threads()
+        if threads is not None:
+            args += ["--threads", str(threads)]
     if lora is not None:
         # "auto" applies the LoRA at run time to quantized weights instead of merging it.
         args += ["--lora-model-dir", str(Path(lora).parent), "--lora-apply-mode", "auto"]

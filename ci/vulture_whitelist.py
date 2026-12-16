@@ -107,6 +107,7 @@ target_height
 png_base64
 
 # Framework callbacks and third-party object attributes.
+_.__torch_dispatch__  # PyTorch calls the profiling mode from its dispatcher
 _.MAX_IMAGE_PIXELS  # Pillow reads this only in the isolated export-preview child
 _.do_GET  # http.server handler
 _.log_message  # http.server handler

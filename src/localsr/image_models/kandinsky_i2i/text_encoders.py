@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -41,6 +42,48 @@ KANDINSKY_I2I_PROMPT_TEMPLATE = (
     "<|im_start|>user{}<|vision_start|><|image_pad|><|vision_end|><|im_end|>"
 )
 KANDINSKY_I2I_ENCODE_START_IDX = 54
+
+# Environment switches for Qwen2.5-VL encoder optimizations (re-measured on PyTorch 2.15.0 MPS):
+# defaults keep only wins whose 95% CI excludes zero on Torch 2.15; 2.13-only or neutral
+# paths remain opt-in switches.
+FUSED_RMSNORM_ENV = "LOCALSR_KANDINSKY_FUSED_RMSNORM"
+LINEAR_PATCH_EMBED_ENV = "LOCALSR_KANDINSKY_LINEAR_PATCH_EMBED"
+ZERO_SYNC_VISION_ENV = "LOCALSR_KANDINSKY_ZERO_SYNC_VISION"
+BATCHED_WINDOW_SDPA_ENV = "LOCALSR_KANDINSKY_BATCHED_WINDOW_SDPA"
+SDPA_GQA_ENV = "LOCALSR_KANDINSKY_SDPA_GQA"
+SHARED_CFG_ENCODE_ENV = "LOCALSR_KANDINSKY_SHARED_CFG_ENCODE"
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _fused_rmsnorm_enabled() -> bool:
+    return _env_flag(FUSED_RMSNORM_ENV, default=True)
+
+
+def _linear_patch_embed_enabled() -> bool:
+    return _env_flag(LINEAR_PATCH_EMBED_ENV, default=False)
+
+
+def _zero_sync_vision_enabled() -> bool:
+    return _env_flag(ZERO_SYNC_VISION_ENV, default=True)
+
+
+def _batched_window_sdpa_enabled() -> bool:
+    return _env_flag(BATCHED_WINDOW_SDPA_ENV, default=False)
+
+
+def _sdpa_gqa_enabled() -> bool:
+    return _env_flag(SDPA_GQA_ENV, default=False)
+
+
+def _shared_cfg_encode_enabled() -> bool:
+    return _env_flag(SHARED_CFG_ENCODE_ENV, default=True)
+
 
 # Qwen2 BPE pre-tokenisation regex (matching Qwen2TokenizerFast).
 _QWEN2_PAT = re.compile(
@@ -370,6 +413,8 @@ class _RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if _fused_rmsnorm_enabled() and x.dtype == self.weight.dtype and hasattr(F, "rms_norm"):
+            return F.rms_norm(x, (x.shape[-1],), self.weight, self.eps)
         dtype = x.dtype
         x_f = x.float()
         variance = x_f.pow(2).mean(-1, keepdim=True)
@@ -409,10 +454,15 @@ class _QwenVisionPatchEmbed(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         target_dtype = self.proj.weight.dtype
-        hidden_states = hidden_states.view(
+        if _linear_patch_embed_enabled():
+            # Opt-in GEMM equivalent for Torch 2.13 MPS Conv3d (pytorch#155060); Torch 2.15
+            # runs Conv3d natively on Metal so the full-tower gain vanishes (CI crosses 0).
+            flat = hidden_states.reshape(-1, self.proj.weight[0].numel()).to(dtype=target_dtype)
+            return F.linear(flat, self.proj.weight.flatten(1))
+        patches = hidden_states.view(
             -1, self.in_channels, self.temporal_patch_size, self.patch_size, self.patch_size
         )
-        return self.proj(hidden_states.to(dtype=target_dtype)).view(-1, self.embed_dim)
+        return self.proj(patches.to(dtype=target_dtype)).view(-1, self.embed_dim)
 
 
 class _QwenVisionAttention(nn.Module):
@@ -426,8 +476,11 @@ class _QwenVisionAttention(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        cu_seqlens: torch.Tensor,
+        cu_seqlens: torch.Tensor | None,
         rotary_pos_emb: tuple[torch.Tensor, torch.Tensor],
+        *,
+        lengths: tuple[int, ...] | None = None,
+        window_groups: tuple[tuple[int, int, int], ...] | None = None,
     ) -> torch.Tensor:
         seq_length = hidden_states.shape[0]
         q, k, v = (
@@ -438,11 +491,49 @@ class _QwenVisionAttention(nn.Module):
         )
         cos, sin = rotary_pos_emb
         q, k = _apply_rotary_pos_emb_vision(q, k, cos, sin)
+        if window_groups is not None:
+            if len(window_groups) == 1 and window_groups[0][1] == 1:
+                attn_out = (
+                    F.scaled_dot_product_attention(
+                        q.transpose(0, 1).unsqueeze(0),
+                        k.transpose(0, 1).unsqueeze(0),
+                        v.transpose(0, 1).unsqueeze(0),
+                        is_causal=False,
+                    )
+                    .squeeze(0)
+                    .transpose(0, 1)
+                    .reshape(seq_length, -1)
+                )
+            else:
+                parts = []
+                for offset, count, win_len in window_groups:
+                    end = offset + count * win_len
+                    qg = (
+                        q[offset:end]
+                        .reshape(count, win_len, self.num_heads, self.head_dim)
+                        .transpose(1, 2)
+                    )
+                    kg = (
+                        k[offset:end]
+                        .reshape(count, win_len, self.num_heads, self.head_dim)
+                        .transpose(1, 2)
+                    )
+                    vg = (
+                        v[offset:end]
+                        .reshape(count, win_len, self.num_heads, self.head_dim)
+                        .transpose(1, 2)
+                    )
+                    og = F.scaled_dot_product_attention(qg, kg, vg, is_causal=False)
+                    parts.append(og.transpose(1, 2).reshape(count * win_len, -1))
+                attn_out = torch.cat(parts, dim=0)
+            return self.proj(attn_out)
         q = q.transpose(0, 1).unsqueeze(0)
         k = k.transpose(0, 1).unsqueeze(0)
         v = v.transpose(0, 1).unsqueeze(0)
-        # Split per window / sequence segment via cu_seqlens to avoid allocating an N x N mask.
-        lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
+        # Split per window / sequence segment via precomputed lengths (or cu_seqlens fallback).
+        if lengths is None:
+            assert cu_seqlens is not None
+            lengths = tuple((cu_seqlens[1:] - cu_seqlens[:-1]).tolist())
         if len(lengths) == 1:
             attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=False)
         else:
@@ -480,11 +571,18 @@ class _QwenVisionBlock(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        cu_seqlens: torch.Tensor,
+        cu_seqlens: torch.Tensor | None,
         rotary_pos_emb: tuple[torch.Tensor, torch.Tensor],
+        *,
+        lengths: tuple[int, ...] | None = None,
+        window_groups: tuple[tuple[int, int, int], ...] | None = None,
     ) -> torch.Tensor:
         hidden_states = hidden_states + self.attn(
-            self.norm1(hidden_states), cu_seqlens=cu_seqlens, rotary_pos_emb=rotary_pos_emb
+            self.norm1(hidden_states),
+            cu_seqlens=cu_seqlens,
+            rotary_pos_emb=rotary_pos_emb,
+            lengths=lengths,
+            window_groups=window_groups,
         )
         hidden_states = hidden_states + self.mlp(self.norm2(hidden_states))
         return hidden_states
@@ -520,7 +618,23 @@ class _QwenVisionTower(nn.Module):
             cfg.vision_out_hidden_size, cfg.vision_hidden_size, cfg.vision_spatial_merge_size
         )
 
-    def _rot_pos_emb(self, grid_thw: torch.Tensor, device: torch.device) -> torch.Tensor:
+    @staticmethod
+    def _group_contiguous_lengths(lengths: list[int]) -> tuple[tuple[int, int, int], ...]:
+        groups: list[tuple[int, int, int]] = []
+        offset = 0
+        idx = 0
+        total = len(lengths)
+        while idx < total:
+            win_len = lengths[idx]
+            end = idx + 1
+            while end < total and lengths[end] == win_len:
+                end += 1
+            groups.append((offset, end - idx, win_len))
+            offset += (end - idx) * win_len
+            idx = end
+        return tuple(groups)
+
+    def _rot_pos_emb(self, grid_list: list[list[int]], device: torch.device) -> torch.Tensor:
         head_dim = self.cfg.vision_hidden_size // self.cfg.vision_num_heads
         rotary_dim = head_dim // 2
         inv_freq = 1.0 / (
@@ -528,7 +642,9 @@ class _QwenVisionTower(nn.Module):
             ** (torch.arange(0, rotary_dim, 2, dtype=torch.float32, device=device) / rotary_dim)
         )
         pos_ids = []
-        for t, h, w in grid_thw.tolist():
+        max_grid = 0
+        for t, h, w in grid_list:
+            max_grid = max(max_grid, h, w)
             hpos = torch.arange(h, device=device).unsqueeze(1).expand(-1, w)
             hpos = (
                 hpos.reshape(
@@ -553,26 +669,26 @@ class _QwenVisionTower(nn.Module):
             )
             pos_ids.append(torch.stack([hpos, wpos], dim=-1).repeat(t, 1))
         pos = torch.cat(pos_ids, dim=0)
-        max_grid = int(grid_thw[:, 1:].max().item())
         seq = torch.arange(max_grid, device=device, dtype=torch.float32)
         freqs_table = torch.outer(seq, inv_freq)
         return freqs_table[pos].flatten(1)
 
     def _get_window_index(
-        self, grid_thw: torch.Tensor, device: torch.device
-    ) -> tuple[torch.Tensor, list[int]]:
+        self, grid_list: list[list[int]], device: torch.device
+    ) -> tuple[torch.Tensor, list[int], list[int]]:
         window_indices: list[torch.Tensor] = []
-        cu_window_seqlens: list[int] = [0]
+        win_lengths: list[int] = []
+        full_lengths: list[int] = []
         window_index_id = 0
         vit_merger_window_size = max(
             1, self.window_size // self.spatial_merge_size // self.patch_size
         )
-        for grid_t, grid_h, grid_w in grid_thw.tolist():
+        for grid_t, grid_h, grid_w in grid_list:
+            for _ in range(grid_t):
+                full_lengths.append(grid_h * grid_w)
             llm_h = grid_h // self.spatial_merge_size
             llm_w = grid_w // self.spatial_merge_size
-            index = torch.arange(grid_t * llm_h * llm_w, device=device).reshape(
-                grid_t, llm_h, llm_w
-            )
+            index = torch.arange(grid_t * llm_h * llm_w).reshape(grid_t, llm_h, llm_w)
             pad_h = (
                 vit_merger_window_size - llm_h % vit_merger_window_size
             ) % vit_merger_window_size
@@ -591,22 +707,48 @@ class _QwenVisionTower(nn.Module):
                     grid_t, num_win_h * num_win_w, vit_merger_window_size, vit_merger_window_size
                 )
             )
-            seqlens = (index_padded != -100).sum([2, 3]).reshape(-1)
+            seqlens = (index_padded != -100).sum([2, 3]).reshape(-1).tolist()
             valid = index_padded.reshape(-1)
             valid = valid[valid != -100]
             window_indices.append(valid + window_index_id)
-            cu_tmp = seqlens.cumsum(0) * self.spatial_merge_unit + cu_window_seqlens[-1]
-            cu_window_seqlens.extend(cu_tmp.tolist())
+            for seq_len in seqlens:
+                if seq_len > 0:
+                    win_lengths.append(int(seq_len) * self.spatial_merge_unit)
             window_index_id += grid_t * llm_h * llm_w
-        return torch.cat(window_indices, dim=0), cu_window_seqlens
+        return torch.cat(window_indices, dim=0).to(device), win_lengths, full_lengths
 
     def forward(self, pixel_values: torch.Tensor, grid_thw: torch.Tensor) -> torch.Tensor:
         device = pixel_values.device
+        # Read the tiny (N, 3) grid metadata once on CPU so the 32 vision blocks perform
+        # zero device-to-host readbacks.
+        grid_list = grid_thw.tolist()
         hidden_states = self.patch_embed(pixel_values)
-        rotary = self._rot_pos_emb(grid_thw, device)
-        window_index, cu_window_seqlens = self._get_window_index(grid_thw, device)
-        cu_window = torch.tensor(cu_window_seqlens, device=device, dtype=torch.int32)
-        cu_window = torch.unique_consecutive(cu_window)
+        rotary = self._rot_pos_emb(grid_list, device)
+        window_index, win_lengths, full_lengths = self._get_window_index(grid_list, device)
+        use_zero_sync = _zero_sync_vision_enabled()
+        use_bwin = use_zero_sync and _batched_window_sdpa_enabled()
+        win_groups = self._group_contiguous_lengths(win_lengths) if use_bwin else None
+        full_groups = self._group_contiguous_lengths(full_lengths) if use_bwin else None
+        win_lens_tuple = tuple(win_lengths) if (use_zero_sync and not use_bwin) else None
+        full_lens_tuple = tuple(full_lengths) if (use_zero_sync and not use_bwin) else None
+        cu_win_dev = (
+            None
+            if use_zero_sync
+            else F.pad(
+                torch.tensor(win_lengths, device=device, dtype=torch.int32).cumsum(0),
+                (1, 0),
+                value=0,
+            )
+        )
+        cu_full_dev = (
+            None
+            if use_zero_sync
+            else F.pad(
+                torch.tensor(full_lengths, device=device, dtype=torch.int32).cumsum(0),
+                (1, 0),
+                value=0,
+            )
+        )
 
         seq_len = hidden_states.shape[0]
         hidden_states = hidden_states.reshape(
@@ -618,14 +760,15 @@ class _QwenVisionTower(nn.Module):
         emb = torch.cat((rotary, rotary), dim=-1)
         position_embeddings = (emb.cos(), emb.sin())
 
-        cu_seqlens = torch.repeat_interleave(
-            grid_thw[:, 1] * grid_thw[:, 2], grid_thw[:, 0]
-        ).cumsum(dim=0, dtype=torch.int32)
-        cu_seqlens = F.pad(cu_seqlens, (1, 0), value=0).to(device)
-
         for idx, block in enumerate(self.blocks):
-            cu = cu_seqlens if idx in self.fullatt_block_indexes else cu_window
-            hidden_states = block(hidden_states, cu_seqlens=cu, rotary_pos_emb=position_embeddings)
+            is_full = idx in self.fullatt_block_indexes
+            hidden_states = block(
+                hidden_states,
+                cu_seqlens=cu_full_dev if is_full else cu_win_dev,
+                rotary_pos_emb=position_embeddings,
+                lengths=full_lens_tuple if is_full else win_lens_tuple,
+                window_groups=full_groups if is_full else win_groups,
+            )
 
         hidden_states = self.merger(hidden_states)
         reverse_indices = torch.argsort(window_index)
@@ -670,9 +813,19 @@ class _QwenAttention(nn.Module):
         q = (q.float() * cos + _rotate_half(q.float()) * sin).to(q.dtype)
         k = (k.float() * cos + _rotate_half(k.float()) * sin).to(k.dtype)
         if self.num_kv_groups > 1:
-            k = k.repeat_interleave(self.num_kv_groups, dim=1)
-            v = v.repeat_interleave(self.num_kv_groups, dim=1)
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            if _sdpa_gqa_enabled():
+                try:
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+                except TypeError:
+                    k = k.repeat_interleave(self.num_kv_groups, dim=1)
+                    v = v.repeat_interleave(self.num_kv_groups, dim=1)
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            else:
+                k = k.repeat_interleave(self.num_kv_groups, dim=1)
+                v = v.repeat_interleave(self.num_kv_groups, dim=1)
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.num_heads * self.head_dim)
         return self.o_proj(out)
 
@@ -808,28 +961,72 @@ class Qwen2_5_VLTextEncoder(nn.Module):
         pixel_values: torch.Tensor,
         image_grid_thw: torch.Tensor,
     ) -> torch.Tensor:
+        image_embeds = self.visual(pixel_values, image_grid_thw)
+        return self._encode_language(input_ids, image_embeds, image_grid_thw)
+
+    def _prepare_language_inputs(
+        self,
+        input_ids: torch.Tensor,
+        image_embeds: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+        *,
+        cpu_input_ids: torch.Tensor | None = None,
+        cpu_grid_thw: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         device = input_ids.device
         if self._embedding_source is None:
             inputs_embeds = self.model.embed_tokens(input_ids)
         else:
             inputs_embeds = self._embedding_source.get_rows("model.embed_tokens.weight", input_ids)
             inputs_embeds = inputs_embeds.to(device=device, dtype=self._stream_dtype)
-        image_embeds = self.visual(pixel_values, image_grid_thw).to(inputs_embeds.dtype)
         image_mask = input_ids == self.cfg.image_token_id
-        n_img_tokens = int(image_mask.sum().item())
+        ids_src = input_ids if cpu_input_ids is None else cpu_input_ids
+        n_img_tokens = int((ids_src == self.cfg.image_token_id).sum().item())
         if n_img_tokens != image_embeds.shape[0]:
             raise ValueError(
                 f"Image token count ({n_img_tokens}) != vision embeds ({image_embeds.shape[0]})."
             )
         inputs_embeds = inputs_embeds.clone()
-        inputs_embeds[image_mask] = image_embeds
-        del image_embeds
+        inputs_embeds[image_mask] = image_embeds.to(inputs_embeds.dtype)
+        position_embeddings = self._compute_mrope(
+            ids_src,
+            image_grid_thw if cpu_grid_thw is None else cpu_grid_thw,
+            device,
+        )
+        return inputs_embeds, position_embeddings
 
-        position_embeddings = self._compute_mrope(input_ids, image_grid_thw, device)
-        hidden_states = inputs_embeds
+    def _encode_language_batch(
+        self,
+        input_ids_list: list[torch.Tensor],
+        image_embeds: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+        *,
+        cpu_input_ids_list: list[torch.Tensor] | None = None,
+        cpu_grid_thw: torch.Tensor | None = None,
+    ) -> list[torch.Tensor]:
+        """Encode one or more prompt sequences sharing ``image_embeds``.
+
+        When decoder layers stream from disk (``stream_text_encoder=True``), running all
+        sequences (positive and negative CFG prompts) through each loaded layer once halves
+        disk I/O and host-to-device weight transfers with bit-exact outputs.
+        """
+        prepared = [
+            self._prepare_language_inputs(
+                ids,
+                image_embeds,
+                image_grid_thw,
+                cpu_input_ids=None if cpu_input_ids_list is None else cpu_input_ids_list[i],
+                cpu_grid_thw=cpu_grid_thw,
+            )
+            for i, ids in enumerate(input_ids_list)
+        ]
+        hidden_list = [h for h, _ in prepared]
+        pos_list = [p for _, p in prepared]
+        device = input_ids_list[0].device
+
         if self._stream_layer_sources is not None:
             stream_dev = self._stream_device or device
-            stream_dtype = self._stream_dtype or hidden_states.dtype
+            stream_dtype = self._stream_dtype or hidden_list[0].dtype
             for layer_idx in range(self.cfg.num_hidden_layers):
                 with torch.device("meta"):
                     layer = _QwenDecoderLayer(self.cfg)
@@ -840,7 +1037,8 @@ class Qwen2_5_VLTextEncoder(nn.Module):
                         layer, sources, stream_dev, stream_dtype, self._stream_int8
                     )
                     assert_no_meta_tensors(layer, f"Qwen2.5-VL layer {layer_idx}")
-                    hidden_states = layer(hidden_states, position_embeddings)
+                    for i in range(len(hidden_list)):
+                        hidden_list[i] = layer(hidden_list[i], pos_list[i])
                 else:
                     attention, mlp = [], []
                     for source in sources:
@@ -853,16 +1051,27 @@ class Qwen2_5_VLTextEncoder(nn.Module):
                     _load_decoder_weights(
                         layer, attention, stream_dev, stream_dtype, self._stream_int8
                     )
-                    hidden_states = layer.attend(hidden_states, position_embeddings)
+                    for i in range(len(hidden_list)):
+                        hidden_list[i] = layer.attend(hidden_list[i], pos_list[i])
                     layer.self_attn.to("meta")
                     layer.input_layernorm.to("meta")
                     _load_decoder_weights(layer, mlp, stream_dev, stream_dtype, self._stream_int8)
-                    hidden_states = layer.feed_forward(hidden_states)
+                    for i in range(len(hidden_list)):
+                        hidden_list[i] = layer.feed_forward(hidden_list[i])
                 del layer
         else:
             for layer in self.model.layers:
-                hidden_states = layer(hidden_states, position_embeddings)
-        return self.model.norm(hidden_states)
+                for i in range(len(hidden_list)):
+                    hidden_list[i] = layer(hidden_list[i], pos_list[i])
+        return [self.model.norm(h) for h in hidden_list]
+
+    def _encode_language(
+        self,
+        input_ids: torch.Tensor,
+        image_embeds: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+    ) -> torch.Tensor:
+        return self._encode_language_batch([input_ids], image_embeds, image_grid_thw)[0]
 
 
 def _load_qwen_weight(model, reader, full_key, rel_key, device, dtype, quantize, chunk_rows):
@@ -1235,17 +1444,45 @@ def encode_prompts_phase1(
         config=q_cfg,
     )
     try:
-        px_dev = pixel_values.to(device=device, dtype=compute_dtype)
-        grid_dev = image_grid_thw.to(device=device)
         start = q_cfg.prompt_template_encode_start_idx
-        pos_qwen = qwen_encoder(pos_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
-        pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
-        neg_qwen = None
-        neg_cu = None
-        if do_cfg and neg_ids is not None:
-            neg_qwen = qwen_encoder(neg_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
-            neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
-        del px_dev, grid_dev
+        if _shared_cfg_encode_enabled():
+            # CFG changes the prompt tokens but uses the same image. Keep image_grid_thw on CPU
+            # for metadata reads (zero device syncs), run the vision tower once, and stream each
+            # Qwen2.5-VL decoder layer once across both CFG branches.
+            image_embeds = qwen_encoder.visual(
+                pixel_values.to(device=device, dtype=compute_dtype), image_grid_thw
+            )
+            cpu_ids = [pos_ids]
+            dev_ids = [pos_ids.to(device)]
+            if do_cfg and neg_ids is not None:
+                cpu_ids.append(neg_ids)
+                dev_ids.append(neg_ids.to(device))
+            encoded_qwen = qwen_encoder._encode_language_batch(
+                dev_ids,
+                image_embeds,
+                image_grid_thw,
+                cpu_input_ids_list=cpu_ids,
+                cpu_grid_thw=image_grid_thw,
+            )
+            pos_qwen = encoded_qwen[0][:, start:].to("cpu")
+            pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
+            neg_qwen = None
+            neg_cu = None
+            if do_cfg and neg_ids is not None:
+                neg_qwen = encoded_qwen[1][:, start:].to("cpu")
+                neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
+            del image_embeds, dev_ids, encoded_qwen
+        else:
+            px_dev = pixel_values.to(device=device, dtype=compute_dtype)
+            grid_dev = image_grid_thw.to(device=device)
+            pos_qwen = qwen_encoder(pos_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+            pos_cu = torch.tensor([0, pos_qwen.shape[1]], dtype=torch.int32)
+            neg_qwen = None
+            neg_cu = None
+            if do_cfg and neg_ids is not None:
+                neg_qwen = qwen_encoder(neg_ids.to(device), px_dev, grid_dev)[:, start:].to("cpu")
+                neg_cu = torch.tensor([0, neg_qwen.shape[1]], dtype=torch.int32)
+            del px_dev, grid_dev
     finally:
         del qwen_encoder
         for reader in readers:

@@ -503,6 +503,8 @@ def build_tile_command(
     """The sd-cli command for one tile: the bundle's transformer and VAE, the embedding as
     the conditioning, one model step at the authors' timestep on the clean tile, no guidance;
     memory flags as an edit's (build_edit_command)."""
+    from localsr.core.image_edit import vae_tile_overlap
+
     vae_backend = gpu if plan.vae == "gpu" else "cpu"
     side = str(PROCESSING_RESOLUTION)
     return [
@@ -541,6 +543,8 @@ def build_tile_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--conditioning-cache-size",
         "0",
         "--disable-image-metadata",
