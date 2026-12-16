@@ -135,7 +135,9 @@ class WindowAttention(nn.Module):
             .permute(2, 0, 3, 1, 4)
         )
         q, k, v = (qkv[0], qkv[1], qkv[2])
-        if not self.training:
+        from localsr.core.restore_kernels import accel_disabled
+
+        if not self.training and not accel_disabled():
             rkey = (x.device, x.dtype, self.relative_position_bias_table.data_ptr())
             relative_position_bias = self._rpb_cache.get(rkey)
             if relative_position_bias is None:
@@ -402,10 +404,13 @@ class BasicLayer(nn.Module):
             x: Input feature, tensor size (B, H*W, C).
             H, W: Spatial resolution of the input feature.
         """
+        from localsr.core.restore_kernels import accel_disabled
+
+        use_cache = not accel_disabled()
         mask_key = (H, W, x.device, x.dtype)
-        attn_mask = self._mask_cache.get(mask_key)
+        attn_mask = self._mask_cache.get(mask_key) if use_cache else None
         if attn_mask is None:
-            if len(self._mask_cache) > 8:
+            if use_cache and len(self._mask_cache) > 8:
                 self._mask_cache.clear()
             Hp = ((H + self.window_size - 1) // self.window_size) * self.window_size
             Wp = ((W + self.window_size - 1) // self.window_size) * self.window_size
@@ -434,7 +439,8 @@ class BasicLayer(nn.Module):
                 .to(x.dtype)
                 .contiguous()
             )
-            self._mask_cache[mask_key] = attn_mask
+            if use_cache:
+                self._mask_cache[mask_key] = attn_mask
         for blk in self.blocks:
             blk.H, blk.W = (H, W)
             x = blk(x, attn_mask)
@@ -732,13 +738,19 @@ class ASPPDeformable(nn.Module):
         # deformable branches and their concatenation in accelerator memory.
         width = self.in_channelster
         result = F.conv2d(self.aspp1(x), self.conv1.weight[:, :width])
+        from localsr.core.restore_kernels import accel_disabled
+
+        force_sync = accel_disabled()
         for index, branch in enumerate(self.aspp_deforms, start=1):
-            if x.device.type == "mps" and hasattr(torch.mps, "recommended_max_memory"):
+            if x.device.type == "mps":
                 # Flush only under real driver pressure (e.g. 8 GB Macs) instead of draining
                 # the GPU pipeline 15 times per pass on Macs with headroom.
-                if torch.mps.driver_allocated_memory() >= int(
-                    torch.mps.recommended_max_memory() * 0.70
-                ):
+                under_pressure = force_sync or (
+                    hasattr(torch.mps, "recommended_max_memory")
+                    and torch.mps.driver_allocated_memory()
+                    >= int(torch.mps.recommended_max_memory() * 0.70)
+                )
+                if under_pressure:
                     torch.mps.synchronize()
                     torch.mps.empty_cache()
             projected = F.conv2d(

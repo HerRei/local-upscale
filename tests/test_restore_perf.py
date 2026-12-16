@@ -384,3 +384,133 @@ def test_restore_kernels_mps_parity():
             )
             < 5e-5
         )
+
+
+def test_cuda_fp16_gate_enables_fbcnn_on_sm75_with_kill_switch(monkeypatch):
+    from localsr.core.inference import resolve_precision
+
+    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm75") == (
+        torch.float16,
+        True,
+    )
+    # Unmeasured CUDA and ROCm backends stay FP32; NAFNet stays FP32 on sm_75.
+    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm89") == (
+        torch.float32,
+        False,
+    )
+    assert resolve_precision("auto", "cuda", "NAFNet", False, backend="cuda-sm75") == (
+        torch.float32,
+        False,
+    )
+    assert resolve_precision("fp32", "cuda", "FBCNN", True, backend="cuda-sm75") == (
+        torch.float32,
+        False,
+    )
+    monkeypatch.setenv("LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS", "1")
+    assert resolve_precision("auto", "cuda", "FBCNN", True, backend="cuda-sm75") == (
+        torch.float32,
+        False,
+    )
+
+
+def test_cuda_restoration_tile_size_selection_by_free_vram(monkeypatch):
+    from localsr.core.inference import select_cuda_restoration_tile_size
+
+    gib = 1024**3
+    cuda_dev = torch.device("cuda", 0)
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+
+    # FBCNN: 256 at >= 2 GiB, 192 at >= 1.5 GiB, 128 below 1.5 GiB
+    assert select_cuda_restoration_tile_size("FBCNN", cuda_dev, 128, free_vram_bytes=4 * gib) == 256
+    assert (
+        select_cuda_restoration_tile_size("FBCNN", cuda_dev, 128, free_vram_bytes=int(1.75 * gib))
+        == 192
+    )
+    assert select_cuda_restoration_tile_size("FBCNN", cuda_dev, 128, free_vram_bytes=1 * gib) == 128
+
+    # NAFNet: 192 at >= 2.5 GiB, 128 below 2.5 GiB
+    assert (
+        select_cuda_restoration_tile_size("NAFNet", cuda_dev, 128, free_vram_bytes=4 * gib) == 192
+    )
+    assert (
+        select_cuda_restoration_tile_size("NAFNet", cuda_dev, 128, free_vram_bytes=2 * gib) == 128
+    )
+
+    # Never override explicit non-128 user choices, non-CUDA devices, or ROCm
+    assert select_cuda_restoration_tile_size("FBCNN", cuda_dev, 64, free_vram_bytes=8 * gib) == 64
+    assert (
+        select_cuda_restoration_tile_size("NAFNet", cuda_dev, 256, free_vram_bytes=8 * gib) == 256
+    )
+    assert (
+        select_cuda_restoration_tile_size(
+            "FBCNN", torch.device("cpu"), 128, free_vram_bytes=8 * gib
+        )
+        == 128
+    )
+    assert (
+        select_cuda_restoration_tile_size(
+            "FBCNN", torch.device("mps"), 128, free_vram_bytes=8 * gib
+        )
+        == 128
+    )
+    monkeypatch.setattr(torch.version, "hip", "7.2", raising=False)
+    assert select_cuda_restoration_tile_size("FBCNN", cuda_dev, 128, free_vram_bytes=8 * gib) == 128
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+
+    # Kill switch returns requested size unchanged
+    monkeypatch.setenv("LOCALSR_DISABLE_CUDA_RESTORE_DEFAULTS", "1")
+    assert select_cuda_restoration_tile_size("FBCNN", cuda_dev, 128, free_vram_bytes=8 * gib) == 128
+
+
+def test_birefnet_respects_disable_restore_accel(monkeypatch):
+    monkeypatch.setenv("LOCALSR_DISABLE_RESTORE_ACCEL", "1")
+    torch.manual_seed(12)
+    layer = BasicLayer(dim=24, depth=2, num_heads=3, window_size=4).eval()
+    x = torch.randn(1, 64, 24)
+    out = layer(x, 8, 8)
+    assert out[0].shape == (1, 64, 24)
+    assert len(layer._mask_cache) == 0
+    assert len(layer.blocks[0].attn._rpb_cache) == 0
+
+
+def test_nafnet_unstable_fast_matches_reference(monkeypatch):
+    from localsr.core.inference import _introduced_periodic_signal, _nafnet_unstable
+
+    torch.manual_seed(13)
+    src = torch.rand(1, 3, 64, 64, dtype=torch.float32) * 0.5 + 0.25
+    clean = src.clone()
+    checker = src.clone()
+    checker[:, :, ::2, ::2] += 0.08
+    chroma = src.clone()
+    chroma[:, 0] += 0.45
+
+    for sample in (clean, checker, chroma):
+        monkeypatch.setenv("LOCALSR_DISABLE_RESTORE_ACCEL", "1")
+        ref_flag = bool(_nafnet_unstable(sample, src))
+        ref_per = float(_introduced_periodic_signal(sample, src))
+        monkeypatch.delenv("LOCALSR_DISABLE_RESTORE_ACCEL", raising=False)
+        fast_flag = bool(_nafnet_unstable(sample, src))
+        fast_per = float(_introduced_periodic_signal(sample, src))
+        assert fast_flag == ref_flag
+        assert abs(fast_per - ref_per) < 1e-6
+
+
+def test_nafnet_simple_gate_channels_last_conv_matches_cpu():
+    """Regression check for pytorch#180984 (MPS conv2d on channel-slice views of channels_last)."""
+    torch.manual_seed(14)
+    x_cpu = torch.randn(1, 16, 16, 16).to(memory_format=torch.channels_last)
+    conv_cpu = torch.nn.Conv2d(8, 8, 3, padding=1).eval()
+    with torch.inference_mode():
+        a_cpu, b_cpu = x_cpu.chunk(2, dim=1)
+        ref = conv_cpu(a_cpu * b_cpu)
+        if torch.backends.mps.is_available():
+            dev = torch.device("mps")
+            x_mps = x_cpu.to(dev, memory_format=torch.channels_last)
+            conv_mps = torch.nn.Conv2d(8, 8, 3, padding=1).eval()
+            conv_mps.load_state_dict(conv_cpu.state_dict())
+            conv_mps = conv_mps.to(dev)
+            a_mps, b_mps = x_mps.chunk(2, dim=1)
+            got = conv_mps(a_mps * b_mps).cpu()
+            assert float((ref - got).abs().max()) < 1e-4
+        else:
+            assert ref.shape == (1, 8, 16, 16)
