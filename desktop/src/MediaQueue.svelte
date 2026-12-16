@@ -65,6 +65,8 @@
     removeMedia: (id: string) => Promise<void>;
     removeQueued?: ((jobId: string, mediaId: string) => Promise<void>) | undefined;
     reorderQueue?: ((jobIds: string[]) => Promise<string[]>) | undefined;
+    /** Plan line for a row that keeps its own settings, shown in its `title` (W-25). */
+    ownPlanLine?: ((media: MediaItem) => string) | undefined;
     clearMedia: () => void;
   }
 
@@ -104,6 +106,7 @@
     removeMedia,
     removeQueued = undefined,
     reorderQueue = undefined,
+    ownPlanLine = undefined,
     clearMedia,
   }: Props = $props();
 
@@ -746,11 +749,13 @@
         {@const removeBlocked = state.worked || (inflight.has(media.id) && !waitingJobId)}
         {@const gap = gapBefore(index)}
         {@const isStop = drawnIndexes[index] === activeRowIndex}
+        {@const ownTitle = media.own_settings && ownPlanLine ? ownPlanLine(media) : ''}
         {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
           role="listitem"
           data-media-id={media.id}
+          title={ownTitle || undefined}
           aria-setsize={list.length}
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
@@ -833,6 +838,9 @@
                 >{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
                   title={state.cancelled.error}>Cancelled</small
+                >{:else if !inflight.has(media.id) && media.skip_reason}<small
+                  class="queue-state skipped"
+                  title={media.skip_reason}>Skipped</small
                 >{/if}
               {#if run.lines.length}{#each run.lines as line, index (index)}<small
                     class="queue-state"
@@ -841,7 +849,7 @@
                   >{/each}{:else if run.text}<small
                   class="queue-state"
                   title={run.title || undefined}>{run.text}</small
-                >{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && media.probe_status !== 'failed' && !media.error}<small
+                >{:else if hasRunningQueue && run.kind === 'idle' && !state.failed && !state.interrupted && !state.cancelled && !media.skip_reason && media.probe_status !== 'failed' && !media.error}<small
                   class="queue-state unqueued">Not in the queue</small
                 >{/if}
             </div>

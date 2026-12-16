@@ -900,7 +900,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       const useMoreDetail = screen.getByRole('button', { name: 'Use the plan with more detail' });
       expect(useMoreDetail.getAttribute('aria-describedby')).toBe(warning.id);
       expect(useMoreDetail.getAttribute('title')).toBe(
-        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back.",
+        "Uses Kandinsky ImageSR 2.0 Q8 for the upscale. Fine texture will be new, not the photo's own. Undo brings your settings back. Changes the settings of every photo. Choose This photo above to change only this one.",
       );
       expect(start.download).not.toHaveBeenCalled();
 

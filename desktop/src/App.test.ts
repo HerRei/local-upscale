@@ -165,6 +165,9 @@ const api = vi.hoisted(() => ({
   approveUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<string[]> => []),
   dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
+  setMediaSettings: vi.fn(
+    async (_mediaId: string, _settings: Record<string, unknown> | null): Promise<void> => undefined,
+  ),
   getStepStrokes: vi.fn(async (_id: string, _step: string): Promise<RepairStroke[]> => []),
   setStepStrokes: vi.fn(
     async (_id: string, _step: string, _strokes: RepairStroke[]): Promise<void> => undefined,
@@ -14596,7 +14599,8 @@ describe('Enhance panel foot', () => {
     snapshot.settings.edit_model_id = 'flux2_klein_4b_q4_0';
     snapshot.edit.models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!.installed =
       true;
-    await mountWith(snapshot);
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByRole('textbox', { name: 'What to change' }), 'Make it sunny');
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     expect(foot.children.length).toBe(0);
     expect(Array.from(foot.childNodes).some((node) => node.nodeType === Node.TEXT_NODE)).toBe(
@@ -21159,8 +21163,10 @@ describe('Format limits', () => {
     })) as HTMLButtonElement;
     const all = (await screen.findByRole('button', { name: 'Upscale all 2' })) as HTMLButtonElement;
     await waitFor(() => expect(one.disabled).toBe(false));
-    expect(all.disabled).toBe(true);
-    expect(all.title).toContain('16383');
+    expect(all.disabled).toBe(false);
+    expect(all.title).toContain(
+      '1 photo is skipped: A WebP image holds at most 16383 pixels on a side.',
+    );
   });
 
   it('WebP is disabled in the Format list of the Output sheet and reads up to 16383 px', async () => {
@@ -22760,9 +22766,7 @@ describe('Text lines and sensitivity', () => {
 
     await waitFor(() => {
       expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete');
-      expect(document.querySelector('.status-detail')?.textContent).toBe(
-        'The output was written successfully.',
-      );
+      expect(document.querySelector('.status-detail')?.textContent).toBe('Saved.');
     });
 
     await user.click(screen.getAllByRole('button', { name: /broken\.png/i })[0]);
@@ -24369,16 +24373,10 @@ describe('Status line and row state after stops and damaged batches', () => {
       name: 'Upscale all 2',
     })) as HTMLButtonElement;
     expect(oneBtn.disabled).toBe(false);
-    // Batch includes big.png (24000 × 16000 at 4× > 16383): Upscale all 2 is refused up front.
-    expect(allBtn.disabled).toBe(true);
-    expect(allBtn.title).toContain('16383');
-    expect(allBtn.title).toContain('24000 × 16000');
-    const statusNotes = () =>
-      Array.from(document.querySelectorAll('.status-bar .status-detail')).map(
-        (el) => el.textContent?.trim() ?? '',
-      );
-    expect(statusNotes().some((text) => text.includes('16383') && text.includes('big.png'))).toBe(
-      true,
+    // W-26 (L73): one oversize photo is skipped at Start rather than blocking Upscale all 2.
+    expect(allBtn.disabled).toBe(false);
+    expect(allBtn.title).toContain(
+      '1 photo is skipped: A WebP image holds at most 16383 pixels on a side.',
     );
 
     // Selecting the 24 MP photo refuses Only this one as well.
@@ -24470,7 +24468,7 @@ describe('Status line and row state after stops and damaged batches', () => {
     });
   });
 
-  it('shows the batch block reason in the status bar while another photo is selected and clears it when unblocked', async () => {
+  it('shows the batch skip note on Upscale all while another photo is selected and clears it when unblocked', async () => {
     const small = { ...image('small', true), name: 'grey.jpg', width: 480, height: 360 };
     const big = { ...image('big', false), name: 'large_24mp.jpg', width: 6000, height: 4000 };
     const state = readySnapshot([small, big]);
@@ -24481,16 +24479,17 @@ describe('Status line and row state after stops and damaged batches', () => {
       target_size: null,
     });
     const user = await mountWith(state);
-    const note = () =>
-      Array.from(document.querySelectorAll('.status-bar .status-detail'))
-        .map((el) => el.textContent?.trim() ?? '')
-        .find((text) => text.includes('16383'));
-    expect(note()).toContain('large_24mp.jpg');
-    expect(note()).toContain('24000 × 16000');
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 2',
+    })) as HTMLButtonElement;
+    expect(allBtn.disabled).toBe(false);
+    expect(allBtn.title).toContain(
+      '1 photo is skipped: A WebP image holds at most 16383 pixels on a side.',
+    );
 
-    // Reducing scale to 2× (12000 × 8000 <= 16383) unblocks Upscale all 2 and clears the note.
+    // Reducing scale to 2× (12000 × 8000 <= 16383) clears the skip note.
     await user.click(screen.getByRole('radio', { name: '2×' }));
-    await waitFor(() => expect(note()).toBeUndefined());
+    await waitFor(() => expect(allBtn.title).not.toContain('16383'));
   });
 
   it('hipc: cancelling a non-active batch photo does not freeze active photo progress or disable Cancel queue', async () => {
@@ -26651,5 +26650,403 @@ describe('W-23 queue add while running', () => {
       media_ids: ['p3'],
       append: true,
     });
+  });
+});
+
+describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
+  it('Upscale all says how many have their own settings', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    p2.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: ['noise'],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+      output_scale: 4,
+      target_size: null,
+    };
+    await mountWith(snapshot);
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 2',
+    })) as HTMLButtonElement;
+    expect(allBtn.title).toContain('1 of 2 have their own settings.');
+    // Queue row title gains the item's own plan line.
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    expect(rows[1]?.getAttribute('title')).toContain('Noise');
+    expect(rows[1]?.getAttribute('title')).toContain('Upscale 4×');
+  });
+
+  it('a recipe chosen on a photo with its own settings changes only that photo', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.fixes = [];
+    snapshot.settings.fix_stages = [];
+    p1.own_settings = {
+      quality: 'quick',
+      content: 'photo',
+      fixes: [],
+      preset_pins: {},
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [],
+      step_stages: [],
+      output_scale: 2,
+      target_size: null,
+    };
+    snapshot.recipes = [
+      {
+        id: 'rec-noise',
+        name: 'Clean 4x',
+        task: 'upscale',
+        model_id: 'localsr_quick_x4_v1',
+        tile_size: 256,
+        halo: 32,
+        precision: 'fp32',
+        safe_memory: false,
+        quality: 'quick',
+        content: 'photo',
+        fixes: ['noise'],
+        stages: [
+          { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x' },
+          { kind: 'upscale', model_id: 'localsr_quick_x4_v1' },
+        ],
+        output_scale: 4,
+        output_format: 'png',
+      },
+    ];
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    expect(screen.getByText('For this photo')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /Clean 4x/ }));
+
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalled());
+    const [mediaId, ownSaved] = api.setMediaSettings.mock.calls.at(-1)!;
+    expect(mediaId).toBe('p1');
+    expect(ownSaved).toMatchObject({ output_scale: 4, fixes: ['noise'] });
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('Use on a suggestion follows the scope', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const snapshot = readySnapshot([p1, p2]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.settings.suggestions = true;
+    snapshot.settings.output_scale = 2;
+    snapshot.engine = {
+      ...snapshot.engine!,
+      features: [...(snapshot.engine?.features ?? []), 'diagnosis', 'diagnosis_v2'],
+    };
+    const plan = {
+      plan_id: 'plan-scope-1',
+      media_id: 'p1',
+      quality: 'quick' as const,
+      data_version: 'v1',
+      measured: true,
+      check: 'checked' as const,
+      state: 'suggest' as const,
+      reason: { code: 'clear', args: {} },
+      findings: [
+        {
+          defect: 'noise' as const,
+          level: 'clear' as const,
+          severity: 0.7,
+          sure: true,
+          evidence: {},
+        },
+      ],
+      regions: [],
+      notes: [],
+      change: {
+        fix: 'noise' as const,
+        model_id: 'denoise_realplksr_1x',
+        strength: 0.75,
+      },
+      added_cost: 0,
+      download_bytes: 0,
+      offers: [{ step: 'colour' as const, code: 'monochrome', args: {} }],
+    };
+    snapshot.runtime.autopilot = plan;
+
+    // 1. Shared scope (no own_settings): Use warns in its title.
+    const user = await mountWith(snapshot);
+    const useBtn = await screen.findByRole('button', { name: 'Use' });
+    expect(useBtn.getAttribute('title')).toBe(
+      'Changes the settings of every photo. Choose This photo above to change only this one.',
+    );
+
+    // 2. Switch to This photo (own_settings): title warning clears and Use changes only p1 via set_media_settings.
+    const scopeGroup = screen.getByRole('radiogroup', { name: 'Applies to' });
+    await user.click(within(scopeGroup).getByRole('radio', { name: 'This photo' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Use' }).getAttribute('title')).toBeNull(),
+    );
+    api.saveSettings.mockClear();
+    api.setMediaSettings.mockClear();
+    api.useSuggestion.mockClear();
+
+    await user.click(screen.getByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(api.setMediaSettings).toHaveBeenCalled());
+    const [mediaId, ownSaved] = api.setMediaSettings.mock.calls.at(-1)!;
+    expect(mediaId).toBe('p1');
+    expect(ownSaved).toMatchObject({
+      fixes: ['noise'],
+      fix_stages: [
+        expect.objectContaining({
+          fix: 'noise',
+          model_id: 'denoise_realplksr_1x',
+          params: { strength: 0.75 },
+        }),
+      ],
+    });
+    expect(api.useSuggestion).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('W-26 queue end summary, skipped photo and disabled Start reason', () => {
+  it('the summary shows when a queue ends and gives way to a selected row', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const state = readySnapshot([p1, p2]);
+    state.settings.task = 'upscale';
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    api.saveSettings.mockImplementation(async (next) => {
+      state.settings = structuredClone(next);
+    });
+
+    state.runtime.status_title = 'Complete';
+    state.runtime.status_detail = 'The output was written successfully.';
+    state.runtime.queue_summary = {
+      done: 14,
+      failed: 0,
+      cancelled: 2,
+      skipped: 0,
+      seconds: 540,
+    };
+    state.jobs = [
+      {
+        id: 'j1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/p1.png',
+        error: '',
+        created_at: 1001,
+      },
+      {
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'cancelled',
+        progress: 0,
+        output_path: '',
+        error: 'Cancelled.',
+        created_at: 1002,
+      },
+    ];
+    (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe(
+        '14 done · 2 cancelled · 9 min',
+      ),
+    );
+
+    // Selecting row 2 dismisses the queue summary and shows row 2's own status (Cancelled).
+    await user.click(screen.getAllByRole('button', { name: /p2\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe('Cancelled'),
+    );
+  });
+
+  it("the foot's estimate is cleared at the end", async () => {
+    api.estimateStart.mockResolvedValue(4800);
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const state = readySnapshot([p1, p2]);
+    state.settings.task = 'upscale';
+    state.settings.selected_model_id = 'localsr_quick_x4_v1';
+    state.settings.output_scale = 4;
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    api.saveSettings.mockImplementation(async (next) => {
+      state.settings = structuredClone(next);
+    });
+
+    await waitFor(
+      () =>
+        expect(document.querySelector('.foot-cost-time [aria-hidden]')?.textContent).toContain(
+          'about 1 h 20 min',
+        ),
+      { timeout: 3000 },
+    );
+
+    // Simulate queue running, then ending with a summary.
+    state.runtime.active_job_id = 'j1';
+    state.jobs = [
+      {
+        id: 'j1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 50,
+        output_path: '',
+        error: '',
+        created_at: 1001,
+      },
+      {
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1002,
+      },
+    ];
+    (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toBe('Ready'),
+    );
+
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Complete';
+    state.runtime.queue_summary = { done: 2, failed: 0, cancelled: 0, skipped: 0, seconds: 120 };
+    state.jobs = state.jobs.map((job) => ({
+      ...job,
+      status: 'completed',
+      progress: 100,
+      output_path: `/out/${job.media_id}.png`,
+    }));
+    (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe(
+        '2 done · 2 min',
+      ),
+    );
+    expect(document.querySelector('.foot-cost')).toBeNull();
+    // Changing a setting brings the estimate back with the next plan.
+    const callsBefore = api.estimateStart.mock.calls.length;
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    expect(screen.getByRole('radio', { name: '2×' }).getAttribute('aria-checked')).toBe('true');
+    await waitFor(
+      () => {
+        expect(api.estimateStart.mock.calls.length).toBeGreaterThan(callsBefore);
+        expect(document.querySelector('.foot-cost')).not.toBeNull();
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it('one oversize photo is skipped and the rest start', async () => {
+    const p1 = { ...image('p1', true), width: 1000, height: 1000 };
+    const p2 = { ...image('p2', false), width: 1000, height: 1000 };
+    const big = { ...image('big', false), width: 6000, height: 4000 };
+    const state = readySnapshot([p1, p2, big]);
+    Object.assign(state.settings, {
+      task: 'upscale',
+      output_scale: 4,
+      output_format: 'webp',
+      target_size: null,
+    });
+    const reason = 'A WebP image holds at most 16383 pixels on a side.';
+    api.startJobs.mockImplementationOnce(async () => {
+      state.media = state.media.map((m) => (m.id === 'big' ? { ...m, skip_reason: reason } : m));
+      state.runtime.active_job_id = 'j1';
+      state.jobs = [
+        {
+          id: 'j1',
+          media_id: 'p1',
+          media_name: 'p1.png',
+          media_kind: 'image',
+          status: 'running',
+          progress: 10,
+          output_path: '',
+          error: '',
+          created_at: 2001,
+        },
+        {
+          id: 'j2',
+          media_id: 'p2',
+          media_name: 'p2.png',
+          media_kind: 'image',
+          status: 'queued',
+          progress: 0,
+          output_path: '',
+          error: '',
+          created_at: 2002,
+        },
+      ];
+    });
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    api.saveSettings.mockImplementation(async (next) => {
+      state.settings = structuredClone(next);
+    });
+
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 3',
+    })) as HTMLButtonElement;
+    expect(allBtn.disabled).toBe(false);
+    expect(allBtn.title).toContain(`1 photo is skipped: ${reason}`);
+
+    await user.click(allBtn);
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(document.querySelector('.status-bar .status-detail')?.textContent).toContain(
+        `1 photo is skipped: ${reason}`,
+      ),
+    );
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    const skippedBadge = rows[2]?.querySelector('.queue-state.skipped');
+    expect(skippedBadge?.textContent?.trim()).toBe('Skipped');
+    expect(skippedBadge?.getAttribute('title')).toBe(reason);
+  });
+
+  it('a disabled Start shows its reason in the note line', async () => {
+    const p1 = image('p1', true);
+    const snapshot = readySnapshot([p1]);
+    snapshot.engine = {
+      ...snapshot.engine!,
+      features: [...(snapshot.engine?.features ?? []), 'image_edit'],
+    };
+    snapshot.edit.runtime_path = '/usr/local/bin/sd-cli';
+    snapshot.settings.task = 'edit';
+    snapshot.settings.edit_model_id = snapshot.edit.models[0].model_id;
+    snapshot.edit.models[0].installed = true;
+    await mountWith(snapshot);
+
+    const start = (await screen.findByRole('button', { name: 'Edit' })) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe('Write what to change first.');
+    expect(document.querySelector('.panel-foot .inline-warning')?.textContent?.trim()).toBe(
+      'Write what to change first.',
+    );
   });
 });

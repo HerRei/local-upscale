@@ -3,6 +3,8 @@
   /* The line `Area` in the popover of a ticked row: the whole photo, or a painted part of it. */
   /** The open photo has paint for this step. */
   export let painted = false;
+  /** The painted area was inverted (`Everything but the paint`, W-26). */
+  export let inverted = false;
   /** A photo is open: painting needs one. */
   export let photoOpen = true;
   /** The open photo is the one a running job is processing: it takes no paint now. */
@@ -14,7 +16,9 @@
 
 <div class="step-area">
   <span class="area-key">Area</span>
-  <span class="area-value">{painted ? 'Painted' : 'Whole photo'}</span>
+  <span class="area-value"
+    >{painted ? (inverted ? 'Everything but the paint' : 'Painted') : 'Whole photo'}</span
+  >
   <span class="area-links">
     {#if painted}
       <button

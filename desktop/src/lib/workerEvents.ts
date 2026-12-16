@@ -897,7 +897,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       } else {
         next.runtime.status_title = 'Complete';
       }
-      next.runtime.status_detail = String(data.notes || 'The output was written successfully.');
+      next.runtime.status_detail = String(data.notes || 'Saved.');
       next.runtime.last_output_path = String(data.output_path ?? '');
       next.runtime.elapsed_seconds = Math.max(
         Number(data.inference_seconds ?? 0),

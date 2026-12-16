@@ -430,7 +430,7 @@ export function effectiveStatusDetail({
               'One or more items could not be saved.'
             : statusOutcomeElsewhere
               ? selectedOutputPath
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+                ? showingRow?.notes || videoResult?.notes || 'Saved.'
                 : snapshot.runtime.worker === 'ready'
                   ? 'The isolated inference engine is ready.'
                   : ''
@@ -439,10 +439,12 @@ export function effectiveStatusDetail({
                   selectedOutputPath !== snapshot.runtime.last_output_path &&
                   (effectiveStatusTitle === 'Complete' ||
                     effectiveStatusTitle.startsWith('Stopped, kept '))
-                ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+                ? showingRow?.notes || videoResult?.notes || 'Saved.'
                 : effectiveStatusTitle === 'Could not finish'
                   ? plainFailureReason(runningStatusDetail)
-                  : runningStatusDetail;
+                  : runningStatusDetail === 'The output was written successfully.'
+                    ? 'Saved.'
+                    : runningStatusDetail;
 }
 
 export function idleSummary({

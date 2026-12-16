@@ -410,6 +410,7 @@
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
+  $: areaInverted = (step: string): boolean => areasShown && Boolean(areas.inverted?.[step]);
 
   function isRowTicked(
     row: FixRow,
@@ -1032,6 +1033,7 @@
             {#if areasShown && takesArea(row.id)}
               <StepArea
                 painted={areaPainted(row.id)}
+                inverted={areaInverted(row.id)}
                 photoOpen={areas.open}
                 {paintClosed}
                 paint={() => {
@@ -1330,6 +1332,7 @@
             {#if areasShown && takesArea(row.id)}
               <StepArea
                 painted={areaPainted(row.id)}
+                inverted={areaInverted(row.id)}
                 photoOpen={areas.open}
                 {paintClosed}
                 paint={() => {

@@ -576,4 +576,59 @@ describe('jobPlanClient', () => {
     expect(api.planJob).not.toHaveBeenCalled();
     expect(final).toEqual({ status: 'ready', stages: expected });
   });
+
+  it("the plan is asked with the open photo's own settings", async () => {
+    const own = {
+      quality: 'best' as const,
+      content: 'photo' as const,
+      fixes: ['noise' as const],
+      preset_pins: {},
+      selected_model_id: 'span_photo_x4',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise' as const, model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+      output_scale: 4,
+      target_size: null,
+    };
+    const snapshot = demoSnapshot({ ownSettings: own });
+    snapshot.media[0].selected = true;
+    const shared: UiSettings = {
+      ...snapshot.settings,
+      task: 'upscale',
+      quality: 'quick',
+      output_scale: 2,
+      fixes: [],
+      fix_stages: [],
+      selected_model_id: 'localsr_quick_x4_v1',
+    };
+    const expectedEffective: UiSettings = {
+      ...shared,
+      quality: 'best',
+      content: 'photo',
+      fixes: ['noise'],
+      preset_pins: {},
+      selected_model_id: 'span_photo_x4',
+      selected_video_model_id: 'frame_by_frame',
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      step_stages: [],
+      output_scale: 4,
+      target_size: null,
+    };
+    api.planJob.mockResolvedValueOnce(planLocally(snapshot, expectedEffective, {}));
+
+    const client = createPlanClient();
+    client.request(snapshot, shared, {});
+    await client.settled();
+
+    expect(api.planJob).toHaveBeenCalledTimes(1);
+    expect(api.planJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        output_scale: 4,
+        fixes: ['noise'],
+        selected_model_id: 'span_photo_x4',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      }),
+      {},
+    );
+  });
 });

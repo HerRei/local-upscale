@@ -309,6 +309,8 @@ export interface Scenario {
   selected?: number;
   /** The photos' size in pixels; 1600 × 1067 by default. The picture drawn is the same. */
   photoSize?: { width: number; height: number };
+  /** Per-photo dimensions keyed by 1-based photo index. */
+  sizes?: Record<number, { width: number; height: number }>;
   /** The first photo could not be read: its name and the reason the host gives. */
   unreadable?: { name: string; error: string };
   /** Simulate up to 3 concurrent model downloads with queue, progress, cancel, and errors. */
@@ -526,8 +528,8 @@ function hostScript(scenario: Scenario): void {
         }),
     name: `Alpine lake ${n}.jpg`,
     kind: 'image',
-    width: scenario.photoSize?.width ?? 1600,
-    height: scenario.photoSize?.height ?? 1067,
+    width: scenario.sizes?.[n]?.width ?? scenario.photoSize?.width ?? 1600,
+    height: scenario.sizes?.[n]?.height ?? scenario.photoSize?.height ?? 1067,
     frame_count: 1,
     fps: 0,
     duration_seconds: 0,
@@ -1090,7 +1092,7 @@ function hostScript(scenario: Scenario): void {
     } else {
       Object.assign(snapshot.runtime, {
         status_title: 'Complete',
-        status_detail: 'The output was written successfully.',
+        status_detail: 'Saved.',
         hardware_note: '',
       });
       send('job_completed', {
@@ -3733,23 +3735,55 @@ function hostScript(scenario: Scenario): void {
             snapshot.runtime.patches[slot] = { ...idlePatch(), state: 'busy' };
           }
         }
-        snapshot.runtime.active_job_id = 'job-photo-1';
+        const startInput = (args.input ?? {}) as Json;
+        const requestedIds = Array.isArray(startInput.media_ids)
+          ? (startInput.media_ids as string[])
+          : ['photo-1'];
+        const format = String(startInput.output_format ?? snapshot.settings.output_format ?? 'png').toLowerCase();
+        const limit = format === 'webp' ? 16383 : format === 'jpg' || format === 'jpeg' ? 65500 : 65535;
+        const limitSentence =
+          format === 'webp'
+            ? 'A WebP image holds at most 16383 pixels on a side.'
+            : format === 'jpg' || format === 'jpeg'
+              ? 'A JPEG image holds at most 65500 pixels on a side.'
+              : '';
+        const runnable: Json[] = [];
+        for (const id of requestedIds) {
+          const item = snapshot.media.find((entry: Json) => entry.id === id);
+          if (!item) continue;
+          delete item.skip_reason;
+          const scale =
+            startInput.task === 'denoise'
+              ? 1
+              : Number(item.own_settings?.output_scale ?? startInput.output_scale ?? 1);
+          if (
+            item.kind === 'image' &&
+            limitSentence &&
+            Math.max(Number(item.width) * scale, Number(item.height) * scale) > limit
+          ) {
+            item.skip_reason = limitSentence;
+            continue;
+          }
+          runnable.push(item);
+        }
+        if (runnable.length === 0) {
+          throw new Error(limitSentence || 'Nothing to run.');
+        }
+        snapshot.runtime.active_job_id = `job-${runnable[0].id}`;
         snapshot.runtime.status_title = 'Processing';
         snapshot.runtime.progress = 10;
-        snapshot.jobs = [
-          {
-            id: 'job-photo-1',
-            media_id: 'photo-1',
-            media_name: 'Alpine lake 1.jpg',
-            media_kind: 'image',
-            status: 'running',
-            progress: 10,
-            elapsed_seconds: 0,
-            output_path: '',
-            error: '',
-            created_at: 1794160000,
-          },
-        ];
+        snapshot.jobs = runnable.map((item: Json, idx: number) => ({
+          id: `job-${item.id}`,
+          media_id: item.id,
+          media_name: item.name,
+          media_kind: item.kind,
+          status: idx === 0 ? 'running' : 'queued',
+          progress: idx === 0 ? 10 : 0,
+          elapsed_seconds: 0,
+          output_path: '',
+          error: '',
+          created_at: 1794160000 + idx,
+        }));
         emit('state-changed', null);
         return null;
       }

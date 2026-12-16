@@ -637,7 +637,7 @@ describe('model library resolution', () => {
       type: 'job_completed',
       data: { job_id: 'job', output_path: '/out.png' },
     });
-    expect(snapshot.runtime.status_detail).toBe('The output was written successfully.');
+    expect(snapshot.runtime.status_detail).toBe('Saved.');
   });
 
   it('never picks a fix model that is kept out of the presets', () => {

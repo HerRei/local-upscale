@@ -93,6 +93,7 @@
 
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
+  $: areaInverted = (step: string): boolean => areasShown && Boolean(areas.inverted?.[step]);
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
   $: facesModel = faceModel(models);
@@ -366,7 +367,7 @@
               {@const current = finishStrength(row.id, entry)}
               <Popover
                 label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? (areaInverted(row.id) ? ', on everything but the paint' : ', on a painted area') : ''}`}
                 triggerClass="fix-value"
                 triggerTitle={value}
                 disabled={settingsLocked}
@@ -412,6 +413,7 @@
                 {#if areasShown && takesArea(row.id)}
                   <StepArea
                     painted={areaPainted(row.id)}
+                    inverted={areaInverted(row.id)}
                     photoOpen={areas.open}
                     {paintClosed}
                     paint={() => {
@@ -501,7 +503,7 @@
               {@const grainSummary = `${grainAmountShown}% · ${grainSizeLabel(grainSizeShown)}`}
               <Popover
                 label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${grainSummary}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                triggerLabel={`${row.label} options, ${grainSummary}${areaPainted(row.id) ? (areaInverted(row.id) ? ', on everything but the paint' : ', on a painted area') : ''}`}
                 triggerClass="fix-value"
                 triggerTitle={grainSummary}
                 disabled={settingsLocked}
@@ -561,6 +563,7 @@
                 {#if areasShown && takesArea(row.id)}
                   <StepArea
                     painted={areaPainted(row.id)}
+                    inverted={areaInverted(row.id)}
                     photoOpen={areas.open}
                     {paintClosed}
                     paint={() => {

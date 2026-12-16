@@ -27,6 +27,7 @@
     effectiveSettings,
     enhancePart,
     hasEnhanceKeys,
+    isMixedMedia,
     sharedAgainStatus,
     splitEnhancePatch,
   } from './lib/ownSettings';
@@ -97,6 +98,8 @@
     photoJobLabel,
     queueMatch,
     queueRunSince,
+    queueSummary,
+    skippedNote,
     type QueueTask,
     type WantedJob,
   } from './lib/queueRun';
@@ -189,7 +192,11 @@
   import {
     allReady,
     flushTargetSizeDraft,
+    formatLimitFact,
+    formatLimitSentence,
+    scaleFormatProblem,
     targetDimensions,
+    targetProblem,
     targetResult,
     targetSizeDraftProblem,
     targetSizeProblemFor,
@@ -217,15 +224,18 @@
   } from './lib/fixRows';
   import {
     EDIT_MASK_STEP,
+    isAreaInverted,
     paintBounds,
     paintKey,
     paintMarks,
     stepMarks,
+    takesArea,
     targetStep,
     type AreaFacts,
   } from './lib/maskPaint';
   import { createPaintSession } from './lib/paintSession';
-  import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
+  import { createPlanClient, fetchPlan, planStagesForMedia } from './lib/jobPlanClient';
+  import { planLine } from './lib/planLine';
   import { splitSections, type FrameRange, type SectionRange } from './lib/videoSection';
   import { createSectionPreview, type SectionClip, type SectionRun } from './lib/sectionPreview';
   import {
@@ -331,7 +341,12 @@
     type StepDraft,
     type SuggestionPick,
   } from './lib/previewSquare';
-  import { carriesOn, strongestPlace, suggestionHolds } from './lib/autopilot';
+  import {
+    carriesOn,
+    strongestPlace,
+    suggestionEnhancePatch,
+    suggestionHolds,
+  } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, withListedDevice } from './lib/neuralEngine';
@@ -2146,15 +2161,76 @@
     stepsReady &&
     snapshot.runtime.status_title !== 'Cancelling';
   $: savedFormatForSize = savedPhotoFormat(settings);
-  $: sizeProblemQueue = targetSizeProblemFor(
-    sizeTarget,
-    $targetSizeDraftProblem,
-    savedFormatForSize,
-    queueSelection,
-    settings.task,
-    restoring,
-    settings.output_scale,
-  );
+  function photoSizeRefusal(
+    media: MediaItem,
+    itemSettings: UiSettings,
+    draftProblem: string,
+  ): { full: string; short: string; format: string } | null {
+    if (media.kind !== 'image' || !(media.width > 0 && media.height > 0)) return null;
+    if (itemSettings.task !== 'upscale' && itemSettings.task !== 'denoise') return null;
+    const itemFormat = savedPhotoFormat(itemSettings);
+    const itemTarget = itemSettings.task === 'upscale' ? itemSettings.target_size : null;
+    if (!itemTarget) {
+      const itemRestoring = isRestoreTask(itemSettings);
+      const effScale = itemRestoring ? 1 : Math.max(1, itemSettings.output_scale);
+      const full = scaleFormatProblem(effScale, itemFormat, [media.width, media.height]);
+      if (!full) return null;
+      return {
+        full,
+        short: full.includes('holds at most') ? formatLimitFact(itemFormat) : full,
+        format: itemFormat,
+      };
+    }
+    if (draftProblem) return { full: draftProblem, short: draftProblem, format: itemFormat };
+    const full = targetProblem(itemTarget, itemFormat, [media.width, media.height]);
+    if (!full) return null;
+    return {
+      full,
+      short: full.includes('holds at most') ? formatLimitFact(itemFormat) : full,
+      format: itemFormat,
+    };
+  }
+  $: batchSizeCheck = ((): {
+    problemAll: string;
+    skippedIds: Set<string>;
+    skippedReasons: string[];
+  } => {
+    if (settings.task !== 'upscale' && settings.task !== 'denoise') {
+      return { problemAll: '', skippedIds: new Set(), skippedReasons: [] };
+    }
+    if (sizeTarget && $targetSizeDraftProblem) {
+      return { problemAll: $targetSizeDraftProblem, skippedIds: new Set(), skippedReasons: [] };
+    }
+    const readyImages = queueableMedia.filter(
+      (media) => media.kind === 'image' && media.width > 0 && media.height > 0,
+    );
+    if (!readyImages.length) {
+      return { problemAll: '', skippedIds: new Set(), skippedReasons: [] };
+    }
+    const refused: { media: MediaItem; full: string; short: string; format: string }[] = [];
+    for (const media of readyImages) {
+      const itemSettings = effectiveSettings(sharedSettings, media);
+      const hit = photoSizeRefusal(media, itemSettings, '');
+      if (hit) refused.push({ media, ...hit });
+    }
+    if (!refused.length) {
+      return { problemAll: '', skippedIds: new Set(), skippedReasons: [] };
+    }
+    // W-26 L73: when every photo is affected, disable Upscale all with the limit sentence;
+    // when at least one photo fits, keep Upscale all enabled and leave the oversize ones out.
+    if (refused.length >= readyImages.length) {
+      const first = refused[0];
+      const problemAll = first.full.includes('holds at most')
+        ? formatLimitSentence(first.format)
+        : first.full;
+      return { problemAll, skippedIds: new Set(), skippedReasons: [] };
+    }
+    return {
+      problemAll: '',
+      skippedIds: new Set(refused.map((entry) => entry.media.id)),
+      skippedReasons: refused.map((entry) => entry.short),
+    };
+  })();
   $: sizeProblemOne = targetSizeProblemFor(
     sizeTarget,
     $targetSizeDraftProblem,
@@ -2164,15 +2240,19 @@
     restoring,
     settings.output_scale,
   );
-  $: sizeProblemAll = targetSizeProblemFor(
-    sizeTarget,
-    $targetSizeDraftProblem,
-    savedFormatForSize,
-    queueableMedia,
-    settings.task,
-    restoring,
-    settings.output_scale,
-  );
+  $: sizeProblemAll = batchSizeCheck.problemAll;
+  $: sizeProblemQueue =
+    settings.batch_mode || queueSelection.length > 1
+      ? sizeProblemAll
+      : targetSizeProblemFor(
+          sizeTarget,
+          $targetSizeDraftProblem,
+          savedFormatForSize,
+          queueSelection,
+          settings.task,
+          restoring,
+          settings.output_scale,
+        );
   $: removeGenerativeActive =
     (settings.task === 'upscale' || settings.task === 'denoise') &&
     Boolean(removeEntry) &&
@@ -2230,7 +2310,7 @@
     allReady(selectedOnly);
   $: canStartAll =
     !snapshot.runtime.active_job_id &&
-    queueReady &&
+    (allHasOwnSettings ? allOwnStartReady : queueReady) &&
     !sizeProblemAll &&
     !removeProblemAll &&
     allReady(queueableMedia);
@@ -3159,14 +3239,128 @@
           }
         : settings;
   $: if (!booting) {
-    planClient.request(snapshot, planSettings, {
-      has_audio: audioHasSource,
-      masked_steps: openMaskedSteps,
-      // Only a target size is worked out from the photos: the plan is not asked again for another photo.
-      source_sizes: sizeTarget ? sizePhotos : [],
-    });
+    planClient.request(
+      snapshot,
+      planSettings,
+      {
+        has_audio: audioHasSource,
+        masked_steps: openMaskedSteps,
+        // Only a target size is worked out from the photos: the plan is not asked again for another photo.
+        source_sizes: sizeTarget ? sizePhotos : [],
+      },
+      { omitRawDenoise: !plansRaw },
+    );
   }
   $: plan = $planState.stages;
+  function itemPlanStages(media: MediaItem): PlanStage[] {
+    if (media.id === selectedMedia?.id) return plan;
+    const itemSettings =
+      settings.task === 'edit' ? planSettings : effectiveSettings(sharedSettings, media);
+    const itemTarget = itemSettings.task === 'upscale' ? itemSettings.target_size : null;
+    const sourceSizes: [number, number][] =
+      itemTarget && media.width > 0 && media.height > 0 ? [[media.width, media.height]] : [];
+    return planStagesForMedia(
+      snapshot,
+      sharedSettings,
+      media,
+      {
+        has_audio: media.kind === 'video' ? media.has_audio : undefined,
+        masked_steps: paintedSteps(media),
+        source_sizes: sourceSizes,
+      },
+      { omitRawDenoise: !(media.kind === 'image' && isRawName(media.path)) },
+    );
+  }
+  function ownPlanLineFor(media: MediaItem): string {
+    if (!media.own_settings || settings.task === 'edit') return '';
+    const itemSettings = effectiveSettings(sharedSettings, media);
+    const stages = itemPlanStages(media);
+    return planLine(stages, itemSettings, media).join(' → ');
+  }
+  $: allHasOwnSettings =
+    settings.task !== 'edit' && queueableMedia.some((media) => Boolean(media.own_settings));
+  $: allQueuePlanInfo = ((): {
+    stages: PlanStage[];
+    runnableCount: number;
+    blockedReasons: string[];
+  } => {
+    if (!allHasOwnSettings) {
+      return {
+        stages: [
+          ...plan,
+          ...(startRepairDownload ? [startRepairDownload] : []),
+          ...chainedUpscaleStages,
+        ],
+        runnableCount: queueableMedia.length,
+        blockedReasons: [],
+      };
+    }
+    const stages: PlanStage[] = [];
+    const blockedReasons: string[] = [];
+    let runnableCount = 0;
+    for (const media of queueableMedia) {
+      if (batchSizeCheck.skippedIds.has(media.id)) continue;
+      const itemStages = itemPlanStages(media);
+      const blockedStage = itemStages.find((stage) => stage.needsFile || stage.missing);
+      if (blockedStage) {
+        blockedReasons.push(
+          blockedStage.needsFile
+            ? `${blockedStage.label} needs its model file.`
+            : `${blockedStage.label} is not available here.`,
+        );
+        continue;
+      }
+      runnableCount += 1;
+      stages.push(...itemStages);
+    }
+    if (startRepairDownload) stages.push(startRepairDownload);
+    return { stages, runnableCount, blockedReasons };
+  })();
+  $: allDownloads = pendingDownloads(allQueuePlanInfo.stages, $keptDownloadBytes);
+  $: allDownloadsTermsOk = allDownloads.stages.every((stage) =>
+    stageTargets(stage).every(
+      (target) =>
+        !('terms_acceptance_required' in target && target.terms_acceptance_required) ||
+        termsAccepted[target.model_id],
+    ),
+  );
+  $: allOwnStartReady =
+    !activeDownload &&
+    !preparing &&
+    !startingJob &&
+    !movingModels &&
+    !cancelling &&
+    $planState.status !== 'error' &&
+    !($planState.status === 'loading' && $planState.first) &&
+    (snapshot.runtime.worker === 'ready' || isEngineBootingWorker(snapshot.runtime.worker)) &&
+    Boolean(settings.task) &&
+    allQueuePlanInfo.runnableCount > 0 &&
+    allDownloads.stages.length === 0 &&
+    snapshot.runtime.status_title !== 'Cancelling';
+  $: allOwnPrepareReady =
+    !snapshot.runtime.active_job_id &&
+    !activeDownload &&
+    !preparing &&
+    !startingJob &&
+    !movingModels &&
+    !cancelling &&
+    $planState.status !== 'error' &&
+    !($planState.status === 'loading' && $planState.first) &&
+    snapshot.runtime.worker === 'ready' &&
+    Boolean(settings.task) &&
+    allQueuePlanInfo.runnableCount > 0 &&
+    allDownloads.stages.length > 0 &&
+    allDownloadsTermsOk;
+  $: batchSkippedNote = ((): string => {
+    const reasons = [...batchSizeCheck.skippedReasons, ...allQueuePlanInfo.blockedReasons];
+    if (!reasons.length) return '';
+    const noun = isMixedMedia(queueableMedia)
+      ? 'file'
+      : settings.task === 'video'
+        ? 'video'
+        : 'photo';
+    return skippedNote(reasons, noun);
+  })();
   $: chainedUpscaleStages =
     settings.task === 'edit' && settings.then_upscale
       ? resolvePlan(snapshot, chainedUpscaleSettings(settings), {
@@ -3176,6 +3370,27 @@
         })
       : [];
   $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
+  // W-26: track queue end summary and clear the foot's time estimate until the next plan/selection/edit.
+  let dismissedQueueSummarySig = '';
+  let skippedStartNote = '';
+  $: hasInflightWork =
+    Boolean(snapshot.runtime.active_job_id) ||
+    snapshot.jobs.some((job) =>
+      ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
+    );
+  $: queueSummarySig =
+    snapshot.runtime.queue_summary && !hasInflightWork
+      ? `${JSON.stringify(snapshot.runtime.queue_summary)}|${snapshot.jobs[0]?.id ?? ''}|${snapshot.jobs[0]?.status ?? ''}`
+      : '';
+  $: queueEndSummary =
+    queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
+      ? queueSummary(snapshot.runtime.queue_summary)
+      : '';
+  $: holdFootEstimateCleared = Boolean(queueEndSummary);
+  function dismissQueueEndSummary(): void {
+    if (queueSummarySig) dismissedQueueSummarySig = queueSummarySig;
+    if (!hasInflightWork && skippedStartNote) skippedStartNote = '';
+  }
   // The host estimates the same whole job Start would enqueue.
   const startEstimate = createStartEstimate();
   const startSeconds = startEstimate.seconds;
@@ -3187,6 +3402,7 @@
       : [];
   $: startWanted =
     !booting &&
+    !holdFootEstimateCleared &&
     settings.task &&
     (settings.task !== 'edit' || Boolean(settings.then_upscale)) &&
     $planState.status === 'ready' &&
@@ -3215,12 +3431,16 @@
                   estimateSelection.map((media) => media.id),
                   settings.task,
                   settings.batch_mode,
+                  null,
+                  settings.batch_mode || estimateSelection.length > 1 ? sharedSettings : settings,
                 ),
           stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${chainedUpscaleStages
             .map((stage) => (stage.installed ? '1' : '0'))
             .join('')}${startRepairDownload ? '0' : ''}|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
-          }|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}`,
+          }|${snapshot.runtime.speed_revision ?? 0}|${queueMutationVersion}|${JSON.stringify(
+            estimateSelection.map((media) => media.own_settings ?? null),
+          )}`,
         }
       : null;
   $: startEstimate.want(startWanted);
@@ -3230,7 +3450,7 @@
   const editAnswer = editEstimate.estimate;
   $: editWanted =
     (void [editSpeedNow, editAddon, editSizeShown, editExpertState, editRuntime, editReferences],
-    !booting) &&
+    !booting && !holdFootEstimateCleared) &&
     settings.task === 'edit' &&
     $planState.status === 'ready' &&
     !startingJob &&
@@ -3417,7 +3637,10 @@
     prepareReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canPrepareOne = prepareReady && !sizeProblemOne && !removeProblemOne && allReady(selectedOnly);
   $: canPrepareAll =
-    prepareReady && !sizeProblemAll && !removeProblemAll && allReady(queueableMedia);
+    (allHasOwnSettings ? allOwnPrepareReady : prepareReady) &&
+    !sizeProblemAll &&
+    !removeProblemAll &&
+    allReady(queueableMedia);
   $: startVerb =
     settings.task === 'video'
       ? restoring
@@ -3728,6 +3951,7 @@
     settings,
     runnableMedia,
     editPaintedCount: editQueueablePaintedCount,
+    batchSkippedNote,
   });
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings });
@@ -3799,6 +4023,35 @@
     hasNothingToRun,
     nothingToRunReason,
   });
+  // W-26 L207: whenever every Start button is disabled and idle, draw its reason in the foot.
+  $: anyStartEnabled = scopeChoice
+    ? canStartOne ||
+      canPrepareOne ||
+      canStartAll ||
+      canPrepareAll ||
+      (offerEditRest && canStartRest)
+    : canStart || canPrepare || startAfterOffer;
+  $: idleForStartNote =
+    !booting &&
+    !(
+      snapshot.runtime.worker === 'unavailable' &&
+      snapshot.runtime.status_title === 'Interface preview'
+    ) &&
+    !startingJob &&
+    !startingEngine &&
+    !snapshot.runtime.active_job_id &&
+    !optimisticRun &&
+    !queueStuck &&
+    !preparing &&
+    !movingModels &&
+    !cancelling &&
+    !($planState.status === 'loading' && $planState.first);
+  $: disabledStartReason =
+    !anyStartEnabled && idleForStartNote && !$targetSizeDraftProblem
+      ? scopeChoice
+        ? oneTitle || startBlockReason || allTitle || allBlockReason
+        : singleHint || startBlockReason
+      : '';
 
   let themeForRefresh: (
     settings: Pick<
@@ -5047,13 +5300,17 @@
   async function prepareAndStart(
     thenText?: string,
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
+    batchOverride?: boolean,
   ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
+    dismissQueueEndSummary();
     await tick();
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
-    if (!canPrepare) return;
+    const forBatch = batchOverride ?? (scopeChoice && settings.batch_mode);
+    const prepareAllowed = forBatch ? canPrepareAll : canPrepare;
+    if (!prepareAllowed) return;
     if (hasEditPreview && settings.task === 'edit') {
       const wanted = startIntent();
       const results = await refreshEditMemory();
@@ -5068,7 +5325,8 @@
     }
     const chosen = await pickStartFolder();
     if (chosen === null) return;
-    const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
+    const targetStages = forBatch ? allDownloads.stages : downloads.stages;
+    const targets = targetStages.flatMap((stage) => stageTargets(stage));
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
     // What the click was for. The panel stays open during the download (another model may be
     // chosen), so the start afterwards runs only if the task, the scope and the pictures are
@@ -5085,7 +5343,9 @@
       downloadedNote = 'Downloaded. Press Start.';
       return;
     }
-    if (canStart) await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
+    if (forBatch ? canStartAll : canStart) {
+      await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
+    }
   }
 
   /** The task, scope and pictures a start would take now, as one comparable key. */
@@ -5137,7 +5397,9 @@
       return;
     }
     const immediateSwap =
-      !canPrepare && settings.output_location !== 'ask' && (batch ? canStartAll : canStartOne);
+      !(batch ? canPrepareAll : canPrepareOne) &&
+      settings.output_location !== 'ask' &&
+      (batch ? canStartAll : canStartOne);
     if (immediateSwap) {
       optimisticRun = {
         count: (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
@@ -5168,9 +5430,9 @@
         return;
       }
       await tick();
-      if (canPrepare) {
+      if (batch ? canPrepareAll : canPrepareOne) {
         optimisticRun = null;
-        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt);
+        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt, batch);
       } else {
         await start(undefined, [], undefined, undefined, false, undefined, pressedAt);
       }
@@ -5236,8 +5498,14 @@
    */
   function applyEnhance(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
     if (settingsLocked) return;
+    if (!booting) dismissQueueEndSummary();
     const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
-    if (open?.own_settings && snapshot.settings.task !== 'edit' && hasEnhanceKeys(patch)) {
+    if (
+      open?.own_settings &&
+      snapshot.settings.task !== 'edit' &&
+      patch.task !== 'edit' &&
+      hasEnhanceKeys(patch)
+    ) {
       const { enhance } = splitEnhancePatch(patch);
       const before = enhancePart(effectiveSettings(snapshot.settings, open));
       const nextOwn = enhancePart({ ...effectiveSettings(snapshot.settings, open), ...enhance });
@@ -5256,6 +5524,7 @@
   /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
   function setMediaScope(scope: 'all' | 'one'): void {
     if (settingsLocked || !selectedMedia || !settings.task || settings.task === 'edit') return;
+    dismissQueueEndSummary();
     if (scope === 'one') {
       if (selectedMedia.own_settings) return;
       persistMediaSettings(selectedMedia.id, enhancePart(snapshot.settings));
@@ -5302,6 +5571,7 @@
 
   function updateSettings(patch: Partial<UiSettings>, options: SettingsUpdateOptions = {}): void {
     if (settingsLocked) return;
+    if (!booting) dismissQueueEndSummary();
     const beforeEnhance =
       options.recordHistory !== false && !booting && hasEnhanceKeys(patch)
         ? enhancePart(snapshot.settings)
@@ -5631,6 +5901,7 @@
   }
 
   async function selectQueueMedia(id: string, restoreLive = true): Promise<void> {
+    dismissQueueEndSummary();
     if (restoreLive && id === activeJobMediaId && pairChoices[id]?.pinned)
       pairChoices = without(pairChoices, id);
     if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
@@ -7361,11 +7632,37 @@
       ) ||
       settings.fix_stages.some((selection) => selection.fix === targetStep($paintTarget!)));
   // The area of a step: the host feature, an open photo and the strokes of each painted area.
+  $: if (
+    snapshot.engine?.features.includes('step_areas') &&
+    selectedImage &&
+    (settings.task === 'upscale' || settings.task === 'denoise')
+  ) {
+    for (const [step, count] of Object.entries(selectedImage.step_areas ?? {})) {
+      if (count > 0 && takesArea(step)) {
+        void loadPaint({ kind: 'area', step, label: step }, selectedImage.id);
+      }
+    }
+  }
+  $: invertedAreas = ((): Record<string, boolean> => {
+    if (!selectedImage) return {};
+    const size = { width: selectedImage.width, height: selectedImage.height };
+    const result: Record<string, boolean> = {};
+    for (const [step, count] of Object.entries(selectedImage.step_areas ?? {})) {
+      if (!(count > 0) || !takesArea(step)) continue;
+      const history =
+        $paintHistories[paintKey({ kind: 'area', step, label: step }, selectedImage.id)];
+      if (history && isAreaInverted(history.strokes, size)) {
+        result[step] = true;
+      }
+    }
+    return result;
+  })();
   let areaFacts: AreaFacts;
   $: areaFacts = {
     offered: Boolean(snapshot.engine?.features.includes('step_areas')),
     open: repairFacts.open,
     painted: selectedImage?.step_areas ?? {},
+    inverted: invertedAreas,
   };
   $: removeFacts = {
     marks: selectedImage?.remove_marks ?? 0,
@@ -7555,7 +7852,12 @@
       releaseOptimistic();
       return false;
     }
-    if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) {
+    if (
+      movingModels ||
+      (!mediaIds && !(settings.batch_mode && allHasOwnSettings ? canStartAll : canQueue)) ||
+      !selectedMedia ||
+      !settings.task
+    ) {
       releaseOptimistic();
       return false;
     }
@@ -7582,6 +7884,8 @@
     }
     downloadedNote = '';
     resumedQueueNote = '';
+    skippedStartNote = '';
+    dismissQueueEndSummary();
     clearSavedCopyNote();
     if (settings.task === 'edit') {
       const ok = await startEdit(ids, false, launchIds, editPromptOverride, adding, chosenFolder);
@@ -7636,6 +7940,21 @@
       }
       rememberQueued(ids, key);
       await refresh();
+      const startedIdSet = new Set(ids);
+      const skippedItems = snapshot.media.filter(
+        (item) => startedIdSet.has(item.id) && Boolean(item.skip_reason),
+      );
+      if (skippedItems.length > 0) {
+        const noun = isMixedMedia(skippedItems)
+          ? 'file'
+          : skippedItems[0].kind === 'video'
+            ? 'video'
+            : 'photo';
+        skippedStartNote = skippedNote(
+          skippedItems.map((item) => item.skip_reason ?? ''),
+          noun,
+        );
+      }
       return true;
     } catch (error) {
       if (adding) {
@@ -7738,6 +8057,21 @@
       }
       rememberQueued(ids, key);
       await refresh();
+      const startedIdSet = new Set(ids);
+      const skippedItems = snapshot.media.filter(
+        (item) => startedIdSet.has(item.id) && Boolean(item.skip_reason),
+      );
+      if (skippedItems.length > 0) {
+        const noun = isMixedMedia(skippedItems)
+          ? 'file'
+          : skippedItems[0].kind === 'video'
+            ? 'video'
+            : 'photo';
+        skippedStartNote = skippedNote(
+          skippedItems.map((item) => item.skip_reason ?? ''),
+          noun,
+        );
+      }
       return true;
     } catch (error) {
       if (adding) noteAdd(String(error));
@@ -8715,6 +9049,7 @@
     await attempt('Could not remove the item', async () => {
       if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
       await api.removeMedia(id);
+      settingsHistory = pruneMedia(settingsHistory, id);
       histories = without(histories, id);
       historyFailures = without(historyFailures, id);
       pairChoices = without(pairChoices, id);
@@ -8949,8 +9284,21 @@
     useSuggestion: async (planId, offers) => {
       usingSuggestion = true;
       patchCompareEnded = '';
-      const before = enhancePart(snapshot.settings);
       try {
+        const open = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
+        if (open?.own_settings && snapshot.settings.task !== 'edit') {
+          const patch = suggestionEnhancePatch(
+            snapshot.runtime.autopilot,
+            planId,
+            offers ?? [],
+            effectiveSettings(sharedSettings, open),
+            snapshot,
+          );
+          if (!patch) throw new Error('The photo or the settings changed.');
+          applyEnhance(patch, { label: 'Suggestion' });
+          return;
+        }
+        const before = enhancePart(snapshot.settings);
         if (offers?.length) await api.useSuggestion(planId, offers);
         else await api.useSuggestion(planId);
         if (api.isTauri()) await refresh();
@@ -9115,6 +9463,7 @@
     preparing,
     hasNothingToRun,
     nothingToRunReason,
+    disabledStartReason,
     temporalUnavailableReason,
     removeGenerativeNote,
     chosenPhotoModel,
@@ -9186,6 +9535,7 @@
     preparing,
     downloadFailureLine,
     effectiveStatusTitle,
+    queueEndSummary,
     queuedCount,
     activityDetail,
     downloadedNote,
@@ -9198,6 +9548,7 @@
     resumedQueueNote,
     addNote,
     panelNote,
+    skippedStartNote,
     skippedUnreadableNote,
     allBlockedNote,
     savedCopyNote,
@@ -9250,6 +9601,7 @@
     allTitle,
     allBlockReason,
     downloads,
+    allDownloads,
     allPhrase,
     canStartRest,
     editBatchLeft,
@@ -9364,6 +9716,7 @@
       {removeMedia}
       removeQueued={removeQueuedJob}
       reorderQueue={reorderQueueJobs}
+      ownPlanLine={ownPlanLineFor}
       clearMedia={askClearMedia}
     />
 

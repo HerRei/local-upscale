@@ -26,6 +26,8 @@
   export let addRecipe: () => Promise<void>;
   export let updatableRecipe: Recipe | undefined = undefined;
   export let updateRecipe: () => Promise<void> = async () => {};
+  /** Quiet scope head (`For this photo`) when the open item has its own settings (W-25). */
+  export let scopeHead = '';
   export let onClose: () => void;
 
   let nameInput: HTMLInputElement | undefined;
@@ -54,6 +56,9 @@
 </script>
 
 <div class="recipes-menu">
+  {#if scopeHead}
+    <p class="recipes-scope">{scopeHead}</p>
+  {/if}
   {#if rows.length === 0 && recipes.length === 0}
     <p class="recipes-empty">No recipes yet.</p>
   {:else if rows.length > 0}

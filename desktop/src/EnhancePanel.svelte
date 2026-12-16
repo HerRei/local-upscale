@@ -318,6 +318,7 @@
     preparing,
     hasNothingToRun,
     nothingToRunReason,
+    disabledStartReason = '',
     temporalUnavailableReason,
     removeGenerativeNote = '',
     chosenPhotoModel,
@@ -1556,6 +1557,11 @@
                 {addRecipe}
                 {updatableRecipe}
                 {updateRecipe}
+                scopeHead={hasOwnSettings && settings.task !== 'edit'
+                  ? selectedMedia?.kind === 'video'
+                    ? 'For this video'
+                    : 'For this photo'
+                  : ''}
                 onClose={() => close(false)}
               />
             </Popover>
@@ -3108,6 +3114,8 @@
           Could not work out the plan.
           <button class="link-button" type="button" on:click={retryPlan}>Try again</button>
         </p>
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote}
+        <p class="inline-warning" role="status">{disabledStartReason}</p>
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
           bind:open={planOpen}

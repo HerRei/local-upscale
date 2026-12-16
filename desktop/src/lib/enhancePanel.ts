@@ -368,6 +368,8 @@ export interface EnhancePanelView {
   preparing: boolean;
   hasNothingToRun: boolean;
   nothingToRunReason: string;
+  /** First reason shown in the foot when every Start button is disabled and idle (W-26 L207). */
+  disabledStartReason?: string;
   temporalUnavailableReason: string;
   /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
   removeGenerativeNote?: string;

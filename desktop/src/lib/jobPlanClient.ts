@@ -2,8 +2,38 @@ import { writable, type Readable } from 'svelte/store';
 import { isTauri, planJob, type HostPlanStage, type PlanJobOptions } from './api';
 import { available } from './comingSoon';
 import { EDIT_LIGHTNING_FEATURE, editSpeedAddon } from './editing';
+import { effectiveSettings } from './ownSettings';
 import { isRestoreTask, resolvePlan, type PlanStage } from './plan';
-import type { AppSnapshot, UiSettings } from './types';
+import type { AppSnapshot, MediaItem, UiSettings } from './types';
+
+export interface PlanRequestExtras {
+  /** Strip `raw_denoise` when the planned photo(s) are not camera RAW. */
+  omitRawDenoise?: boolean;
+}
+
+/**
+ * Resolves the open item's effective Enhance settings for a plan request (W-25), leaving Edit
+ * tasks untouched.
+ */
+export function effectivePlanSettings(
+  snapshot: AppSnapshot,
+  settings: UiSettings,
+  extras?: PlanRequestExtras,
+  media?: MediaItem,
+): UiSettings {
+  const open = media ?? snapshot.media.find((item) => item.selected) ?? snapshot.media[0];
+  let resolved = settings.task === 'edit' ? settings : effectiveSettings(settings, open);
+  if (
+    extras?.omitRawDenoise &&
+    resolved.step_stages?.some((stage) => stage.step === 'raw_denoise')
+  ) {
+    resolved = {
+      ...resolved,
+      step_stages: resolved.step_stages.filter((stage) => stage.step !== 'raw_denoise'),
+    };
+  }
+  return resolved;
+}
 
 export type PlanState =
   | { status: 'loading'; stages: PlanStage[]; first: boolean }
@@ -161,17 +191,31 @@ export function planLocally(
   );
 }
 
+/** Resolves the local plan stages for a single media item using its own settings when present. */
+export function planStagesForMedia(
+  snapshot: AppSnapshot,
+  sharedSettings: UiSettings,
+  media: MediaItem,
+  options: PlanJobOptions = {},
+  extras?: PlanRequestExtras,
+): PlanStage[] {
+  const effective = effectivePlanSettings(snapshot, sharedSettings, extras, media);
+  return resolvePlan(snapshot, effective, resolveOptions(snapshot, effective, options));
+}
+
 export function planKey(
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: PlanJobOptions = {},
+  extras?: PlanRequestExtras,
 ): string {
+  const effective = effectivePlanSettings(snapshot, settings, extras);
   const installedIds = (list: { model_id: string; installed: boolean }[] | undefined): string[] =>
     (list ?? []).filter((model) => model.installed).map((model) => model.model_id);
   const sortedSettings = Object.fromEntries(
-    Object.keys(settings)
+    Object.keys(effective)
       .sort()
-      .map((key) => [key, settings[key as keyof UiSettings]]),
+      .map((key) => [key, effective[key as keyof UiSettings]]),
   );
   return JSON.stringify({
     settings: sortedSettings,
@@ -207,17 +251,24 @@ export async function fetchPlan(
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: PlanJobOptions = {},
+  extras?: PlanRequestExtras,
 ): Promise<PlanStage[]> {
+  const effective = effectivePlanSettings(snapshot, settings, extras);
   if (!isTauri()) {
-    return resolvePlan(snapshot, settings, resolveOptions(snapshot, settings, options));
+    return resolvePlan(snapshot, effective, resolveOptions(snapshot, effective, options));
   }
-  const stages = await planJob(settings, options);
+  const stages = await planJob(effective, options);
   return stages.map((stage) => hydrateStage(stage, snapshot));
 }
 
 export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
   state: Readable<PlanState>;
-  request(snapshot: AppSnapshot, settings: UiSettings, options?: PlanJobOptions): void;
+  request(
+    snapshot: AppSnapshot,
+    settings: UiSettings,
+    options?: PlanJobOptions,
+    extras?: PlanRequestExtras,
+  ): void;
   settled(): Promise<PlanState>;
   retry(): void;
 } {
@@ -307,9 +358,15 @@ export function createPlanClient(fetchStages: PlanFetcher = fetchPlan): {
 
   return {
     state: { subscribe: store.subscribe },
-    request(snapshot: AppSnapshot, settings: UiSettings, options: PlanJobOptions = {}): void {
-      const key = planKey(snapshot, settings, options);
-      const entry: PendingRequest = { key, snapshot, settings, options };
+    request(
+      snapshot: AppSnapshot,
+      settings: UiSettings,
+      options: PlanJobOptions = {},
+      extras?: PlanRequestExtras,
+    ): void {
+      const effective = effectivePlanSettings(snapshot, settings, extras);
+      const key = planKey(snapshot, effective, options, extras);
+      const entry: PendingRequest = { key, snapshot, settings: effective, options };
       lastRequest = entry;
       newestKey = key;
       if (queued && key === queued.key) return;

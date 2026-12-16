@@ -9,6 +9,7 @@ import { strengthLabel } from './fixRows';
 import type { PatchPlanEntry } from './previewPatch';
 import { FIX_LABELS, PHASES, STEPS } from './steps';
 import type {
+  AppSnapshot,
   AutopilotApplied,
   AutopilotChange,
   AutopilotFinding,
@@ -21,6 +22,9 @@ import type {
   FixStageSelection,
   ModelAvailability,
   PatchStep,
+  Quality,
+  StepStageSelection,
+  UiSettings,
 } from './types';
 
 type CatalogAvailabilityEntry = { model_id: string; availability?: ModelAvailability };
@@ -1230,4 +1234,142 @@ export function suggestionHolds(
       (entry as Record<string, unknown>).fix === selection.fix &&
       (entry as Record<string, unknown>).model_id === selection.model_id,
   );
+}
+
+/**
+ * Builds the `Partial<UiSettings>` patch for applying a suggestion plan (and any ticked optional
+ * offers) through `applyEnhance` when a photo keeps its own settings (W-25). Mirrors the host's
+ * `write_choice` and `change_with_offers`.
+ */
+export function suggestionEnhancePatch(
+  plan: AutopilotPlan | undefined,
+  planId: string,
+  offers: readonly string[],
+  current: UiSettings,
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>,
+): Partial<UiSettings> | null {
+  if (!plan) return null;
+  const alternative = plan.alternatives?.find((entry) => entry.plan_id === planId);
+  const validOffers = offers.filter((step) => plan.offers?.some((offer) => offer.step === step));
+  if (validOffers.length !== offers.length) return null;
+  if (!alternative) {
+    if (plan.plan_id !== planId) return null;
+    if (plan.state !== 'suggest' && validOffers.length === 0) return null;
+    if (!plan.change && validOffers.length === 0) return null;
+  }
+
+  const baseChange: AutopilotChange = alternative
+    ? alternative.change
+    : (plan.change ?? { fix: '', model_id: '', strength: 1 });
+
+  const fixStages: FixStageSelection[] = structuredClone(current.fix_stages);
+  const fixes: FixKind[] = [...current.fixes];
+  const stepStages: StepStageSelection[] = structuredClone(current.step_stages ?? []);
+
+  for (const rem of baseChange.remove_fixes ?? []) {
+    const stageIdx = fixStages.findIndex((stage) => stage.fix === rem);
+    if (stageIdx >= 0) fixStages.splice(stageIdx, 1);
+    const fixIdx = fixes.indexOf(rem as FixKind);
+    if (fixIdx >= 0) fixes.splice(fixIdx, 1);
+  }
+  for (const rem of baseChange.remove_steps ?? []) {
+    const idx = stepStages.findIndex((stage) => stage.step === rem);
+    if (idx >= 0) stepStages.splice(idx, 1);
+  }
+
+  const applyFix = (fix: string, modelId: string, strength: number): void => {
+    if (!fix || !modelId) return;
+    const kind = fix as Exclude<FixKind, 'faces'>;
+    const existing = fixStages.find((stage) => stage.fix === kind);
+    const nextParams =
+      strength < 1
+        ? { ...(existing?.params ?? {}), strength }
+        : existing?.params
+          ? Object.fromEntries(Object.entries(existing.params).filter(([k]) => k !== 'strength'))
+          : undefined;
+    const cleanedParams = nextParams && Object.keys(nextParams).length > 0 ? nextParams : undefined;
+    if (existing) {
+      existing.model_id = modelId;
+      if (cleanedParams) existing.params = cleanedParams;
+      else delete existing.params;
+    } else {
+      fixStages.push({
+        fix: kind,
+        model_id: modelId,
+        ...(cleanedParams ? { params: cleanedParams } : {}),
+      });
+    }
+    if (!fixes.includes(kind)) fixes.push(kind);
+  };
+
+  if (baseChange.fixes?.length) {
+    for (const item of baseChange.fixes) {
+      applyFix(item.fix, item.model_id, item.strength);
+    }
+  } else if (baseChange.fix && baseChange.model_id) {
+    applyFix(baseChange.fix, baseChange.model_id, baseChange.strength);
+  }
+
+  const applyStep = (item: StepStageSelection): void => {
+    const existing = stepStages.find((stage) => stage.step === item.step);
+    if (existing) {
+      if (item.model_id !== undefined) existing.model_id = item.model_id;
+      if (item.params !== undefined) existing.params = structuredClone(item.params);
+    } else {
+      stepStages.push(structuredClone(item));
+    }
+  };
+
+  for (const step of baseChange.steps ?? []) {
+    applyStep(step);
+  }
+
+  for (const offer of validOffers) {
+    if (offer === 'colour') {
+      const colourModel = available(snapshot.catalog.models).find(
+        (model) => model.native_scale === 1 && model.fixes?.includes('colour'),
+      );
+      if (colourModel) applyFix('colour', colourModel.model_id, 1);
+    } else if (offer === 'repair') {
+      applyStep({ step: 'repair' });
+    } else if (offer === 'dereflect') {
+      const candidates = available(snapshot.edit.step_models ?? []).filter(
+        (model) => model.task === 'dereflect',
+      );
+      const chosen = candidates.find((model) => model.installed) ?? candidates[0];
+      applyStep({ step: 'dereflect', ...(chosen ? { model_id: chosen.model_id } : {}) });
+    }
+  }
+
+  const patch: Partial<UiSettings> = {
+    fixes,
+    fix_stages: fixStages,
+    step_stages: stepStages,
+  };
+  if (baseChange.content !== undefined && baseChange.content !== 'face') {
+    patch.content = baseChange.content;
+  }
+  if (alternative?.sets_preset) patch.quality = alternative.sets_preset as Quality;
+  if (baseChange.output_scale !== undefined) {
+    patch.output_scale = baseChange.output_scale;
+    patch.target_size = null;
+  }
+  const nextScale = baseChange.output_scale ?? current.output_scale;
+  const atSame =
+    (current.task === 'denoise' ||
+      (current.task === 'video' && current.video_task === 'denoise') ||
+      (baseChange.output_scale === 1 && !alternative?.generative)) &&
+    nextScale === 1;
+  if (atSame) {
+    patch.selected_model_id = fixStages.at(-1)?.model_id ?? '';
+  } else if (baseChange.upscaler_model_id) {
+    patch.selected_model_id = baseChange.upscaler_model_id;
+  }
+  if (alternative?.generative) {
+    patch.primary_params = {
+      ...(current.primary_params ?? {}),
+      creativity: alternative.generative.creativity === 'balanced' ? 4 : 0,
+    };
+  }
+  return patch;
 }

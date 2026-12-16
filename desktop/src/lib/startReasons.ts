@@ -304,6 +304,8 @@ export function allTitle({
   settings,
   runnableMedia,
   editPaintedCount,
+  ownSettingsCount,
+  batchSkippedNote = '',
 }: {
   planState: PlanState;
   anyDownloadBlockingStart: boolean;
@@ -322,9 +324,30 @@ export function allTitle({
   settings: Pick<UiSettings, 'task' | 'edit_seed'>;
   runnableMedia: readonly MediaItem[];
   editPaintedCount?: number;
+  /** Count of queued items keeping their own Enhance settings (W-25). */
+  ownSettingsCount?: number;
+  /** Note naming files Start will leave out (e.g. format size limit, W-26 L73). */
+  batchSkippedNote?: string;
 }) {
   const painted =
     editPaintedCount ?? queueableMedia.filter((media) => (media.step_areas?.edit ?? 0) > 0).length;
+  const ownCount =
+    ownSettingsCount ??
+    (settings.task !== 'edit'
+      ? queueableMedia.filter((media) => Boolean(media.own_settings)).length
+      : 0);
+  const ownNote =
+    settings.task !== 'edit' && ownCount > 0 && queueableMedia.length > 0
+      ? `${ownCount} of ${queueableMedia.length} have their own settings.`
+      : '';
+  const readyBase =
+    batchSkippedNote ||
+    skippedUnreadableNote ||
+    incompatibleNote ||
+    (settings.task === 'edit'
+      ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.${painted > 0 ? ` ${painted} of them have a painted area and change only there.` : ''}`
+      : '');
+  const readyTitle = [readyBase, ownNote].filter(Boolean).join(' ');
   return planState.status === 'error'
     ? 'Could not work out the plan. Try again.'
     : anyDownloadBlockingStart
@@ -342,11 +365,7 @@ export function allTitle({
                 : queueHasNothingToRun
                   ? nothingToRunReason
                   : canStartAll || canPrepareAll
-                    ? skippedUnreadableNote ||
-                      incompatibleNote ||
-                      (settings.task === 'edit'
-                        ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.${painted > 0 ? ` ${painted} of them have a painted area and change only there.` : ''}`
-                        : '')
+                    ? readyTitle
                     : queueableMedia.length === 0 && runnableMedia.length > 0
                       ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
                       : '';

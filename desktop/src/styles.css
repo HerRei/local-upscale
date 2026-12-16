@@ -3960,6 +3960,13 @@ select {
   border: 0;
   border-top: 1px solid var(--divider);
 }
+.recipes-scope {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--divider);
+  color: var(--secondary);
+  font-size: var(--text-sm);
+}
 .recipes-empty {
   margin: var(--space-2) var(--space-3);
   color: var(--secondary);
@@ -4368,6 +4375,13 @@ select {
 }
 .status-copy > i.working {
   background: var(--accent);
+}
+.status-copy > .status-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--secondary);
 }
 .status-copy > div {
   min-width: 0;
