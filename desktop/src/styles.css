@@ -4531,7 +4531,6 @@ select {
   width: min(560px, calc(100vw - 40px));
   max-height: calc(100vh - 48px);
   overflow: auto;
-  overscroll-behavior: contain;
   padding: 20px;
   border: 1px solid var(--surface-border);
   border-radius: var(--radius-surface);

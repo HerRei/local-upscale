@@ -90,7 +90,9 @@
           </div>
         {/if}
       </header>
+      <slot />
+    {:else}
+      <slot />
     {/if}
-    <slot />
   </div>
 </div>

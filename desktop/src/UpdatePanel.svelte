@@ -288,8 +288,9 @@
     margin: 14px 0 var(--space-3);
     font-size: var(--text-lg);
   }
-  p {
+  :global(.update-dialog) p {
     margin: 0 0 10px;
+    font-size: var(--text-lg);
     color: var(--secondary);
     line-height: 1.5;
   }
@@ -297,7 +298,7 @@
     display: block;
     margin-top: var(--space-5);
   }
-  .detail {
+  p.detail {
     font-size: var(--text-md);
     color: var(--dialog-muted-text);
   }
@@ -342,8 +343,8 @@
     display: grid;
     gap: var(--space-1);
   }
-  .update-unreachable-head,
-  .update-unreachable-detail {
+  p.update-unreachable-head,
+  p.update-unreachable-detail {
     margin: 0;
     font-size: var(--text-md);
     line-height: 1.4;
