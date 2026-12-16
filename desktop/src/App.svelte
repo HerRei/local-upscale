@@ -13,6 +13,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { createAccentController } from './lib/accent';
+  import { getLocale, setLocalePreference, t } from './lib/i18n';
   import { createThemeController } from './lib/theme';
 
   import {
@@ -3876,6 +3877,9 @@
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
+        if (getLocale() !== 'pseudo') {
+          setLocalePreference(snapshot.settings.language ?? 'system');
+        }
         document.documentElement.classList.remove('theme-loading');
         await tick();
         if (disposed) return;
@@ -4097,6 +4101,9 @@
             }
           : latest.settings,
       );
+      if (getLocale() !== 'pseudo') {
+        setLocalePreference(latest.settings.language ?? 'system');
+      }
       chooseInitialModel();
       await maybeAutoStart();
     } catch (error) {
@@ -5414,11 +5421,14 @@
       | NonNullable<UiSettings['preview_patch']>
       | NonNullable<UiSettings['accent']>
       | NonNullable<UiSettings['stopped_job_result']>
-      | NonNullable<UiSettings['folder_frames']>,
+      | NonNullable<UiSettings['folder_frames']>
+      | NonNullable<UiSettings['language']>,
   ): Promise<void> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
-      if (
+      if (name === 'language') {
+        setLocalePreference(value as NonNullable<UiSettings['language']>);
+      } else if (
         name === 'appearance' ||
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
@@ -5437,7 +5447,9 @@
       }
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
       settingsWrites += 1;
-      if (
+      if (name === 'language') {
+        setLocalePreference(value as NonNullable<UiSettings['language']>);
+      } else if (
         name === 'appearance' ||
         name === 'colour_blind_palette' ||
         name === 'contrast' ||
@@ -9272,7 +9284,11 @@
 {/snippet}
 
 <svelte:head
-  ><title>{selectedMedia ? `${selectedMedia.name} — LocalSR` : 'LocalSR'}</title></svelte:head
+  ><title
+    >{selectedMedia
+      ? $t('shell.windowTitleWithFile', { name: selectedMedia.name })
+      : 'LocalSR'}</title
+  ></svelte:head
 >
 
 <div
@@ -9281,8 +9297,11 @@
   class:mac={isMac}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
-  <span class="visually-hidden" role="status" aria-label="Estimate measurement" aria-live="polite"
-    >{$measurementAnnouncement}</span
+  <span
+    class="visually-hidden"
+    role="status"
+    aria-label={$t('shell.estimateMeasurementAria')}
+    aria-live="polite">{$measurementAnnouncement}</span
   >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
     <div class="festive-snow" aria-hidden="true"></div>
@@ -9374,7 +9393,7 @@
           class="view-switch pane-tabs"
           role="tablist"
           tabindex="-1"
-          aria-label="Main pane"
+          aria-label={$t('shell.mainTabs.aria')}
           on:keydown={mainTabKey}
         >
           <button
@@ -9382,7 +9401,7 @@
             aria-selected={mainTab === 'preview'}
             tabindex={mainTab === 'preview' ? 0 : -1}
             class:active={mainTab === 'preview'}
-            on:click={() => void switchMainTab('preview')}>Preview</button
+            on:click={() => void switchMainTab('preview')}>{$t('shell.mainTabs.preview')}</button
           >
           <button
             role="tab"
@@ -9390,8 +9409,8 @@
             tabindex={mainTab === 'compare' ? 0 : -1}
             class:active={mainTab === 'compare'}
             disabled={comparePicks.length < 2}
-            title={comparePicks.length < 2 ? 'Tick two outputs to compare' : undefined}
-            on:click={() => void switchMainTab('compare')}>Compare</button
+            title={comparePicks.length < 2 ? $t('shell.mainTabs.compareDisabledTitle') : undefined}
+            on:click={() => void switchMainTab('compare')}>{$t('shell.mainTabs.compare')}</button
           >
         </div>
       {/snippet}

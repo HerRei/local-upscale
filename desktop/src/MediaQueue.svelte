@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import Progress from './Progress.svelte';
+  import { t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import {
     CANNOT_REMOVE,
@@ -666,22 +667,26 @@
   const mediaMoreItems = $derived<MoreMenuItem[]>([
     {
       id: 'clear',
-      label: 'Clear',
+      label: $t('shell.media.clear'),
       disabled: Boolean(activeJobId),
-      title: activeJobId ? 'Cannot clear the list while a queue runs.' : undefined,
+      title: activeJobId ? $t('shell.media.clearDisabledTitle') : undefined,
       onSelect: clearMedia,
     },
   ]);
 </script>
 
-<aside class="media-pane pane" aria-label="Media" class:compact-hidden={compactHidden}>
+<aside
+  class="media-pane pane"
+  aria-label={$t('shell.media.paneAria')}
+  class:compact-hidden={compactHidden}
+>
   <!-- The tabs are the pane's heading; each shows how many items it holds. -->
   <div class="pane-heading" data-tauri-drag-region>
     <div
       class="view-switch pane-tabs"
       role="tablist"
       tabindex="-1"
-      aria-label="Media"
+      aria-label={$t('shell.media.paneAria')}
       onkeydown={tabKey}
     >
       <button
@@ -690,7 +695,9 @@
         tabindex={tab === 'inputs' ? 0 : -1}
         class:active={tab === 'inputs'}
         onclick={() => (tab = 'inputs')}
-        >Inputs{#if list.length}{' '}<span class="tab-count">{list.length}</span>{/if}</button
+        >{$t('shell.media.inputsTab')}{#if list.length}{' '}<span class="tab-count"
+            >{list.length}</span
+          >{/if}</button
       >
       <button
         role="tab"
@@ -698,7 +705,9 @@
         tabindex={tab === 'outputs' ? 0 : -1}
         class:active={tab === 'outputs'}
         onclick={() => (tab = 'outputs')}
-        >Outputs{#if outputCount}{' '}<span class="tab-count">{outputCount}</span>{/if}</button
+        >{$t('shell.media.outputsTab')}{#if outputCount}{' '}<span class="tab-count"
+            >{outputCount}</span
+          >{/if}</button
       >
     </div>
   </div>
@@ -721,7 +730,7 @@
       bind:folded={foldedOutputs}
     />
   {:else if list.length === 0}
-    <p class="media-empty">No files yet</p>
+    <p class="media-empty">{$t('shell.media.empty')}</p>
   {:else}
     {#if list.length === 1 && scopeWarning}
       <p class="mode-scope warning">{scopeHint}</p>
@@ -904,16 +913,16 @@
         type="button"
         class="button"
         disabled={benchmarkRunning}
-        onclick={() => addFiles(false)}>Add files…</button
+        onclick={() => addFiles(false)}>{$t('shell.media.addFiles')}</button
       >
       <button
         type="button"
         class="button"
-        title="Add every image in a folder as a batch"
+        title={$t('shell.media.addFolderTitle')}
         disabled={benchmarkRunning}
-        onclick={addFolder}>Add folder…</button
+        onclick={addFolder}>{$t('shell.media.addFolder')}</button
       >
-      <MoreMenu label="More media actions" items={mediaMoreItems} />
+      <MoreMenu label={$t('shell.media.moreActionsAria')} items={mediaMoreItems} />
     </div>
   {/if}{#if reorderStatus}<span class="visually-hidden" role="status" aria-live="polite"
       >{reorderStatus}</span

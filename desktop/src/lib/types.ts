@@ -739,6 +739,8 @@ export interface RecipeStage {
 
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
+export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de';
+
 export interface UiSettings {
   appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
@@ -748,6 +750,8 @@ export interface UiSettings {
   interface_font?: 'plex' | 'legible';
   /** How folders of >= 8 consecutive numbered frames are imported (C17). */
   folder_frames?: 'ask' | 'sequence' | 'photos';
+  /** Interface language preference: follow OS default or an explicit catalog. */
+  language?: LanguageSetting;
   /** When the preview patch updates; host-owned like `viewer_background`. */
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */

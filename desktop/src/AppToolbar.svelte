@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import { detectPlatform } from './lib/platform';
   import type { AppSnapshot, SettingsSection } from './lib/types';
@@ -27,14 +28,15 @@
 
 <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
 <header class="toolbar" data-tauri-drag-region>
-  <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
+  <nav class="compact-nav view-switch pane-tabs" aria-label={$t('shell.toolbar.workspaceAria')}>
     <button
       type="button"
       class:active={page === 'media'}
       aria-current={page === 'media' ? 'page' : undefined}
       tabindex={page === 'media' ? 0 : -1}
       on:keydown={compactNavKey}
-      on:click={() => (page = 'media')}>Media <span>{snapshot.media.length}</span></button
+      on:click={() => (page = 'media')}
+      >{$t('shell.toolbar.media')} <span>{snapshot.media.length}</span></button
     >
     <button
       type="button"
@@ -42,7 +44,7 @@
       aria-current={page === 'preview' ? 'page' : undefined}
       tabindex={page === 'preview' ? 0 : -1}
       on:keydown={compactNavKey}
-      on:click={() => (page = 'preview')}>Viewer</button
+      on:click={() => (page = 'preview')}>{$t('shell.toolbar.viewer')}</button
     >
     <button
       type="button"
@@ -50,16 +52,18 @@
       aria-current={page === 'enhance' ? 'page' : undefined}
       tabindex={page === 'enhance' ? 0 : -1}
       on:keydown={compactNavKey}
-      on:click={() => (page = 'enhance')}>Enhance</button
+      on:click={() => (page = 'enhance')}>{$t('shell.toolbar.enhance')}</button
     >
   </nav>
   {#if compactLayout}
     <button
       type="button"
       class="icon-button top-settings-btn toolbar-settings-btn"
-      aria-label="Settings"
+      aria-label={$t('shell.settingsButtonAria')}
       aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
-      title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
+      title={detectPlatform() === 'macos'
+        ? $t('shell.settingsButtonTitleMac')
+        : $t('shell.settingsButtonTitleOther')}
       on:click={() => openSettings('general')}
     >
       <svg

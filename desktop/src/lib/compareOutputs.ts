@@ -1,5 +1,6 @@
 import type { ComparePick, MediaItem, MediaResults, ResultSummary } from './types';
 import { formatDuration } from './format';
+import { formatDate } from './i18n/format';
 import { optionLabel, type HardwareGroup } from './hardwareRoutes';
 import { NEURAL_ENGINE_ID } from './neuralEngine';
 import type { UnfinishedMark } from './unfinished';
@@ -50,7 +51,7 @@ export function resultDetails(
     width > 0 && height > 0 ? `Output: ${width} × ${height}` : '',
     result.elapsed_seconds > 0 ? `Time: ${formatDuration(result.elapsed_seconds)}` : '',
     device ? `Device: ${device}` : '',
-    date && !Number.isNaN(date.getTime()) ? `Date: ${date.toLocaleDateString()}` : '',
+    date && !Number.isNaN(date.getTime()) ? `Date: ${formatDate(date)}` : '',
   ].filter(Boolean);
 }
 

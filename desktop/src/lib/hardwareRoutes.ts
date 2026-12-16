@@ -1,3 +1,4 @@
+import { formatList, translate, type Translator } from './i18n';
 import type { AppSnapshot, CapabilityInfo, DeviceInfo } from './types';
 import type { FfmpegPlatform } from './platform';
 
@@ -107,12 +108,6 @@ export interface HardwareHint {
   downloads: boolean;
 }
 
-const BASE_HARDWARE_TIP =
-  'Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it.';
-
-const DEFAULT_NPU_NOTE =
-  "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.";
-
 const NPU_ARCH_DISPLAY_NAMES: Record<string, string> = {
   ESRGAN: 'Real-ESRGAN',
   RealESRGAN: 'Real-ESRGAN',
@@ -136,27 +131,28 @@ export function hardwareHelpText(
   capabilities: Pick<CapabilityInfo, 'devices'>,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
+  tr: Translator = translate,
 ): string {
   return isWindowsArm(capabilities, platform, build)
-    ? `${BASE_HARDWARE_TIP} On a Snapdragon PC the NPU runs supported models like Quick.`
-    : BASE_HARDWARE_TIP;
+    ? tr('settings.performance.hardware.tipArm')
+    : tr('settings.performance.hardware.tip');
 }
 
 /** Settings > Performance note under Hardware when an NPU is selected. */
-export function npuNote(capabilities: Pick<CapabilityInfo, 'npu_architectures'>): string {
+export function npuNote(
+  capabilities: Pick<CapabilityInfo, 'npu_architectures'>,
+  tr: Translator = translate,
+): string {
   const raw = capabilities.npu_architectures;
-  if (!raw || raw.length === 0) return DEFAULT_NPU_NOTE;
+  if (!raw || raw.length === 0) return tr('settings.performance.hardware.npuDefaultNote');
   const names: string[] = [];
   for (const arch of raw) {
     const label = NPU_ARCH_DISPLAY_NAMES[arch] ?? arch;
     if (label && !names.includes(label)) names.push(label);
   }
-  if (names.length === 0) return DEFAULT_NPU_NOTE;
-  const list =
-    names.length === 1
-      ? names[0]
-      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `The NPU runs ${list} models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.`;
+  if (names.length === 0) return tr('settings.performance.hardware.npuDefaultNote');
+  const models = formatList(names);
+  return tr('settings.performance.hardware.npuDynamicNote', { models });
 }
 
 /**
@@ -166,6 +162,7 @@ export function npuNote(capabilities: Pick<CapabilityInfo, 'npu_architectures'>)
 export function cpuFasterNote(
   capabilities: Pick<CapabilityInfo, 'device_choice'>,
   deviceId: string,
+  tr: Translator = translate,
 ): string {
   const choice = capabilities.device_choice;
   if (
@@ -175,7 +172,9 @@ export function cpuFasterNote(
   ) {
     return '';
   }
-  return `LocalSR uses the CPU: it was faster than the ${cleanDeviceName(choice.slower_name)} in the speed check.`;
+  return tr('settings.performance.hardware.cpuFasterNote', {
+    device: cleanDeviceName(choice.slower_name),
+  });
 }
 
 /**
