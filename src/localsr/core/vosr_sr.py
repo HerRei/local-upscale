@@ -225,6 +225,8 @@ def load(
         cached = None
         engine.release_model(key)
     held = kandinsky_sr.held_device_bytes(cached[0], target) if cached is not None else 0
+    if cached is not None and target.type == "mps":
+        held += getattr(cached[0], "mlx_bytes", 0)
     budget, reason = kandinsky_sr.memory_reading(device, held_bytes=held)
     vm = psutil.virtual_memory()
     host_budget = vm.available

@@ -95,6 +95,9 @@ class DinoVisionTransformer(nn.Module):
         self.pos_embed = nn.Parameter(torch.zeros(1, num_patches + 1, embed_dim))
 
         self.blocks = nn.ModuleList([Block(embed_dim, num_heads, mlp_ratio) for _ in range(depth)])
+        self._pos_cache: (
+            tuple[tuple[int, int, torch.dtype, torch.device, int], torch.Tensor] | None
+        ) = None
 
     def interpolate_pos_encoding(self, x, w, h):
         """Vendored verbatim from facebookresearch/dinov2 (Apache-2.0): bicubic-resizes
@@ -107,6 +110,10 @@ class DinoVisionTransformer(nn.Module):
         N = self.pos_embed.shape[1] - 1
         if npatch == N and w == h:
             return self.pos_embed
+        cache_key = (w, h, previous_dtype, self.pos_embed.device, id(self.pos_embed))
+        cached = getattr(self, "_pos_cache", None)
+        if not torch.is_grad_enabled() and cached is not None and cached[0] == cache_key:
+            return cached[1]
         pos_embed = self.pos_embed.float()
         class_pos_embed = pos_embed[:, 0]
         patch_pos_embed = pos_embed[:, 1:]
@@ -123,7 +130,12 @@ class DinoVisionTransformer(nn.Module):
         )
         assert int(w0) == patch_pos_embed.shape[-2] and int(h0) == patch_pos_embed.shape[-1]
         patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim)
-        return torch.cat((class_pos_embed.unsqueeze(0), patch_pos_embed), dim=1).to(previous_dtype)
+        result = torch.cat((class_pos_embed.unsqueeze(0), patch_pos_embed), dim=1).to(
+            previous_dtype
+        )
+        if not torch.is_grad_enabled():
+            self._pos_cache = (cache_key, result)
+        return result
 
     def prepare_tokens(self, x):
         B, _, w, h = x.shape

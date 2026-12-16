@@ -13,9 +13,30 @@
 # Apple GPUs, within float rounding on the CPU), and a 4320 x 5760 frame no longer needs
 # 1.4 to 3 GiB blocks that a 16 GB Mac's graphics memory cannot hold next to the models.
 
+import os
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+_GRID_AXIS_CACHE: dict[tuple[str, int], torch.Tensor] = {}
+_GRID_AXIS_CACHE_MAX = 16
+
+
+def _cached_axis(device: torch.device, length: int) -> torch.Tensor:
+    key = (str(device), length)
+    cached = _GRID_AXIS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    axis = torch.linspace(-1.0, 1.0, length, device=device)
+    if len(_GRID_AXIS_CACHE) >= _GRID_AXIS_CACHE_MAX:
+        _GRID_AXIS_CACHE.clear()
+    _GRID_AXIS_CACHE[key] = axis
+    return axis
+
+
+def _batched_ifnet_enabled() -> bool:
+    return os.environ.get("LOCALSR_RIFE_BATCHED_IFNET", "1") != "0"
 
 
 def conv(in_planes, out_planes, kernel_size=3, stride=1, padding=1, dilation=1):
@@ -130,9 +151,9 @@ class IFNet(nn.Module):
         flow = flow.float()
         height, width = flow.shape[2], flow.shape[3]
         across = flow[:, 0] / ((image.shape[3] - 1.0) / 2.0)
-        across.add_(torch.linspace(-1.0, 1.0, width, device=flow.device).view(1, 1, width))
+        across.add_(_cached_axis(flow.device, width).view(1, 1, width))
         down = flow[:, 1] / ((image.shape[2] - 1.0) / 2.0)
-        down.add_(torch.linspace(-1.0, 1.0, height, device=flow.device).view(1, height, 1))
+        down.add_(_cached_axis(flow.device, height).view(1, height, 1))
         sample = torch.stack([across, down], -1)
         del across, down
 
@@ -148,14 +169,17 @@ class IFNet(nn.Module):
         return sampled
 
     def warp(self, image, flow, factor=None):
-        """``image`` sampled along ``flow``; resized by ``factor`` channel by channel if given.
+        """``image`` sampled along ``flow``; resized by ``factor`` if given.
 
-        Sampling and bilinear resizing treat every channel on its own, so the resized
-        result equals resizing the whole warped image, without holding it.
+        When ``image`` has at most 4 channels and batched mode is enabled, warps and
+        resizes all channels together (at most 4 full-resolution planes alive at once,
+        cutting ``grid_sample`` and ``interpolate`` launches 3-4x).
         """
         sampled = self._sampler(image, flow)
         if factor is None:
             return sampled(image)
+        if _batched_ifnet_enabled() and image.shape[1] <= 4:
+            return _resize(sampled(image), factor)
         return torch.cat([_resize(sampled(plane), factor) for plane in image.split(1, 1)], 1)
 
     def forward(self, img0, img1, timestep, scale_list, f0=None, f1=None):
@@ -174,15 +198,22 @@ class IFNet(nn.Module):
             f1 = self.encode(img1[:, :3])
         blocks = [self.block0, self.block1, self.block2, self.block3, self.block4]
         height, width = img0.shape[2], img0.shape[3]
-        timesteps = [
-            torch.full(
-                (1, 1, max(1, int(height / scale)), max(1, int(width / scale))),
-                float(timestep),
-                dtype=img0.dtype,
-                device=img0.device,
-            )
-            for scale in scale_list[: len(blocks)]
-        ]
+        if torch.is_tensor(timestep):
+            t_scalar = timestep.to(dtype=img0.dtype, device=img0.device).reshape(1, 1, 1, 1)
+            timesteps = [
+                t_scalar.expand(1, 1, max(1, int(height / scale)), max(1, int(width / scale)))
+                for scale in scale_list[: len(blocks)]
+            ]
+        else:
+            timesteps = [
+                torch.full(
+                    (1, 1, max(1, int(height / scale)), max(1, int(width / scale))),
+                    float(timestep),
+                    dtype=img0.dtype,
+                    device=img0.device,
+                )
+                for scale in scale_list[: len(blocks)]
+            ]
         flow = None
         mask = None
         tmp = None
@@ -203,11 +234,12 @@ class IFNet(nn.Module):
                 flow = _resize(tmp[:, :4], scale).mul_(scale)
             else:
                 # The previous block's features, at full resolution in the original, are
-                # only ever downsampled for this block.
+                # only ever downsampled for this block. Batch 4 planes at a time (<= 4 full-res planes).
+                feat_chunk = 4 if _batched_ifnet_enabled() else 1
                 feat = torch.cat(
                     [
                         _resize(_resize(plane, previous_scale), 1.0 / scale)
-                        for plane in tmp[:, 5:].split(1, 1)
+                        for plane in tmp[:, 5:].split(feat_chunk, 1)
                     ],
                     1,
                 )
@@ -223,11 +255,14 @@ class IFNet(nn.Module):
                 low_img0 = low_img1 = None
                 tmp = block.low(inputs, flow, scale=scale)
                 del inputs, feat
-                # flow + upsampled update, one plane at a time and in place.
-                for plane in range(4):
-                    flow[:, plane : plane + 1].add_(
-                        _resize(tmp[:, plane : plane + 1], scale).mul_(scale)
-                    )
+                if _batched_ifnet_enabled():
+                    flow.add_(_resize(tmp[:, :4], scale).mul_(scale))
+                else:
+                    # flow + upsampled update, one plane at a time and in place.
+                    for plane in range(4):
+                        flow[:, plane : plane + 1].add_(
+                            _resize(tmp[:, plane : plane + 1], scale).mul_(scale)
+                        )
             mask = _resize(tmp[:, 4:5], scale)
             previous_scale = scale
             if i + 1 < len(blocks):
@@ -242,9 +277,19 @@ class IFNet(nn.Module):
                 if owns_f1:
                     f1 = None
         del timesteps
-        # warped_img0 * mask + warped_img1 * (1 - mask), with both frames sampled one plane
-        # at a time so no full-resolution 3-channel warped copy is held.
+        # warped_img0 * mask + warped_img1 * (1 - mask), keeping <= 3 full-res warped planes at once.
         mask = torch.sigmoid_(mask)
+        if _batched_ifnet_enabled() and img0.shape[1] <= 4:
+            sampled0 = self._sampler(img0, flow[:, :2])
+            merged = sampled0(img0).mul_(mask)
+            del sampled0
+            inverse = 1.0 - mask
+            del mask
+            sampled1 = self._sampler(img1, flow[:, 2:4])
+            del flow
+            merged.add_(sampled1(img1).mul_(inverse))
+            del sampled1, inverse
+            return merged
         merged = torch.empty_like(img0)
         sampled0 = self._sampler(img0, flow[:, :2])
         for plane in range(merged.shape[1]):

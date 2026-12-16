@@ -22,6 +22,7 @@ the KVAE and blended with Hann windows. LocalSR changes how, not what (NOTICE.md
 from __future__ import annotations
 
 import math
+import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -336,6 +337,16 @@ class NablaSDPAttention:
         if query_chunk < NABLA_BLOCK or query_chunk % NABLA_BLOCK:
             raise ValueError(f"Attention chunks hold whole {NABLA_BLOCK}-token blocks.")
         self.query_chunk = query_chunk
+        self._sta_dense_cache: tuple[int, tuple[int, ...], bool] | None = None
+
+    def _sta_is_all_true(self, sta: torch.Tensor) -> bool:
+        key = (id(sta), tuple(sta.shape))
+        cached = self._sta_dense_cache
+        if cached is not None and cached[:2] == key:
+            return cached[2]
+        result = bool(sta.all().item())
+        self._sta_dense_cache = (key[0], key[1], result)
+        return result
 
     def __call__(self, attn, hidden_states, rotary_emb, sparse_params):
         from diffusers.models.transformers.transformer_kandinsky6_sr import apply_rotary
@@ -348,14 +359,26 @@ class NablaSDPAttention:
         query = apply_rotary(query, rotary_emb)
         key = apply_rotary(key, rotary_emb)
         query, key, value = (x.transpose(1, 2) for x in (query, key, value))
-        mask = nabla_dense_mask(query, key, sparse_params["sta_mask"], sparse_params["threshold"])
-        dense = bool(mask.all())
+        sta = sparse_params["sta_mask"]
+        threshold = sparse_params["threshold"]
+        skip_sync = os.environ.get("LOCALSR_KVSR_SKIP_DENSE_SYNC", "1") != "0"
+        if skip_sync:
+            if threshold >= 1.0 or self._sta_is_all_true(sta):
+                dense = True
+                mask = None
+            else:
+                mask = nabla_dense_mask(query, key, sta, threshold)
+                dense = False
+        else:
+            mask = nabla_dense_mask(query, key, sta, threshold)
+            dense = bool(mask.all())
         parts = []
         for start in range(0, query.shape[2], self.query_chunk):
             stop = min(start + self.query_chunk, query.shape[2])
             if dense:
                 token_mask = None
             else:
+                assert mask is not None
                 rows = mask[:, :, start // NABLA_BLOCK : stop // NABLA_BLOCK]
                 token_mask = rows.repeat_interleave(NABLA_BLOCK, dim=2).repeat_interleave(
                     NABLA_BLOCK, dim=3
@@ -757,6 +780,15 @@ class KVSRModels:
                     cancel_event=self.cancel_event,
                 ),
             )  # fmt: skip
+            mlx_transformer = self._try_load_mlx_transformer()
+            if mlx_transformer is not None:
+                try:
+                    with self._staged((upscaler_key, upscaler)):
+                        yield mlx_transformer, upscaler
+                finally:
+                    del mlx_transformer
+                    _clear_mlx_cache()
+                return
             transformer = self._take_staged(
                 "transformer",
                 lambda where: load_gguf_transformer(
@@ -771,6 +803,37 @@ class KVSRModels:
         upscaler = self.upscaler(scale)
         with self.on_device(self.transformer, upscaler):
             yield self.transformer, upscaler
+
+    def _try_load_mlx_transformer(self) -> nn.Module | None:
+        if (
+            self.device.type != "mps"
+            or not self.staged
+            or self.stream_blocks
+            or self.transformer_path is None
+            or os.environ.get("LOCALSR_KVSR_MLX", "1") == "0"
+        ):
+            return None
+        try:
+            import mlx.core as mx
+
+            from .mlx_dit import (
+                MLXKVSRDiT,
+                TorchMLXKVSRDiT,
+                load_mlx_gguf_transformer,
+                mlx_kvsr_enabled,
+            )
+
+            if not mlx_kvsr_enabled() or not mx.is_available(mx.gpu):
+                return None
+            mx_dtype = mx.float16 if self.dtype == torch.float16 else mx.bfloat16
+            cfg, weights = load_mlx_gguf_transformer(
+                self.transformer_path, mx_dtype, cancel_event=self.cancel_event
+            )
+            return TorchMLXKVSRDiT(MLXKVSRDiT(cfg, weights))
+        except KVSRCancelled:
+            raise
+        except Exception:
+            return None
 
     @contextmanager
     def streamed_upscaler_stage(self, scale: int) -> Iterator[nn.Module]:
@@ -886,15 +949,38 @@ def _spatial_norm_by_frame(self, hidden_states: torch.Tensor, zq: torch.Tensor, 
     """``Kandinsky6SRSpatialNorm3D.forward`` one frame at a time.
 
     The RMS norm runs over the channels of each pixel and both convolutions of ``zq`` are
-    1 x 1 x 1, so every output pixel depends on its own frame only: the frames give the
-    same values, but the float32 copies of the norm exist for one frame at a time, not for
-    the segment (they are the decoder's largest tensors)."""
+    1 x 1 x 1, so every output pixel depends on its own frame only. Applying ``conv_y`` and
+    ``conv_b`` at the coarse latent resolution *before* nearest-neighbor upsampling is
+    mathematically identical and eliminates 16x-1024x redundant 1x1x1 FLOPs plus the
+    upsampled ``zq`` buffer.
+    """
     frames = hidden_states.size(2)
+    out_hw = hidden_states.shape[-2:]
+    if os.environ.get("LOCALSR_KVSR_FILM_COMMUTE", "1") != "0":
+        y_lat = self.conv_y(zq)
+        b_lat = self.conv_b(zq)
+        z_t = y_lat.size(2)
+        first_seg = cache["is_first_segment"]
+        output = torch.empty_like(hidden_states)
+        for frame in range(frames):
+            pick = slice(frame, frame + 1)
+            if first_seg:
+                z_idx = (
+                    0 if (frame == 0 or z_t == 1) else 1 + ((frame - 1) * (z_t - 1)) // (frames - 1)
+                )
+            else:
+                z_idx = (frame * z_t) // frames
+            y_f = F.interpolate(y_lat[:, :, z_idx : z_idx + 1], size=(1, *out_hw), mode="nearest")
+            b_f = F.interpolate(b_lat[:, :, z_idx : z_idx + 1], size=(1, *out_hw), mode="nearest")
+            output[:, :, pick] = self.norm_layer(hidden_states[:, :, pick]) * y_f + b_f
+        cache["is_first_segment"] = False
+        return output
+
     if cache["is_first_segment"]:
-        size = (1, *hidden_states.shape[-2:])
+        size = (1, *out_hw)
         parts = [F.interpolate(zq[:, :, :1], size=size, mode="nearest")]
         if zq.size(2) > 1:
-            size = (frames - 1, *hidden_states.shape[-2:])
+            size = (frames - 1, *out_hw)
             parts.append(F.interpolate(zq[:, :, 1:], size=size, mode="nearest"))
         zq = torch.cat(parts, dim=2)
     else:
@@ -908,6 +994,40 @@ def _spatial_norm_by_frame(self, hidden_states: torch.Tensor, zq: torch.Tensor, 
         ) + self.conv_b(z)
     cache["is_first_segment"] = False
     return output
+
+
+def _upscaler_norm_commuted(self, hidden_states: torch.Tensor, zq: torch.Tensor) -> torch.Tensor:
+    """``Kandinsky6SRLatentUpscalerModulatedNorm.forward`` with 1x1x1 FiLM convs run at latent
+    resolution before nearest-neighbor upsampling (exact commutation)."""
+    if os.environ.get("LOCALSR_KVSR_FILM_COMMUTE", "1") == "0":
+        if zq.shape[2:] != hidden_states.shape[2:]:
+            zq = F.interpolate(zq, size=hidden_states.shape[2:], mode="nearest")
+        return self.norm(hidden_states) * self.conv_y(zq) + self.conv_b(zq)
+    y = self.conv_y(zq)
+    b = self.conv_b(zq)
+    if y.shape[2:] != hidden_states.shape[2:]:
+        y = F.interpolate(y, size=hidden_states.shape[2:], mode="nearest")
+        b = F.interpolate(b, size=hidden_states.shape[2:], mode="nearest")
+    return self.norm(hidden_states) * y + b
+
+
+@contextmanager
+def lean_upscaler(upscaler: nn.Module) -> Iterator[None]:
+    """Run latent upscaler FiLM projections at latent resolution before nearest upsampling."""
+    import types
+
+    norms = [
+        m
+        for m in upscaler.modules()
+        if type(m).__name__ == "Kandinsky6SRLatentUpscalerModulatedNorm"
+    ]
+    for norm in norms:
+        norm.forward = types.MethodType(_upscaler_norm_commuted, norm)
+    try:
+        yield
+    finally:
+        for norm in norms:
+            del norm.forward
 
 
 @contextmanager
@@ -961,15 +1081,15 @@ def _conv3d_by_taps(self, hidden_states: torch.Tensor) -> torch.Tensor:
         dtype=hidden_states.dtype,
         device=hidden_states.device,
     )
-    clip = hidden_states[0]
+    clip_thw = hidden_states[0].transpose(0, 1).contiguous()
     for start in range(0, out_frames, step):
         stop = min(out_frames, start + step)
         total = None
         for tap in range(kt):
             first = start * st + tap
-            picked = clip[:, first : first + (stop - start - 1) * st + 1 : st]
+            picked = clip_thw[first : first + (stop - start - 1) * st + 1 : st]
             part = F.conv2d(
-                picked.transpose(0, 1).contiguous(),
+                picked if st == 1 else picked.contiguous(),
                 self.tap_weights[tap],
                 self.bias if tap == 0 else None,
                 stride=(sh, sw),
@@ -1021,6 +1141,222 @@ def conv3d_by_taps(
             restored = conv.tap_weights.permute(1, 2, 0, 3, 4).contiguous()
             del conv.tap_weights, conv.forward
             conv._parameters["weight"] = nn.Parameter(restored, requires_grad=False)
+
+
+def _clear_mlx_cache() -> None:
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except Exception:
+        pass
+
+
+def _try_mlx_encode_windows(
+    models: KVSRModels,
+    prepared: list[PreparedWindow],
+    tick: Callable[[str, int, int], None],
+) -> list[torch.Tensor | list[torch.Tensor] | None] | None:
+    if (
+        models.device.type != "mps"
+        or not models.staged
+        or models.stream_blocks
+        or models.vae_path is None
+        or os.environ.get("LOCALSR_KVSR_MLX_VAE", "1") == "0"
+    ):
+        return None
+    try:
+        import mlx.core as mx
+
+        from .mlx_kvae import load_mlx_kvae_encoder, mlx_kvae_enabled
+
+        if not mlx_kvae_enabled() or not mx.is_available(mx.gpu):
+            return None
+        mx_dtype = mx.float16 if models.dtype == torch.float16 else mx.bfloat16
+        prev_limit = mx.set_cache_limit(256 * 2**20)
+        if prev_limit < 256 * 2**20:
+            mx.set_cache_limit(prev_limit)
+        encoder = load_mlx_kvae_encoder(models.vae_path, mx_dtype, cancel_event=models.cancel_event)
+    except KVSRCancelled:
+        raise
+    except Exception:
+        return None
+    try:
+        latents: list[torch.Tensor | list[torch.Tensor] | None] = []
+        with mx.stream(mx.gpu):
+            for index, window in enumerate(prepared):
+                grid = window.grid
+                tiles = grid.tiles
+                if not models.tiled_encode or len(tiles) == 1:
+                    vid_mx = mx.array(window.video.numpy())
+                    lat_mx = encoder.encode_video(vid_mx, models.vae_segment).astype(mx.float32)
+                    mx.eval(lat_mx)
+                    latents.append(torch.from_numpy(np.array(lat_mx)))
+                else:
+                    tile_lats = []
+                    for top, left in tiles:
+                        crop = window.video[
+                            ..., top : top + grid.tile_height, left : left + grid.tile_width
+                        ].contiguous()
+                        lat_mx = encoder.encode_video(
+                            mx.array(crop.numpy()), models.vae_segment
+                        ).astype(mx.float32)
+                        mx.eval(lat_mx)
+                        tile_lats.append(torch.from_numpy(np.array(lat_mx)))
+                        mx.clear_cache()
+                    latents.append(tile_lats)
+                window.video = None
+                mx.clear_cache()
+                tick("encoding", index + 1, len(prepared))
+        return latents
+    finally:
+        del encoder
+        mx.clear_cache()
+        mx.set_cache_limit(prev_limit)
+
+
+def _mlx_decode_tiled(
+    decoder: Any, latents: torch.Tensor, segment: int, piece: int | tuple[int, int]
+) -> torch.Tensor:
+    import mlx.core as mx
+
+    height, width = latents.shape[-2:]
+    short, long = (piece, piece) if isinstance(piece, int) else piece
+    limit_h, limit_w = (short, long) if height <= width else (long, short)
+    if not short or (height <= limit_h and width <= limit_w):
+        arr = decoder.decode_latents(mx.array(latents.float().numpy()), segment)
+        mx.clear_cache()
+        return torch.from_numpy(arr)
+    if short <= DECODE_OVERLAP:
+        raise ValueError(f"Decoder pieces need more than {DECODE_OVERLAP} latent pixels a side.")
+    tile_h, tile_w = min(height, limit_h), min(width, limit_w)
+    tops = compute_axis_starts(height, tile_h, DECODE_OVERLAP)
+    lefts = compute_axis_starts(width, tile_w, DECODE_OVERLAP)
+    f = SPATIAL_FACTOR
+    rows = _normalised_feathers([top * f for top in tops], height * f, tile_h * f)
+    cols = _normalised_feathers([left * f for left in lefts], width * f, tile_w * f)
+    output: torch.Tensor | None = None
+    for top, row in zip(tops, rows, strict=True):
+        for left, col in zip(lefts, cols, strict=True):
+            sub = latents[..., top : top + tile_h, left : left + tile_w].float().contiguous()
+            part = torch.from_numpy(decoder.decode_latents(mx.array(sub.numpy()), segment))
+            mx.clear_cache()
+            if output is None:
+                output = torch.zeros(*part.shape[:3], height * f, width * f)
+            weight = torch.from_numpy(np.outer(row, col))
+            output[..., top * f : (top + tile_h) * f, left * f : (left + tile_w) * f] += (
+                part * weight
+            )
+            del part
+    assert output is not None
+    return output
+
+
+def _mlx_decode_window(
+    decoder: Any,
+    window_tiles: list[torch.Tensor | None],
+    window: PreparedWindow,
+    segment: int,
+    decode_tile: int | tuple[int, int],
+    tick: Callable[[str, int, int], None],
+) -> np.ndarray:
+    from diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr import _hann_window_2d
+
+    grid, scale = window.grid, window.scale
+    tiles = grid.tiles
+    count, out_height, out_width = window.count, window.out_height, window.out_width
+    base_h, base_w = grid.base_height, grid.base_width
+    hann = _hann_window_2d(base_h, base_w, torch.device("cpu"))
+    weight = torch.zeros(grid.padded_height * scale, grid.padded_width * scale)
+    for top, left in tiles:
+        weight[top * scale : top * scale + base_h, left * scale : left * scale + base_w] += hann
+    output = np.empty((count, out_height, out_width, 3), dtype=np.uint8)
+    band = _RowBand(window.padded, base_h, grid.padded_width * scale)
+
+    def hand_over(until: int) -> None:
+        top_row, done = band.finish(until)
+        rows = min(done.shape[2], out_height - top_row)
+        if rows <= 0:
+            return
+        pixels = (
+            done[:count, :, :rows, :out_width] / weight[top_row : top_row + rows, :out_width]
+        ).clamp(-1, 1)
+        output[:, top_row : top_row + rows] = (
+            ((pixels + 1) * 127.5).round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1).numpy()
+        )
+
+    for index, (top, left) in enumerate(tiles):
+        tick("decoding", index, len(tiles))
+        if top * scale > band.top:
+            hand_over(top * scale)
+        tile_tensor = window_tiles[index]
+        assert tile_tensor is not None
+        decoded = _mlx_decode_tiled(decoder, tile_tensor, segment, decode_tile)[0]
+        window_tiles[index] = None
+        band.add(top * scale, left * scale, decoded.permute(1, 0, 2, 3) * hann)
+        del decoded
+    hand_over(band.top + base_h)
+    tick("decoding", len(tiles), len(tiles))
+    return output
+
+
+def _try_mlx_decode_windows(
+    models: KVSRModels,
+    refined: list[list[torch.Tensor] | None],
+    prepared: list[PreparedWindow],
+    tick: Callable[[str, int, int], None],
+    consume: Callable[[int, np.ndarray], None] | None,
+) -> list[np.ndarray | None] | None:
+    if (
+        models.device.type != "mps"
+        or not models.staged
+        or models.stream_blocks
+        or models.vae_path is None
+        or os.environ.get("LOCALSR_KVSR_MLX_VAE", "1") == "0"
+        or os.environ.get("LOCALSR_KVSR_MLX_VAE_DECODE", "1") == "0"
+    ):
+        return None
+    try:
+        import mlx.core as mx
+
+        from .mlx_kvae import load_mlx_kvae_decoder, mlx_kvae_enabled
+
+        if not mlx_kvae_enabled() or not mx.is_available(mx.gpu):
+            return None
+        mx_dtype = mx.float16 if models.dtype == torch.float16 else mx.bfloat16
+        prev_limit = mx.set_cache_limit(128 * 2**20)
+        if prev_limit < 128 * 2**20:
+            mx.set_cache_limit(prev_limit)
+        decoder = load_mlx_kvae_decoder(models.vae_path, mx_dtype, cancel_event=models.cancel_event)
+    except KVSRCancelled:
+        raise
+    except Exception:
+        return None
+    try:
+        results: list[np.ndarray | None] = []
+        with mx.stream(mx.gpu):
+            for w_idx, window in enumerate(prepared):
+                window_tiles = refined[w_idx]
+                assert window_tiles is not None
+                output = _mlx_decode_window(
+                    decoder,
+                    window_tiles,
+                    window,
+                    models.vae_segment,
+                    models.decode_tile,
+                    tick,
+                )
+                refined[w_idx] = None
+                frames_out: np.ndarray | None = output
+                if consume is not None:
+                    consume(w_idx, output)
+                    frames_out = None
+                results.append(frames_out)
+        return results
+    finally:
+        del decoder
+        mx.clear_cache()
+        mx.set_cache_limit(prev_limit)
 
 
 def release_cached(device: torch.device) -> None:
@@ -1351,24 +1687,30 @@ def run_windows(
         for clip, padded in zip(clips, padded_frames, strict=True)
     ]
     tick("encoding", 0, len(prepared))
-    latents: list[torch.Tensor | list[torch.Tensor] | None] = []
     restore_taps = not models.staged or models.host_cache
-    with (
-        models.encoder_stage() as vae,
-        (
-            band_convolutions(vae.encoder)
-            if models.stream_blocks and device.type == "cuda"
-            else conv3d_by_taps(vae.encoder, device, restore=restore_taps)
-        ),
-        paced(vae.encoder, device),
-    ):
-        for index, window in enumerate(prepared):
-            latents.append(
-                encode_window(vae, window, device, models.vae_segment, tiled=models.tiled_encode)
-            )
-            window.video = None  # the frames are not needed any more
-            tick("encoding", index + 1, len(prepared))
-        del vae
+    mlx_latents = _try_mlx_encode_windows(models, prepared, tick)
+    if mlx_latents is not None:
+        latents = mlx_latents
+    else:
+        latents = []
+        with (
+            models.encoder_stage() as vae,
+            (
+                band_convolutions(vae.encoder)
+                if models.stream_blocks and device.type == "cuda"
+                else conv3d_by_taps(vae.encoder, device, restore=restore_taps)
+            ),
+            paced(vae.encoder, device),
+        ):
+            for index, window in enumerate(prepared):
+                latents.append(
+                    encode_window(
+                        vae, window, device, models.vae_segment, tiled=models.tiled_encode
+                    )
+                )
+                window.video = None  # the frames are not needed any more
+                tick("encoding", index + 1, len(prepared))
+            del vae
     refined: list[list[torch.Tensor] | None] = []
     tick("enhancing", 0, 0)
     if models.stream_blocks:
@@ -1376,6 +1718,7 @@ def run_windows(
         # cross between them, so the 4x bank and the DiT never share graphics memory.
         with (
             models.streamed_upscaler_stage(scale) as upscaler,
+            lean_upscaler(upscaler),
             paced(upscaler, device),
         ):
             for index, window in enumerate(prepared):
@@ -1388,6 +1731,7 @@ def run_windows(
             del upscaler
     with (
         models.refine_stage(scale) as (transformer, upscaler),
+        lean_upscaler(upscaler) if upscaler is not None else nullcontext(),
         (
             conv3d_by_taps(upscaler, device, restore=restore_taps)
             if upscaler is not None
@@ -1408,8 +1752,11 @@ def run_windows(
     if not models.staged and not models.offload and device.type == "cuda":
         # Hand unused allocator blocks from refine back before KVAE decode peaks.
         release_cached(device)
-    results: list[np.ndarray | None] = []
     tick("decoding", 0, 0)
+    mlx_results = _try_mlx_decode_windows(models, refined, prepared, tick, consume)
+    if mlx_results is not None:
+        return mlx_results
+    results: list[np.ndarray | None] = []
     with (
         models.decoder_stage() as vae,
         lean_decoder(vae.decoder),
