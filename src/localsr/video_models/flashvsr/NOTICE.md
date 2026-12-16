@@ -38,9 +38,15 @@ FlexAttention" by flowerinheart) and 16 GB ROCm memory fixes.
 - `torch_flashvsr/`: vendored minimal Tiny-only PyTorch pipeline from
   `flashvsr-mlx` commit `12b3b1a`:
   - `rocm_attention.py`: from `diffsynth/models/rocm_attention.py` (PR #114
-    `8a95fd3`), extended with pure-PyTorch chunked `gather_attention` (default
-    via `FLASHVSR_ATTENTION=gather`, no Triton/compiler) alongside `flex` and
-    `reference`, formatted for `ruff`.
+    `8a95fd3`), extended with pure-PyTorch chunked `gather_attention`,
+    count-bucketed mask-free `gather_attention_bucketed`, optional
+    `sage_rdna4`, prepare-time auto probe (`FLASHVSR_ATTENTION=auto`),
+    `triton`, `flex_dynamic`, `flex`, and `reference`, formatted for `ruff`.
+  - `triton_attention.py`: direct Triton block-sparse attention kernel and
+    zero-sync `block_mask_to_packed` helper derived from
+    `OpenImagingLab/FlashVSR_Plus` (`operators/flashvsr_attn`, commit
+    `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`, Apache-2.0), extended with
+    in-kernel empty-row zeroing and tail-token masking.
   - `wan_video_dit.py`: from `diffsynth/models/wan_video_dit.py`; pruned CUDA
     `block_sparse_attn`, `flash_attn`, `sageattention`, training `forward`,
     unused I2V `MLP`, and `WanModelStateDictConverter`; routes sparse attention
