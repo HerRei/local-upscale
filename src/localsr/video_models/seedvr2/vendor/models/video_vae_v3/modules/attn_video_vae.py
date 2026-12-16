@@ -35,8 +35,10 @@ from .causal_inflation_lib import (
     InflatedCausalConv3d,
     causal_norm_wrapper,
     init_causal_conv3d,
+    mps_conv3d_as_conv2d,
     remove_head,
 )
+from . import causal_inflation_lib as _causal_inflation_lib
 from .context_parallel_lib import (
     causal_conv_gather_outputs,
     causal_conv_slice_inputs,
@@ -133,7 +135,20 @@ class Upsample3D(Upsample2D):
 
         for i in range(len(hidden_states)):
             def upscale_and_rearrange():
-                temp = self.upscale_conv(hidden_states[i])
+                # Modified for LocalSR: avoid slow MPS Conv3d on 1x1x1 upscale_conv.
+                if (
+                    _causal_inflation_lib.MPS_CONV3D_AS_CONV2D
+                    and hidden_states[i].device.type == "mps"
+                ):
+                    temp = mps_conv3d_as_conv2d(
+                        hidden_states[i],
+                        self.upscale_conv.weight,
+                        self.upscale_conv.bias,
+                        self.upscale_conv.stride,
+                        self.upscale_conv.padding,
+                    )
+                else:
+                    temp = self.upscale_conv(hidden_states[i])
                 return rearrange(
                     temp,
                     "b (x y z c) f h w -> b c (f z) (h x) (w y)",

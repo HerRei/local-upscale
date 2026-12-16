@@ -156,7 +156,9 @@ class NaDiT(nn.Module):
         vid_shape: torch.LongTensor,  # b 3
         txt_shape: torch.LongTensor,  # b 1
         timestep: Union[int, float, torch.IntTensor, torch.FloatTensor],  # b
-        disable_cache: bool = True,  # for test
+        # Modified for LocalSR: upstream left disable_cache=True from testing,
+        # forcing all 36 blocks to recompute window/RoPE/AdaSingle caches every step.
+        disable_cache: bool = False,
     ):
         # Text input.
         if txt_shape.size(-1) == 1 and self.need_txt_repeat:

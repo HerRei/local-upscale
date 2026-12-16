@@ -114,6 +114,16 @@ def _select_dit(bundle_dir: Path) -> str:
     )
 
 
+def _should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
+    if device != "mps":
+        return False
+    try:
+        from .mlx_dit import should_use_mlx_dit
+    except ImportError:
+        return False
+    return should_use_mlx_dit(device, checkpoint_path)
+
+
 class SeedVR2Engine:
     """One job's worth of SeedVR2 state: context, runner, text embeddings."""
 
@@ -195,6 +205,8 @@ class SeedVR2Engine:
             torch_compile_args_vae=None,
         )
         self.runner = runner
+        self._mlx_dit_enabled = _should_use_mlx_dit(self.device, self.bundle_dir / self.dit_model)
+        self.ctx["use_mlx_dit"] = self._mlx_dit_enabled
         self.ctx["cache_context"] = cache_context
         self.ctx["text_embeds"] = load_text_embeddings(
             PACKAGE_DIR, self.ctx["dit_device"], self.ctx["compute_dtype"], self.debug
@@ -228,6 +240,13 @@ class SeedVR2Engine:
             self.ctx.clear()
         self.runner = None
         gc.collect()
+        if getattr(self, "_mlx_dit_enabled", False):
+            try:
+                from .mlx_dit import clear_mlx_cache
+
+                clear_mlx_cache()
+            except ImportError:
+                pass
         if self.device == "mps" and torch.backends.mps.is_available():
             torch.mps.empty_cache()
         elif self.device.startswith("cuda") and torch.cuda.is_available():
@@ -239,10 +258,11 @@ class SeedVR2Engine:
         previous = getattr(self.debug, "tile_callback", None)
 
         def observe(stage, phase, done, total, x, y, width, height, image_w, image_h):
-            if phase == "completed" and self.device == "mps":
-                torch.mps.synchronize()
-            elif phase == "completed" and self.device.startswith("cuda"):
-                torch.cuda.synchronize(self.device)
+            if callback is not None and phase == "completed":
+                if self.device == "mps":
+                    torch.mps.synchronize()
+                elif self.device.startswith("cuda"):
+                    torch.cuda.synchronize(self.device)
             report(stage, done, total)
             true_h, true_w = self.ctx.get("true_target_dims", (image_h, image_w))
             width, height = min(width, true_w - x), min(height, true_h - y)
@@ -266,14 +286,13 @@ class SeedVR2Engine:
         # and VAE layers, even when visual previews are disabled. Global hooks
         # also cover modules loaded lazily by the upstream phase runner.
         cancel_event = kwargs.get("cancel_event")
+        if cancel_event is None:
+            return self._process_frames(frames, **kwargs)
         owner_thread = threading.get_ident()
+        is_set = cancel_event.is_set
 
         def interrupt(_module=None, _inputs=None):
-            if (
-                threading.get_ident() == owner_thread
-                and cancel_event is not None
-                and cancel_event.is_set()
-            ):
+            if is_set() and threading.get_ident() == owner_thread:
                 raise SeedVR2CancelledError("Video cancelled")
 
         interrupt()
@@ -311,6 +330,8 @@ class SeedVR2Engine:
             self.ctx["interrupt_fn"] = interrupt
         else:
             self.ctx["interrupt_fn"] = None
+        if getattr(self, "_mlx_dit_enabled", False):
+            self.ctx["use_mlx_dit"] = True
 
         def report(stage: str, completed: int = 0, total: int = 0) -> None:
             if cancel_event is not None and cancel_event.is_set():

@@ -628,6 +628,21 @@ def upscale_all_batches(
         # Initialize precision after DiT is materialized with actual weights
         ensure_precision_initialized(ctx, runner, debug)
 
+        # Modified for LocalSR: run DiT on native Apple Silicon MLX when enabled
+        # and compatible (lossless Q4_K quantized_matmul + faster bf16 GEMM).
+        if ctx.get("use_mlx_dit") and getattr(ctx.get("dit_device"), "type", None) == "mps":
+            try:
+                from ...mlx_dit import convert_runner_dit_to_mlx
+
+                convert_runner_dit_to_mlx(runner, ctx, debug=debug)
+            except Exception as mlx_err:
+                debug.log(
+                    f"MLX DiT unavailable, staying on PyTorch MPS: {mlx_err}",
+                    level="WARNING",
+                    category="dit",
+                    force=True,
+                )
+
         # Cache DiT now that it's fully configured and ready for inference
         if ctx['cache_context']['dit_cache'] and not ctx['cache_context']['cached_dit']:
             runner.dit._model_name = ctx['cache_context']['dit_model']
