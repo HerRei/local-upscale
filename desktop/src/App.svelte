@@ -866,6 +866,7 @@
     path: string,
     run: () => Promise<unknown>,
   ): Promise<void> {
+    clearActionError();
     clearResultOpenerError();
     try {
       await run();
@@ -879,7 +880,7 @@
         resultOpenerTimer = setTimeout(clearResultOpenerError, OPENER_FEEDBACK_MS);
         return;
       }
-      showModal(title, String(error));
+      reportError(title, error, { context: path ? `File: ${path}` : undefined });
     }
   }
 
@@ -6179,12 +6180,13 @@
       selecting = { id, before: Infinity };
       showSelected(id);
     }
+    clearActionError();
     try {
       await api.selectMedia(id);
     } catch (error) {
       if (selecting?.id === id) selecting = undefined;
       if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
-      showModal('Could not select the item', String(error));
+      reportError('Could not select the item', error);
       // `before` is what the window showed, which an earlier click may have guessed: the
       // host says what is selected.
       void refresh();
@@ -6319,31 +6321,34 @@
 
   async function addEditReferences(): Promise<void> {
     if (!api.isTauri()) return;
+    clearActionError();
     try {
       await api.chooseEditReferences();
     } catch (error) {
-      showModal('Could not add reference images', errorMessageText(error));
+      reportError('Could not add reference images', error);
       return;
     }
     await refresh();
   }
 
   async function removeEditReferences(ids: string[]): Promise<void> {
+    clearActionError();
     try {
       await api.removeEditReferences(ids);
     } catch (error) {
-      showModal('Could not remove reference images', errorMessageText(error));
+      reportError('Could not remove reference images', error);
       return;
     }
     await refresh();
   }
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
+    clearActionError();
     if (canDropEditReference && pointOverComposer(position)) {
       try {
         await api.addEditReferences(paths);
       } catch (error) {
-        showModal('Could not add reference images', errorMessageText(error));
+        reportError('Could not add reference images', error);
         return;
       }
       await refresh();
@@ -6382,7 +6387,7 @@
         await api.addMedia(filePaths, false);
       }
     } catch (error) {
-      showModal('Could not add dropped files', errorMessageText(error));
+      reportError('Could not add dropped files', error);
       return;
     }
     if (questions.length) {
@@ -6399,8 +6404,11 @@
   }
 
   async function addFiles(replace = false): Promise<void> {
+    clearActionError();
     if (!api.isTauri()) {
-      showModal('Desktop runtime required', 'Run “npm run tauri dev” to choose local media.');
+      reportError('Desktop runtime required', '', {
+        message: 'Run “npm run tauri dev” to choose local media.',
+      });
       return;
     }
     const duringRun = runBusy;
@@ -6409,7 +6417,7 @@
       if (!paths.length) return;
       await api.addMedia(paths, replace);
     } catch (error) {
-      showModal('Could not add files', errorMessageText(error));
+      reportError('Could not add files', error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6482,7 +6490,7 @@
         );
       }
     } catch (error) {
-      showModal('Could not add the folder', errorMessageText(error));
+      reportError('Could not add the folder', error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6540,7 +6548,7 @@
         }
       }
     } catch (error) {
-      showModal('Could not add the folder', errorMessageText(error));
+      reportError('Could not add the folder', error);
       return;
     }
     if (!duringRun && !runBusy) {
@@ -6553,17 +6561,17 @@
 
   /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
   async function openImageSequence(firstFrame: boolean): Promise<void> {
+    clearActionError();
     if (!snapshot.engine?.features.includes(SEQUENCE_INPUT_FEATURE)) {
-      showModal(
-        'Could not open the image sequence',
-        'This engine cannot open image sequences. Update LocalSR.',
-      );
+      reportError('Could not open the image sequence', '', {
+        message: 'This engine cannot open image sequences. Update LocalSR.',
+      });
       return;
     }
     try {
       await api.importImageSequence(firstFrame);
     } catch (error) {
-      showModal('Could not open the image sequence', String(error));
+      reportError('Could not open the image sequence', error);
       return;
     }
     mainTab = 'preview';
@@ -6574,20 +6582,22 @@
 
   /** Sets the rate an image sequence is read at; the host probes it again. */
   async function setSequenceRate(mediaId: string, fps: number | null): Promise<void> {
+    clearActionError();
     try {
       await api.setImageSequenceFps(mediaId, fps);
     } catch (error) {
-      showModal('Could not set the rate', String(error));
+      reportError('Could not set the rate', error);
     }
     await refresh();
   }
 
   async function chooseOutput(): Promise<void> {
+    clearActionError();
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
     } catch (error) {
-      showModal('Could not choose the folder', String(error));
+      reportError('Could not choose the folder', error);
     }
   }
 
@@ -7143,7 +7153,7 @@
     },
     keepBenchmarkModelsUsed,
     refresh,
-    showModal,
+    reportError,
   });
   $: sectionOffered = sectionPreview.isOffered(selectedMedia, settings);
   $: sectionJob = sectionPreview.jobFor(sectionRun, snapshot);
@@ -7844,7 +7854,7 @@
       patchOn,
     }),
     refresh,
-    showModal,
+    reportError,
     updateSettings,
     onMainTab: (tab) => (mainTab = tab),
     onPage: (next) => (page = next),
@@ -8073,7 +8083,7 @@
       }
       return picked;
     } catch (error) {
-      showModal('Could not choose the folder', String(error));
+      reportError('Could not choose the folder', error);
       return null;
     } finally {
       pickingStartFolder = false;
@@ -9314,6 +9324,7 @@
   /** Saves a copy of the shown result under a chosen name and folder via the native save panel. */
   async function saveResultAs(): Promise<void> {
     if (!canSaveResultAs || savingResultCopy) return;
+    clearActionError();
     const path = selectedOutputPath;
     const context = `${selectedMedia?.id ?? ''}|${path}`;
     savingResultCopy = true;
@@ -9326,7 +9337,9 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
-      showModal('Could not save the copy', String(error));
+      reportError('Could not save the copy', error, {
+        context: path ? `File: ${path}` : undefined,
+      });
     } finally {
       savingResultCopy = false;
     }
@@ -9335,11 +9348,14 @@
   /** The result on screen becomes an input: it is added (or found) on the host and selected here. */
   async function useResultAsInput(): Promise<void> {
     if (!resultActionsVisible || !selectedOutputPath) return;
+    clearActionError();
     let id: string;
     try {
       id = await api.useResultAsInput(selectedOutputPath);
     } catch (error) {
-      showModal('Could not use the result as input', String(error));
+      reportError('Could not use the result as input', error, {
+        context: selectedOutputPath ? `File: ${selectedOutputPath}` : undefined,
+      });
       return;
     }
     await refresh();
@@ -9383,14 +9399,15 @@
   }
 
   async function removeMedia(id: string): Promise<void> {
+    clearActionError();
     if (
       inflightMediaIds.has(id) ||
       beingWorkedOn(snapshot.jobs, id, snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds)
     ) {
-      showModal('Could not remove the item', CANNOT_REMOVE);
+      reportError('Could not remove the item', '', { message: CANNOT_REMOVE });
       return;
     }
-    await attempt('Could not remove the item', async () => {
+    try {
       if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
       await api.removeMedia(id);
       settingsHistory = pruneMedia(settingsHistory, id);
@@ -9399,25 +9416,31 @@
       pairChoices = without(pairChoices, id);
       await refresh();
       ensureTaskMatchesSelection();
-    });
+    } catch (error) {
+      reportError('Could not remove the item', error);
+    }
   }
 
   async function removeQueuedJob(jobId: string, _mediaId: string): Promise<void> {
-    await attempt('Could not take the item out of the queue', async () => {
+    clearActionError();
+    try {
       await api.removeQueued(jobId);
       queueMutationVersion += 1;
       await refresh();
-    });
+    } catch (error) {
+      reportError('Could not take the item out of the queue', error);
+    }
   }
 
   async function reorderQueueJobs(jobIds: string[]): Promise<string[]> {
+    clearActionError();
     try {
       const order = await api.reorderQueue(jobIds);
       queueMutationVersion += 1;
       await refresh();
       return order;
     } catch (error) {
-      showModal('Could not reorder the queue', errorMessageText(error));
+      reportError('Could not reorder the queue', error);
       await refresh();
       return [];
     }
@@ -9435,11 +9458,15 @@
     modalConfirm = {
       label: 'Clear',
       titleFor,
-      run: () =>
-        attempt('Could not clear the list', async () => {
+      run: async () => {
+        clearActionError();
+        try {
           await api.clearMedia();
           await refresh();
-        }),
+        } catch (error) {
+          reportError('Could not clear the list', error);
+        }
+      },
     };
   }
 
@@ -9698,14 +9725,18 @@
       label: 'Clear',
       titleFor,
       countOf: outputTotal,
-      run: () =>
-        attempt('Could not clear the outputs', async () => {
+      run: async () => {
+        clearActionError();
+        try {
           await api.clearResults();
           setComparePicks([]);
           unpinResults(snapshot.media.map((media) => media.id));
           await refresh();
           await loadBulkHistories(bulkKey);
-        }),
+        } catch (error) {
+          reportError('Could not clear the outputs', error);
+        }
+      },
     };
   }
 
@@ -9814,7 +9845,14 @@
 
   const statusBarActions: StatusBarActions = {
     openDownloadLibrary: (modelId) => openLibrary('browse', undefined, modelId),
-    revealSavedCopy: () => attempt('Could not show the saved copy', () => api.revealSavedCopy()),
+    revealSavedCopy: async () => {
+      clearActionError();
+      try {
+        await api.revealSavedCopy();
+      } catch (error) {
+        reportError('Could not show the saved copy', error);
+      }
+    },
     openDownloadPage: () =>
       attempt('Could not open the download page', () => api.openDownloadPage()),
     retryEngine,

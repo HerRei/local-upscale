@@ -8680,9 +8680,10 @@ describe('Comparing saved results', () => {
       const user = await mountWith(snapshot);
       await openMore(user);
       await user.click(await screen.findByRole('menuitem', { name: 'Use as input' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not use the result as input')).toBeTruthy();
-      expect(within(dialog).getByText(/output path was not authorized/)).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not use the result as input');
+      expect(alert.textContent).toContain('output path was not authorized');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -8819,17 +8820,18 @@ describe('Comparing saved results', () => {
       await user.click(screen.getByRole('button', { name: 'Upscale' }));
       await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
 
-      // Host failure opens the Could not save the copy dialog.
+      // Host failure surfaces a Level 2 status-bar alert with Details on demand.
       api.saveResultAs.mockRejectedValueOnce(
         'That is the result itself. Choose another name or folder.',
       );
       await user.click(screen.getByRole('button', { name: 'More actions' }));
       await user.click(screen.getByRole('menuitem', { name: 'Save as…' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Could not save the copy')).toBeTruthy();
-      expect(
-        within(dialog).getByText(/That is the result itself\. Choose another name or folder\./),
-      ).toBeTruthy();
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Could not save the copy');
+      expect(alert.textContent).toContain(
+        'That is the result itself. Choose another name or folder.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('ignores file.save-result-as when no eligible result is on screen', async () => {
@@ -9614,7 +9616,7 @@ function dropFiles(paths: string[]): void {
 }
 
 describe('Dialogs and refused host calls', () => {
-  it('a dialog opened over the Clear question replaces it, buttons included', async () => {
+  it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
@@ -9622,11 +9624,11 @@ describe('Dialogs and refused host calls', () => {
     api.addMedia.mockRejectedValueOnce('The file type is not supported.');
     dropFiles(['/x/bad.xyz']);
     await waitFor(() =>
-      expect(screen.getByRole('dialog').textContent).toContain('Could not add dropped files'),
+      expect(screen.getByRole('alert').textContent).toContain('Could not add dropped files'),
     );
-    const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.queryByRole('button', { name: 'Clear' })).toBeNull();
-    expect(dialog.getByRole('button', { name: 'OK' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('The file type is not supported.');
+    expect(screen.getByRole('dialog').textContent).toContain('Clear all 2 items');
+    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'OK' })).toBeNull();
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 
@@ -9721,8 +9723,9 @@ describe('Dialogs and refused host calls', () => {
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('queue'));
-    expect(screen.getByRole('dialog').textContent).toContain('Could not clear the list');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('queue'));
+    expect(screen.getByRole('alert').textContent).toContain('Could not clear the list');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('keeps the keyboard in the list when the focused Remove button goes with its row', async () => {
@@ -9772,8 +9775,9 @@ describe('Dialogs and refused host calls', () => {
   describe('when the host refuses what the user asked for', () => {
     const refusal = 'unsupported media file type';
     const shown = async (title: string) => {
-      await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain(title));
-      expect(screen.getByRole('dialog').textContent).toContain(refusal);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(title));
+      expect(screen.getByRole('alert').textContent).toContain(refusal);
+      expect(screen.queryByRole('dialog')).toBeNull();
     };
 
     it('says so for Add Media…', async () => {
@@ -9824,12 +9828,13 @@ describe('Dialogs and refused host calls', () => {
         ),
       );
       await user.click(screen.getAllByRole('button', { name: 'Add files…' })[0]);
-      const pickerDialog = await screen.findByRole('dialog', { name: 'Could not add files' });
-      expect(
-        within(pickerDialog).getByText(
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toContain(
           'a.heic, b.heic, c.heic, and 2 more are HEIC photos, which LocalSR cannot read on Linux.',
         ),
-      ).toBeTruthy();
+      );
+      expect(screen.getByRole('alert').textContent).toContain('Could not add files');
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('says so for Add folder…', async () => {
@@ -9839,7 +9844,6 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not add the folder');
       api.chooseMediaFolder.mockResolvedValueOnce({ paths: ['/x/a.png'], outputDirectory: '/x' });
       api.addMedia.mockRejectedValueOnce(refusal);
-      await user.click(screen.getByRole('button', { name: 'OK' }));
       await user.click(screen.getByRole('button', { name: 'Add folder…' }));
       await shown('Could not add the folder');
       expect(api.saveSettings).not.toHaveBeenCalledWith(
@@ -9894,7 +9898,6 @@ describe('Dialogs and refused host calls', () => {
       api.openResult.mockRejectedValueOnce(refusal);
       await user.click(screen.getByRole('button', { name: 'Open' }));
       await shown('Could not open the result');
-      await user.click(screen.getByRole('button', { name: 'OK' }));
       api.revealResult.mockRejectedValueOnce(refusal);
       await user.click(screen.getByRole('button', { name: /^Show in / }));
       await shown('Could not show the result');
@@ -21446,10 +21449,9 @@ describe('Image sequence as a video', () => {
   it('an engine that cannot open a sequence says so and calls nothing', async () => {
     await mountWith(sequenceSnapshot({}, false));
     await chooseMenuItem('file.open-sequence-folder');
-    const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText(/This engine cannot open image sequences\. Update LocalSR\./),
-    ).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('This engine cannot open image sequences. Update LocalSR.');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.importImageSequence).not.toHaveBeenCalled();
   });
 
@@ -21459,9 +21461,10 @@ describe('Image sequence as a video', () => {
     );
     await mountWith(sequenceSnapshot());
     await chooseMenuItem('file.open-sequence-frame');
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
-    expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not open the image sequence');
+    expect(alert.textContent).toContain('Wait for the current queue to finish');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('disables frame interpolation options with PNG 16-bit sequence and blocks Start when both are set', async () => {
@@ -23594,11 +23597,12 @@ describe('ui3 fixes', () => {
     const removeBtn = screen.getByRole('button', { name: 'Remove two_faces.jpg' });
     expect(removeBtn.getAttribute('aria-disabled')).toBe('true');
     await user.click(removeBtn);
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('Could not remove the item');
-    expect(dialog.textContent).toContain(
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not remove the item');
+    expect(alert.textContent).toContain(
       'Cannot remove while it is running. Cancel the run instead.',
     );
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.removeMedia).not.toHaveBeenCalled();
   });
 });

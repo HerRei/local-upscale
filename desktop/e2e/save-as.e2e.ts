@@ -56,7 +56,9 @@ test.describe('Save as', () => {
     await expect(bar.getByRole('menuitem', { name: 'Save as…' })).toHaveCount(0);
   });
 
-  test('shows nothing when cancelled and opens a dialog on failure', async ({ page }) => {
+  test('shows nothing when cancelled and reports failure inline with Details on demand', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...withOutputs,
       worker: 'ready',
@@ -75,12 +77,18 @@ test.describe('Save as', () => {
       finished: true,
       saveAs: { fail: 'That is the result itself. Choose another name or folder.' },
     });
-    await page.locator('.status-bar').getByRole('button', { name: 'More actions' }).click();
-    await page.locator('.status-bar').getByRole('menuitem', { name: 'Save as…' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('Could not save the copy');
+    const bar2 = page.locator('.status-bar');
+    await bar2.getByRole('button', { name: 'More actions' }).click();
+    await bar2.getByRole('menuitem', { name: 'Save as…' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const alert = bar2.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('Could not save the copy');
+    await expect(alert).toContainText('That is the result itself. Choose another name or folder.');
+    await bar2.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Could not save the copy' });
     await expect(dialog).toContainText('That is the result itself. Choose another name or folder.');
+    await expect(dialog.getByRole('button', { name: 'Copy details' })).toBeVisible();
   });
 
   test('runs via the File menu event (Ctrl+Shift+S) and does nothing without a result', async ({

@@ -5,6 +5,7 @@
  */
 import * as api from './api';
 import { formatBytes } from './format';
+import { plainError } from './plainError';
 import { measurementAnnouncement } from './improveEstimate';
 import { stageTargets, type PendingDownloads, type StageTarget } from './plan';
 import type {
@@ -84,7 +85,7 @@ interface SectionPreviewDeps {
   waitForPlan: () => Promise<void>;
   keepBenchmarkModelsUsed: (ids: (string | undefined)[]) => void;
   refresh: () => Promise<void>;
-  showModal: (title: string, message: string) => void;
+  reportError: (title: string, error: unknown) => void;
   clearMeasurement?: () => void;
   api?: SectionPreviewApi;
 }
@@ -368,9 +369,9 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
       const currentRun = getRun();
       if (currentRun && job) setRun({ ...currentRun, jobId: job.id });
     } catch (error) {
-      // The host's own sentence, as it is.
+      // Plain error text without raw code prefixes.
       const currentRun = getRun();
-      if (currentRun) setRun({ ...currentRun, failure: String(error).replace(/^Error: /, '') });
+      if (currentRun) setRun({ ...currentRun, failure: plainError(error).message });
     } finally {
       deps.setStartingJob(false);
     }
@@ -385,7 +386,7 @@ export function createSectionPreview(deps: SectionPreviewDeps) {
     try {
       await cancelJobsForMedia(media);
     } catch (error) {
-      deps.showModal('Could not stop the preview', String(error));
+      deps.reportError('Could not stop the preview', error);
     }
   }
 
