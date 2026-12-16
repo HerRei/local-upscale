@@ -474,6 +474,71 @@ def chunk_vae_attention(vae: nn.Module, chunk: int = VAE_ATTENTION_CHUNK) -> Non
             module.set_processor(ChunkedVAEAttention(chunk))
 
 
+def _fused_group_silu(x: torch.Tensor, norm: nn.GroupNorm, act: nn.Module) -> torch.Tensor:
+    if x.device.type == "mps":
+        from localsr.core.metal_kernels import metal_group_silu
+
+        out = metal_group_silu(x, norm.weight, norm.bias, norm.num_groups, norm.eps)
+        if out is not None:
+            return out
+    elif x.device.type == "cuda":
+        from localsr.core.triton_kernels import triton_group_silu
+
+        out = triton_group_silu(x, norm.weight, norm.bias, norm.num_groups, norm.eps)
+        if out is not None:
+            return out
+    return act(norm(x))
+
+
+def _make_fused_resnet_forward(original):
+    def _forward(self, input_tensor: torch.Tensor, temb=None, *args, **kwargs):
+        if temb is not None or args or kwargs or self.training or torch.is_grad_enabled():
+            return original(input_tensor, temb, *args, **kwargs)
+        hidden_states = _fused_group_silu(input_tensor, self.norm1, self.nonlinearity)
+        hidden_states = self.conv1(hidden_states)
+        hidden_states = _fused_group_silu(hidden_states, self.norm2, self.nonlinearity)
+        hidden_states = self.conv2(self.dropout(hidden_states))
+        if self.conv_shortcut is not None:
+            input_tensor = self.conv_shortcut(input_tensor)
+        out = input_tensor + hidden_states
+        if self.output_scale_factor != 1.0:
+            out = out / self.output_scale_factor
+        return out
+
+    return _forward
+
+
+def fuse_vae_group_norm_silu(vae: nn.Module) -> int:
+    """Fuse ``GroupNorm -> SiLU`` inside FLUX VAE ``ResnetBlock2D`` layers on MPS/Triton.
+
+    Patches only ``ResnetBlock2D.forward`` (leaving ``norm1``/``norm2``/``nonlinearity``
+    attributes intact so ``lowmem.py`` strip-aware banded GroupNorm is completely unaffected).
+    Returns the number of blocks wrapped.
+    """
+    import types
+
+    from diffusers.models.resnet import ResnetBlock2D
+
+    wrapped = 0
+    for module in vae.modules():
+        if not (
+            isinstance(module, ResnetBlock2D)
+            and module.time_emb_proj is None
+            and module.upsample is None
+            and module.downsample is None
+            and isinstance(module.nonlinearity, nn.SiLU)
+            and isinstance(module.norm1, nn.GroupNorm)
+            and isinstance(module.norm2, nn.GroupNorm)
+        ):
+            continue
+        if getattr(module, "_localsr_group_silu_fused", False):
+            continue
+        module.forward = types.MethodType(_make_fused_resnet_forward(module.forward), module)
+        module._localsr_group_silu_fused = True
+        wrapped += 1
+    return wrapped
+
+
 def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.Module:
     """The FLUX.1-schnell AutoencoderKL of the bundle."""
     from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
@@ -484,6 +549,7 @@ def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.M
     # The same result as the release's attention, with a quarter of its score matrix at a time:
     # on an M1 Pro this took the peak of a 1024 px tile from 13.3 to 11.5 GB.
     chunk_vae_attention(vae)
+    fuse_vae_group_norm_silu(vae)
     return vae.to(device=device, dtype=dtype).requires_grad_(False).eval()
 
 

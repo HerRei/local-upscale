@@ -23,6 +23,7 @@ from ....common.distributed.advanced import get_sequence_parallel_world_size
 from ....common.logger import get_logger
 from .causal_inflation_lib import (
     InflatedCausalConv3d,
+    causal_norm_silu_wrapper,
     causal_norm_wrapper,
     init_causal_conv3d,
     remove_head,
@@ -305,12 +306,10 @@ class ResnetBlock3D(ResnetBlock2D):
         assert memory_state != MemoryState.UNSET
         hidden_states = input_tensor
 
-        hidden_states = causal_norm_wrapper(self.norm1, hidden_states)
-        hidden_states = self.nonlinearity(hidden_states)
+        hidden_states = causal_norm_silu_wrapper(self.norm1, self.nonlinearity, hidden_states)
         hidden_states = self.conv1(hidden_states, memory_state=memory_state)
 
-        hidden_states = causal_norm_wrapper(self.norm2, hidden_states)
-        hidden_states = self.nonlinearity(hidden_states)
+        hidden_states = causal_norm_silu_wrapper(self.norm2, self.nonlinearity, hidden_states)
         hidden_states = self.dropout(hidden_states)
         hidden_states = self.conv2(hidden_states, memory_state=memory_state)
 
@@ -581,8 +580,7 @@ class Encoder3D(nn.Module):
         sample = self.mid_block(sample, memory_state=memory_state)
 
         # post-process
-        sample = causal_norm_wrapper(self.conv_norm_out, sample)
-        sample = self.conv_act(sample)
+        sample = causal_norm_silu_wrapper(self.conv_norm_out, self.conv_act, sample)
         sample = self.conv_out(sample, memory_state=memory_state)
 
         return sample
@@ -698,8 +696,7 @@ class Decoder3D(nn.Module):
             )
 
         # post-process
-        sample = causal_norm_wrapper(self.conv_norm_out, sample)
-        sample = self.conv_act(sample)
+        sample = causal_norm_silu_wrapper(self.conv_norm_out, self.conv_act, sample)
         sample = self.conv_out(sample, memory_state=memory_state)
 
         return sample

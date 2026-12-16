@@ -47,6 +47,7 @@ from localsr.core.preparation import (
 )
 from localsr.core.rocm_env import configure_rocm_env
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
+from localsr.core.triton_runtime import configure_triton_cache
 from localsr.protocol.messages import (
     MIN_PROTOCOL_VERSION,
     PROTOCOL_VERSION,
@@ -137,8 +138,10 @@ def _flush_cuda_cache_if_loaded() -> None:
         pass
 
 
-# Configure ROCm AOTriton/MIOpen defaults before torch or MIOpen load.
+# Configure ROCm AOTriton/MIOpen defaults and persistent Linux Triton/Inductor caches
+# before torch or MIOpen load.
 configure_rocm_env()
+configure_triton_cache()
 
 if TYPE_CHECKING:
     import numpy as np

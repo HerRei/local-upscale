@@ -33,6 +33,7 @@ from ....common.distributed.advanced import get_sequence_parallel_world_size
 from ....common.logger import get_logger
 from .causal_inflation_lib import (
     InflatedCausalConv3d,
+    causal_norm_silu_wrapper,
     causal_norm_wrapper,
     init_causal_conv3d,
     mps_conv3d_as_conv2d,
@@ -137,8 +138,11 @@ class Upsample3D(Upsample2D):
             def upscale_and_rearrange():
                 # Modified for LocalSR: avoid slow MPS Conv3d on 1x1x1 upscale_conv.
                 if (
-                    _causal_inflation_lib.MPS_CONV3D_AS_CONV2D
-                    and hidden_states[i].device.type == "mps"
+                    (
+                        _causal_inflation_lib.MPS_CONV3D_AS_CONV2D
+                        and hidden_states[i].device.type == "mps"
+                    )
+                    or _causal_inflation_lib.CONV3D_AS_CONV2D_FORCE
                 ):
                     temp = mps_conv3d_as_conv2d(
                         hidden_states[i],
@@ -328,12 +332,13 @@ class ResnetBlock3D(ResnetBlock2D):
     ):
         hidden_states = input_tensor
 
-        hidden_states = causal_norm_wrapper(self.norm1, hidden_states)
         hidden_states = retry_on_oom(
+            causal_norm_silu_wrapper,
+            self.norm1,
             self.nonlinearity,
             hidden_states,
             debug=getattr(self, 'debug', None),
-            operation_name="ResnetBlock3D.nonlinearity"
+            operation_name="ResnetBlock3D.norm1_nonlinearity"
         )
 
         if self.upsample is not None:
@@ -358,13 +363,13 @@ class ResnetBlock3D(ResnetBlock2D):
         if temb is not None and self.time_embedding_norm == "default":
             hidden_states = hidden_states + temb
 
-        hidden_states = causal_norm_wrapper(self.norm2, hidden_states)
-
         if temb is not None and self.time_embedding_norm == "scale_shift":
+            hidden_states = causal_norm_wrapper(self.norm2, hidden_states)
             scale, shift = torch.chunk(temb, 2, dim=1)
             hidden_states = hidden_states * (1 + scale) + shift
-
-        hidden_states = self.nonlinearity(hidden_states)
+            hidden_states = self.nonlinearity(hidden_states)
+        else:
+            hidden_states = causal_norm_silu_wrapper(self.norm2, self.nonlinearity, hidden_states)
 
         hidden_states = self.dropout(hidden_states)
         hidden_states = self.conv2(hidden_states, memory_state=memory_state)
@@ -864,8 +869,7 @@ class Encoder3D(nn.Module):
             sample = self.mid_block(sample, memory_state=memory_state)
 
         # post-process
-        sample = causal_norm_wrapper(self.conv_norm_out, sample)
-        sample = self.conv_act(sample)
+        sample = causal_norm_silu_wrapper(self.conv_norm_out, self.conv_act, sample)
         sample = self.conv_out(sample, memory_state=memory_state)
 
         return sample
@@ -1043,8 +1047,7 @@ class Decoder3D(nn.Module):
                 sample = up_block(sample, latent_embeds, memory_state=memory_state)
 
         # post-process
-        sample = causal_norm_wrapper(self.conv_norm_out, sample)
-        sample = self.conv_act(sample)
+        sample = causal_norm_silu_wrapper(self.conv_norm_out, self.conv_act, sample)
         sample = self.conv_out(sample, memory_state=memory_state)
 
         return sample
