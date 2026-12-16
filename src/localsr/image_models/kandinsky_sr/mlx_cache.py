@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import json
+import math
 import os
 import tempfile
 import threading
@@ -13,18 +14,75 @@ from pathlib import Path
 
 import gguf
 import mlx.core as mx
-import torch
+import numpy as np
 from safetensors import safe_open
 
 from localsr.core.disk_space import require_room
 
-from .engine import GGUF_ARCHITECTURE, _empty_transformer, _expected_shapes
 from .mlx_dit import GROUP_SIZE, quantize_linear
 from .transformer import TransformerConfig, keeps_fp32
 
+GGUF_ARCHITECTURE = "kandinsky-imagesr"
 # Increase when packing, tensor types, or the rotation change.
 CACHE_VERSION = 1
 CONVERSION_CACHE_LIMIT = 512 * 2**20
+_Q8_BLOCK = 32
+_Q8_BLOCK_BYTES = 2 + _Q8_BLOCK
+_EVAL_BATCH = 8
+
+
+def _fast_q8_convert_enabled() -> bool:
+    return os.environ.get("LOCALSR_MLX_FAST_Q8_CONVERT", "1").strip() != "0"
+
+
+def _expected_layout(config: TransformerConfig) -> tuple[dict[str, tuple[int, ...]], set[str]]:
+    """Analytical tensor shapes & linear weight names matching KandinskyImageSRBakedTransformer,
+    without importing Diffusers or instantiating PyTorch modules."""
+    patch_elems = math.prod(config.patch_size)
+    n_t = len(config.baked_timesteps)
+    dim = config.model_dim
+    ff = config.ff_dim
+    head = config.head_dim
+    shapes: dict[str, tuple[int, ...]] = {
+        "time_embed_table": (n_t, config.time_dim),
+        "visual_embeddings.in_layer.weight": (dim, config.in_visual_dim * patch_elems),
+        "visual_embeddings.in_layer.bias": (dim,),
+        "out_layer.modulation.out_layer.weight": (2 * dim, config.time_dim),
+        "out_layer.modulation.out_layer.bias": (2 * dim,),
+        "out_layer.out_layer.weight": (config.out_visual_dim * patch_elems, dim),
+        "out_layer.out_layer.bias": (config.out_visual_dim * patch_elems,),
+    }
+    linears: set[str] = {
+        "visual_embeddings.in_layer.weight",
+        "out_layer.modulation.out_layer.weight",
+        "out_layer.out_layer.weight",
+    }
+    for idx in range(config.num_visual_blocks):
+        p = f"visual_transformer_blocks.{idx}"
+        shapes[f"{p}.visual_modulation_table"] = (n_t, 6 * dim)
+        shapes[f"{p}.xattn_bias_table"] = (n_t, dim)
+        for proj in ("to_query", "to_key", "to_value", "out_layer"):
+            w = f"{p}.self_attention.{proj}.weight"
+            shapes[w] = (dim, dim)
+            shapes[f"{p}.self_attention.{proj}.bias"] = (dim,)
+            linears.add(w)
+        shapes[f"{p}.self_attention.query_norm.weight"] = (head,)
+        shapes[f"{p}.self_attention.key_norm.weight"] = (head,)
+        w_in = f"{p}.feed_forward.in_layer.weight"
+        w_out = f"{p}.feed_forward.out_layer.weight"
+        shapes[w_in] = (ff, dim)
+        shapes[w_out] = (dim, ff)
+        linears.add(w_in)
+        linears.add(w_out)
+    return shapes, linears
+
+
+def _dequantize_q8_mlx(raw_data, shape: tuple[int, ...]) -> mx.array:
+    """Dequantize GGUF Q8_0 blocks directly on Apple Silicon GPU in float32 (exact gguf parity)."""
+    raw = np.asarray(raw_data, dtype=np.uint8).reshape(-1, _Q8_BLOCK_BYTES)
+    scales = mx.array(np.ascontiguousarray(raw[:, :2]).view(np.float16)).astype(mx.float32)
+    quants = mx.array(np.ascontiguousarray(raw[:, 2:]).view(np.int8)).astype(mx.float32)
+    return (quants * scales).reshape(shape)
 
 
 def _fingerprint(source: Path) -> str:
@@ -64,38 +122,58 @@ def _convert(
     if architecture is None or architecture.contents() != GGUF_ARCHITECTURE:
         raise ValueError(f"{source.name} is not a Kandinsky ImageSR GGUF file.")
 
-    model = _empty_transformer(config)
-    expected = _expected_shapes(model)
+    expected, linear_weights = _expected_layout(config)
     if {entry.name for entry in reader.tensors} != expected.keys():
         raise ValueError("The GGUF tensor names do not match the ImageSR transformer.")
 
     q8 = gguf.GGMLQuantizationType.Q8_0
+    fast_q8 = _fast_q8_convert_enabled()
     quantized_count = 0
     weights: dict[str, mx.array] = {}
+    pending_eval: list[mx.array] = []
     for index, entry in enumerate(reader.tensors):
         _cancelled(cancel_event)
         if status is not None and index % 25 == 0:
-            status(f"Converting Kandinsky ImageSR weights for MLX ({index}/{len(expected)})")
+            pct = int(100 * index / max(1, len(expected)))
+            status(f"Preparing for this Mac (once) · {pct}%")
         name = entry.name
-        if tuple(reversed(entry.shape)) != expected[name]:
+        shape = expected[name]
+        if tuple(reversed(entry.shape)) != shape:
             raise ValueError(f"The GGUF tensor {name!r} has the wrong shape.")
         if entry.tensor_type == q8:
-            owner, _, param = name.rpartition(".")
-            if param != "weight" or not isinstance(model.get_submodule(owner), torch.nn.Linear):
+            if name not in linear_weights:
                 raise ValueError(f"The GGUF tensor {name!r} is not a linear layer's weight.")
-            converted = quantize_linear(owner, mx.array(gguf.dequantize(entry.data, q8)))
-            mx.eval(*converted.values())
+            owner = name.removesuffix(".weight")
+            dequant = (
+                _dequantize_q8_mlx(entry.data, shape)
+                if fast_q8
+                else mx.array(gguf.dequantize(entry.data, q8))
+            )
+            converted = quantize_linear(owner, dequant)
             weights.update(converted)
             quantized_count += 1
+            if fast_q8:
+                pending_eval.extend(converted.values())
+                if quantized_count % _EVAL_BATCH == 0:
+                    mx.eval(*pending_eval)
+                    pending_eval.clear()
+            else:
+                mx.eval(*converted.values())
         elif entry.tensor_type in (gguf.GGMLQuantizationType.F16, gguf.GGMLQuantizationType.F32):
             dtype = mx.float32 if keeps_fp32(name) else mx.bfloat16
             if name.endswith(".visual_modulation_table"):
                 dtype = mx.bfloat16
             plain = mx.array(entry.data).astype(dtype)
-            mx.eval(plain)
             weights[name] = plain
+            if fast_q8:
+                pending_eval.append(plain)
+            else:
+                mx.eval(plain)
         else:
             raise ValueError(f"The GGUF tensor {name!r} uses an unsupported type.")
+    if pending_eval:
+        mx.eval(*pending_eval)
+        pending_eval.clear()
     if not quantized_count:
         raise ValueError("The GGUF file has no Q8_0 weights to convert.")
     return weights

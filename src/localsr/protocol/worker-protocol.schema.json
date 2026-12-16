@@ -215,7 +215,11 @@
                 "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
                 "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
                 "neural_engine": { "type": "boolean" },
-                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+                "install_prepare": { "type": "boolean" },
+                "model_id": { "type": ["string", "null"] },
+                "model_kind": { "type": ["string", "null"] },
+                "bundle_dir": { "type": ["string", "null"] }
               },
               "additionalProperties": false
             }
@@ -908,6 +912,7 @@
                 "log",
                 "warning",
                 "engine_status",
+                "model_prepare_progress",
                 "job_completed",
                 "job_cancelled",
                 "job_failed",

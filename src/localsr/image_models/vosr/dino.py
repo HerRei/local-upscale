@@ -6,6 +6,7 @@ LocalSR uses plain PyTorch layers and retains the first 18 blocks only.
 """
 
 import math
+import os
 
 import torch
 import torch.nn as nn
@@ -25,7 +26,13 @@ class PatchEmbed(nn.Module):
 class LayerScale(nn.Module):
     def __init__(self, dim, init_values: float = 1.0):
         super().__init__()
-        self.gamma = nn.Parameter(init_values * torch.ones(dim))
+        if (
+            os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() != "0"
+            and torch.empty(0).device.type == "meta"
+        ):
+            self.gamma = nn.Parameter(torch.empty(dim))
+        else:
+            self.gamma = nn.Parameter(init_values * torch.ones(dim))
 
     def forward(self, x):
         return x * self.gamma

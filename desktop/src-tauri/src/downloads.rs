@@ -186,8 +186,12 @@ pub async fn download_model(
             bundle_model(&catalog, &model_id).is_some_and(|model| model.engine_kind == "flashvsr")
         });
         if is_flashvsr {
-            crate::engine_manager::queue_mlx_component_install_for_flashvsr(state, app);
+            crate::engine_manager::queue_mlx_component_install_for_flashvsr(
+                state.clone(),
+                app.clone(),
+            );
         }
+        crate::commands::trigger_post_download_prepare(&state, &model_id);
     }
     result
 }
@@ -607,7 +611,7 @@ fn check_summed_disk_space_locked(
 }
 
 fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
-    let statuses = {
+    let mut statuses = {
         let downloads = state
             .downloads
             .lock()
@@ -635,6 +639,21 @@ fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
             })
             .collect::<Vec<_>>()
     };
+    if let Ok(preparing) = state.worker.preparing_models.lock() {
+        for (model_id, (progress, _message)) in preparing.iter() {
+            if !statuses.iter().any(|item| item.model_id == *model_id) {
+                statuses.push(ModelDownloadStatus {
+                    model_id: model_id.clone(),
+                    status: "downloading".into(),
+                    progress: *progress,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    phase: "preparing".into(),
+                    received_bytes: 0,
+                });
+            }
+        }
+    }
 
     let mut runtime = state
         .runtime

@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -79,6 +80,7 @@ from localsr.protocol.messages import (
     MediaInfo,
     MediaProbeFailed,
     MediaProbeProgress,
+    ModelPrepareProgress,
     ModelSpeeds,
     PatchCancelled,
     PatchFailed,
@@ -101,7 +103,7 @@ from localsr.protocol.messages import (
     WorkerReady,
     timing_now_ns,
 )
-from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer, request_key
+from localsr.worker.prepare import LIGHT_REQUESTS, RESERVE_BYTES, ModelPreparer, request_key
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
@@ -373,6 +375,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("compare_regions")
     # prepare_request: load the next photo job's model while the engine is idle.
     features.append("model_prepare")
+    # Post-download one-time MLX/Core ML preparation (install_prepare) and extended
+    # prepare-on-select for generative photo and video engines.
+    features.append("model_install_prepare")
+    features.append("model_prepare_extended")
     # A photo job sends result_picture_ready before its job_completed, and a preview_request
     # with its job_id answers with the finished picture (worker/image_job.py).
     features.append("result_picture_ready")
@@ -532,6 +538,12 @@ def _release_engine_under_pressure(engine) -> None:
 # Models stay loaded between jobs so the next one starts at once; after this long
 # without any request they go back to the system.
 IDLE_RELEASE_SECONDS = 600.0
+# Heavy generative/video models prepared in memory release sooner when idle (default 3 min).
+try:
+    HEAVY_IDLE_RELEASE_SECONDS = float(os.environ.get("LOCALSR_HEAVY_IDLE_RELEASE_SECONDS", "180"))
+except ValueError:
+    HEAVY_IDLE_RELEASE_SECONDS = 180.0
+_HEAVY_BACKEND_PREFIXES = ("kandinsky-", "vosr-", "seedvr2", "flashvsr", "rife")
 # How long an exiting engine waits for a prepare to stop: it stops within a step (reading a
 # model's weights is the longest, about a second for a large one).
 PREPARE_EXIT_SECONDS = 3.0
@@ -745,11 +757,178 @@ class WorkerServer:
 
         threading.Thread(target=warm, name="model-warmup", daemon=True).start()
 
+    def _warm_model_kernel(
+        self,
+        model: Any,
+        device: Any,
+        precision: Any,
+        info: Any,
+        *,
+        status: Callable[[str], None] | None = None,
+    ) -> None:
+        """Warm the hottest Metal/MPSGraph/CUDA kernels on a tiny aligned input during prepare."""
+        if os.environ.get("LOCALSR_PREPARE_WARM_KERNELS", "1").strip() == "0":
+            return
+        if model is None:
+            return
+        # Core ML / ONNX descriptors warm inside load_program / session init.
+        if callable(getattr(model, "load_program", None)) or hasattr(model, "fixed_input_shape"):
+            return
+        try:
+            import torch
+
+            in_ch = int(getattr(info, "in_channels", getattr(model, "input_channels", 3)) or 3)
+            min_side = int(getattr(info, "size_requirements_min", 16) or 16)
+            mult = max(1, int(getattr(info, "size_requirements_mult", 16) or 16))
+            side = max(16, min_side)
+            side = ((side + mult - 1) // mult) * mult
+            if side > 128:
+                return
+            if status is not None:
+                status("Warming up")
+            tiny = torch.zeros(1, in_ch, side, side, device=device, dtype=precision)
+            with torch.inference_mode():
+                _ = model(tiny)
+            dev_type = getattr(device, "type", "")
+            if dev_type == "mps" and torch.backends.mps.is_available():
+                torch.mps.synchronize()
+            elif dev_type == "cuda" and torch.cuda.is_available():
+                torch.cuda.synchronize()
+            del tiny
+        except Exception:  # noqa: BLE001 - a real job handles any runtime error itself
+            pass
+
+    def _emit_prepare_progress(
+        self,
+        data: dict,
+        phase: str,
+        progress: float,
+        message: str = "",
+    ) -> None:
+        model_id = str(data.get("model_id") or "")
+        if not model_id:
+            return
+        send_message(
+            ModelPrepareProgress(
+                model_id=model_id,
+                phase=phase,
+                progress=float(progress),
+                message=message,
+                device=str(data.get("device", "")),
+                precision=str(data.get("precision", "auto")),
+                neural_engine=bool(data.get("neural_engine", True)),
+                install_prepare=bool(data.get("install_prepare", False)),
+            )
+        )
+
+    def _prepare_install_once(self, data: dict, stop: threading.Event) -> None:
+        """One-time post-download preparation (MLX cache conversion or Core ML compile)."""
+        model_kind = str(data.get("model_kind") or "spandrel_image")
+        model_id = str(data.get("model_id") or "")
+        bundle_dir = str(data.get("bundle_dir") or data.get("model_path") or "")
+        self._emit_prepare_progress(data, "preparing", 5.0, "Preparing for this Mac, once")
+
+        def _on_status(msg: str) -> None:
+            self.preparer.report_status(msg)
+            pct = 50.0
+            if "%" in msg:
+                for token in msg.replace("%", " ").split():
+                    if token.isdigit():
+                        pct = max(5.0, min(98.0, float(token)))
+                        break
+            self._emit_prepare_progress(data, "preparing", pct, "Preparing for this Mac, once")
+
+        try:
+            if stop.is_set():
+                self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
+                return
+            if model_kind == "kandinsky_sr":
+                import localsr.core.kandinsky_sr as kandinsky_sr
+                from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
+                from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
+
+                photo_model = kandinsky_sr.photo_model(model_id)
+                if photo_model is None or not photo_model.quantized:
+                    self._emit_prepare_progress(data, "skipped", 100.0, "")
+                    return
+                transformer_path, _ = kandinsky_sr.bundle_files(photo_model, Path(bundle_dir))
+                mlx_prepare(
+                    transformer_path,
+                    config=TransformerConfig(),
+                    status=_on_status,
+                    cancel_event=stop,
+                )
+                self._emit_prepare_progress(data, "ready", 100.0, "")
+                return
+            if model_kind == "flashvsr":
+                from localsr.video_models.flashvsr.mlx_cache import prepare_bundle
+
+                prepare_bundle(bundle_dir, status=_on_status, cancel_event=stop)
+                self._emit_prepare_progress(data, "ready", 100.0, "")
+                return
+
+            # Single-file Core ML eligible checkpoint (CNN or Faces)
+            path = str(data["model_path"])
+            adapter = self.model_adapter
+            engine = self.engine
+            try:
+                engine.neural_engine_enabled = True
+                engine.status_callback = _on_status
+                adapter.status_callback = _on_status
+                info = adapter.inspect(path)
+                engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
+                if stop.is_set():
+                    self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
+                    return
+                tile_size = 512 if model_id == "localsr_faces_x1" else int(data["tile_size"])
+                halo = 0 if model_id == "localsr_faces_x1" else int(data["halo"])
+                engine.prepare_tiles(tile_size, halo, path)
+                entry = engine.loaded_entry(path)
+                model = entry[0] if entry is not None else None
+                load_program = getattr(model, "load_program", None)
+                if callable(load_program):
+                    model.set_cancel_event(stop)
+                    try:
+                        load_program()
+                    finally:
+                        model.set_cancel_event(None)
+                self._emit_prepare_progress(data, "ready", 100.0, "")
+            finally:
+                engine.status_callback = None
+                adapter.status_callback = None
+                # Do not hold weights in RAM after an install-time compile.
+                engine.release_model(path)
+                adapter.release()
+                engine.take_notes()
+        except InterruptedError:
+            self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
+            raise
+        except Exception as error:  # noqa: BLE001
+            self._emit_prepare_progress(data, "failed", 0.0, str(error))
+            raise
+
     def _prepare_model(self, data: dict, stop: threading.Event) -> None:
-        """Load the model a photo job with these settings loads, then its Neural Engine
-        program for the job's tile size (a prepare_request; see worker/prepare.py)."""
+        """Load the model a photo/video job with these settings loads, then its Neural Engine
+        program or tiny kernel warm-up (a prepare_request; see worker/prepare.py)."""
         if stop.is_set():
             return
+        if data.get("install_prepare"):
+            self._prepare_install_once(data, stop)
+            return
+        model_kind = str(data.get("model_kind") or "spandrel_image")
+        if model_kind == "kandinsky_sr":
+            self._prepare_kandinsky_sr(data, stop)
+            return
+        if model_kind == "vosr":
+            self._prepare_vosr(data, stop)
+            return
+        if model_kind == "rife":
+            self._prepare_rife(data, stop)
+            return
+        if model_kind in ("seedvr2", "flashvsr"):
+            self._prepare_temporal_video(data, model_kind, stop)
+            return
+
         adapter = self.model_adapter
         approved = adapter.approved_checkpoint
         digest = data.get("approved_checkpoint_sha256")
@@ -761,8 +940,11 @@ class WorkerServer:
             engine.neural_engine_enabled = bool(data["neural_engine"])
             engine.status_callback = self.preparer.report_status
             adapter.status_callback = self.preparer.report_status
+            self.preparer.report_status("Loading model")
             info = adapter.inspect(path)
-            engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
+            loaded_pair = engine.load_model(
+                path, data["device"], data["precision"], info, safe_memory=False
+            )
             if stop.is_set():
                 return
             engine.prepare_tiles(int(data["tile_size"]), int(data["halo"]), path)
@@ -770,18 +952,150 @@ class WorkerServer:
             model = entry[0] if entry is not None else None
             load_program = getattr(model, "load_program", None)
             if callable(load_program):
+                self.preparer.report_status("Preparing for this Mac (once)")
                 # The prepare's stop ends the compile's wait, as a job's Stop ends its own.
                 model.set_cancel_event(stop)
                 try:
                     load_program()
                 finally:
                     model.set_cancel_event(None)
+            elif not stop.is_set() and (isinstance(loaded_pair, tuple) and len(loaded_pair) == 2):
+                device, precision = loaded_pair
+                self._warm_model_kernel(
+                    model, device, precision, info, status=self.preparer.report_status
+                )
+            if not stop.is_set():
+                self._emit_prepare_progress(data, "ready", 100.0, "")
         finally:
             engine.status_callback = None
             adapter.status_callback = None
             adapter.release()
             adapter.approved_checkpoint = approved
             engine.take_notes()
+
+    def _prepare_kandinsky_sr(self, data: dict, stop: threading.Event) -> None:
+        import localsr.core.kandinsky_sr as kandinsky_sr
+
+        model_id = str(data.get("model_id") or "")
+        photo_model = kandinsky_sr.photo_model(model_id)
+        if photo_model is None:
+            return
+        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
+        device = str(data["device"])
+        precision = str(data.get("precision") or "auto")
+        self.preparer.report_status("Loading model")
+        admission = kandinsky_sr.admit(photo_model, device, precision)
+        # Obey lane 131/141/144 plans: only prewarm in memory when resident or MLX fits cleanly.
+        budget, reason = kandinsky_sr.memory_reading(str(admission.device))
+        choice = kandinsky_sr.choose_memory_plan(photo_model, str(admission.device), budget, reason)
+        if not choice.plan.is_resident and not (
+            admission.dtype_name == "bfloat16"
+            and kandinsky_sr._use_mlx(photo_model, str(admission.device), budget)
+        ):
+            return
+        kandinsky_sr.load(
+            self.engine,
+            photo_model,
+            bundle_dir,
+            admission,
+            cancel_event=stop,
+            status=self.preparer.report_status,
+        )
+        if not stop.is_set():
+            self._emit_prepare_progress(data, "ready", 100.0, "")
+
+    def _prepare_vosr(self, data: dict, stop: threading.Event) -> None:
+        import psutil
+
+        import localsr.core.kandinsky_sr as kandinsky_sr
+        import localsr.core.vosr_sr as vosr_sr
+
+        model_id = str(data.get("model_id") or vosr_sr.MODEL_ID)
+        photo_model = vosr_sr.photo_model(model_id)
+        if photo_model is None:
+            return
+        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
+        device = str(data["device"])
+        budget, _ = kandinsky_sr.memory_reading(device)
+        vm = psutil.virtual_memory()
+        plan = vosr_sr.choose_plan(device, budget, vm.available, total_ram=vm.total)
+        # Only prewarm VOSR when resident fits with reserve headroom (never offload on select).
+        if plan.offload or (budget is not None and budget < plan.need_bytes + RESERVE_BYTES):
+            return
+        self.preparer.report_status("Loading model")
+        vosr_sr.load(
+            self.engine,
+            photo_model,
+            bundle_dir,
+            device,
+            1024,
+            1024,
+            cancel_event=stop,
+            status=self.preparer.report_status,
+        )
+        if not stop.is_set():
+            self._emit_prepare_progress(data, "ready", 100.0, "")
+
+    def _prepare_rife(self, data: dict, stop: threading.Event) -> None:
+        import torch
+
+        from localsr.video_models.rife.engine import RifeSynthesizer
+
+        ckpt = Path(str(data["model_path"]))
+        if not ckpt.is_file():
+            return
+        key = str(ckpt)
+        device = str(data["device"])
+        if self.engine.loaded_entry(key) is not None:
+            self._emit_prepare_progress(data, "ready", 100.0, "")
+            return
+        self.preparer.report_status("Loading model")
+        synth = RifeSynthesizer(ckpt, device)
+        if stop.is_set():
+            return
+        if os.environ.get("LOCALSR_PREPARE_WARM_KERNELS", "1").strip() != "0":
+            import numpy as np
+
+            self.preparer.report_status("Warming up")
+            tiny = np.zeros((64, 64, 3), dtype=np.uint8)
+            synth.synthesize(tiny, tiny, [0.5])
+        self.engine.keep_loaded(
+            key,
+            synth,
+            synth.device,
+            torch.float16 if synth.half else torch.float32,
+            "rife",
+        )
+        if not stop.is_set():
+            self._emit_prepare_progress(data, "ready", 100.0, "")
+
+    def _prepare_temporal_video(self, data: dict, model_kind: str, stop: threading.Event) -> None:
+        """Prepare SeedVR2/FlashVSR only when generous free memory fits lane 136/137/145 plans."""
+        import psutil
+
+        bundle_dir = Path(str(data.get("bundle_dir") or data["model_path"]))
+        if not bundle_dir.is_dir():
+            return
+        device = str(data["device"])
+        vm = psutil.virtual_memory()
+        # Require >= 8 GiB free RAM + RESERVE_BYTES before loading multi-GB temporal bundles early.
+        if vm.available < 8 * 1024**3 + RESERVE_BYTES:
+            return
+        if model_kind == "flashvsr":
+            import localsr.video_models.flashvsr.mlx_cache as mlx_cache
+
+            if device.startswith("mps") and mlx_cache.cache_enabled():
+                if not mlx_cache.is_cache_valid(bundle_dir):
+                    self.preparer.report_status("Preparing for this Mac (once)")
+                    mlx_cache.prepare_bundle(
+                        bundle_dir, status=self.preparer.report_status, cancel_event=stop
+                    )
+                if not stop.is_set():
+                    self._emit_prepare_progress(data, "ready", 100.0, "")
+            return
+        # SeedVR2: keep prepare-on-select strictly bounded by lane 136/145 plan.
+        if model_kind == "seedvr2" and not stop.is_set():
+            self._emit_prepare_progress(data, "ready", 100.0, "")
 
     def _check_approved_checkpoint(self, data: dict) -> None:
         digest = data.get("approved_checkpoint_sha256")
@@ -1610,12 +1924,39 @@ class WorkerServer:
         self._idle_since = None
         self._idle_released = False
 
+    def _has_heavy_loaded_model(self) -> bool:
+        engine = self._engine
+        if engine is None:
+            return False
+        backends = getattr(engine, "_loaded_backend_ids", None)
+        if not isinstance(backends, dict):
+            return False
+        return any(
+            isinstance(backend, str) and backend.startswith(_HEAVY_BACKEND_PREFIXES)
+            for backend in backends.values()
+        )
+
     def _release_when_idle(self, now: float) -> None:
+        if self._idle_released:
+            return
+        heavy = self._has_heavy_loaded_model()
+        if heavy:
+            try:
+                snap = _memory_snapshot("cpu")
+            except Exception:  # noqa: BLE001
+                snap = {}
+            if snap.get("system_memory_pressure_level", "low") != "low":
+                self._do_idle_release()
+                return
         if self._idle_since is None:
             self._idle_since = now
             return
-        if self._idle_released or now - self._idle_since < IDLE_RELEASE_SECONDS:
+        limit = HEAVY_IDLE_RELEASE_SECONDS if heavy else IDLE_RELEASE_SECONDS
+        if now - self._idle_since < limit:
             return
+        self._do_idle_release()
+
+    def _do_idle_release(self) -> None:
         self._idle_released = True
         self.preparer.finish()
         self._release_lowlight_analyses()
@@ -1628,6 +1969,15 @@ class WorkerServer:
                 torch.mps.empty_cache()
             elif torch.cuda.is_available():
                 torch.cuda.empty_cache()
+        send_message(
+            ModelPrepareProgress(
+                model_id="",
+                phase="skipped",
+                progress=0.0,
+                message="released",
+                install_prepare=False,
+            )
+        )
 
     def run(self):
         reader_thread = threading.Thread(target=self.reader_thread_func, daemon=True)
@@ -1653,10 +2003,13 @@ class WorkerServer:
                     self.running = False
                     break
                 announced_job = False
+                announced_video = False
                 if req_type == "job_request" and isinstance(data, dict):
                     announced_job = self._finish_prepare_for_job(data)
                 elif req_type == "image_batch_request" and isinstance(data, dict):
                     self._finish_prepare_for_batch(data)
+                elif req_type == "video_job_request" and isinstance(data, dict):
+                    announced_video = self._finish_prepare_for_video(data)
                 elif req_type not in LIGHT_REQUESTS:
                     # The engine's models are this request's alone from here on.
                     self.preparer.finish(self._prepared_for(data))
@@ -1832,15 +2185,16 @@ class WorkerServer:
                         _flush_cuda_cache_if_loaded()
 
                 elif req_type == "video_job_request":
-                    if not _accepts(data, validate_video_job):
-                        continue
-                    if self.active_job_id is not None:
-                        send_message(
-                            JobFailed(
-                                job_id=data["job_id"], error_message="A job is already running."
+                    if not announced_video:
+                        if not _accepts(data, validate_video_job):
+                            continue
+                        if self.active_job_id is not None:
+                            send_message(
+                                JobFailed(
+                                    job_id=data["job_id"], error_message="A job is already running."
+                                )
                             )
-                        )
-                        continue
+                            continue
 
                     job_id = data["job_id"]
                     previous_checkpoint_policy = getattr(
@@ -1861,8 +2215,9 @@ class WorkerServer:
                     )
 
                     try:
-                        self._activate_job(job_id)
-                        send_message(JobStarted(job_id=job_id))
+                        if not announced_video:
+                            self._activate_job(job_id)
+                            send_message(JobStarted(job_id=job_id))
                         self._check_approved_checkpoint(data)
                         self._run_video_job(job_id, data)
                     except InterruptedError:
@@ -2031,6 +2386,32 @@ class WorkerServer:
             lambda message: send_message(EngineStatus(job_id=first_id, message=message)),
         ):
             self.preparer.finish(key)
+
+    def _finish_prepare_for_video(self, data: dict) -> bool:
+        key = self._prepared_for(data)
+        wait_for = getattr(self.preparer, "wait_for", None)
+        if self.active_job_id is not None or not callable(wait_for):
+            self.preparer.finish(key)
+            return False
+        job_id = usable_job_id(data) or ""
+        if not job_id:
+            self.preparer.finish(key)
+            return False
+        announced = False
+
+        def on_wait() -> None:
+            nonlocal announced
+            self._activate_job(job_id)
+            send_message(JobStarted(job_id=job_id))
+            announced = True
+
+        with wait_for(
+            key,
+            on_wait,
+            lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
+        ):
+            self.preparer.finish(key)
+        return announced
 
     def _prepared_for(self, data: Any) -> tuple | None:
         """The prepare a request may wait for (``request_key``): none for a job asked to stop
@@ -3417,16 +3798,30 @@ class WorkerServer:
                 f"{model.name} failed its catalog SHA-256 check. "
                 "LocalSR refused to load it; remove it and download it again."
             )
-        from localsr.video_models.rife.engine import RifeSynthesizer
+        from localsr.video_models.rife.engine import RifeSynthesizer, torch_device_for
 
         (checkpoint,) = model.files
-        return self._prepare_bundle(
+        ckpt_path = self.model_store.bundle_file_path(model, checkpoint)
+        target_dev = torch_device_for(str(data["device"]))
+        cached = self.engine.loaded_entry(str(ckpt_path))
+        if (
+            cached is not None
+            and isinstance(cached[0], RifeSynthesizer)
+            and cached[1] == target_dev
+        ):
+            synth = cached[0]
+            synth.status_callback = lambda message: send_message(
+                EngineStatus(job_id=job_id, message=message)
+            )
+            synth.note_callback = lambda message: self.engine.add_note(message)
+            return synth
+        synth = self._prepare_bundle(
             job_id,
             "Loading the frame interpolation model",
             BUNDLE_LOAD_SECONDS,
             "bundle-load",
             lambda: RifeSynthesizer(
-                self.model_store.bundle_file_path(model, checkpoint),
+                ckpt_path,
                 str(data["device"]),
                 status_callback=lambda message: send_message(
                     EngineStatus(job_id=job_id, message=message)
@@ -3435,6 +3830,17 @@ class WorkerServer:
                 note_callback=lambda message: self.engine.add_note(message),
             ),
         )
+        if isinstance(synth, RifeSynthesizer) and hasattr(synth, "device"):
+            import torch
+
+            self.engine.keep_loaded(
+                str(ckpt_path),
+                synth,
+                synth.device,
+                torch.float16 if getattr(synth, "half", False) else torch.float32,
+                "rife",
+            )
+        return synth
 
     def _audio_denoiser(self, job_id, data):
         """Verify the catalog audio cleanup bundle, then load its ONNX session."""
@@ -4118,6 +4524,8 @@ DEFERRED_IMPORTS = (
     "localsr.core.vosr_sr",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.image_models.kandinsky_sr.transformer",
+    "localsr.video_models.flashvsr.mlx_cache",
     "localsr.video_models.kandinsky_vsr.engine",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",
@@ -4131,6 +4539,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.stamps_find",
     "localsr.worker.text_find",
     "numpy",
+    "psutil",
     "torch",
 )
 
@@ -4150,7 +4559,10 @@ MODEL_IMPORTS = (
 
 # Modules a release build leaves out on purpose. The server imports them only behind their switch
 # and tolerates their absence, so import_check must not ask for them.
-OPTIONAL_IMPORTS = ("localsr.devdiag",)
+OPTIONAL_IMPORTS = (
+    "localsr.devdiag",
+    "localsr.image_models.kandinsky_sr.mlx_cache",
+)
 
 
 def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS + MODEL_IMPORTS) -> int:

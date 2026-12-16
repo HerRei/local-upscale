@@ -7,6 +7,7 @@ DiT and SiT. Keeps the 1.4B one-step layers and their checkpoint names.
 from __future__ import annotations
 
 import math
+import os
 from functools import partial
 
 import torch
@@ -77,7 +78,16 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 class Rotary(nn.Module):
     def __init__(self, side: int, half_head: int):
         super().__init__()
-        cos, sin = rotary_angles(side, half_head, side)
+        if (
+            os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() != "0"
+            and torch.empty(0).device.type == "meta"
+        ):
+            # Avoid meta-tensor pow/cos/sin decompositions (which lazily import torch._dynamo/sympy);
+            # load_safetensors materializes freqs_cos and freqs_sin from the checkpoint.
+            cos = torch.empty((side * side, half_head * 2), dtype=torch.float32)
+            sin = torch.empty((side * side, half_head * 2), dtype=torch.float32)
+        else:
+            cos, sin = rotary_angles(side, half_head, side)
         self.register_buffer("freqs_cos", cos)
         self.register_buffer("freqs_sin", sin)
 
@@ -134,7 +144,13 @@ class DiTBlock(nn.Module):
         self.norm2 = RMSNorm(dim)
         self.attn = Attention(dim, heads)
         self.mlp = SwiGLU(dim)
-        self.scale_shift_table = nn.Parameter(torch.randn(6, dim) / dim**0.5)
+        if (
+            os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() != "0"
+            and torch.empty(0).device.type == "meta"
+        ):
+            self.scale_shift_table = nn.Parameter(torch.empty(6, dim))
+        else:
+            self.scale_shift_table = nn.Parameter(torch.randn(6, dim) / dim**0.5)
         self.cross_attn = CrossAttention(dim, heads)
 
     def forward(self, x: torch.Tensor, c: torch.Tensor, z: torch.Tensor, rope) -> torch.Tensor:

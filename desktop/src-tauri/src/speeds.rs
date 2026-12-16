@@ -387,12 +387,25 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
     let Some(backend) = timing.backend.filter(|value| !value.is_empty()) else {
         return Ok(());
     };
+    let requested_precision = request["precision"].as_str().unwrap_or("auto").to_owned();
+    let neural_engine =
+        device == "neural-engine" || (matches!(device, "mps") && request["neural_engine"] != false);
+    if request["safe_memory"] != true {
+        if let Ok(mut warm) = state.worker.warm_models.lock() {
+            warm.insert((
+                model_id.clone(),
+                device.to_owned(),
+                requested_precision.clone(),
+                neural_engine,
+            ));
+        }
+    }
     let engine = lock(&state.engine)?;
     let mut context = SpeedContext::current(
         engine.as_ref(),
         timing.backend_version.as_deref().unwrap_or(""),
     );
-    context.requested_precision = request["precision"].as_str().unwrap_or("auto").into();
+    context.requested_precision = requested_precision;
     let sample = Sample {
         key: SpeedKey {
             model_id,

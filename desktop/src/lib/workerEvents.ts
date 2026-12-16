@@ -1040,7 +1040,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
             ? totalBytes
             : (existing[index]?.total_bytes ?? 0),
       };
-      if (data.phase === 'downloading' || data.phase === 'verifying') {
+      if (
+        data.phase === 'downloading' ||
+        data.phase === 'verifying' ||
+        data.phase === 'preparing'
+      ) {
         entry.phase = data.phase;
       }
       if (data.received_bytes !== undefined) {
@@ -1060,6 +1064,36 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         ? ensureDownloads(next.runtime).filter((item) => item.model_id !== modelId)
         : [];
       syncPrimaryDownload(next.runtime, remaining);
+      break;
+    }
+    case 'model_prepare_progress': {
+      if (!data.install_prepare) break;
+      const modelId = String(data.model_id ?? '');
+      if (!modelId) break;
+      const phase = String(data.phase ?? '');
+      const existing = ensureDownloads(next.runtime);
+      if (phase === 'preparing') {
+        const progress = clampPercent(Number(data.progress ?? 0));
+        const index = existing.findIndex((item) => item.model_id === modelId);
+        const entry: ModelDownloadStatus = {
+          model_id: modelId,
+          status: 'downloading',
+          progress,
+          downloaded_bytes: existing[index]?.downloaded_bytes ?? 0,
+          total_bytes: existing[index]?.total_bytes ?? 0,
+          phase: 'preparing',
+        };
+        const updated =
+          index >= 0
+            ? existing.map((item, i) => (i === index ? entry : item))
+            : [...existing, entry];
+        syncPrimaryDownload(next.runtime, updated);
+      } else {
+        const remaining = existing.filter(
+          (item) => !(item.model_id === modelId && item.phase === 'preparing'),
+        );
+        syncPrimaryDownload(next.runtime, remaining);
+      }
       break;
     }
     default:

@@ -6,6 +6,7 @@ Adapted from the Apache-2.0 VOSR reference inference by cswry/VOSR.
 from __future__ import annotations
 
 import gc
+import os
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from functools import partial
@@ -17,8 +18,14 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from localsr.image_models.kandinsky_sr.engine import _release_cached
 from localsr.image_models.kandinsky_sr.lowmem import StreamedBlocks
+
+if os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() == "0":
+    from localsr.image_models.kandinsky_sr.engine import _release_cached
+else:
+    from localsr.image_models.kandinsky_sr.safetensors_pread import (
+        release_device_cache as _release_cached,
+    )
 
 from .attention import query_chunked_attention
 from .dino import Attention as DinoAttention

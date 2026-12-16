@@ -16,6 +16,7 @@ from __future__ import annotations
 import gc
 import logging
 import math
+import os
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -55,7 +56,14 @@ def torch_device_for(device_str: str) -> torch.device:
 
 
 def _load_state(path: Path) -> dict[str, torch.Tensor]:
-    state = torch.load(path, map_location="cpu", weights_only=True)
+    use_mmap = os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0"
+    if use_mmap:
+        try:
+            state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+        except (OSError, RuntimeError, TypeError):
+            state = torch.load(path, map_location="cpu", weights_only=True)
+    else:
+        state = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(state, dict):
         raise ValueError("The RIFE checkpoint is not a state dict.")
     return {name.removeprefix("module."): value for name, value in state.items()}
@@ -91,7 +99,12 @@ class RifeSynthesizer:
         )
         if self.device.type == "cpu" and not device_str.startswith("cpu") and status_callback:
             status_callback("Frame interpolation runs on the CPU with this hardware choice.")
-        model = IFNet()
+        use_meta = os.environ.get("LOCALSR_META_INIT_LOAD", "1").strip() != "0"
+        if use_meta:
+            with torch.device("meta"):
+                model = IFNet()
+        else:
+            model = IFNet()
         state = _load_state(Path(checkpoint))
         expected = model.state_dict()
         missing = [name for name in expected if name not in state]
@@ -106,7 +119,7 @@ class RifeSynthesizer:
                 f"({len(missing)} missing, {len(mismatched)} mismatched tensors)."
             )
         # Practical-RIFE checkpoints also carry the training-only teacher block.
-        model.load_state_dict({name: state[name] for name in expected})
+        model.load_state_dict({name: state[name] for name in expected}, assign=use_meta)
         # NVIDIA CUDA sm_80+ defaults to FP32 (+16.3% on L4 PyTorch 2.15, 58.3 dB);
         # Turing (sm_75) and the off-switch keep FP16; non-CUDA/ROCm keep FP32.
         from localsr.core.cuda_tuning import select_cuda_rife_half

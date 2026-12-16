@@ -1098,7 +1098,7 @@ pub(crate) fn for_jobs(
     let engine = lock(&state.engine)?.clone();
     let db = lock(&state.database)?;
     let estimator = Estimator::new(&db, &catalog, &capabilities, engine.as_ref(), true)?;
-    let mut loaded = HashSet::new();
+    let mut loaded = lock(&state.worker.warm_models)?.clone();
     let Some(parts) = items
         .iter()
         .map(|(request, media)| estimator.job(request, media, &mut loaded))

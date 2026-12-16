@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mmap
+import os
 from collections import defaultdict
 from pathlib import Path
 from threading import Event
@@ -10,16 +11,21 @@ from threading import Event
 import torch
 from torch import nn
 
-from localsr.image_models.kandinsky_sr.engine import _assign
 from localsr.image_models.kandinsky_sr.safetensors_pread import (
     SafetensorsTensorInfo,
     _disable_macos_file_cache,
     _fadvise_dontneed,
     _parse_header_from_handle,
     _read_exact,
+    assign_module_tensor,
     iter_safetensors_pread,
     read_safetensors_header,
 )
+
+if os.environ.get("LOCALSR_VOSR_LIGHT_IMPORTS", "1").strip() == "0":
+    from localsr.image_models.kandinsky_sr.engine import _assign
+else:
+    _assign = assign_module_tensor
 
 
 def validate_safetensors(model: nn.Module, path: Path) -> list[SafetensorsTensorInfo]:

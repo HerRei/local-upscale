@@ -3097,6 +3097,8 @@ pub(crate) fn apply_job_envelope(
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
             // A new engine has no model loaded yet.
             *lock(&state.worker.last_prepare)? = None;
+            lock(&state.worker.warm_models)?.clear();
+            lock(&state.worker.preparing_models)?.clear();
             crate::autopilot::engine_ready(state, &info);
             let compare_shortfall = crate::compare::engine_shortfall(&info.features);
             *lock(&state.engine)? = Some(info);
@@ -3484,6 +3486,57 @@ pub(crate) fn apply_job_envelope(
             {
                 runtime.status_detail = string(data, "message");
                 runtime.hardware_note = runtime.status_detail.clone();
+            }
+        }
+        "model_prepare_progress" => {
+            let model_id = string(data, "model_id");
+            let phase = string(data, "phase");
+            let progress = data["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+            let message = string(data, "message");
+            let install_prepare = data["install_prepare"].as_bool().unwrap_or(false);
+            if message == "released" {
+                lock(&state.worker.warm_models)?.clear();
+            } else if phase == "ready" && !install_prepare && !model_id.is_empty() {
+                let device = string(data, "device");
+                let precision = string(data, "precision");
+                let neural_engine = data["neural_engine"].as_bool().unwrap_or(true);
+                lock(&state.worker.warm_models)?.insert((
+                    model_id.clone(),
+                    device,
+                    precision,
+                    neural_engine,
+                ));
+            }
+            if install_prepare && !model_id.is_empty() {
+                if phase == "preparing" {
+                    lock(&state.worker.preparing_models)?
+                        .insert(model_id.clone(), (progress, message));
+                    let mut runtime = lock(&state.runtime)?;
+                    if let Some(existing) = runtime
+                        .downloads
+                        .iter_mut()
+                        .find(|item| item.model_id == model_id)
+                    {
+                        existing.progress = progress;
+                        existing.phase = "preparing".into();
+                    } else {
+                        runtime.downloads.push(crate::types::ModelDownloadStatus {
+                            model_id,
+                            status: "downloading".into(),
+                            progress,
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            phase: "preparing".into(),
+                            received_bytes: 0,
+                        });
+                    }
+                } else {
+                    lock(&state.worker.preparing_models)?.remove(&model_id);
+                    let mut runtime = lock(&state.runtime)?;
+                    runtime
+                        .downloads
+                        .retain(|item| !(item.model_id == model_id && item.phase == "preparing"));
+                }
             }
         }
         "stage_started" => {

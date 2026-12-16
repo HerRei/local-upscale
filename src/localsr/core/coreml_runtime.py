@@ -366,10 +366,15 @@ class _Program:
         self.chip = _chip_name()
         self.macos = platform.mac_ver()[0]
         self.prefix = f"{architecture}-{identity[:16]}-{shape[0]}x{shape[1]}-"
-        name = (
-            f"{self.prefix}r{RECIPE_VERSION}"
-            f"-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
-        )
+        if os.environ.get("LOCALSR_COREML_STABLE_KEY", "1").strip() != "0":
+            ct_parts = str(ct.__version__).split(".")
+            ct_minor = ".".join(ct_parts[:2]) if len(ct_parts) >= 2 else str(ct.__version__)
+            name = f"{self.prefix}r{RECIPE_VERSION}-ct{ct_minor}"
+        else:
+            name = (
+                f"{self.prefix}r{RECIPE_VERSION}"
+                f"-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
+            )
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"

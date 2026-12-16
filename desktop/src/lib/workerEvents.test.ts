@@ -1104,6 +1104,34 @@ it('keeps phase and received_bytes when sent on download-progress and zeroes rec
   expect(snapshot.runtime.downloads?.[0]).not.toHaveProperty('received_bytes');
 });
 
+it('keeps phase preparing on download-progress and preserves named cold stages', () => {
+  let snapshot = demoSnapshot();
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-progress',
+    data: {
+      model_id: 'kandinsky_imagesr_2_q8',
+      downloaded_bytes: 1000,
+      total_bytes: 1000,
+      progress: 40,
+      phase: 'preparing',
+    },
+  });
+  expect(snapshot.runtime.downloads?.[0]).toMatchObject({
+    model_id: 'kandinsky_imagesr_2_q8',
+    phase: 'preparing',
+    progress: 40,
+  });
+
+  snapshot.runtime.active_job_id = 'cold-1';
+  for (const stage of ['Loading model', 'Preparing for this Mac (once)', 'Warming up']) {
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'cold-1', message: stage },
+    });
+    expect(snapshot.runtime.status_detail).toBe(stage);
+  }
+});
+
 it('tracks the audio cleanup phase title, chunk progress and ETA', () => {
   let snapshot = demoSnapshot();
   snapshot.runtime.active_job_id = 'vid-audio';

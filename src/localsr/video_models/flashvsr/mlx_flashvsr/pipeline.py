@@ -19,7 +19,7 @@ from .dit import WAN_1_3B_CONFIG
 from .lq_proj import Causal_LQ4x_Proj
 from .model import WanModel
 from .rope import build_freqs_3d, sinusoidal_embedding_1d
-from .tcdecoder import TAEHV, build_tcdecoder
+from .tcdecoder import TAEHV, build_tcdecoder, decoder_dtype
 
 # Modified for LocalSR: load posi_prompt.safetensors via mx.load instead of posi_prompt.pth.
 _DEFAULT_PROMPT_PATH = Path(__file__).resolve().parents[1] / "posi_prompt.safetensors"
@@ -195,28 +195,31 @@ class FlashVSRTinyPipeline:
                 raise FileNotFoundError(f"Missing model file: {p}")
 
         dit = WanModel(**WAN_1_3B_CONFIG)
-        load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
-        dit.fuse_qkv_projections()
-
         lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
-        load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
-        dit.LQ_proj_in = lq_proj
-
-        # TCDecoder's first layer clamps inputs to [-3, 3] (tanh(x/3)*3). Running it in native
-        # float16 avoids MLX's bfloat16->float32 Conv2d fallback (1.82x faster, ~21% lower peak
-        # decode memory, MAE ~1.3e-5 vs fp32 Conv2d on M1 Pro). Float32 parity mode stays float32.
-        tcd_dtype = mx.float16 if target == mx.bfloat16 else target
+        tcd_dtype = decoder_dtype(target)
         tcdecoder = build_tcdecoder(
             new_channels=(512, 256, 128, 128),
             dtype=tcd_dtype,
             new_latent_channels=16 + 768,
         )
-        tcd_sd = load_checkpoint_state_dict(tcd_path)
-        tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
-        load_torch_state_dict(tcdecoder, tcd_sd, dtype=tcd_dtype, strict=False)
-        del tcd_sd
-        gc.collect()
-        mx.clear_cache()
+
+        from .. import mlx_cache
+
+        loaded_from_cache = False
+        if mlx_cache.cache_enabled() and target == mx.bfloat16:
+            loaded_from_cache = mlx_cache.load_cached_into_modules(root, dit, lq_proj, tcdecoder)
+        if not loaded_from_cache:
+            load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
+            load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
+            tcd_sd = load_checkpoint_state_dict(tcd_path)
+            tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
+            load_torch_state_dict(tcdecoder, tcd_sd, dtype=tcd_dtype, strict=False)
+            del tcd_sd
+            gc.collect()
+            mx.clear_cache()
+
+        dit.fuse_qkv_projections()
+        dit.LQ_proj_in = lq_proj
 
         pipe = cls(dit=dit, tcdecoder=tcdecoder, dtype=target)
         if init_cross_kv:

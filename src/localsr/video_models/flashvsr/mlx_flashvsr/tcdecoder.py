@@ -15,6 +15,12 @@ DecoderResult = namedtuple("DecoderResult", ("frame", "memory"))
 TWorkItem = namedtuple("TWorkItem", ("input_tensor", "block_index"))
 
 
+def decoder_dtype(target: mx.Dtype) -> mx.Dtype:
+    # The decoder clamps inputs to [-3, 3]. Float16 avoids the Metal BF16 convolution
+    # fallback here, while float32 parity mode retains its original precision.
+    return mx.float16 if target == mx.bfloat16 else target
+
+
 class _Conv2d(nn.Conv2d):
     """Conv2d that avoids MLX Metal bfloat16 conv2d accumulation drift on larger feature maps."""
 

@@ -167,6 +167,21 @@ class _SingleReadLoader(spandrel.ModelLoader):
         self._last = (os.fspath(path), state_dict)
         return state_dict
 
+    def _load_pth(self, path):
+        if os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0":
+            from spandrel.__helpers.unpickler import RestrictedUnpickle
+
+            try:
+                return torch.load(
+                    path,
+                    map_location=self.device,
+                    pickle_module=RestrictedUnpickle,
+                    mmap=True,
+                )
+            except (OSError, RuntimeError, TypeError):
+                pass
+        return super()._load_pth(path)
+
     def forget(self) -> None:
         self._last = None
 
@@ -399,7 +414,10 @@ class ModelAdapter:
         # restoration architectures such as FBCNN expose auxiliary outputs.
         # The descriptor normalizes those architecture-specific signatures to
         # the single-image tensor contract used by LocalSR.
-        descriptor = self.parsed.to(device).to(precision)
+        if os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0":
+            descriptor = self.parsed.to(device=device, dtype=precision)
+        else:
+            descriptor = self.parsed.to(device).to(precision)
         descriptor.eval()
         if onnx_route is not None:
             from .onnx_runtime import OnnxImageDescriptor

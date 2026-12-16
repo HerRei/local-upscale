@@ -322,3 +322,6 @@ bundle_missing_bytes
 IGPU_SMALL
 recommended_quick_id
 recommended_best_id
+
+# Post-download / prepare-on-select progress field serialized via asdict (protocol/messages.py).
+install_prepare

@@ -21,9 +21,50 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from torch import nn
 
 # Safetensors specification caps header size at 100 MB.
 _MAX_HEADER_BYTES = 100 * 1024 * 1024
+# Opt-in read coalescing (MB); defaulted to 0 after macOS A/B showed no gain over per-tensor preadv.
+_DEFAULT_COALESCE_MB = 0
+
+
+def _coalesce_bytes() -> int:
+    raw = os.environ.get("LOCALSR_SAFETENSORS_COALESCE_MB", str(_DEFAULT_COALESCE_MB)).strip()
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = _DEFAULT_COALESCE_MB
+    return max(0, mb) * 1024 * 1024
+
+
+def assign_module_tensor(
+    model: nn.Module, name: str, tensor: torch.Tensor, *, dtype: torch.dtype | None = None
+) -> None:
+    """Assign ``tensor`` directly to parameter/buffer ``name`` on a meta or materialized module."""
+    if dtype is not None and tensor.dtype != dtype:
+        tensor = tensor.to(dtype=dtype)
+    owner_name, _, attribute = name.rpartition(".")
+    owner = model.get_submodule(owner_name) if owner_name else model
+    if attribute in owner._parameters:
+        owner._parameters[attribute] = nn.Parameter(tensor, requires_grad=False)
+    elif attribute in owner._buffers:
+        owner._buffers[attribute] = tensor
+    else:
+        raise ValueError(f"The transformer has no tensor {name!r}.")
+
+
+def release_device_cache(device: torch.device) -> None:
+    """Hand the allocator's cached blocks back between tile phases so stage peaks do not stack."""
+    if device.type == "mps":
+        torch.mps.empty_cache()
+    elif device.type == "cuda" and torch.cuda.is_available():
+        if device.index is None:
+            torch.cuda.empty_cache()
+        else:
+            with torch.cuda.device(device.index):
+                torch.cuda.empty_cache()
+
 
 _SAFETENSORS_DTYPES: dict[str, torch.dtype] = {
     "F64": torch.float64,
@@ -193,28 +234,83 @@ def iter_safetensors_pread(
     The yielded CPU tensor aliases the internal reusable buffer and is overwritten on the
     next step; callers must copy it to the target device (or clone on CPU) before advancing.
     """
+    coalesce_limit = _coalesce_bytes()
     with open(path, "rb", buffering=0) as fh:
         fd = fh.fileno()
         _disable_macos_file_cache(fd)
         entries = _parse_header_from_handle(fh)
         if names is not None:
             entries = [entry for entry in entries if entry.name in names]
-        max_nbytes = max((entry.nbytes for entry in entries), default=0)
-        buf = bytearray(max_nbytes)
+        if coalesce_limit <= 0:
+            max_nbytes = max((entry.nbytes for entry in entries), default=0)
+            buf = bytearray(max_nbytes)
+            buf_view = memoryview(buf)
+            try:
+                for entry in entries:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Cancelled while reading safetensors weights.")
+                    if entry.nbytes == 0:
+                        yield entry.name, torch.empty(entry.shape, dtype=entry.dtype)
+                        continue
+                    slice_view = buf_view[: entry.nbytes]
+                    _read_exact(fh, fd, entry.offset, slice_view, entry.name)
+                    _fadvise_dontneed(fd, entry.offset, entry.nbytes)
+                    tensor = torch.frombuffer(slice_view, dtype=entry.dtype).reshape(entry.shape)
+                    yield entry.name, tensor
+                    del tensor, slice_view
+            finally:
+                _fadvise_dontneed(fd, 0, 0)
+                buf_view.release()
+            return
+
+        # Coalesce contiguous offset-sorted tensors into runs up to ``coalesce_limit`` bytes so
+        # F_NOCACHE on macOS issues a handful of sequential reads instead of one syscall per bias.
+        runs: list[list[SafetensorsTensorInfo]] = []
+        for entry in entries:
+            if entry.nbytes == 0:
+                runs.append([entry])
+                continue
+            if (
+                runs
+                and runs[-1][0].nbytes > 0
+                and entry.offset == runs[-1][-1].offset + runs[-1][-1].nbytes
+                and (entry.offset + entry.nbytes - runs[-1][0].offset) <= coalesce_limit
+            ):
+                runs[-1].append(entry)
+            else:
+                runs.append([entry])
+
+        max_run_bytes = max(
+            (run[-1].offset + run[-1].nbytes - run[0].offset for run in runs if run[0].nbytes > 0),
+            default=0,
+        )
+        buf = bytearray(max_run_bytes)
         buf_view = memoryview(buf)
         try:
-            for entry in entries:
+            for run in runs:
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("Cancelled while reading safetensors weights.")
-                if entry.nbytes == 0:
-                    yield entry.name, torch.empty(entry.shape, dtype=entry.dtype)
+                if run[0].nbytes == 0:
+                    yield run[0].name, torch.empty(run[0].shape, dtype=run[0].dtype)
                     continue
-                slice_view = buf_view[: entry.nbytes]
-                _read_exact(fh, fd, entry.offset, slice_view, entry.name)
-                _fadvise_dontneed(fd, entry.offset, entry.nbytes)
-                tensor = torch.frombuffer(slice_view, dtype=entry.dtype).reshape(entry.shape)
-                yield entry.name, tensor
-                del tensor, slice_view
+                run_start = run[0].offset
+                run_bytes = run[-1].offset + run[-1].nbytes - run_start
+                run_view = buf_view[:run_bytes]
+                _read_exact(fh, fd, run_start, run_view, run[0].name)
+                try:
+                    for entry in run:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("Cancelled while reading safetensors weights.")
+                        rel = entry.offset - run_start
+                        slice_view = run_view[rel : rel + entry.nbytes]
+                        _fadvise_dontneed(fd, entry.offset, entry.nbytes)
+                        tensor = torch.frombuffer(slice_view, dtype=entry.dtype).reshape(
+                            entry.shape
+                        )
+                        yield entry.name, tensor
+                        del tensor, slice_view
+                finally:
+                    run_view.release()
         finally:
             _fadvise_dontneed(fd, 0, 0)
             buf_view.release()

@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from localsr.protocol.messages import LogMessage, WorkerMessage
+from localsr.protocol.messages import LogMessage, ModelPrepareProgress, WorkerMessage
 
 # Requests that leave the engine's models alone and so need not wait for a prepare.
 LIGHT_REQUESTS = frozenset(
@@ -47,21 +47,26 @@ RESERVE_BYTES = 2 * 1024**3
 
 
 def request_key(data: Any) -> tuple | None:
-    """What a prepare, a job or a photo batch (its first photo) loads its model with: the
-    model, device, precision, Neural Engine choice, tile size and halo. None when it names
-    no model or the request is not one of these."""
+    """What a prepare, a job, a video job, or a photo batch (its first photo) loads its model
+    with: the model path or bundle dir, device, precision, Neural Engine choice, tile size and
+    halo. None when it names no model or the request is not one of these."""
     if isinstance(data, dict) and isinstance(data.get("jobs"), list) and data["jobs"]:
         data = data["jobs"][0]
-    if not isinstance(data, dict) or not isinstance(data.get("model_path"), str):
+    if not isinstance(data, dict):
+        return None
+    model_path = data.get("model_path")
+    if not isinstance(model_path, str) or not model_path:
+        model_path = data.get("bundle_dir")
+    if not isinstance(model_path, str) or not model_path:
         return None
     try:
         return (
-            data["model_path"],
+            model_path,
             str(data["device"]),
-            str(data["precision"]),
+            str(data.get("precision", "auto")),
             bool(data.get("neural_engine", True)),
-            int(data["tile_size"]),
-            int(data["halo"]),
+            int(data.get("tile_size", 256)),
+            int(data.get("halo", 32)),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -198,8 +203,19 @@ class ModelPreparer:
         if snapshot.get("system_memory_pressure_level", "low") != "low":
             return "the computer is short of memory."
         free = int(snapshot.get("system_ram_available") or 0)
+        if data.get("install_prepare"):
+            if free < RESERVE_BYTES // 2:
+                return "the computer is short of memory."
+            return ""
+        path = str(data.get("bundle_dir") or data["model_path"])
+        if os.path.isdir(path):
+            # Multi-file generative/video bundles enforce their own lane 131-145 memory plans
+            # inside _prepare_model; keep a basic free-RAM reserve here.
+            if free < RESERVE_BYTES:
+                return "the computer is short of memory."
+            return ""
         try:
-            size = os.path.getsize(str(data["model_path"]))
+            size = os.path.getsize(path)
         except OSError:
             return "the model file could not be read."
         if free < size * 3 + RESERVE_BYTES:
@@ -224,6 +240,19 @@ class ModelPreparer:
             reason = self._refusal(data)
             if reason:
                 self._emit(LogMessage(level="info", message=f"Not preparing the model: {reason}"))
+                if data.get("install_prepare") and data.get("model_id"):
+                    self._emit(
+                        ModelPrepareProgress(
+                            model_id=str(data["model_id"]),
+                            phase="skipped",
+                            progress=0.0,
+                            message=reason,
+                            device=str(data.get("device", "")),
+                            precision=str(data.get("precision", "auto")),
+                            neural_engine=bool(data.get("neural_engine", True)),
+                            install_prepare=True,
+                        )
+                    )
                 continue
             started = time.monotonic()
             try:

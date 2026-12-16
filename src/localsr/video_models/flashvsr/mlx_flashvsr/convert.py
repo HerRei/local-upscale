@@ -154,15 +154,21 @@ def _stream_load_safetensors(
             map_pytorch_key(k): (k, tuple(f.get_slice(k).get_shape())) for k in pt_keys
         }
         _, common_keys = _validate_keys_and_shapes(expected, provided_shapes, strict)
+        pending: list[mx.array] = []
         for idx, mlx_key in enumerate(common_keys):
             pt_key, _ = provided_shapes[mlx_key]
             raw = f.get_tensor(pt_key)
             arr = _convert_tensor(pt_key, raw, target)
-            mx.eval(arr)
             converted[mlx_key] = arr
+            pending.append(arr)
             del raw
             if (idx + 1) % 32 == 0:
+                mx.eval(*pending)
+                pending.clear()
                 mx.clear_cache()
+        if pending:
+            mx.eval(*pending)
+            pending.clear()
     gc.collect()
     mx.clear_cache()
     return converted, common_keys
@@ -178,15 +184,21 @@ def _stream_load_torch_ckpt(
     provided_shapes = {map_pytorch_key(k): (k, tuple(v.shape)) for k, v in raw_sd.items()}
     _, common_keys = _validate_keys_and_shapes(expected, provided_shapes, strict)
     converted: Dict[str, mx.array] = {}
+    pending: list[mx.array] = []
     for idx, mlx_key in enumerate(common_keys):
         pt_key, _ = provided_shapes[mlx_key]
         raw = raw_sd.pop(pt_key)
         arr = _convert_tensor(pt_key, raw, target)
-        mx.eval(arr)
         converted[mlx_key] = arr
+        pending.append(arr)
         del raw
         if (idx + 1) % 32 == 0:
+            mx.eval(*pending)
+            pending.clear()
             mx.clear_cache()
+    if pending:
+        mx.eval(*pending)
+        pending.clear()
     raw_sd.clear()
     del raw_sd
     gc.collect()
