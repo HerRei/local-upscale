@@ -1,0 +1,396 @@
+"""Tests for royalty-free hardware video encode/decode, bounded overlap, FFmpeg build flags,
+and Windows Media Foundation system-codec helper integration (156-hw-video)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import threading
+import time
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_hw_av1_crf_mapping_is_monotonic_and_uses_valid_rc_options():
+    from localsr.core.hw_video import hw_av1_encode_options
+
+    for encoder in ("av1_qsv", "av1_nvenc", "av1_amf", "av1_vaapi"):
+        q_high = hw_av1_encode_options(encoder, crf=12)
+        q_mid = hw_av1_encode_options(encoder, crf=18)
+        q_low = hw_av1_encode_options(encoder, crf=30)
+
+        if encoder == "av1_qsv":
+            assert (
+                int(q_high["global_quality"])
+                < int(q_mid["global_quality"])
+                < int(q_low["global_quality"])
+            )
+            assert 1 <= int(q_mid["global_quality"]) <= 51
+            assert "preset" in q_mid
+        elif encoder == "av1_nvenc":
+            assert q_mid["rc"] == "vbr"
+            assert q_mid["b"] == "0"
+            assert int(q_high["cq"]) < int(q_mid["cq"]) < int(q_low["cq"])
+            assert 1 <= int(q_mid["cq"]) <= 51
+        elif encoder == "av1_amf":
+            assert q_mid["rc"] == "cqp"
+            assert int(q_high["qp_i"]) < int(q_mid["qp_i"]) < int(q_low["qp_i"])
+            assert 1 <= int(q_mid["qp_i"]) <= 255
+            assert q_mid["qp_i"] == q_mid["qp_p"]
+        elif encoder == "av1_vaapi":
+            # Arrow Lake test showed -qp is ignored by av1_vaapi; must use rc_mode + global_quality.
+            assert "qp" not in q_mid
+            assert q_mid["rc_mode"] in {"ICQ", "CQP"}
+            assert (
+                int(q_high["global_quality"])
+                < int(q_mid["global_quality"])
+                < int(q_low["global_quality"])
+            )
+            assert 1 <= int(q_mid["global_quality"]) <= 255
+
+
+def test_candidate_hw_av1_ordering_prefers_separate_igpu_for_amd_compute():
+    from localsr.core.hw_video import LinuxDrmDevice, candidate_hw_av1_encoders
+
+    linux_dual = (
+        LinuxDrmDevice(path="/dev/dri/renderD128", vendor="intel", vendor_id="0x8086"),
+        LinuxDrmDevice(path="/dev/dri/renderD129", vendor="amd", vendor_id="0x1002"),
+    )
+    # Upscaling on AMD dGPU (ROCm) with Intel Quick Sync iGPU present: pick Intel first so AMD compute is untouched.
+    rocm_candidates = candidate_hw_av1_encoders(
+        compute_device="rocm:0", platform_name="linux", drm_devices=linux_dual
+    )
+    assert rocm_candidates[0].encoder == "av1_qsv"
+    assert rocm_candidates[0].device == "/dev/dri/renderD128"
+    assert any(
+        c.encoder == "av1_vaapi" and c.device == "/dev/dri/renderD128" for c in rocm_candidates
+    )
+    assert any(
+        c.encoder == "av1_vaapi" and c.device == "/dev/dri/renderD129" for c in rocm_candidates
+    )
+    qsv_idx = next(i for i, c in enumerate(rocm_candidates) if c.encoder == "av1_qsv")
+    amd_idx = next(
+        i
+        for i, c in enumerate(rocm_candidates)
+        if c.encoder == "av1_vaapi" and c.device == "/dev/dri/renderD129"
+    )
+    assert qsv_idx < amd_idx
+
+    # Windows with NVIDIA CUDA compute: NVENC first (fixed-function block), then Quick Sync, then AMF.
+    win_cuda = candidate_hw_av1_encoders(compute_device="cuda:0", platform_name="win32")
+    assert [c.encoder for c in win_cuda] == ["av1_nvenc", "av1_qsv", "av1_amf"]
+
+    # Windows with AMD DirectML compute: Quick Sync first (separate chip if present), then AMD AMF.
+    win_amd_dml = candidate_hw_av1_encoders(
+        compute_device="dml:0", platform_name="win32", compute_vendor="amd"
+    )
+    assert [c.encoder for c in win_amd_dml[:2]] == ["av1_qsv", "av1_amf"]
+
+    # macOS has no hardware AV1 encoder (VideoToolbox handles H.264/HEVC/ProRes via localsr-media).
+    assert candidate_hw_av1_encoders(compute_device="mps", platform_name="darwin") == ()
+
+
+def test_discover_linux_vaapi_devices_reads_sysfs_vendors(tmp_path):
+    from localsr.core.hw_video import discover_linux_vaapi_devices
+
+    drm = tmp_path / "drm"
+    for name, vendor in [
+        ("renderD128", "0x8086\n"),
+        ("renderD129", "0x1002\n"),
+        ("card0", "0x8086\n"),
+    ]:
+        dev = drm / name / "device"
+        dev.mkdir(parents=True)
+        (dev / "vendor").write_text(vendor)
+    devices = discover_linux_vaapi_devices(sysfs_root=drm, dev_root=tmp_path / "dev_dri")
+    assert [(d.path, d.vendor) for d in devices] == [
+        (str(tmp_path / "dev_dri" / "renderD128"), "intel"),
+        (str(tmp_path / "dev_dri" / "renderD129"), "amd"),
+    ]
+
+
+def test_probe_and_fallback_to_svt_av1(monkeypatch):
+    from localsr.core import hw_video
+
+    hw_video.clear_hw_probe_cache()
+
+    # Default switch is OFF -> always libsvtav1, never probes hardware.
+    monkeypatch.delenv(hw_video.HW_AV1_ENCODE_ENV, raising=False)
+    probed: list[str] = []
+    monkeypatch.setattr(
+        hw_video, "_probe_encoder_frames", lambda cand, **kw: probed.append(cand.encoder) or True
+    )
+    spec = hw_video.resolve_av1_encode_spec(crf=18, compute_device="cuda:0", platform_name="win32")
+    assert spec.encoder == "libsvtav1"
+    assert probed == []
+
+    # Opted in ("auto"): first candidate fails probe, second succeeds and is cached.
+    monkeypatch.setenv(hw_video.HW_AV1_ENCODE_ENV, "auto")
+
+    def fake_probe(cand, **kwargs):
+        probed.append(cand.encoder)
+        return cand.encoder == "av1_qsv"
+
+    monkeypatch.setattr(hw_video, "_probe_encoder_frames", fake_probe)
+    monkeypatch.setattr(
+        hw_video, "encoder_available", lambda name: name in {"av1_nvenc", "av1_qsv", "libsvtav1"}
+    )
+
+    spec1 = hw_video.resolve_av1_encode_spec(crf=18, compute_device="cuda:0", platform_name="win32")
+    assert spec1.encoder == "av1_qsv"
+    assert spec1.pixel_format == "nv12"
+    assert probed == ["av1_nvenc", "av1_qsv"]
+
+    # Second call hits probe cache (no additional probe calls).
+    spec2 = hw_video.resolve_av1_encode_spec(crf=22, compute_device="cuda:0", platform_name="win32")
+    assert spec2.encoder == "av1_qsv"
+    assert probed == ["av1_nvenc", "av1_qsv"]
+
+    # Film grain requires SVT-AV1 synthesis -> falls back to libsvtav1 cleanly.
+    spec_grain = hw_video.resolve_av1_encode_spec(
+        crf=18, compute_device="cuda:0", platform_name="win32", av1_film_grain=15
+    )
+    assert spec_grain.encoder == "libsvtav1"
+
+    # When all hardware probes fail -> automatic fallback to libsvtav1.
+    hw_video.clear_hw_probe_cache()
+    monkeypatch.setattr(hw_video, "_probe_encoder_frames", lambda cand, **kw: False)
+    spec_fallback = hw_video.resolve_av1_encode_spec(
+        crf=18, compute_device="cuda:0", platform_name="win32"
+    )
+    assert spec_fallback.encoder == "libsvtav1"
+
+
+def test_should_prefer_hw_av1_gates_on_model_speed(monkeypatch):
+    from localsr.core import hw_video
+
+    # Off by default even for fast models.
+    monkeypatch.delenv(hw_video.HW_AV1_ENCODE_ENV, raising=False)
+    assert not hw_video.should_prefer_hw_av1(estimated_model_fps=25.0, sw_encode_fps=12.0)
+
+    # In auto mode: fast model (SPAN / PULSE-S, 20 fps vs 12 fps SVT) prefers HW; slow model (SeedVR2, 0.05 fps) keeps SVT.
+    monkeypatch.setenv(hw_video.HW_AV1_ENCODE_ENV, "auto")
+    assert hw_video.should_prefer_hw_av1(estimated_model_fps=20.0, sw_encode_fps=12.0)
+    assert not hw_video.should_prefer_hw_av1(estimated_model_fps=0.05, sw_encode_fps=12.0)
+    # Explicit fast_export forces HW preference when switch is auto.
+    assert hw_video.should_prefer_hw_av1(
+        estimated_model_fps=0.05, sw_encode_fps=12.0, fast_export=True
+    )
+
+
+def test_hw_decode_is_off_by_default_and_royalty_free_only(monkeypatch):
+    from localsr.core import hw_video
+
+    monkeypatch.delenv(hw_video.HW_DECODE_ENV, raising=False)
+    assert hw_video.selected_hw_decode_backend("av1", platform_name="linux") is None
+
+    monkeypatch.setenv(hw_video.HW_DECODE_ENV, "auto")
+    assert hw_video.selected_hw_decode_backend("av1", platform_name="linux") == "vaapi"
+    assert hw_video.selected_hw_decode_backend("vp9", platform_name="win32") == "d3d11va"
+    # Patent-licensed formats are never decoded by bundled FFmpeg hwaccel.
+    assert hw_video.selected_hw_decode_backend("h264", platform_name="linux") is None
+    assert hw_video.selected_hw_decode_backend("hevc", platform_name="win32") is None
+
+
+def test_bounded_overlap_runs_producer_and_fake_encoder_concurrently():
+    from localsr.core.hw_video import overlap_iterator
+
+    produced: list[int] = []
+    consumed: list[int] = []
+    in_flight_max = 0
+    in_flight = 0
+    lock = threading.Lock()
+
+    def slow_producer():
+        nonlocal in_flight, in_flight_max
+        for idx in range(6):
+            time.sleep(0.03)
+            with lock:
+                in_flight += 1
+                in_flight_max = max(in_flight_max, in_flight)
+            produced.append(idx)
+            yield idx
+
+    t0 = time.perf_counter()
+    for item in overlap_iterator(slow_producer(), max_items=2):
+        with lock:
+            in_flight -= 1
+        time.sleep(0.03)  # fake encoder work
+        consumed.append(item)
+    elapsed = time.perf_counter() - t0
+
+    assert consumed == [0, 1, 2, 3, 4, 5]
+    # Serial would be 6 * (0.03 + 0.03) = 0.36s; overlapped is ~7 * 0.03 = 0.21s.
+    assert elapsed < 0.31, f"expected producer/encoder overlap, took {elapsed:.3f}s"
+    # Bounded queue never holds more than max_items + 1 active item.
+    assert in_flight_max <= 3
+
+
+def test_bounded_overlap_propagates_errors_and_cancellation():
+    from localsr.core.hw_video import overlap_iterator
+
+    def failing_producer():
+        yield 0
+        raise RuntimeError("fake model boom")
+
+    with pytest.raises(RuntimeError, match="fake model boom"):
+        list(overlap_iterator(failing_producer(), max_items=2))
+
+    cancel = threading.Event()
+
+    def infinite_producer():
+        i = 0
+        while True:
+            yield i
+            i += 1
+
+    seen = []
+    with pytest.raises(InterruptedError):
+        for item in overlap_iterator(infinite_producer(), max_items=2, cancel_event=cancel):
+            seen.append(item)
+            if len(seen) == 3:
+                cancel.set()
+
+
+def test_ffmpeg_hw_build_flags_stay_lgpl_and_royalty_free():
+    media = _load_script(
+        ROOT / "packaging" / "ffmpeg" / "build_lgpl_media.py", "_test_build_lgpl_hw"
+    )
+    policy = media.load_policy()
+
+    # Default configure args remain unchanged (no HW codecs without opt-in).
+    base_selected = {k: list(policy.get(k, [])) for k in media.COMPONENT_KINDS}
+    base_args = media.ffmpeg_configure_args("/opt/prefix", base_selected, "Linux", arch="x86_64")
+    assert not any("nvenc" in a or "vaapi" in a or "libvpl" in a or "amf" in a for a in base_args)
+
+    # Opt-in hardware codec flags for Linux & Windows stay strictly LGPL + royalty-free.
+    for system, arch in [("Linux", "x86_64"), ("Windows", "x86_64"), ("Windows", "aarch64")]:
+        hw_args = media.hw_codec_configure_args(system, arch)
+        media.check_forbidden_flags(hw_args, policy)
+        joined = " ".join(hw_args)
+        assert "--enable-gpl" not in joined
+        assert "--enable-nonfree" not in joined
+        assert "--enable-version3" not in joined
+        assert "--enable-cuda-nvcc" not in joined
+        for forbidden_codec in ("h264", "hevc", "aac", "videotoolbox", "mediafoundation", "prores"):
+            assert forbidden_codec not in joined, (
+                f"{forbidden_codec} leaked into {system}/{arch}: {hw_args}"
+            )
+        if arch == "x86_64":
+            assert "av1_nvenc" in joined
+            assert "av1_amf" in joined
+            assert "av1_qsv" in joined
+        if system == "Linux":
+            assert "--enable-vaapi" in hw_args
+            assert "av1_vaapi" in joined
+        if system == "Windows":
+            assert "--enable-d3d11va" in hw_args
+
+    # macOS bundled FFmpeg stays software-only (Apple VideoToolbox lives in localsr-media).
+    assert media.hw_codec_configure_args("Darwin", "arm64") == []
+
+    # External header licenses are all verified MIT.
+    for key in ("nv-codec-headers", "amf", "libvpl"):
+        assert key in media.HW_CODEC_SOURCES
+        assert "MIT" in media.HW_CODEC_SOURCES[key]["license"]
+
+
+def test_windows_system_codecs_support_and_skeleton_files(monkeypatch):
+    from localsr.core import system_codecs
+
+    win_helper = system_codecs.SystemCodecs(
+        "C:/Program Files/LocalSR/localsr-media.exe", 2, label="Windows"
+    )
+    assert win_helper.name == "Windows system codecs"
+    assert win_helper.encoder_for("h264", container="mp4") == "h264_mf"
+    assert win_helper.encoder_for("hevc", container="mp4") == "hevc_mf"
+    assert win_helper.encoder_for("hevc", hdr=True, container="mp4") == "hevc_mf"
+    with pytest.raises(system_codecs.SystemCodecsError, match="ProRes"):
+        win_helper.encoder_for("prores", container="mov")
+
+    # Skeleton files and build script exist and target localsr-media/1.
+    helper_dir = ROOT / "packaging" / "windows" / "media-helper"
+    cmake = (helper_dir / "CMakeLists.txt").read_text(encoding="utf-8")
+    cpp = (helper_dir / "src" / "main.cpp").read_text(encoding="utf-8")
+    build_script = (ROOT / "scripts" / "build_windows_media_helper.py").read_text(encoding="utf-8")
+
+    assert "mfplat" in cmake and "mfreadwrite" in cmake and "d3d11" in cmake
+    assert "localsr-media/1" in cpp
+    for cmd in ('"version"', '"probe"', '"decode"', '"encode"', '"canencode"'):
+        assert cmd in cpp
+    assert "_O_BINARY" in cpp
+    assert "MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS" in cpp
+    assert "localsr-media.exe" in build_script
+
+
+def test_encode_video_bounded_overlap_queue_preserves_frames(tmp_path):
+    from localsr.core.video_io import TimedVideoFrame, decode_timed_frames, encode_video
+
+    width, height, count = 64, 48, 5
+    tb = Fraction(1, 24)
+    expected = [np.full((height, width, 3), 30 + idx * 35, dtype=np.uint8) for idx in range(count)]
+
+    def slow_frames():
+        for idx, rgb in enumerate(expected):
+            time.sleep(0.01)
+            yield TimedVideoFrame(idx, rgb, Fraction(idx, 24), tb, tb)
+
+    out = tmp_path / "overlapped.mkv"
+    written = encode_video(
+        slow_frames(),
+        str(out),
+        fps=24.0,
+        container_format="mkv",
+        video_codec="ffv1",
+        width=width,
+        height=height,
+        encode_queue_depth=2,
+    )
+    assert Path(written).is_file()
+    decoded = [f.rgb for f in decode_timed_frames(written)]
+    assert len(decoded) == count
+    for idx, (got, ref) in enumerate(zip(decoded, expected, strict=True)):
+        assert abs(float(got.mean()) - float(ref.mean())) < 2.0, f"frame {idx} mean mismatch"
+
+
+def test_resolve_av1_encode_spec_10bit_selects_p010le(monkeypatch):
+    from localsr.core import hw_video
+
+    hw_video.clear_hw_probe_cache()
+    monkeypatch.setenv(hw_video.HW_AV1_ENCODE_ENV, "vaapi")
+    monkeypatch.setattr(
+        hw_video,
+        "discover_linux_vaapi_devices",
+        lambda **kw: (hw_video.LinuxDrmDevice("/dev/dri/renderD129", "amd", "0x1002"),),
+    )
+    monkeypatch.setattr(
+        hw_video, "encoder_available", lambda name: name in {"av1_vaapi", "libsvtav1"}
+    )
+    seen_fmts: list[str] = []
+    monkeypatch.setattr(
+        hw_video,
+        "_probe_encoder_frames",
+        lambda cand, *, pixel_format="nv12", **kw: seen_fmts.append(pixel_format) or True,
+    )
+    spec = hw_video.resolve_av1_encode_spec(
+        crf=18, video_bit_depth=10, compute_device="rocm:0", platform_name="linux"
+    )
+    assert spec.encoder == "av1_vaapi"
+    assert spec.pixel_format == "p010le"
+    assert seen_fmts == ["p010le"]
+    assert "qp" not in spec.options
+    assert spec.options["rc_mode"] in {"ICQ", "CQP"}

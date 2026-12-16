@@ -1406,6 +1406,7 @@ def _run_video_frames(
                     # the lossless master, which carries their trimmed audio.
                     stream_to_system=config.start_frame is None and config.end_frame is None,
                     keep_partial=encode_keep_partial,
+                    compute_device=config.device_str,
                 )
                 break
             except InterruptedError:

@@ -48,6 +48,10 @@ SYSTEM_ENCODERS = {
     "prores": "prores_videotoolbox",
     "prores_hq": "prores_videotoolbox",
 }
+WINDOWS_SYSTEM_ENCODERS = {
+    "h264": "h264_mf",
+    "hevc": "hevc_mf",
+}
 
 # FFmpeg's names for colour tags, as the helper reports them, to AVCOL_* values.
 _PRIMARIES = {
@@ -94,20 +98,25 @@ class SystemCodecsError(ExternalFFmpegError):
     """A failed or unavailable system-codec conversion."""
 
 
+def _helper_executable_name() -> str:
+    return f"{HELPER_NAME}.exe" if sys.platform == "win32" else HELPER_NAME
+
+
 def helper_candidates() -> list[Path]:
     """Where the helper lives: next to the frozen worker, or in a source checkout's build tree."""
     override = os.environ.get(ENVIRONMENT_VARIABLE, "").strip()
     if override:
         return [Path(override).expanduser()]
+    binary_name = _helper_executable_name()
     candidates: list[Path] = []
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / HELPER_NAME)
+        candidates.append(Path(sys.executable).resolve().parent / binary_name)
     root = Path(__file__).resolve().parents[3]
-    candidates.append(root / "build" / "media-helper" / HELPER_NAME)
+    candidates.append(root / "build" / "media-helper" / binary_name)
     return candidates
 
 
-def _helper_version(path: Path) -> int | None:
+def _helper_identity(path: Path) -> tuple[int, str] | None:
     try:
         result = subprocess.run(
             [str(path), "version"],
@@ -116,6 +125,7 @@ def _helper_version(path: Path) -> int | None:
             text=True,
             timeout=15,
             check=False,
+            creationflags=_creation_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -127,7 +137,11 @@ def _helper_version(path: Path) -> int | None:
         return None
     if info.get("helper") != HELPER_NAME or info.get("stream") != STREAM_TAG:
         return None
-    return int(info.get("version") or 0) or None
+    version = int(info.get("version") or 0)
+    if not version:
+        return None
+    default_label = "Windows" if sys.platform == "win32" else "macOS"
+    return version, str(info.get("platform") or default_label)
 
 
 _detected: dict[str, SystemCodecs | None] = {}
@@ -137,17 +151,18 @@ _encode_probe: dict[tuple[str, str, int, int, float, str], bool] = {}
 
 def detect_system_codecs(*, refresh: bool = False) -> SystemCodecs | None:
     """This platform's system-codec helper, or ``None``. Cached for the process."""
-    if sys.platform != "darwin" and not os.environ.get(ENVIRONMENT_VARIABLE):
+    if sys.platform not in {"darwin", "win32"} and not os.environ.get(ENVIRONMENT_VARIABLE):
         return None
     with _detect_lock:
         if not refresh and "helper" in _detected:
             return _detected["helper"]
         found = None
         for candidate in helper_candidates():
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                version = _helper_version(candidate)
-                if version:
-                    found = SystemCodecs(str(candidate), version)
+            if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+                identity = _helper_identity(candidate)
+                if identity is not None:
+                    version, label = identity
+                    found = SystemCodecs(str(candidate), version, label=label)
                     break
         _detected["helper"] = found
         return found
@@ -540,9 +555,17 @@ class SystemCodecs:
         container: str = "mp4",
         video_bit_depth: int = 8,
     ) -> str:
+        is_windows = self.label.lower() == "windows"
+        encoders = WINDOWS_SYSTEM_ENCODERS if is_windows else SYSTEM_ENCODERS
+        if is_windows and video_codec in {"prores", "prores_hq"}:
+            raise SystemCodecsError(
+                "Apple ProRes is not provided by Windows system codecs. Choose HEVC, H.264 or AV1."
+            )
         if self.version < 2 and (video_codec == "prores_hq" or (video_bit_depth == 10 and not hdr)):
-            raise SystemCodecsError("High-bit-depth SDR requires an updated macOS media helper.")
-        if video_codec not in SYSTEM_ENCODERS:
+            raise SystemCodecsError(
+                f"High-bit-depth SDR requires an updated {self.label} media helper."
+            )
+        if video_codec not in encoders:
             raise SystemCodecsError(f"{self.name} do not encode {video_codec}.")
         if hdr and video_codec != "hevc":
             raise SystemCodecsError("HDR export needs HEVC.")
@@ -556,7 +579,7 @@ class SystemCodecs:
                 f"{self.name} write H.264 into MP4 and HEVC into MP4 or MOV. Choose MP4, or select an "
                 "FFmpeg you installed for MKV."
             )
-        return SYSTEM_ENCODERS[video_codec]
+        return encoders[video_codec]
 
     @contextmanager
     def _process(

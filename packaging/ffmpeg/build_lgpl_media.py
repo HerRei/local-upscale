@@ -118,6 +118,98 @@ COMPONENT_KINDS = {
     "protocols": ("protocol", "PROTOCOL"),
 }
 
+# Opt-in royalty-free hardware codec headers (not fetched or enabled unless the
+# coordinator passes --enable-hw-codecs after LEGAL.md review). Every header is MIT
+# and FFmpeg stays strictly LGPL-2.1-or-later (no --enable-gpl/--enable-nonfree).
+HW_CODEC_SOURCES = {
+    "nv-codec-headers": {
+        "name": "nv-codec-headers",
+        "license": "MIT",
+        "url": "https://github.com/FFmpeg/nv-codec-headers",
+        "purpose": "Header-only dynamic loader for NVIDIA NVENC/NVDEC (AV1/VP9 only).",
+    },
+    "amf": {
+        "name": "AMF",
+        "license": "MIT",
+        "url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF",
+        "purpose": "Header-only dynamic loader for AMD VCN AMF (AV1 encode only).",
+    },
+    "libvpl": {
+        "name": "libvpl",
+        "license": "MIT",
+        "url": "https://github.com/intel/libvpl",
+        "purpose": "Intel VPL dispatcher for Quick Sync / Arc (AV1/VP9 only).",
+    },
+}
+
+
+def hw_codec_configure_args(system: str, arch: str | None = None) -> list[str]:
+    """Return LGPL-clean FFmpeg configure flags for royalty-free hardware AV1/VP9 codecs.
+
+    Enables ONLY royalty-free AV1 hardware encoders and royalty-free decoders/hwaccels
+    (AV1, VP9, MPEG-2, MJPEG). Patent-licensed formats (H.264, HEVC, AAC, ProRes) and
+    Apple VideoToolbox / Windows Media Foundation stay completely excluded from FFmpeg.
+    """
+    raw_arch = (platform.machine() if arch is None else arch).strip().lower()
+    is_x86_64 = raw_arch in {"x86_64", "amd64"}
+    if system == "Darwin":
+        # Apple media engine codecs live exclusively in the standalone localsr-media helper.
+        return []
+    if system == "Linux":
+        encoders = ["av1_vaapi"]
+        decoders: list[str] = []
+        hwaccels = ["av1_vaapi", "vp9_vaapi", "mpeg2_vaapi", "mjpeg_vaapi"]
+        filters = ["hwupload", "hwdownload", "scale_vaapi"]
+        flags = ["--enable-vaapi"]
+        if is_x86_64:
+            flags += [
+                "--enable-ffnvcodec",
+                "--enable-nvenc",
+                "--enable-nvdec",
+                "--enable-amf",
+                "--enable-libvpl",
+            ]
+            encoders += ["av1_nvenc", "av1_amf", "av1_qsv"]
+            decoders += ["av1_qsv", "vp9_qsv"]
+            hwaccels += ["av1_nvdec", "vp9_nvdec"]
+            filters += ["scale_qsv"]
+        flags.append(f"--enable-encoder={','.join(encoders)}")
+        if decoders:
+            flags.append(f"--enable-decoder={','.join(decoders)}")
+        flags.append(f"--enable-hwaccel={','.join(hwaccels)}")
+        flags.append(f"--enable-filter={','.join(filters)}")
+        return flags
+    if system == "Windows":
+        encoders = []
+        decoders = []
+        hwaccels = [
+            "av1_d3d11va",
+            "av1_d3d11va2",
+            "vp9_d3d11va",
+            "vp9_d3d11va2",
+            "mpeg2_d3d11va",
+            "mpeg2_d3d11va2",
+        ]
+        flags = ["--enable-d3d11va"]
+        if is_x86_64:
+            flags += [
+                "--enable-ffnvcodec",
+                "--enable-nvenc",
+                "--enable-nvdec",
+                "--enable-amf",
+                "--enable-libvpl",
+            ]
+            encoders += ["av1_nvenc", "av1_amf", "av1_qsv"]
+            decoders += ["av1_qsv", "vp9_qsv"]
+            hwaccels += ["av1_nvdec", "vp9_nvdec"]
+        if encoders:
+            flags.append(f"--enable-encoder={','.join(encoders)}")
+        if decoders:
+            flags.append(f"--enable-decoder={','.join(decoders)}")
+        flags.append(f"--enable-hwaccel={','.join(hwaccels)}")
+        return flags
+    return []
+
 
 class BuildError(RuntimeError):
     """A build step failed; the message is shown to the user."""
@@ -440,6 +532,7 @@ class Builder:
         self.output = args.output_dir.resolve()
         self.cache = args.source_cache.resolve()
         self.jobs = args.jobs
+        self.enable_hw_codecs = bool(getattr(args, "enable_hw_codecs", False))
         self.prefix = self.work / "prefix"
         self.logs = self.work / "logs"
         self.stamps = self.work / "stamps"
@@ -811,8 +904,16 @@ class Builder:
         self.available_components = available
         selected, notes = derive_component_selection(self.policy, available)
         self.notes += notes
+        extra_hw = (
+            hw_codec_configure_args(self.system, self.machine) if self.enable_hw_codecs else None
+        )
+        if extra_hw:
+            headers = ", ".join(
+                f"{item['name']} ({item['license']})" for item in HW_CODEC_SOURCES.values()
+            )
+            self.notes.append(f"opt-in royalty-free hardware codecs enabled ({headers})")
         args = ffmpeg_configure_args(
-            self.path(self.prefix), selected, self.system, arch=self.machine
+            self.path(self.prefix), selected, self.system, extra=extra_hw, arch=self.machine
         )
         check_forbidden_flags(args, self.policy)
         self.ffmpeg_args = [self.path(src / "configure"), *args]
@@ -1386,6 +1487,11 @@ def main(argv: list[str] | None = None) -> int:
         "--source-cache", type=Path, required=True, help="Directory of verified source archives"
     )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="Parallel jobs")
+    parser.add_argument(
+        "--enable-hw-codecs",
+        action="store_true",
+        help="Opt-in royalty-free hardware AV1/VP9 flags (nv-codec-headers, AMF, libvpl, VA-API, D3D11VA)",
+    )
     args = parser.parse_args(argv)
     system = platform.system()
     if system not in {"Darwin", "Linux", "Windows"}:

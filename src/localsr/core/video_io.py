@@ -29,6 +29,13 @@ from av.video.reformatter import VideoReformatter
 from PIL import Image
 
 from .hdr import tone_map_to_sdr
+from .hw_video import (
+    configured_encode_queue_depth,
+    make_decode_hwaccel,
+    make_encode_hwaccel,
+    overlap_iterator,
+    resolve_av1_encode_spec,
+)
 from .image_sequence import ImageSequence, export_sequence, open_sequence, read_frame, rgb8, rgb16
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
@@ -451,9 +458,30 @@ def _effective_codec_threads(requested: int, width: int, height: int) -> int:
 
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
-    with av.open(
-        path, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
-    ) as container:
+    open_options = {"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    hwaccel = None
+    if os.environ.get("LOCALSR_HW_DECODE", "off").strip().lower() not in {
+        "",
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        try:
+            with av.open(path, options=open_options) as probe_container:
+                probe_stream = next((s for s in probe_container.streams if s.type == "video"), None)
+                if probe_stream is not None and stream_decodable(probe_stream):
+                    hwaccel = make_decode_hwaccel(str(probe_stream.codec_context.name or ""))
+        except av.FFmpegError:
+            hwaccel = None
+    if hwaccel is not None:
+        try:
+            container_cm = av.open(path, options=open_options, hwaccel=hwaccel)
+        except (av.FFmpegError, ValueError, RuntimeError):
+            container_cm = av.open(path, options=open_options)
+    else:
+        container_cm = av.open(path, options=open_options)
+    with container_cm as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
             raise ValueError(no_video_stream_message(path, container))
@@ -1723,6 +1751,8 @@ def _encode_video(
     video_bit_depth: int = 8,
     ffv1_pixel_format: str | None = None,
     av1_film_grain: int = 0,
+    compute_device: str = "",
+    encode_queue_depth: int = 0,
 ) -> str:
     """Encode H×W×3 RGB frames into a video file or sequence.
 
@@ -1804,18 +1834,32 @@ def _encode_video(
             video_bit_depth=10 if high_depth else video_bit_depth,
         )
     effective_threads = _effective_codec_threads(encoder_threads, int(width), int(height))
-    spec = encode_spec(
-        video_codec,
-        crf=crf,
-        hdr=bool(hdr_format),
-        threads=effective_threads
-        if (encoder_threads > 0 or int(width) * int(height) >= 1920 * 1080)
-        else 0,
-        fast=fast,
-        video_bit_depth=video_bit_depth,
-        ffv1_pixel_format=ffv1_pixel_format,
-        av1_film_grain=av1_film_grain if video_codec == "av1" else 0,
+    svt_threads = (
+        effective_threads if (encoder_threads > 0 or int(width) * int(height) >= 1920 * 1080) else 0
     )
+    if video_codec == "av1":
+        spec = resolve_av1_encode_spec(
+            crf=crf,
+            hdr=bool(hdr_format),
+            threads=svt_threads,
+            fast=fast,
+            video_bit_depth=video_bit_depth,
+            av1_film_grain=av1_film_grain,
+            hdr_metadata=hdr_metadata,
+            compute_device=compute_device,
+            fast_export=fast,
+        )
+    else:
+        spec = encode_spec(
+            video_codec,
+            crf=crf,
+            hdr=bool(hdr_format),
+            threads=svt_threads,
+            fast=fast,
+            video_bit_depth=video_bit_depth,
+            ffv1_pixel_format=ffv1_pixel_format,
+            av1_film_grain=0,
+        )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format
     destination = Path(destination_path)
@@ -1825,11 +1869,17 @@ def _encode_video(
     stream = None
     mux = None
     frame = None
+    overlap_depth = configured_encode_queue_depth(encode_queue_depth)
+    source_frames = (
+        overlap_iterator(iter(frames), max_items=overlap_depth, cancel_event=cancel_event)
+        if overlap_depth > 0
+        else frames
+    )
     try:
         fps_fraction = (
             Fraction(str(float(fps))).limit_denominator(100_000) if fps else Fraction(25, 1)
         )
-        iterator = iter(frames)
+        iterator = iter(source_frames)
         first = next(iterator, None)
         if first is None:
             raise ValueError("the inference pipeline produced no frames")
@@ -1841,7 +1891,11 @@ def _encode_video(
         output_container = av.open(
             str(encoded_temporary), mode="w", format=muxer_format(container_format)
         )
-        stream = output_container.add_stream(spec.encoder, rate=fps_fraction)
+        encode_hwaccel = make_encode_hwaccel(spec.encoder)
+        stream_kwargs = {"rate": fps_fraction}
+        if encode_hwaccel is not None:
+            stream_kwargs["hwaccel"] = encode_hwaccel
+        stream = output_container.add_stream(spec.encoder, **stream_kwargs)
         if not declare_frame_rate:
             # Without a nominal rate Matroska writes no DefaultDuration. GStreamer (Linux
             # WebKit) uses that duration for every frame of a variable-rate file, so a
