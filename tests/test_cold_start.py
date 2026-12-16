@@ -363,3 +363,22 @@ def test_prepare_warms_hottest_kernel_on_tiny_input(monkeypatch):
         status=status_msgs.append,
     )
     assert calls == []
+
+
+def test_non_winning_mac_switches_default_off(tmp_path, monkeypatch):
+    from localsr.image_models.kandinsky_i2i.pread_loader import PreadSafetensorsReader
+
+    monkeypatch.delenv("LOCALSR_SAFETENSORS_COALESCE_MB", raising=False)
+    monkeypatch.delenv("LOCALSR_SEEDVR2_FAST_LOAD", raising=False)
+
+    ckpt = tmp_path / "order.safetensors"
+    save_file({"z_first": torch.zeros(4), "a_second": torch.ones(4)}, str(ckpt))
+    with PreadSafetensorsReader(ckpt) as reader:
+        # With coalesce default 0, keys preserve header entry order (not re-sorted).
+        assert reader.keys() == list(reader._entries.keys())
+
+    # Verify SeedVR2 fast-load switch defaults to off ("0") in source.
+    loader_src = (
+        SRC_ROOT / "localsr" / "video_models" / "seedvr2" / "vendor" / "core" / "model_loader.py"
+    ).read_text(encoding="utf-8")
+    assert 'os.environ.get("LOCALSR_SEEDVR2_FAST_LOAD", "0")' in loader_src

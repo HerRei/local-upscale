@@ -194,7 +194,7 @@ def _load_gguf_state(checkpoint_path: str, device: torch.device, debug: Optional
     # Suppress expected warnings: GGUF tensors are read-only numpy arrays that trigger warnings when converted
     suppress_tensor_warnings()
     
-    fast_load = os.environ.get("LOCALSR_SEEDVR2_FAST_LOAD", "1").strip() != "0"
+    fast_load = os.environ.get("LOCALSR_SEEDVR2_FAST_LOAD", "0").strip() != "0"
     for i, (sd_key, tensor) in enumerate(tensors):
         tensor_name = tensor.name
 
