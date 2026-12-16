@@ -8,6 +8,7 @@
     isRawName,
     isSequenceName,
     resultActionLabels,
+    trashName,
   } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
@@ -232,7 +233,7 @@
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { engineDisplayName, recommendedEngineOffer } from './lib/engines';
   import { createEngineManager } from './lib/engineManager';
-  import { setErrorContext } from './lib/errorContext';
+  import { errorContextLines, setErrorContext } from './lib/errorContext';
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
@@ -328,7 +329,18 @@
     UiSettings,
     WorkerEnvelope,
   } from './lib/types';
-  import { errorMessageText } from './lib/plainError';
+  import { errorMessageText, plainError } from './lib/plainError';
+  import {
+    outputDisplayName,
+    resultTrashBlockReason,
+    TRASH_STATUS_MS,
+    trashErrorMessage,
+    trashMoveAllDialogBody,
+    trashMoveAllDialogTitle,
+    trashMoveAllStatus,
+    trashMoveOneStatus,
+    type TrashErrorState,
+  } from './lib/trashOutputs';
   import * as statusText from './lib/statusText';
   import * as startReasons from './lib/startReasons';
   import {
@@ -879,6 +891,9 @@
   let modalTitle = '';
   let modalMessage = '';
   let modalDetails: string[] = [];
+  let modalRawDetails = '';
+  let modalDetailsCopied = false;
+  let modalDetailsCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let modalElement: HTMLElement | undefined;
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
@@ -886,6 +901,8 @@
     run: () => Promise<void>;
     cancel?: () => void;
     primary?: boolean;
+    /** Puts the destructive button first and keeps Cancel last as the default (ADD:273, #248). */
+    cancelLast?: boolean;
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
@@ -953,6 +970,7 @@
    *  changed meanwhile, so nothing started: the status line asks for Start instead. */
   let downloadedNote = '';
   const isMac = typeof navigator !== 'undefined' && systemPlatform() === 'macos';
+  const trashWord = typeof navigator !== 'undefined' ? trashName(systemPlatform()) : 'Trash';
   let libraryOpen = false;
   let libraryContext: {
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try';
@@ -2583,16 +2601,14 @@
     ),
   );
   $: canSaveResultAs = Boolean(resultActionsVisible && !isSequenceName(selectedOutputPath));
-  $: selectedOutputPath = (() => {
+  $: selectedOutput = (() => {
     if (selectedMedia?.kind === 'video') {
       return selectedMedia.id === activeJobMediaId && !videoChoice.pinned
-        ? ''
-        : (videoResult?.output_path ?? '');
+        ? null
+        : (videoResult ?? null);
     }
     if (pairShown) {
-      return (
-        resultRows.find((row) => row.job_id === choice.showing && row.available)?.output_path ?? ''
-      );
+      return resultRows.find((row) => row.job_id === choice.showing && row.available) ?? null;
     }
     if (selectedMedia && selectedMedia.id !== activeJobMediaId) {
       const completed = snapshot.jobs.find(
@@ -2603,12 +2619,30 @@
         completed &&
         !history?.results.some((row) => row.job_id === completed.id && !row.available)
       ) {
-        return completed.output_path;
+        return {
+          job_id: completed.id,
+          output_path: completed.output_path,
+          output_name: completed.output_path.split(/[\\/]/).pop() ?? '',
+          model_label: completed.model_label ?? '',
+        };
       }
     }
-    return '';
+    return null;
   })();
+  $: selectedOutputPath = selectedOutput?.output_path ?? '';
+  $: selectedOutputJobId = selectedOutput?.job_id ?? '';
   $: selectedOutputName = selectedOutputPath.split(/[\\/]/).pop() ?? '';
+  $: trashBlockReasonFor = (result: Pick<ResultSummary, 'job_id' | 'output_path'>) =>
+    resultTrashBlockReason(
+      result,
+      snapshot.media,
+      snapshot.jobs,
+      snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds,
+    );
+  $: canTrashResult = Boolean(
+    resultActionsVisible && selectedOutputJobId && !savingJobIdSet.has(selectedOutputJobId),
+  );
+  $: trashResultDisabledReason = selectedOutput ? trashBlockReasonFor(selectedOutput) : '';
   // Try others…: one image in Upscale or Restore with a catalog model; the
   // runs queue behind other work but not beside this image's own.
   $: canTryOthers = Boolean(
@@ -3041,7 +3075,25 @@
   let savedCopyNote = '';
   let savedCopyContext = '';
   let savedCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let trashNote = '';
+  let trashNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  let trashError: TrashErrorState | null = null;
+  let trashingJobIds = new Set<string>();
+  let trashingAllOutputs = false;
   let prevActiveJobId = '';
+
+  function showTrashNote(text: string): void {
+    if (trashNoteTimer) {
+      clearTimeout(trashNoteTimer);
+      trashNoteTimer = undefined;
+    }
+    trashNote = text;
+    if (!text) return;
+    trashNoteTimer = setTimeout(() => {
+      trashNote = '';
+      trashNoteTimer = undefined;
+    }, TRASH_STATUS_MS);
+  }
 
   function clearSavedCopyNote(): void {
     if (savedCopyTimer) {
@@ -3519,6 +3571,8 @@
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       launchIntents.dispose();
       if (savedCopyTimer) clearTimeout(savedCopyTimer);
+      if (trashNoteTimer) clearTimeout(trashNoteTimer);
+      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
       clearRunThresholdTimers();
       for (const timer of savingTimers.values()) clearTimeout(timer);
       savingTimers.clear();
@@ -7780,6 +7834,8 @@
     modalTitle = title;
     modalMessage = message;
     modalDetails = [];
+    modalRawDetails = '';
+    modalDetailsCopied = false;
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
@@ -7863,6 +7919,12 @@
     modalTitle = '';
     modalMessage = '';
     modalDetails = [];
+    modalRawDetails = '';
+    modalDetailsCopied = false;
+    if (modalDetailsCopyTimer) {
+      clearTimeout(modalDetailsCopyTimer);
+      modalDetailsCopyTimer = undefined;
+    }
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
@@ -7910,6 +7972,269 @@
   }
 
   const outputTotal = () => compareGroups.reduce((n, group) => n + group.outputs.length, 0);
+  const movableOutputTotal = () =>
+    compareGroups.reduce(
+      (n, group) =>
+        n +
+        group.outputs.filter(
+          (entry) => entry.result.available !== false && !trashBlockReasonFor(entry.result),
+        ).length,
+      0,
+    );
+
+  function removeResultLocally(mediaId: string, jobId: string): void {
+    const showingThis =
+      (selectedMedia?.id === mediaId &&
+        (selectedMedia.kind === 'video'
+          ? videoChoice.showing === jobId || selectedOutputJobId === jobId
+          : choice.showing === jobId ||
+            choice.against === jobId ||
+            selectedOutputJobId === jobId)) ||
+      pairChoices[mediaId]?.showing === jobId ||
+      pairChoices[mediaId]?.against === jobId;
+
+    bulkHistories = bulkHistories.map((entry) => {
+      if (entry.media_id !== mediaId) return entry;
+      const results = entry.results.filter((row) => row.job_id !== jobId);
+      const nextDefault = results.find((row) => row.available)?.job_id ?? null;
+      return {
+        ...entry,
+        results,
+        total_count: results.length,
+        completed_count: results.filter((row) => row.status === 'completed').length,
+        available_count: results.filter((row) => row.available).length,
+        default_result_id: nextDefault,
+      };
+    });
+    if (histories[mediaId]) {
+      const results = histories[mediaId].results.filter((row) => row.job_id !== jobId);
+      const nextDefault = results.find((row) => row.available)?.job_id ?? null;
+      histories = {
+        ...histories,
+        [mediaId]: {
+          ...histories[mediaId],
+          results,
+          total_count: results.length,
+          completed_count: results.filter((row) => row.status === 'completed').length,
+          available_count: results.filter((row) => row.available).length,
+          default_result_id: nextDefault,
+        },
+      };
+    }
+    if (comparePicks.some((pick) => pick.kind === 'output' && pick.job_id === jobId)) {
+      setComparePicks(
+        comparePicks.filter((pick) => !(pick.kind === 'output' && pick.job_id === jobId)),
+      );
+    }
+    if (showingThis) {
+      pairChoices = {
+        ...pairChoices,
+        [mediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
+      };
+      if (selectedMedia?.id === mediaId) mainTab = 'preview';
+    }
+  }
+
+  function markResultMissingLocally(mediaId: string, jobId: string): void {
+    const mark = (entry: MediaResults): MediaResults => {
+      if (entry.media_id !== mediaId) return entry;
+      const results = entry.results.map((row) =>
+        row.job_id === jobId ? { ...row, available: false } : row,
+      );
+      return {
+        ...entry,
+        results,
+        available_count: results.filter((row) => row.available).length,
+      };
+    };
+    bulkHistories = bulkHistories.map(mark);
+    if (histories[mediaId]) {
+      histories = { ...histories, [mediaId]: mark(histories[mediaId]) };
+    }
+  }
+
+  async function reloadHistoriesAfterTrash(mediaIds: string[]): Promise<void> {
+    await loadBulkHistories(bulkKey);
+    if (
+      selectedImage &&
+      desiredHistoryKey &&
+      (mediaIds.length === 0 || mediaIds.includes(selectedImage.id))
+    ) {
+      await loadResultHistory(desiredHistoryKey);
+    }
+  }
+
+  function showTrashDetailsModal(err: TrashErrorState): void {
+    const parsed = plainError(err.raw);
+    const payload = [
+      ...errorContextLines(),
+      err.path ? `File: ${err.path}` : '',
+      parsed.details || errorMessageText(err.raw),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    showModal(`Could not move to the ${trashWord}`, trashErrorMessage(err, trashWord));
+    modalRawDetails = payload;
+  }
+
+  async function copyModalRawDetails(): Promise<void> {
+    if (!modalRawDetails) return;
+    try {
+      await navigator.clipboard?.writeText(modalRawDetails);
+      modalDetailsCopied = true;
+      if (modalDetailsCopyTimer) clearTimeout(modalDetailsCopyTimer);
+      modalDetailsCopyTimer = setTimeout(() => {
+        modalDetailsCopied = false;
+        modalDetailsCopyTimer = undefined;
+      }, 2000);
+    } catch {
+      // Clipboard unavailable in this environment.
+    }
+  }
+
+  async function hideSingleResult(mediaId: string, result: ResultSummary): Promise<void> {
+    if (trashingJobIds.has(result.job_id)) return;
+    const next = new Set(trashingJobIds);
+    next.add(result.job_id);
+    trashingJobIds = next;
+    if (trashError?.jobId === result.job_id) trashError = null;
+    try {
+      await api.hideResult(result.job_id);
+      removeResultLocally(mediaId, result.job_id);
+      await refresh();
+      await reloadHistoriesAfterTrash([mediaId]);
+    } catch (error) {
+      trashError = {
+        jobId: result.job_id,
+        mediaId,
+        name: outputDisplayName(result),
+        path: result.output_path,
+        kind: 'error',
+        raw: error,
+        source: 'outputs',
+      };
+    } finally {
+      const done = new Set(trashingJobIds);
+      done.delete(result.job_id);
+      trashingJobIds = done;
+    }
+  }
+
+  async function trashSingleResult(
+    mediaId: string,
+    result: Pick<ResultSummary, 'job_id' | 'output_path' | 'output_name' | 'model_label'>,
+    source: 'outputs' | 'statusbar' = 'outputs',
+  ): Promise<void> {
+    if (trashingJobIds.has(result.job_id) || trashBlockReasonFor(result)) return;
+    const name = outputDisplayName(result);
+    const next = new Set(trashingJobIds);
+    next.add(result.job_id);
+    trashingJobIds = next;
+    if (trashError?.jobId === result.job_id) trashError = null;
+    try {
+      const answer = await api.trashResult(result.job_id);
+      if (answer.code === 'moved') {
+        removeResultLocally(mediaId, result.job_id);
+        showTrashNote(trashMoveOneStatus(name, trashWord));
+        await refresh();
+        await reloadHistoriesAfterTrash([mediaId]);
+      } else if (answer.code === 'missing') {
+        markResultMissingLocally(mediaId, result.job_id);
+        await reloadHistoriesAfterTrash([mediaId]);
+      } else if (answer.code === 'no_trash') {
+        trashError = {
+          jobId: result.job_id,
+          mediaId,
+          name,
+          path: result.output_path,
+          kind: 'no_trash',
+          source,
+        };
+      } else if (answer.code === 'in_use') {
+        trashError = {
+          jobId: result.job_id,
+          mediaId,
+          name,
+          path: result.output_path,
+          kind: 'in_use',
+          source,
+        };
+      } else if (answer.code === 'blocked') {
+        await refresh();
+        await reloadHistoriesAfterTrash([mediaId]);
+      }
+    } catch (error) {
+      trashError = {
+        jobId: result.job_id,
+        mediaId,
+        name,
+        path: result.output_path,
+        kind: 'error',
+        raw: error,
+        source,
+      };
+    } finally {
+      const done = new Set(trashingJobIds);
+      done.delete(result.job_id);
+      trashingJobIds = done;
+    }
+  }
+
+  /** Move all eligible listed outputs to the system Trash; confirms with Cancel as default. */
+  function askTrashAllOutputs(): void {
+    const count = movableOutputTotal();
+    if (count === 0 || snapshot.runtime.active_job_id || trashingAllOutputs) return;
+    const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
+    showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
+    modalConfirm = {
+      label: `Move to ${trashWord}`,
+      cancelLast: true,
+      titleFor,
+      countOf: movableOutputTotal,
+      run: async () => {
+        if (trashingAllOutputs) return;
+        trashingAllOutputs = true;
+        trashError = null;
+        const shownMediaId = selectedMedia?.id ?? '';
+        const shownJobId = selectedOutputJobId;
+        try {
+          const summary = await api.trashAllResults();
+          await refresh();
+          await reloadHistoriesAfterTrash([]);
+          const remainingIds = new Set(
+            bulkHistories.flatMap((entry) => entry.results.map((row) => row.job_id)),
+          );
+          const nextPicks = comparePicks.filter(
+            (pick) => pick.kind === 'original' || remainingIds.has(pick.job_id),
+          );
+          if (nextPicks.length !== comparePicks.length) {
+            setComparePicks(nextPicks);
+          }
+          if (shownMediaId && shownJobId && !remainingIds.has(shownJobId)) {
+            pairChoices = {
+              ...pairChoices,
+              [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
+            };
+            mainTab = 'preview';
+          }
+          const line = trashMoveAllStatus(summary.moved, summary.stayed, trashWord);
+          if (line) showTrashNote(line);
+        } catch (error) {
+          trashError = {
+            jobId: '',
+            mediaId: '',
+            name: 'these outputs',
+            path: '',
+            kind: 'error',
+            raw: error,
+            source: 'statusbar',
+          };
+        } finally {
+          trashingAllOutputs = false;
+        }
+      },
+    };
+  }
 
   /** Clear in Outputs empties the list of results only; the files stay where they are. */
   function askClearOutputs(): void {
@@ -8059,6 +8384,34 @@
           ),
     saveResultAs,
     useResultAsInput,
+    trashResult: () =>
+      !canTrashResult || !selectedOutput || !selectedMedia
+        ? Promise.resolve()
+        : trashSingleResult(selectedMedia.id, selectedOutput, 'statusbar'),
+    retryTrashError: () => {
+      const err = trashError;
+      if (!err || !err.jobId || !err.mediaId) return Promise.resolve();
+      return trashSingleResult(
+        err.mediaId,
+        {
+          job_id: err.jobId,
+          output_path: err.path,
+          output_name: err.name,
+          model_label: err.name,
+        },
+        err.source ?? 'statusbar',
+      );
+    },
+    revealTrashError: () => {
+      const err = trashError;
+      if (!err?.path) return Promise.resolve();
+      return runResultOpener('Could not show the result', err.path, () =>
+        api.revealResult(err.path),
+      );
+    },
+    showTrashErrorDetails: () => {
+      if (trashError) showTrashDetailsModal(trashError);
+    },
     addToQueue,
     cancelSelectedImage,
     cancelWork,
@@ -8307,6 +8660,12 @@
     skippedUnreadableNote,
     allBlockedNote,
     savedCopyNote,
+    trashNote,
+    trashError,
+    trashName: trashWord,
+    canTrashResult,
+    trashingResult: Boolean(selectedOutputJobId && trashingJobIds.has(selectedOutputJobId)),
+    trashResultDisabledReason,
     hardwareNote,
     hardwareHint,
     queueEta,
@@ -8433,6 +8792,15 @@
       togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
       clearPicks={() => setComparePicks([])}
       clearOutputs={askClearOutputs}
+      trashResult={(mediaId, result) => trashSingleResult(mediaId, result, 'outputs')}
+      hideResult={hideSingleResult}
+      trashAllOutputs={askTrashAllOutputs}
+      trashBlockReason={trashBlockReasonFor}
+      {trashError}
+      onShowTrashDetails={showTrashDetailsModal}
+      revealOutput={(path) => api.revealResult(path)}
+      {trashingAllOutputs}
+      {trashingJobIds}
       shown={shownPick}
       {showResult}
       openCompare={() => {
@@ -9064,9 +9432,19 @@
         </p>
       {:else if diagnostics}
         <textarea readonly>{diagnostics}</textarea>
+      {:else if modalRawDetails}
+        <details class="modal-raw-details">
+          <summary>Details</summary>
+          <pre>{modalRawDetails}</pre>
+        </details>
       {/if}
       <div class="modal-actions">
-        {#if modalKind === 'performance'}<button class="button" on:click={showReport}
+        {#if modalRawDetails}<button
+            type="button"
+            class="link-button modal-copy-details"
+            on:click={() => void copyModalRawDetails()}
+            >{modalDetailsCopied ? 'Copied' : 'Copy details'}</button
+          >{/if}{#if modalKind === 'performance'}<button class="button" on:click={showReport}
             >Report a problem…</button
           ><button class="button" on:click={copyDiagnostics}>Copy diagnostics</button>{/if}
         {#if modalKind === 'integrations' && integration}<button
@@ -9076,11 +9454,19 @@
             >{integration.installed ? 'Remove integrations' : 'Install integrations'}</button
           >{/if}
         {#if modalConfirm}
-          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
-          <button
-            class={modalConfirm.primary ? 'button primary' : 'button danger'}
-            on:click={confirmModal}>{modalConfirm.label}</button
-          >
+          {#if modalConfirm.cancelLast}
+            <button
+              class={modalConfirm.primary ? 'button primary' : 'button danger'}
+              on:click={confirmModal}>{modalConfirm.label}</button
+            >
+            <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          {:else}
+            <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+            <button
+              class={modalConfirm.primary ? 'button primary' : 'button danger'}
+              on:click={confirmModal}>{modalConfirm.label}</button
+            >
+          {/if}
         {:else}
           <button
             class="button primary"

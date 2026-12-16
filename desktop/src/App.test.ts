@@ -149,6 +149,9 @@ const api = vi.hoisted(() => ({
   removeMedia: vi.fn(async () => undefined),
   clearMedia: vi.fn(async () => undefined),
   clearResults: vi.fn(async () => undefined),
+  hideResult: vi.fn(async (_jobId: string) => undefined),
+  trashResult: vi.fn(async (_jobId: string) => ({ code: 'moved' as const })),
+  trashAllResults: vi.fn(async () => ({ moved: 0, stayed: 0 })),
   saveSettings: vi.fn(
     async (_settings: UiSettings, _onlyIfQueueIdle?: boolean): Promise<void> => undefined,
   ),
@@ -8722,7 +8725,11 @@ describe('Comparing saved results', () => {
 
     it('asks with the count, keeps the list on Cancel and empties it on Clear', async () => {
       const user = await open([row('new'), row('old')]);
-      await user.click(screen.getByRole('button', { name: 'Clear' }));
+      const openClearList = async () => {
+        await user.click(screen.getByRole('button', { name: 'More output actions' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Clear list' }));
+      };
+      await openClearList();
       const dialog = screen.getByRole('dialog');
       expect(dialog.textContent).toContain('Clear all 2 outputs from the list?');
       expect(dialog.textContent).toContain(
@@ -8731,11 +8738,11 @@ describe('Comparing saved results', () => {
       expect(document.activeElement?.textContent).toBe('Cancel');
       await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
       expect(api.clearResults).not.toHaveBeenCalled();
-      await user.click(screen.getByRole('button', { name: 'Clear' }));
+      await openClearList();
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(api.clearResults).not.toHaveBeenCalled();
-      await user.click(screen.getByRole('button', { name: 'Clear' }));
+      await openClearList();
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' }));
       await waitFor(() => expect(api.clearResults).toHaveBeenCalledTimes(1));
       expect(api.clearMedia).not.toHaveBeenCalled();
@@ -8752,7 +8759,8 @@ describe('Comparing saved results', () => {
       expect(api.clearResults).not.toHaveBeenCalled();
       expect(screen.getByRole('checkbox', { name: 'old, photo.png' })).toBeTruthy();
       await user.click(screen.getByRole('checkbox', { name: 'old, photo.png' }));
-      await user.click(screen.getByRole('button', { name: 'Clear' }));
+      await user.click(screen.getByRole('button', { name: 'More output actions' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Clear list' }));
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear' }));
       await screen.findByText('Results appear here as they finish.');
       expect(screen.queryByText(/of 4 chosen/)).toBeNull();
@@ -8913,8 +8921,13 @@ describe('Comparing saved results', () => {
     await user.click(screen.getByRole('tab', { name: /Outputs/ }));
     const original = await screen.findByRole('checkbox', { name: 'Original, photo.png' });
     const output = screen.getByRole('checkbox', { name: 'old, photo.png' });
-    // No picks: Clear alone, no count and no Compare button.
-    expect(document.querySelector('.compare-bar')?.textContent?.trim()).toBe('Clear');
+    // No picks: More icon button alone, no count and no Compare button.
+    expect(
+      within(document.querySelector<HTMLElement>('.compare-bar')!).getByRole('button', {
+        name: 'More output actions',
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Compare these/ })).toBeNull();
     await user.click(original);
     expect(screen.queryByRole('button', { name: /^Compare these/ })).toBeNull();
     expect(screen.getByText(/^1 of 4 chosen/)).toBeTruthy();
@@ -26190,5 +26203,261 @@ describe('F2 StatusBar limits, progress ownership & vocabulary (B-6, D-2, D-8)',
     await mountRunning(multi);
     expect(document.querySelector('.status-copy strong')?.textContent).toContain('41%');
     expect(document.querySelector('.media-row .queue-state')?.textContent).toContain('41%');
+  });
+});
+
+describe('#248 Move to Trash in Outputs and StatusBar', () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform');
+  function setPlatform(value: string) {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      configurable: true,
+      get: () => value,
+    });
+  }
+  afterEach(() => {
+    if (originalPlatform) {
+      Object.defineProperty(Navigator.prototype, 'platform', originalPlatform);
+    }
+  });
+
+  function pairHost(snapshot: AppSnapshot): AppSnapshot {
+    let generation = 0;
+    snapshot.runtime.comparison_pair = {
+      media_id: '',
+      generation: 0,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    const slot = (target: string) =>
+      target === 'original'
+        ? { target_id: target, preview_data_url: '', width: 640, height: 480 }
+        : {
+            target_id: target,
+            preview_data_url: `data:image/jpeg;base64,${target}`,
+            width: 2560,
+            height: 1920,
+            preview_width: 2048,
+            preview_height: 1536,
+          };
+    api.requestImageComparison.mockImplementation(async (mediaId, pair) => {
+      if (!pair) return;
+      generation += 1;
+      snapshot.runtime.comparison_pair = {
+        media_id: mediaId,
+        generation,
+        showing: slot(pair.showing),
+        against: slot(pair.against),
+      };
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    });
+    return snapshot;
+  }
+
+  function completedJob(id: string, media = 'photo') {
+    return {
+      id,
+      media_id: media,
+      media_name: `${media}.png`,
+      media_kind: 'image' as const,
+      status: 'completed' as const,
+      progress: 100,
+      output_path: `/out/${id}.png`,
+      error: '',
+      created_at: 1,
+    };
+  }
+
+  it('moves one output without a dialog, drops its Compare pick, returns viewer to Original, and shows a 6 s status line', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+      return { code: 'moved' };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    // Pick Original and `new` for Compare, and show `new` in Preview.
+    await user.click(screen.getByRole('checkbox', { name: 'Original, photo.png' }));
+    await user.click(screen.getByRole('checkbox', { name: 'new, photo.png' }));
+    expect(screen.getByText(/^2 of 4 chosen/)).toBeTruthy();
+
+    // Move `new` to Trash from its row button: NO dialog opens.
+    await user.click(screen.getByRole('button', { name: 'Move new.png to the Trash' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.trashResult).toHaveBeenCalledWith('new'));
+
+    // Row left the list, Compare pick was dropped (down to 1), viewer shows Original, status line says Moved.
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: 'new, photo.png' })).toBeNull(),
+    );
+    expect(screen.getByText(/^1 of 4 chosen/)).toBeTruthy();
+    const status = within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('status');
+    expect(status.textContent).toContain('Moved new.png to the Trash.');
+    // Viewer returned to Original: selected row in Outputs is Original.
+    const origRow = screen.getByRole('button', { name: /^Show Original\b/ }).closest('.media-row');
+    expect(origRow?.classList.contains('selected')).toBe(true);
+  });
+
+  it('places Move to Trash / Recycle Bin at the end of finished StatusBar More menu under a separator', async () => {
+    setPlatform('Win32');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new')];
+    const rows = [row('new')];
+    api.listAllMediaResults.mockResolvedValue([historyOf('photo', rows)]);
+    api.listMediaResults.mockResolvedValue(historyOf('photo', rows));
+
+    const user = await mountWith(snapshot);
+    const bar = document.querySelector<HTMLElement>('.status-bar')!;
+    const more = await within(bar).findByRole('button', { name: 'More actions' });
+    await user.click(more);
+    const menu = within(bar).getByRole('menu', { name: 'More actions' });
+    expect(within(menu).getByRole('separator')).toBeTruthy();
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items[items.length - 1].textContent?.trim()).toBe('Move to Recycle Bin');
+  });
+
+  it('Move all dialog defaults to Cancel (last), Enter cancels, and confirming calls trashAllResults with status line', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('new'), completedJob('old')];
+    let rows = [row('new'), row('old')];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashAllResults.mockImplementation(async () => {
+      rows = [];
+      return { moved: 2, stayed: 0 };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'new, photo.png' });
+
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
+    expect(dialog.textContent).toContain(
+      'The files leave their folders. You can put them back from the Trash. Originals are not touched.',
+    );
+    const buttons = within(dialog).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Move to Trash', 'Cancel']);
+    expect(document.activeElement).toBe(buttons[1]);
+
+    // Enter triggers default Cancel.
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.trashAllResults).not.toHaveBeenCalled();
+
+    // Open again and confirm Move to Trash.
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Trash' }),
+    );
+    await waitFor(() => expect(api.trashAllResults).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('status').textContent,
+      ).toContain('Moved 2 outputs to the Trash.'),
+    );
+  });
+
+  it('disables Move to Trash with exact reasons when a result is also in Inputs or used by a queued job, and reports partial Move all', async () => {
+    setPlatform('MacIntel');
+    const inInputsOutput = row('in-inputs', {
+      output_path: '/out/in-inputs.png',
+      output_name: 'in-inputs.png',
+    });
+    const chainedOutput = row('chained', {
+      output_path: '/out/chained.png',
+      output_name: 'chained.png',
+    });
+    const freeOutput = row('free', { output_path: '/out/free.png', output_name: 'free.png' });
+    const snapshot = pairHost(
+      readySnapshot([
+        image('photo', true),
+        { ...image('as-input', false), path: '/out/in-inputs.png', name: 'in-inputs.png' },
+      ]),
+    );
+    snapshot.jobs = [
+      completedJob('in-inputs'),
+      completedJob('chained'),
+      completedJob('free'),
+      {
+        id: 'queued-chain',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 4,
+        chained_from: 'chained',
+      },
+    ];
+    let rows = [inInputsOutput, chainedOutput, freeOutput];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.trashAllResults.mockImplementation(async () => {
+      rows = [inInputsOutput, chainedOutput, freeOutput];
+      return { moved: 1, stayed: 1 };
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await screen.findByRole('checkbox', { name: 'free, photo.png' });
+
+    const inInputsBtn = screen.getByRole('button', {
+      name: 'Move in-inputs.png to the Trash',
+    }) as HTMLButtonElement;
+    expect(inInputsBtn.disabled).toBe(true);
+    expect(inInputsBtn.title).toBe('This file is also in Inputs. Remove it there first.');
+
+    const chainedBtn = screen.getByRole('button', {
+      name: 'Move chained.png to the Trash',
+    }) as HTMLButtonElement;
+    expect(chainedBtn.disabled).toBe(true);
+    expect(chainedBtn.title).toBe('A job in the queue uses this file.');
+
+    // Only 1 movable output: foot menu says Move all 1 to Trash… and dialog uses singular title.
+    await user.click(screen.getByRole('button', { name: 'More output actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Move this output to the Trash?');
+    await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await waitFor(() =>
+      expect(
+        within(document.querySelector<HTMLElement>('.status-bar')!).getByRole('status').textContent,
+      ).toContain('Moved 1 of 2 to the Trash. 1 could not be moved and are still listed.'),
+    );
+  });
+
+  it('Remove from list hides a File missing row with no status line', async () => {
+    setPlatform('MacIntel');
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.jobs = [completedJob('gone')];
+    let rows = [row('gone', { available: false })];
+    api.listAllMediaResults.mockImplementation(async () => [historyOf('photo', rows)]);
+    api.listMediaResults.mockImplementation(async () => historyOf('photo', rows));
+    api.hideResult.mockImplementation(async (jobId: string) => {
+      rows = rows.filter((entry) => entry.job_id !== jobId);
+    });
+
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    const removeBtn = await screen.findByRole('button', { name: 'Remove from list' });
+    await user.click(removeBtn);
+    await waitFor(() => expect(api.hideResult).toHaveBeenCalledWith('gone'));
+    expect(api.trashResult).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Moved .* to the Trash/)).toBeNull();
   });
 });

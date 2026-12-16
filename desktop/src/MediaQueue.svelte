@@ -18,7 +18,8 @@
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
   import { type OutputGroup } from './lib/compareOutputs';
-  import type { ComparePick } from './lib/types';
+  import type { TrashErrorState } from './lib/trashOutputs';
+  import type { ComparePick, ResultSummary } from './lib/types';
   import { formatDuration } from './lib/format';
   import { jobFailureSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
@@ -33,6 +34,15 @@
     togglePick: (pick: ComparePick) => void;
     clearPicks: () => void;
     clearOutputs: () => void;
+    trashResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    hideResult?: ((mediaId: string, result: ResultSummary) => Promise<void> | void) | undefined;
+    trashAllOutputs?: (() => void) | undefined;
+    trashBlockReason?: ((result: ResultSummary) => string) | undefined;
+    trashError?: TrashErrorState | null;
+    onShowTrashDetails?: ((error: TrashErrorState) => void) | undefined;
+    revealOutput?: ((path: string) => Promise<void>) | undefined;
+    trashingAllOutputs?: boolean;
+    trashingJobIds?: ReadonlySet<string>;
     shown?: ComparePick | null;
     showResult: (pick: ComparePick) => void;
     openCompare: () => void;
@@ -72,6 +82,15 @@
     togglePick,
     clearPicks,
     clearOutputs,
+    trashResult = undefined,
+    hideResult = undefined,
+    trashAllOutputs = undefined,
+    trashBlockReason = undefined,
+    trashError = null,
+    onShowTrashDetails = undefined,
+    revealOutput = undefined,
+    trashingAllOutputs = false,
+    trashingJobIds = new Set<string>(),
     shown = null,
     showResult,
     openCompare,
@@ -505,6 +524,16 @@
       {togglePick}
       {clearPicks}
       {clearOutputs}
+      {trashResult}
+      {hideResult}
+      {trashAllOutputs}
+      {trashBlockReason}
+      {trashError}
+      {onShowTrashDetails}
+      revealTrashFolder={revealOutput}
+      queueRunning={Boolean(activeJobId)}
+      trashingAll={trashingAllOutputs}
+      {trashingJobIds}
       {shown}
       {showResult}
       {openCompare}

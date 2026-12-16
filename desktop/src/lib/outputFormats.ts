@@ -5,6 +5,7 @@
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
 import { activeStepStages, outputFormatKeepingAlpha } from './plan';
+import type { FfmpegPlatform } from './platform';
 import type { StepDefinition } from './steps';
 import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './types';
 
@@ -277,6 +278,11 @@ export function resultActionLabels(
 ): { open: string; reveal: string } {
   const reveal = fileManager === 'Finder' ? 'Show in Finder' : 'Show in folder';
   return isSequenceName(path) ? { open: 'Open folder', reveal } : { open: 'Open', reveal };
+}
+
+/** What the system calls its Trash: `Recycle Bin` on Windows, `Trash` on macOS and Linux. */
+export function trashName(platform: FfmpegPlatform): string {
+  return platform === 'windows' ? 'Recycle Bin' : 'Trash';
 }
 
 /**

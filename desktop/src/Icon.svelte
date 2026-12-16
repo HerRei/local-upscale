@@ -8,7 +8,8 @@
     | 'close'
     | 'chevron-up'
     | 'chevron-down'
-    | 'alert';
+    | 'alert'
+    | 'trash';
 
   interface Props {
     name: IconName;
@@ -64,6 +65,11 @@
   {:else if name === 'alert'}
     <circle cx="12" cy="12" r="9" vector-effect="non-scaling-stroke" />
     <path d="M12 8v5M12 16h.01" vector-effect="non-scaling-stroke" />
+  {:else if name === 'trash'}
+    <path d="M3 6h18" vector-effect="non-scaling-stroke" />
+    <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" vector-effect="non-scaling-stroke" />
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" vector-effect="non-scaling-stroke" />
+    <path d="M10 11v6M14 11v6" vector-effect="non-scaling-stroke" />
   {/if}
 </svg>
 

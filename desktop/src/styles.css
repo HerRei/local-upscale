@@ -4498,8 +4498,34 @@ select {
 .modal-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: var(--space-4);
   margin-top: 14px;
+}
+.modal-copy-details {
+  margin-right: auto;
+}
+.modal-raw-details {
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--secondary);
+}
+.modal-raw-details summary {
+  cursor: pointer;
+}
+.modal-raw-details pre {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--recess);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
 }
 .modal-actions .button {
   min-width: 70px;
