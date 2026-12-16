@@ -43,6 +43,15 @@ def mlx_vosr_vae_dtype() -> mx.Dtype:
     return mx.float32
 
 
+def mlx_vosr_vae_enabled() -> bool:
+    raw = os.environ.get("LOCALSR_VOSR_MLX_VAE")
+    if raw is not None:
+        return raw != "0"
+    # On PyTorch 2.15 MPS, PyTorch FP32 QwenVAE beats MLX FP32 QwenVAE (+19.9% total,
+    # +30.5% decode), so default to PyTorch MPS FP32 VAE unless opting into bf16 VAE.
+    return mlx_vosr_vae_dtype() != mx.float32
+
+
 def _to_mx(t: torch.Tensor, dtype: mx.Dtype) -> mx.array:
     return mx.array(t.detach().cpu().float().numpy()).astype(dtype)
 
@@ -617,6 +626,7 @@ class MLXVosrBackend:
         *,
         dtype: mx.Dtype = mx.bfloat16,
         vae_dtype: mx.Dtype = mx.float32,
+        load_vae: bool = True,
         cancel_event: Any = None,
     ) -> MLXVosrBackend:
         """Load VOSR safetensors and DINOv2 directly into MLX with zero duplicate PyTorch weights."""
@@ -660,12 +670,15 @@ class MLXVosrBackend:
             return weights
 
         with torch.device("meta"):
-            vae_meta = QwenVAE()
+            vae_meta = QwenVAE() if load_vae else None
             enc_meta = DinoVisionTransformer()
             dit_meta = LightningDiT()
 
-        vae_w = _load_st(vae_meta, paths["vae"], vae_dtype, is_vae=True)
-        mlx_vae = MLXQwenVAE(vae_w, dtype=vae_dtype)
+        if vae_meta is not None:
+            vae_w = _load_st(vae_meta, paths["vae"], vae_dtype, is_vae=True)
+            mlx_vae: MLXQwenVAE | None = MLXQwenVAE(vae_w, dtype=vae_dtype)
+        else:
+            mlx_vae = None
 
         checkpoint = torch.load(paths["encoder"], map_location="cpu", weights_only=True, mmap=True)
         enc_w: dict[str, mx.array] = {}

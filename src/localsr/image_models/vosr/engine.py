@@ -227,7 +227,7 @@ class Vosr(nn.Module):
         if on_step:
             on_step("Encoding the photo", 0, vae_grid.count if vae_grid else 1)
 
-        def encode(top: int, left: int) -> torch.Tensor:
+        def encode_mlx(top: int, left: int) -> torch.Tensor:
             check_cancel(cancel_event)
             edge = vae_grid.edge * AE_FACTOR
             crop = lq[
@@ -238,12 +238,34 @@ class Vosr(nn.Module):
             ]
             return (mlx.encode_vae(crop) - mean) * inverse_std
 
-        with profile("vae_encode") if profile else nullcontext():
-            if vae_grid is not None and vae_grid.count > 1:
-                latent = tiled_map(vae_grid, 1, (1, len(self.mean), lh, lw), cpu, encode)
-            else:
-                latent = (mlx.encode_vae(lq) - mean) * inverse_std
-        mlx.clear_cache()
+        def encode_torch(top: int, left: int) -> torch.Tensor:
+            check_cancel(cancel_event)
+            edge = vae_grid.edge * AE_FACTOR
+            crop = lq[
+                :,
+                :,
+                top * AE_FACTOR : top * AE_FACTOR + edge,
+                left * AE_FACTOR : left * AE_FACTOR + edge,
+            ]
+            return (self.vae.encode(crop.to(self.device)).cpu() - mean) * inverse_std
+
+        if mlx.vae is not None:
+            with profile("vae_encode") if profile else nullcontext():
+                if vae_grid is not None and vae_grid.count > 1:
+                    latent = tiled_map(vae_grid, 1, (1, len(self.mean), lh, lw), cpu, encode_mlx)
+                else:
+                    latent = (mlx.encode_vae(lq) - mean) * inverse_std
+            mlx.clear_cache()
+        else:
+            with (
+                profile("vae_encode") if profile else nullcontext(),
+                self._stage(self.vae, math=True, mixed=False),
+            ):
+                if vae_grid is not None and vae_grid.count > 1:
+                    latent = tiled_map(vae_grid, 1, (1, len(self.mean), lh, lw), cpu, encode_torch)
+                else:
+                    latent = (self.vae.encode(lq.to(self.device)).cpu() - mean) * inverse_std
+            _release_cached(self.device)
 
         random = torch.Generator(device=cpu).manual_seed(seed)
         noise = torch.randn(latent.shape, generator=random, device=cpu, dtype=torch.float32)
@@ -285,18 +307,35 @@ class Vosr(nn.Module):
             on_step("Decoding the photo", 0, vae_grid.count if vae_grid else 1)
         noise.div_(inverse_std).add_(mean)
 
-        def decode(top: int, left: int) -> torch.Tensor:
+        def decode_mlx(top: int, left: int) -> torch.Tensor:
             check_cancel(cancel_event)
             return mlx.decode_vae(
                 noise[:, :, top : top + vae_grid.edge, left : left + vae_grid.edge]
             )
 
-        with profile("vae_decode") if profile else nullcontext():
-            if vae_grid is not None and vae_grid.count > 1:
-                decoded = tiled_map(vae_grid, AE_FACTOR, (1, 3, ph, pw), cpu, decode)
-            else:
-                decoded = mlx.decode_vae(noise)
-        mlx.clear_cache()
+        def decode_torch(top: int, left: int) -> torch.Tensor:
+            check_cancel(cancel_event)
+            return self.vae.decode(
+                noise[:, :, top : top + vae_grid.edge, left : left + vae_grid.edge].to(self.device)
+            ).cpu()
+
+        if mlx.vae is not None:
+            with profile("vae_decode") if profile else nullcontext():
+                if vae_grid is not None and vae_grid.count > 1:
+                    decoded = tiled_map(vae_grid, AE_FACTOR, (1, 3, ph, pw), cpu, decode_mlx)
+                else:
+                    decoded = mlx.decode_vae(noise)
+            mlx.clear_cache()
+        else:
+            with (
+                profile("vae_decode") if profile else nullcontext(),
+                self._stage(self.vae, math=True, mixed=False),
+            ):
+                if vae_grid is not None and vae_grid.count > 1:
+                    decoded = tiled_map(vae_grid, AE_FACTOR, (1, 3, ph, pw), cpu, decode_torch)
+                else:
+                    decoded = self.vae.decode(noise.to(self.device)).cpu()
+            _release_cached(self.device)
         check_cancel(cancel_event)
         pixels = decoded[:, :, :height, :width].mul_(0.5).add_(0.5)
         return _color_align(pixels, source)[0], grid
@@ -457,7 +496,13 @@ def _try_load_mlx(
     try:
         import mlx.core as mx
 
-        from .mlx_models import MLXVosrBackend, mlx_vosr_dtype, mlx_vosr_enabled, mlx_vosr_vae_dtype
+        from .mlx_models import (
+            MLXVosrBackend,
+            mlx_vosr_dtype,
+            mlx_vosr_enabled,
+            mlx_vosr_vae_dtype,
+            mlx_vosr_vae_enabled,
+        )
 
         if not mlx_vosr_enabled() or not mx.is_available(mx.gpu):
             return None
@@ -465,6 +510,7 @@ def _try_load_mlx(
             paths,
             dtype=mlx_vosr_dtype(dtype),
             vae_dtype=mlx_vosr_vae_dtype(),
+            load_vae=mlx_vosr_vae_enabled(),
             cancel_event=cancel_event,
         )
     except InterruptedError:
@@ -494,6 +540,9 @@ def load_bundle(
         paths, device, dtype, stream_blocks=stream_blocks, cancel_event=cancel_event
     )
     if mlx_backend is not None:
+        if mlx_backend.vae is None:
+            store_on = torch.device("cpu") if offload or stream_blocks else device
+            load_safetensors(vae, paths["vae"], store_on, torch.float32, cancel_event)
         return (
             Vosr(
                 dit,

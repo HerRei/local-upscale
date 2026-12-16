@@ -1163,6 +1163,7 @@ def _try_mlx_encode_windows(
         or models.stream_blocks
         or models.vae_path is None
         or os.environ.get("LOCALSR_KVSR_MLX_VAE", "1") == "0"
+        or os.environ.get("LOCALSR_KVSR_MLX_VAE_ENCODE", "0") == "0"
     ):
         return None
     try:

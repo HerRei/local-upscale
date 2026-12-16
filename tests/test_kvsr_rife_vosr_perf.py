@@ -546,10 +546,57 @@ def test_vosr_mlx_backend_matches_pytorch_pipeline(monkeypatch):
     torch.testing.assert_close(out_mx, out_pt, atol=3e-3, rtol=3e-3)
     assert pipe_mx.mlx_bytes > 0
 
+    # Hybrid default (PyTorch FP32 QwenVAE + MLX DINOv2 & LightningDiT) also matches PyTorch
+    from localsr.image_models.vosr.mlx_models import mlx_vosr_vae_enabled
+
+    monkeypatch.delenv("LOCALSR_VOSR_MLX_VAE", raising=False)
+    monkeypatch.delenv("LOCALSR_VOSR_MLX_VAE_DTYPE", raising=False)
+    assert not mlx_vosr_vae_enabled()
+    monkeypatch.setenv("LOCALSR_VOSR_MLX_VAE_DTYPE", "bf16")
+    assert mlx_vosr_vae_enabled()
+    monkeypatch.setenv("LOCALSR_VOSR_MLX_VAE", "1")
+    monkeypatch.delenv("LOCALSR_VOSR_MLX_VAE_DTYPE", raising=False)
+    assert mlx_vosr_vae_enabled()
+
+    hybrid_backend = MLXVosrBackend.from_vosr(dit, dino, None, dtype=mx.float32)
+    pipe_hybrid = Vosr(
+        dit,
+        dino,
+        vae,
+        torch.device("cpu"),
+        torch.float32,
+        vae_tile=32,
+        vision_size=28,
+        mean=(0.0, 0.0),
+        std=(1.0, 1.0),
+        mlx_backend=hybrid_backend,
+    ).eval()
+    monkeypatch.setenv("LOCALSR_VOSR_MLX", "1")
+    out_hybrid, _ = pipe_hybrid.run(img, 2, seed=42)
+    torch.testing.assert_close(out_hybrid, out_pt, atol=3e-3, rtol=3e-3)
+    assert 0 < pipe_hybrid.mlx_bytes < pipe_mx.mlx_bytes
+
     # Disabling LOCALSR_VOSR_MLX falls back cleanly to PyTorch weights
     monkeypatch.setenv("LOCALSR_VOSR_MLX", "0")
     out_fb, _ = pipe_mx.run(img, 2, seed=42)
     torch.testing.assert_close(out_fb, out_pt, atol=0, rtol=0)
+
+
+def test_kvsr_mlx_encode_default_off_on_torch215(monkeypatch):
+    """LOCALSR_KVSR_MLX_VAE_ENCODE defaults off (PyTorch 2.15 conv3d_by_taps beats MLX encode)."""
+    from types import SimpleNamespace
+
+    from localsr.video_models.kandinsky_vsr.pipeline import _try_mlx_encode_windows
+
+    monkeypatch.delenv("LOCALSR_KVSR_MLX_VAE_ENCODE", raising=False)
+    monkeypatch.delenv("LOCALSR_KVSR_MLX_VAE", raising=False)
+    fake_models = SimpleNamespace(
+        device=torch.device("mps"),
+        staged=True,
+        stream_blocks=False,
+        vae_path="unused.safetensors",
+    )
+    assert _try_mlx_encode_windows(fake_models, [], lambda *_: None) is None
 
 
 @_MLX_GPU
