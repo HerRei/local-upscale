@@ -263,7 +263,7 @@ def test_non_mps_engine_never_enables_mlx_dit() -> None:
 
 
 @pytest.mark.skipif(not _HAS_MLX, reason="MLX is only available on Apple Silicon macOS")
-def test_mlx_dit_parity_dense_q4_k_and_cancellation() -> None:
+def test_mlx_dit_parity_dense_q4_k_and_cancellation(monkeypatch, tmp_path) -> None:
     import gguf
     import mlx.core as mx
 
@@ -392,5 +392,63 @@ def test_mlx_dit_parity_dense_q4_k_and_cancellation() -> None:
         # 5. Compatibility guard rejects unsupported objects and non-MPS devices.
         assert is_mlx_dit_compatible(SimpleNamespace()) is False
         assert should_use_mlx_dit("cpu", None) is False
+
+        # Moving the shim must leave the unwrapped original's RoPE helper on CPU.
+        raw = _make_tiny_dit_3b()
+        wrapped = MLXNaDiT(raw, compute_dtype=mx.float32, release_torch_weights=False).to("mps")
+        assert "_rope_module_cpu" not in dict(wrapped.named_modules())
+        actual = wrapped(
+            vid=vid.to("mps"),
+            txt=txt.to("mps"),
+            vid_shape=vid_shape,
+            txt_shape=txt_shape,
+            timestep=ts,
+        ).vid_sample
+        expected = raw(vid=vid, txt=txt, vid_shape=vid_shape, txt_shape=txt_shape, timestep=ts)
+        torch.testing.assert_close(actual.cpu(), expected.vid_sample, atol=1e-5, rtol=1e-5)
+
+        # Cancellation is checked before releasing the next block, including conversion.
+        from localsr.video_models.seedvr2 import mlx_dit as mlx_seed
+
+        converted = []
+        create = mlx_seed._MLXBlock
+
+        def convert_block(*args, **kwargs):
+            converted.append(1)
+            return create(*args, **kwargs)
+
+        def cancel_between_blocks():
+            if converted:
+                raise seedvr2_engine.SeedVR2CancelledError("cancelled during conversion")
+
+        monkeypatch.setattr(mlx_seed, "_MLXBlock", convert_block)
+        with pytest.raises(seedvr2_engine.SeedVR2CancelledError, match="during conversion"):
+            MLXNaDiT(_make_tiny_dit_3b(), interrupt_fn=cancel_between_blocks)
+        assert len(converted) == 1
+
+        # The second block faults after the first one's PyTorch weights have been dropped.
+        def fail_second(*args, **kwargs):
+            if converted:
+                raise RuntimeError("[malloc] Unable to allocate")
+            return convert_block(*args, **kwargs)
+
+        converted.clear()
+        monkeypatch.setattr(mlx_seed, "_MLXBlock", fail_second)
+        runner = SimpleNamespace(dit=_make_tiny_dit_3b())
+        with pytest.raises(RuntimeError, match="SeedVR2 MLX DiT conversion failed"):
+            mlx_seed.convert_runner_dit_to_mlx(runner, {"compute_dtype": torch.float32})
+        assert len(converted) == 1
+
+        monkeypatch.setenv("LSR_SEEDVR2_MLX", "auto")
+        monkeypatch.setattr("psutil.virtual_memory", lambda: SimpleNamespace(available=8 * 2**30))
+        q4 = tmp_path / "seedvr2_ema_3b-Q4_K_M.gguf"
+        fp8 = tmp_path / "seedvr2_ema_3b_fp8_e4m3fn.safetensors"
+        q4.touch()
+        fp8.touch()
+        assert should_use_mlx_dit("mps", q4, (960, 540))
+        assert not should_use_mlx_dit("mps", fp8, (960, 540))
+        assert not should_use_mlx_dit("mps", q4, (1920, 1080))
+        monkeypatch.setenv("LSR_SEEDVR2_MLX", "all")
+        assert should_use_mlx_dit("mps", fp8, (960, 540))
     finally:
         mx.set_default_device(prev_dev)

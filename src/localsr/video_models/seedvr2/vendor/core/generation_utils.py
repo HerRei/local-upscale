@@ -37,7 +37,7 @@ from .model_configuration import configure_runner
 from .infer import VideoDiffusionInfer
 from ..data.image.transforms.divisible_crop import DivisiblePad
 from ..data.image.transforms.na_resize import NaResize
-from ..optimization.compatibility import COMPUTE_DTYPE, BFLOAT16_SUPPORTED
+from ..optimization.compatibility import seedvr2_compute_dtype
 from ..optimization.memory_manager import manage_tensor
 from ..utils.constants import get_script_directory
 
@@ -378,7 +378,7 @@ def setup_generation_context(
         'dit_offload_device': dit_offload_device,
         'vae_offload_device': vae_offload_device,
         'tensor_offload_device': tensor_offload_device,
-        'compute_dtype': COMPUTE_DTYPE,
+        'compute_dtype': seedvr2_compute_dtype(dit_device),
         'interrupt_fn': interrupt_fn,
         'video_transform': None,
         'text_embeds': None,
@@ -408,14 +408,8 @@ def setup_generation_context(
             f"LOCAL_RANK={os.environ['LOCAL_RANK']}",
             category="setup"
         )
-        if ctx['compute_dtype'] == torch.float32:
-            reason = "quality"
-        elif not BFLOAT16_SUPPORTED:
-            reason = "compatibility (GPU lacks bfloat16 CUBLAS - 7B models unsupported, 3B may have artifacts)"
-        else:
-            reason = "performance"
-        debug.log(f"Unified compute dtype: {ctx['compute_dtype']} across entire pipeline for maximum {reason}", category="precision")
-    
+        debug.log(f"SeedVR2 compute dtype: {ctx['compute_dtype']}", category="precision")
+
     return ctx
 
 
@@ -793,10 +787,7 @@ def ensure_precision_initialized(
     debug: Optional['Debug'] = None
 ) -> None:
     """
-    Log model dtypes for debugging. Compute dtype is hardcoded in context.
-    
-    Since compute_dtype is hardcoded to bfloat16 in setup_generation_context(),
-    this function only logs model dtypes for informational purposes.
+    Log the selected compute dtype and the loaded model storage dtypes.
     
     Args:
         ctx: Generation context dictionary (compute_dtype already set)

@@ -594,6 +594,10 @@ def upscale_all_batches(
         ctx['text_embeds'] = load_text_embeddings(script_directory, ctx['dit_device'], ctx['compute_dtype'], debug)
         debug.log("Loaded text embeddings for DiT", category="dit")
     
+    from ..optimization.compatibility import validate_dit_compute_dtype
+
+    validate_dit_compute_dtype(ctx['compute_dtype'])
+
     # Configure diffusion parameters
     # Force cfg_scale = 1.0 for one-step distilled models (CFG is incompatible with distillation)
     runner.config.diffusion.cfg.scale = 1.0
@@ -631,17 +635,9 @@ def upscale_all_batches(
         # Modified for LocalSR: run DiT on native Apple Silicon MLX when enabled
         # and compatible (lossless Q4_K quantized_matmul + faster bf16 GEMM).
         if ctx.get("use_mlx_dit") and getattr(ctx.get("dit_device"), "type", None) == "mps":
-            try:
-                from ...mlx_dit import convert_runner_dit_to_mlx
+            from ...mlx_dit import convert_runner_dit_to_mlx
 
-                convert_runner_dit_to_mlx(runner, ctx, debug=debug)
-            except Exception as mlx_err:
-                debug.log(
-                    f"MLX DiT unavailable, staying on PyTorch MPS: {mlx_err}",
-                    level="WARNING",
-                    category="dit",
-                    force=True,
-                )
+            convert_runner_dit_to_mlx(runner, ctx, debug=debug)
 
         # Cache DiT now that it's fully configured and ready for inference
         if ctx['cache_context']['dit_cache'] and not ctx['cache_context']['cached_dit']:
@@ -730,7 +726,7 @@ def upscale_all_batches(
             # Skip autocast on MPS (CompatibleDiT already handles dtype conversion)
             debug.start_timer(f"dit_inference_{upscale_idx+1}")
             with torch.no_grad():
-                if dit_dtype != ctx['compute_dtype'] and ctx['dit_device'].type != 'mps':
+                if dit_dtype != ctx['compute_dtype'] and ctx['compute_dtype'] == torch.bfloat16 and ctx['dit_device'].type != 'mps':
                     with torch.autocast(ctx['dit_device'].type, ctx['compute_dtype'], enabled=True):
                         upscaled_latents = runner.inference(
                             noises=noises,

@@ -17,7 +17,12 @@ def test_mps_configuration_loads_weights_via_cpu_and_bounds_vae_work(tmp_path, m
 
     def setup(**kwargs):
         configuration.update(kwargs)
-        return {"dit_device": "cpu", "compute_dtype": torch.float32}
+        return {
+            "dit_device": "cpu",
+            "dit_offload_device": kwargs["dit_offload_device"],
+            "tensor_offload_device": kwargs["tensor_offload_device"],
+            "compute_dtype": torch.float32,
+        }
 
     def prepare(**kwargs):
         configuration.update(kwargs)
@@ -168,8 +173,8 @@ def test_vae_preview_regions_follow_actual_work_without_changing_tensors(tile_si
         assert regions[-1][2:4] == (count, count)
         assert all(event[-2:] == (48, 32) for event in regions)
         if count > 1:
-            assert regions[2][4:8] == (12, 0, 16, 16)  # actual overlap, not HAT's grid
-            assert regions[-1][4:8] == (36, 24, 12, 8)
+            assert regions[2][4:8] == (10, 0, 16, 16)  # actual overlap, not HAT's grid
+            assert regions[-1][4:8] == (32, 16, 16, 16)  # full-size tile at far edge
 
 
 def test_vae_observer_clips_spatial_padding_and_cleans_up_on_failure():
@@ -201,7 +206,12 @@ def test_rocm_memory_saving_uses_upstream_offload_and_exact_selected_checkpoint(
 
     def setup(**kwargs):
         configuration.update(kwargs)
-        return {"dit_device": "cpu", "compute_dtype": torch.float32}
+        return {
+            "dit_device": "cpu",
+            "dit_offload_device": kwargs["dit_offload_device"],
+            "tensor_offload_device": kwargs["tensor_offload_device"],
+            "compute_dtype": torch.float32,
+        }
 
     def prepare(**kwargs):
         configuration.update(kwargs)
@@ -212,7 +222,7 @@ def test_rocm_memory_saving_uses_upstream_offload_and_exact_selected_checkpoint(
     monkeypatch.setattr(adapter, "load_text_embeddings", lambda *args: {})
     adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", model_id="seedvr2_3b_fp8")
     assert configuration["dit_model"] == "seedvr2_ema_3b_fp8_e4m3fn.safetensors"
-    assert configuration["tensor_offload_device"] == "cpu"
+    assert configuration["ctx"]["tensor_offload_device"] == torch.device("cpu")
     assert configuration["block_swap_config"] == {"blocks_to_swap": 32, "swap_io_components": True}
     assert configuration["decode_tile_size"] == (128, 128)
     adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", model_id="seedvr2_3b_q4")
@@ -225,8 +235,8 @@ def test_rocm_memory_saving_uses_upstream_offload_and_exact_selected_checkpoint(
     adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", low_memory=False, model_id="seedvr2_3b")
     assert configuration["dit_model"] == "seedvr2_ema_3b_fp16.safetensors"
     assert configuration["block_swap_config"] is None
-    assert configuration["tensor_offload_device"] is None
-    assert configuration["decode_tile_size"] == (512, 512)
+    assert configuration["ctx"]["tensor_offload_device"] is None
+    assert configuration["decode_tile_size"] == (128, 128)
 
 
 def test_color_matrix_preserves_large_portrait_pixel_positions():

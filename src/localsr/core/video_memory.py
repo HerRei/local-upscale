@@ -1,12 +1,15 @@
-"""Measured memory for a temporal job; never an estimated model fit guarantee."""
+"""SeedVR2 memory planning and measured temporal-job memory telemetry."""
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, replace
 
 from localsr.protocol.messages import VideoMemoryStatus
+
+GiB = 2**30
 
 
 @dataclass(frozen=True)
@@ -16,19 +19,55 @@ class SeedMemoryPlan:
     vae_tile_size: int
     blocks_to_swap: int
     offload_tensors: bool
+    keep_dit_resident: bool = False
 
 
-def seed_memory_plan(device: str, low_memory: bool) -> SeedMemoryPlan:
-    separate_gpu = device.startswith("cuda")  # Also PyTorch's ROCm device API.
-    shared_gpu = device.startswith("mps") or device == "cpu"
-    low_memory = low_memory and separate_gpu
-    return SeedMemoryPlan(
-        low_memory=low_memory,
-        clip_frames=5 if low_memory or shared_gpu else 9,
-        vae_tile_size=128 if low_memory or shared_gpu else 512,
-        blocks_to_swap=32 if low_memory and separate_gpu else 0,
-        offload_tensors=low_memory and separate_gpu,
-    )
+def seed_memory_plan(
+    device: str,
+    low_memory: bool,
+    *,
+    free_bytes: int = 0,
+    dit_bytes: int = 0,
+    output_size: tuple[int, int] | None = None,
+) -> SeedMemoryPlan:
+    if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
+        return SeedMemoryPlan(False, 5, 128, 0, False)
+
+    if os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") == "0":
+        return SeedMemoryPlan(
+            low_memory,
+            5 if low_memory else 9,
+            128 if low_memory else 512,
+            32 if low_memory else 0,
+            low_memory,
+        )
+
+    width, height = output_size or (1280, 720)
+    pixels = width * height
+    # L4 measured a +3.2 GiB peak with resident 3B FP8. Keep workspace for
+    # both VAE and diffusion on top of weights, including full-frame buffers.
+    activation_bytes = int((3.5 + 2 * pixels / (1280 * 720)) * GiB)
+    keep_resident = dit_bytes > 0 and free_bytes >= dit_bytes + activation_bytes
+    spare = free_bytes - (dit_bytes if keep_resident else GiB)
+    # A 512 px tile alone requested 8.44 GiB on T4. Leave it as a bench
+    # option while its quality and allocator requirements are measured.
+    tile = 256 if spare >= activation_bytes + 3 * GiB else 128
+    clip_frames = 5
+    if (
+        os.environ.get("LSR_SEEDVR2_CUDA_BATCH9") == "1"
+        and keep_resident
+        and spare >= 2 * activation_bytes
+    ):
+        clip_frames = 9
+    swap = not keep_resident and (low_memory or bool(free_bytes))
+    return SeedMemoryPlan(swap, clip_frames, tile, 32 if swap else 0, swap, keep_resident)
+
+
+def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:
+    # Round above the measured 3B Q4 PyTorch 540p and 720p peaks. The MLX
+    # model remains allocated during VAE decode, with +1.86 GiB seen at 540p.
+    pixels = output_size[0] * output_size[1]
+    return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GiB)
 
 
 def read_memory(device: str) -> dict:
@@ -114,6 +153,14 @@ class VideoMemoryMonitor:
         with self.lock:
             self.latest.output_width, self.latest.output_height = width, height
             self.latest.clip_frames = clip_frames
+
+    def use_seed_plan(self, plan: SeedMemoryPlan):
+        with self.lock:
+            self.latest.low_memory = plan.low_memory
+            self.latest.clip_frames = plan.clip_frames
+            self.latest.vae_tile_size = plan.vae_tile_size
+            self.latest.blocks_to_swap = plan.blocks_to_swap
+            self.latest.offload_tensors = plan.offload_tensors
 
     def phase(self, stage):
         with self.lock:

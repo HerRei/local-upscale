@@ -1185,7 +1185,9 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
             debug.start_timer("CompatibleDiT")
             # Get compute_dtype from runner if available, fallback to bfloat16
             compute_dtype = getattr(runner, '_compute_dtype', torch.bfloat16)
-            model = CompatibleDiT(model, debug, compute_dtype=compute_dtype, skip_conversion=False)
+            model = CompatibleDiT(
+                model, debug, compute_dtype=compute_dtype, device=runner._dit_device,
+            )
             debug.end_timer("CompatibleDiT", "Compatibility wrapper application")
         else:
             debug.log("Reusing existing DiT compatibility wrapper", category="reuse")

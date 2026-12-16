@@ -13,6 +13,7 @@
 # // limitations under the License.
 
 import math
+import os
 from contextlib import contextmanager
 from typing import List, Optional, Union
 import torch
@@ -63,7 +64,17 @@ def ignore_padding(model):
 # (~10x slower than F.conv2d and leaks Metal buffers per pytorch/pytorch#155060).
 # Decomposing 3D convolution into kT contiguous 2D convolutions is mathematically
 # equivalent and uses accelerated MPS 2D convolution kernels.
-MPS_CONV3D_AS_CONV2D = True
+def _torch_minor_below_214() -> bool:
+    parts = torch.__version__.split("+", 1)[0].split(".")
+    try:
+        return (int(parts[0]), int(parts[1])) < (2, 14)
+    except (IndexError, ValueError):
+        return True
+
+
+MPS_CONV3D_AS_CONV2D = (
+    os.getenv("LSR_SEEDVR2_MPS_CONV2D", "1" if _torch_minor_below_214() else "0") == "1"
+)
 
 
 def mps_conv3d_as_conv2d(
@@ -95,24 +106,33 @@ def mps_conv3d_as_conv2d(
         h_out, w_out = y2d.shape[-2:]
         return y2d.reshape(b, t_in, cout, h_out, w_out).permute(0, 2, 1, 3, 4)
 
-    out: Optional[Tensor] = None
-    for dt in range(kt):
-        xs = input[:, :, dt : dt + t_out * st : st, :, :]
-        x2d = (
-            xs.squeeze(2)
-            if t_out == 1
-            else xs.permute(0, 2, 1, 3, 4).reshape(b * t_out, cin, h_in, w_in)
-        )
-        w2d = weight[:, :, dt, :, :].contiguous()
-        y2d = F.conv2d(x2d, w2d, bias if dt == 0 else None, stride=(sh, sw), padding=(ph, pw))
-        if out is None:
-            out = y2d
-        else:
-            out.add_(y2d)
-    if t_out == 1:
-        return out.unsqueeze(2)
-    h_out, w_out = out.shape[-2:]
-    return out.reshape(b, t_out, cout, h_out, w_out).permute(0, 2, 1, 3, 4)
+    if t_out <= 0:
+        return F.conv3d(input, weight, bias, stride=stride, padding=(0, ph, pw))
+
+    h_out = (h_in + 2 * ph - weight.shape[-2]) // sh + 1
+    w_out = (w_in + 2 * pw - weight.shape[-1]) // sw + 1
+    # A complete Conv2d result per tap (plus its packed input and Metal
+    # workspace) can outlive subsequent dispatches. Keep only one small
+    # temporal slice per tap, and accumulate directly into the final output.
+    out = input.new_empty((b, cout, t_out, h_out, w_out))
+    filters = weight.unbind(dim=2)
+    for start in range(0, t_out, 2):
+        count = min(2, t_out - start)
+        target = out[:, :, start : start + count]
+        for dt, kernel in enumerate(filters):
+            first = start * st + dt
+            xs = input[:, :, first : first + count * st : st]
+            x2d = xs.transpose(1, 2).reshape(b * count, cin, h_in, w_in)
+            tap = F.conv2d(
+                x2d, kernel.contiguous(), bias if dt == 0 else None,
+                stride=(sh, sw), padding=(ph, pw),
+            ).reshape(b, count, cout, h_out, w_out).transpose(1, 2)
+            if dt == 0:
+                target.copy_(tap)
+            else:
+                target.add_(tap)
+            del tap, x2d
+    return out
 
 
 class InflatedCausalConv3d(Conv3d):

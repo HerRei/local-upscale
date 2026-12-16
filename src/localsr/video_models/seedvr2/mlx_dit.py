@@ -11,7 +11,9 @@ per-layer dequantization scratch buffers.
 from __future__ import annotations
 
 import gc
+import os
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,8 @@ import mlx.core as mx
 import mlx.nn as mx_nn
 import numpy as np
 import torch
+
+from localsr.core.video_memory import GiB, seed_mps_peak_estimate
 
 from .vendor.models.dit_3b.nadit import NaDiTOutput
 from .vendor.models.dit_3b.window import get_window_op as get_window_op_3b
@@ -41,12 +45,14 @@ def _torch_to_mlx(tensor: torch.Tensor, dtype: mx.Dtype | None = None) -> mx.arr
     return arr
 
 
-def _release_torch_tensor(tensor: torch.Tensor | None) -> None:
-    if tensor is not None and torch.is_tensor(tensor) and tensor.numel() > 0:
-        try:
-            tensor.data.set_()
-        except RuntimeError:
-            pass
+@contextmanager
+def _bounded_mlx_cache():
+    previous_limit = mx.set_cache_limit(256 * 2**20)
+    try:
+        yield
+    finally:
+        mx.clear_cache()
+        mx.set_cache_limit(previous_limit)
 
 
 def _repack_q4_k_to_mlx(
@@ -130,8 +136,6 @@ class _MLXLinear:
 def _convert_linear(
     mod: torch.nn.Module,
     compute_dtype: mx.Dtype,
-    *,
-    release_torch: bool = False,
 ) -> _MLXLinear:
     bias_mx = (
         _torch_to_mlx(mod.bias, compute_dtype) if getattr(mod, "bias", None) is not None else None
@@ -145,9 +149,6 @@ def _convert_linear(
         shape = tuple(int(v) for v in mod.weight_shape)
         if qtype == gguf.GGMLQuantizationType.Q4_K and len(shape) == 2 and shape[1] % 256 == 0:
             wq, sc, bi = _repack_q4_k_to_mlx(qw, shape, compute_dtype)
-            if release_torch:
-                _release_torch_tensor(qw)
-                _release_torch_tensor(mod.bias)
             return _MLXLinear(wq, bias_mx, scales=sc, biases=bi, bits=4, group_size=32)
         # Other GGUF qtypes (e.g., Q6_K, Q8_0): dequantize cleanly once to compute_dtype.
         # (Q8_0 uses signed int8; shifting to unsigned 0..255 with bias=-128*d causes
@@ -155,15 +156,9 @@ def _convert_linear(
         w_t = mod.dequantize_weight(device=torch.device("cpu"), dtype=torch.float16)
         w_mx = _torch_to_mlx(w_t, compute_dtype)
         del w_t
-        if release_torch:
-            _release_torch_tensor(qw)
-            _release_torch_tensor(mod.bias)
         return _MLXLinear(w_mx, bias_mx)
 
     w_mx = _torch_to_mlx(mod.weight, compute_dtype)
-    if release_torch:
-        _release_torch_tensor(mod.weight)
-        _release_torch_tensor(mod.bias)
     return _MLXLinear(w_mx, bias_mx)
 
 
@@ -210,7 +205,7 @@ class _WindowPlan:
 class _MLXAdaSingle:
     __slots__ = ("dim", "layers", "params")
 
-    def __init__(self, torch_ada: torch.nn.Module, compute_dtype: mx.Dtype, release_torch: bool):
+    def __init__(self, torch_ada: torch.nn.Module, compute_dtype: mx.Dtype):
         self.dim = int(torch_ada.dim)
         self.layers = list(torch_ada.layers)
         self.params: dict[str, mx.array | None] = {}
@@ -220,8 +215,6 @@ class _MLXAdaSingle:
                 p = getattr(torch_ada, attr, None)
                 if p is not None:
                     self.params[attr] = _torch_to_mlx(p, compute_dtype)
-                    if release_torch:
-                        _release_torch_tensor(p)
                 else:
                     self.params[attr] = None
 
@@ -243,16 +236,10 @@ class _MLXAdaSingle:
 class _MLXSwiGLU:
     __slots__ = ("proj_in_gate", "proj_in", "proj_out")
 
-    def __init__(self, torch_mlp: torch.nn.Module, compute_dtype: mx.Dtype, release_torch: bool):
-        self.proj_in_gate = _convert_linear(
-            torch_mlp.proj_in_gate, compute_dtype, release_torch=release_torch
-        )
-        self.proj_in = _convert_linear(
-            torch_mlp.proj_in, compute_dtype, release_torch=release_torch
-        )
-        self.proj_out = _convert_linear(
-            torch_mlp.proj_out, compute_dtype, release_torch=release_torch
-        )
+    def __init__(self, torch_mlp: torch.nn.Module, compute_dtype: mx.Dtype):
+        self.proj_in_gate = _convert_linear(torch_mlp.proj_in_gate, compute_dtype)
+        self.proj_in = _convert_linear(torch_mlp.proj_in, compute_dtype)
+        self.proj_out = _convert_linear(torch_mlp.proj_out, compute_dtype)
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.proj_out(mx_nn.silu(self.proj_in_gate(x)) * self.proj_in(x))
@@ -261,13 +248,9 @@ class _MLXSwiGLU:
 class _MLXGeluMLP:
     __slots__ = ("proj_in", "proj_out")
 
-    def __init__(self, torch_mlp: torch.nn.Module, compute_dtype: mx.Dtype, release_torch: bool):
-        self.proj_in = _convert_linear(
-            torch_mlp.proj_in, compute_dtype, release_torch=release_torch
-        )
-        self.proj_out = _convert_linear(
-            torch_mlp.proj_out, compute_dtype, release_torch=release_torch
-        )
+    def __init__(self, torch_mlp: torch.nn.Module, compute_dtype: mx.Dtype):
+        self.proj_in = _convert_linear(torch_mlp.proj_in, compute_dtype)
+        self.proj_out = _convert_linear(torch_mlp.proj_out, compute_dtype)
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.proj_out(mx_nn.gelu_approx(self.proj_in(x)))
@@ -281,7 +264,6 @@ class _MLXBlock:
         torch_block: torch.nn.Module,
         compute_dtype: mx.Dtype,
         is_7b: bool,
-        release_torch: bool,
     ) -> None:
         self.is_7b = is_7b
         self.is_last_layer = bool(getattr(torch_block, "is_last_layer", False))
@@ -304,48 +286,25 @@ class _MLXBlock:
 
         # Attention projections & QK RMSNorm weights
         if self.attn_shared:
-            self.qkv_vid = self.qkv_txt = _convert_linear(
-                attn.proj_qkv.all, compute_dtype, release_torch=release_torch
-            )
-            self.out_vid = self.out_txt = _convert_linear(
-                attn.proj_out.all, compute_dtype, release_torch=release_torch
-            )
+            self.qkv_vid = self.qkv_txt = _convert_linear(attn.proj_qkv.all, compute_dtype)
+            self.out_vid = self.out_txt = _convert_linear(attn.proj_out.all, compute_dtype)
             self.norm_q_vid = self.norm_q_txt = _torch_to_mlx(attn.norm_q.all.weight, compute_dtype)
             self.norm_k_vid = self.norm_k_txt = _torch_to_mlx(attn.norm_k.all.weight, compute_dtype)
-            if release_torch:
-                _release_torch_tensor(attn.norm_q.all.weight)
-                _release_torch_tensor(attn.norm_k.all.weight)
         else:
-            self.qkv_vid = _convert_linear(
-                attn.proj_qkv.vid, compute_dtype, release_torch=release_torch
-            )
-            self.qkv_txt = _convert_linear(
-                attn.proj_qkv.txt, compute_dtype, release_torch=release_torch
-            )
-            self.out_vid = _convert_linear(
-                attn.proj_out.vid, compute_dtype, release_torch=release_torch
-            )
-            self.out_txt = _convert_linear(
-                attn.proj_out.txt, compute_dtype, release_torch=release_torch
-            )
+            self.qkv_vid = _convert_linear(attn.proj_qkv.vid, compute_dtype)
+            self.qkv_txt = _convert_linear(attn.proj_qkv.txt, compute_dtype)
+            self.out_vid = _convert_linear(attn.proj_out.vid, compute_dtype)
+            self.out_txt = _convert_linear(attn.proj_out.txt, compute_dtype)
             self.norm_q_vid = _torch_to_mlx(attn.norm_q.vid.weight, compute_dtype)
             self.norm_q_txt = _torch_to_mlx(attn.norm_q.txt.weight, compute_dtype)
             self.norm_k_vid = _torch_to_mlx(attn.norm_k.vid.weight, compute_dtype)
             self.norm_k_txt = _torch_to_mlx(attn.norm_k.txt.weight, compute_dtype)
-            if release_torch:
-                for p in (
-                    attn.norm_q.vid.weight,
-                    attn.norm_q.txt.weight,
-                    attn.norm_k.vid.weight,
-                    attn.norm_k.txt.weight,
-                ):
-                    _release_torch_tensor(p)
 
         # MLP
         def _conv_mlp(m):
             if hasattr(m, "proj_in_gate"):
-                return _MLXSwiGLU(m, compute_dtype, release_torch)
-            return _MLXGeluMLP(m, compute_dtype, release_torch)
+                return _MLXSwiGLU(m, compute_dtype)
+            return _MLXGeluMLP(m, compute_dtype)
 
         if self.mlp_shared:
             self.mlp_vid = self.mlp_txt = _conv_mlp(torch_block.mlp.all)
@@ -355,14 +314,12 @@ class _MLXBlock:
 
         # AdaSingle
         if self.ada_shared:
-            self.ada_vid = _MLXAdaSingle(torch_block.ada.all, compute_dtype, release_torch)
+            self.ada_vid = _MLXAdaSingle(torch_block.ada.all, compute_dtype)
             self.ada_txt = None if self.ada_vid_only else self.ada_vid
         else:
-            self.ada_vid = _MLXAdaSingle(torch_block.ada.vid, compute_dtype, release_torch)
+            self.ada_vid = _MLXAdaSingle(torch_block.ada.vid, compute_dtype)
             self.ada_txt = (
-                None
-                if self.ada_vid_only
-                else _MLXAdaSingle(torch_block.ada.txt, compute_dtype, release_torch)
+                None if self.ada_vid_only else _MLXAdaSingle(torch_block.ada.txt, compute_dtype)
             )
 
     def _run_window_sdpa(
@@ -502,6 +459,8 @@ class MLXNaDiT(torch.nn.Module):
         interrupt_fn: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
+        if compute_dtype not in (mx.bfloat16, mx.float32):
+            raise ValueError(f"SeedVR2 DiT cannot compute in {compute_dtype}.")
         raw = torch_dit.dit_model if hasattr(torch_dit, "dit_model") else torch_dit
         self.compute_dtype = compute_dtype
         self.interrupt_fn = interrupt_fn
@@ -513,34 +472,26 @@ class MLXNaDiT(torch.nn.Module):
         # axial frequencies match PyTorch rotary_embedding_torch bit-for-bit.
         first_rope = raw.blocks[0].attn.rope
         self._rope_is_mm = bool(getattr(first_rope, "mm", False))
-        self._rope_module_cpu = first_rope.to("cpu")
+        # Keep this torch helper out of the module tree. Moving the shim's
+        # dummy parameter must not transfer the RoPE grids to MPS.
+        object.__setattr__(self, "_rope_module_cpu", first_rope.to("cpu"))
 
         # I/O projections
-        self.vid_in_proj = _convert_linear(
-            raw.vid_in.proj, compute_dtype, release_torch=release_torch_weights
-        )
+        self.vid_in_proj = _convert_linear(raw.vid_in.proj, compute_dtype)
         self.txt_in_is_identity = isinstance(raw.txt_in, torch.nn.Identity)
         self.txt_in_proj = (
-            None
-            if self.txt_in_is_identity
-            else _convert_linear(raw.txt_in, compute_dtype, release_torch=release_torch_weights)
+            None if self.txt_in_is_identity else _convert_linear(raw.txt_in, compute_dtype)
         )
-        self.emb_proj_in = _convert_linear(
-            raw.emb_in.proj_in, compute_dtype, release_torch=release_torch_weights
-        )
-        self.emb_proj_hid = _convert_linear(
-            raw.emb_in.proj_hid, compute_dtype, release_torch=release_torch_weights
-        )
-        self.emb_proj_out = _convert_linear(
-            raw.emb_in.proj_out, compute_dtype, release_torch=release_torch_weights
-        )
+        self.emb_proj_in = _convert_linear(raw.emb_in.proj_in, compute_dtype)
+        self.emb_proj_hid = _convert_linear(raw.emb_in.proj_hid, compute_dtype)
+        self.emb_proj_out = _convert_linear(raw.emb_in.proj_out, compute_dtype)
 
         # Blocks (converted sequentially so peak RAM stays minimal when releasing torch weights)
         self.mlx_blocks = []
         for idx, blk in enumerate(raw.blocks):
-            self.mlx_blocks.append(
-                _MLXBlock(blk, compute_dtype, self.is_7b, release_torch=release_torch_weights)
-            )
+            if interrupt_fn is not None:
+                interrupt_fn()
+            self.mlx_blocks.append(_MLXBlock(blk, compute_dtype, self.is_7b))
             if release_torch_weights:
                 blk._modules.clear()
                 blk._parameters.clear()
@@ -556,20 +507,16 @@ class MLXNaDiT(torch.nn.Module):
         if vid_out_norm is not None:
             self.vid_out_norm_w = _torch_to_mlx(vid_out_norm.weight, compute_dtype)
             self.vid_out_norm_eps = float(vid_out_norm.eps)
-            if release_torch_weights:
-                _release_torch_tensor(vid_out_norm.weight)
-            self.vid_out_ada = _MLXAdaSingle(raw.vid_out_ada, compute_dtype, release_torch_weights)
+            self.vid_out_ada = _MLXAdaSingle(raw.vid_out_ada, compute_dtype)
         else:
             self.vid_out_norm_w = None
             self.vid_out_norm_eps = 1e-5
             self.vid_out_ada = None
-        self.vid_out_proj = _convert_linear(
-            raw.vid_out.proj, compute_dtype, release_torch=release_torch_weights
-        )
+        self.vid_out_proj = _convert_linear(raw.vid_out.proj, compute_dtype)
 
         self._plan_cache: dict[tuple, _WindowPlan] = {}
         # Dummy buffer on CPU so upstream device/dtype probes (`next(model.parameters())`) succeed.
-        torch_dt = torch.bfloat16 if compute_dtype == mx.bfloat16 else torch.float16
+        torch_dt = torch.bfloat16 if compute_dtype == mx.bfloat16 else torch.float32
         self.register_parameter(
             "_dummy_param", torch.nn.Parameter(torch.zeros(1, dtype=torch_dt), requires_grad=False)
         )
@@ -633,24 +580,30 @@ class MLXNaDiT(torch.nn.Module):
             groups_dict.setdefault(length, []).append(idx)
         split_offsets = list(np.cumsum(all_lens[:-1], dtype=np.int64))
 
-        # Compute exact RoPE cos/sin once using the CPU rope module
+        # Compute exact RoPE cos/sin once per plan with the CPU helper.
         win_shape_t = torch.tensor(win_shapes, dtype=torch.long)
+        t_cos = t_sin = None
         with torch.no_grad():
             if self._rope_is_mm:
                 txt_shape_rep = torch.full((window_count, 1), txt_len, dtype=torch.long)
                 v_freqs, t_freqs = self._rope_module_cpu.get_freqs(win_shape_t, txt_shape_rep)
-                # Note: concat_win only indexes the first txt_len rows of txt_q/k,
-                # so slicing t_freqs[:txt_len] matches na.repeat_concat_idx identically!
-                v_cos = mx.array(v_freqs.float().cos().numpy(), dtype=mx.float32)[:, None, :]
-                v_sin = mx.array(v_freqs.float().sin().numpy(), dtype=mx.float32)[:, None, :]
-                t_cos = mx.array(t_freqs.float().cos().numpy(), dtype=mx.float32)[:, None, :]
-                t_sin = mx.array(t_freqs.float().sin().numpy(), dtype=mx.float32)[:, None, :]
+                text = t_freqs.detach().cpu().float()
+                t_cos = mx.array(text.cos().numpy(), dtype=mx.float32)[:, None, :]
+                t_sin = mx.array(text.sin().numpy(), dtype=mx.float32)[:, None, :]
             else:
                 v_freqs = self._rope_module_cpu.get_freqs(win_shape_t)
-                v_cos = mx.array(v_freqs.float().cos().numpy(), dtype=mx.float32)[:, None, :]
-                v_sin = mx.array(v_freqs.float().sin().numpy(), dtype=mx.float32)[:, None, :]
-                t_cos = None
-                t_sin = None
+            video = v_freqs.detach().cpu().float()
+            v_cos = mx.array(video.cos().numpy(), dtype=mx.float32)[:, None, :]
+            v_sin = mx.array(video.sin().numpy(), dtype=mx.float32)[:, None, :]
+            # The plan owns the cos/sin arrays. The lru_cache on the original
+            # helper also keeps its module and CPU grids alive across jobs.
+            cached_axial = getattr(
+                self._rope_module_cpu,
+                "_original_get_axial_freqs",
+                self._rope_module_cpu.get_axial_freqs,
+            )
+            if hasattr(cached_axial, "cache_clear"):
+                cached_axial.cache_clear()
 
         plan = _WindowPlan(
             win_tgt_idx=mx.array(win_tgt),
@@ -690,6 +643,7 @@ class MLXNaDiT(torch.nn.Module):
         emb = mx_nn.silu(self.emb_proj_hid(emb))
         return self.emb_proj_out(emb)
 
+    @_bounded_mlx_cache()
     def forward(
         self,
         vid: torch.FloatTensor,
@@ -763,7 +717,6 @@ class MLXNaDiT(torch.nn.Module):
         mx.eval(vid_mx)
         out_np = np.array(vid_mx.astype(mx.float32))
         del vid_mx, txt_mx, emb_mx
-        mx.clear_cache()
         out_t = torch.from_numpy(out_np).to(device=out_device, dtype=out_dtype)
         return NaDiTOutput(vid_sample=out_t)
 
@@ -773,33 +726,23 @@ def clear_mlx_cache() -> None:
     mx.clear_cache()
 
 
-def should_use_mlx_dit(device: str, checkpoint_path: Path | None) -> bool:
-    """Return True on Apple Silicon MPS when MLX is available and free RAM covers the DiT.
-
-    Keeps PyTorch MPS as the automatic fallback whenever free unified memory is tight
-    or MLX Metal is unavailable.
-    """
-    if device != "mps" or not mx.metal.is_available():
+def should_use_mlx_dit(
+    device: str, checkpoint_path: Path | None, output_size: tuple[int, int] = (1280, 720)
+) -> bool:
+    """Use the measured 3B Q4 MLX path when the whole job fits in unified memory."""
+    setting = os.environ.get("LSR_SEEDVR2_MLX", "auto")
+    if device != "mps" or setting == "0" or not mx.metal.is_available():
         return False
-    try:
-        import psutil
-
-        avail_bytes = int(psutil.virtual_memory().available)
-    except Exception:
+    if checkpoint_path is None or not checkpoint_path.is_file():
         return False
-    if checkpoint_path is not None and checkpoint_path.is_file():
-        file_bytes = int(checkpoint_path.stat().st_size)
-        if file_bytes >= 1024:
-            # FP8 expands ~2x when materialized in bf16; GGUF Q4_K stays ~1x in MLX 4-bit.
-            is_fp8 = "fp8" in checkpoint_path.name.lower()
-            est_weight_bytes = file_bytes * 2 if is_fp8 else file_bytes
-        else:
-            est_weight_bytes = int(2.0 * (1024**3))
-    else:
-        est_weight_bytes = int(2.0 * (1024**3))
-    # Require room for weights + activation/conversion headroom (2.5 GiB).
-    required_bytes = est_weight_bytes + int(2.5 * (1024**3))
-    return avail_bytes >= required_bytes
+    if setting != "all" and checkpoint_path.name.lower() != "seedvr2_ema_3b-q4_k_m.gguf":
+        return False
+    import psutil
+
+    file_bytes = checkpoint_path.stat().st_size
+    weight_bytes = file_bytes * (2 if "fp8" in checkpoint_path.name.lower() else 1)
+    peak = seed_mps_peak_estimate(output_size, mlx=True) + max(0, weight_bytes - 2 * GiB)
+    return psutil.virtual_memory().available >= peak + GiB
 
 
 def is_mlx_dit_compatible(torch_dit: torch.nn.Module) -> bool:
@@ -834,13 +777,24 @@ def convert_runner_dit_to_mlx(
     if not is_mlx_dit_compatible(runner.dit):
         return False
     compute_dtype = ctx.get("compute_dtype", torch.bfloat16)
-    mx_dt = mx.float16 if compute_dtype == torch.float16 else mx.bfloat16
-    mlx_model = MLXNaDiT(
-        runner.dit,
-        compute_dtype=mx_dt,
-        release_torch_weights=True,
-        interrupt_fn=ctx.get("interrupt_fn"),
-    )
+    from .vendor.optimization.compatibility import validate_dit_compute_dtype
+
+    validate_dit_compute_dtype(compute_dtype)
+    mx_dt = mx.float32 if compute_dtype == torch.float32 else mx.bfloat16
+    try:
+        with _bounded_mlx_cache():
+            mlx_model = MLXNaDiT(
+                runner.dit,
+                compute_dtype=mx_dt,
+                release_torch_weights=True,
+                interrupt_fn=ctx.get("interrupt_fn"),
+            )
+    except InterruptedError:
+        raise
+    except Exception as error:
+        # Conversion releases blocks as they are transferred. The original
+        # model cannot be used to recover after a partially completed attempt.
+        raise RuntimeError(f"SeedVR2 MLX DiT conversion failed: {error}") from error
     runner.dit = mlx_model
     gc.collect()
     if torch.backends.mps.is_available():

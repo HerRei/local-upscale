@@ -12,6 +12,8 @@
 # // See the License for the specific language governing permissions and
 # // limitations under the License.
 
+import os
+
 import torch
 import torch.nn.functional as F
 
@@ -23,9 +25,9 @@ from ...optimization.compatibility import (
 
 from torch import nn
 
-# Modified for LocalSR: cache CPU split metadata on cu_seqlens (eliminates 96
-# GPU->CPU syncs per DiT pass) and batch equal-length windows into single SDPA calls.
-FAST_BATCHED_VARLEN_SDPA = True
+# Cache CPU split metadata and optionally batch equal-length attention windows.
+# Keep batched dispatch opt-in until benchmarked with the target CUDA kernels.
+FAST_BATCHED_VARLEN_SDPA = os.getenv("LSR_SEEDVR2_BATCHED_SDPA") == "1"
 
 
 def _get_varlen_plan(cu_seqlens: torch.Tensor):
@@ -112,7 +114,8 @@ def pytorch_varlen_attention(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q=N
         output_i = F.scaled_dot_product_attention(
             q_i, k_i, v_i, 
             dropout_p=eff_dropout,
-            is_causal=causal
+            is_causal=causal,
+            scale=softmax_scale,
         )
 
         # Reshape the output back to the original format (seq_len, heads, head_dim)
