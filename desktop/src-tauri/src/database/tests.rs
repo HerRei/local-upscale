@@ -3021,3 +3021,179 @@ fn t7_v074_user_data_migrates_history_paint_settings_and_recipes_without_data_lo
     assert_eq!(reloaded_settings.step_stages, settings.step_stages);
     assert_eq!(reloaded_recipes.len(), 2);
 }
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ColumnInfo {
+    name: String,
+    col_type: String,
+    notnull: i64,
+    dflt_value: Option<String>,
+    pk: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct IndexInfo {
+    name: String,
+    unique: i64,
+    origin: String,
+    partial: i64,
+    columns: Vec<(Option<String>, i64, String)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TableSchema {
+    columns: std::collections::BTreeSet<ColumnInfo>,
+    indexes: std::collections::BTreeSet<IndexInfo>,
+}
+
+fn database_schema(db: &Database) -> std::collections::BTreeMap<String, TableSchema> {
+    let tables: Vec<String> = db
+        .connection
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+
+    let mut schema = std::collections::BTreeMap::new();
+    for table in tables {
+        let escaped_table = table.replace('\'', "''");
+        let columns: std::collections::BTreeSet<ColumnInfo> = db
+            .connection
+            .prepare(&format!(
+                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{escaped_table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| {
+                Ok(ColumnInfo {
+                    name: row.get(0)?,
+                    col_type: row.get(1)?,
+                    notnull: row.get(2)?,
+                    dflt_value: row.get(3)?,
+                    pk: row.get(4)?,
+                })
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let index_rows: Vec<(String, i64, String, i64)> = db
+            .connection
+            .prepare(&format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{escaped_table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let mut indexes = std::collections::BTreeSet::new();
+        for (name, unique, origin, partial) in index_rows {
+            let escaped_index = name.replace('\'', "''");
+            let index_columns: Vec<(Option<String>, i64, String)> = db
+                .connection
+                .prepare(&format!(
+                    "SELECT name, desc, coll FROM pragma_index_xinfo('{escaped_index}') WHERE key = 1 ORDER BY seqno"
+                ))
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            indexes.insert(IndexInfo {
+                name,
+                unique,
+                origin,
+                partial,
+                columns: index_columns,
+            });
+        }
+
+        schema.insert(table, TableSchema { columns, indexes });
+    }
+    schema
+}
+
+fn table_row_counts(
+    db: &Database,
+    tables: impl IntoIterator<Item = String>,
+) -> std::collections::BTreeMap<String, i64> {
+    tables
+        .into_iter()
+        .map(|table| {
+            let quoted = table.replace('"', "\"\"");
+            let count: i64 = db
+                .connection
+                .query_row(&format!("SELECT COUNT(*) FROM \"{quoted}\""), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            (table, count)
+        })
+        .collect()
+}
+
+#[test]
+fn a_migrated_database_has_the_same_schema_as_a_fresh_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let fresh = Database::open(&temp.path().join("fresh.db")).unwrap();
+    let fresh_schema = database_schema(&fresh);
+    assert!(!fresh_schema.is_empty(), "fresh database must have tables");
+
+    for release in ["v0.6.4", "v0.7.4"] {
+        let fixture = upgrade_fixture_dir(release);
+        let migrated_path = temp.path().join(format!("{release}-queue.db"));
+        std::fs::copy(fixture.join("queue.db"), &migrated_path).unwrap();
+
+        let (migrated, set_aside) = Database::open_or_set_aside(&migrated_path).unwrap();
+        assert!(
+            set_aside.is_none(),
+            "{release} database was unexpectedly set aside as corrupt"
+        );
+
+        let migrated_schema = database_schema(&migrated);
+        let fresh_tables: std::collections::BTreeSet<&String> = fresh_schema.keys().collect();
+        let migrated_tables: std::collections::BTreeSet<&String> = migrated_schema.keys().collect();
+        assert_eq!(
+            migrated_tables, fresh_tables,
+            "{release} migrated table list differs from fresh database"
+        );
+        for (table, expected) in &fresh_schema {
+            let actual = &migrated_schema[table];
+            assert_eq!(
+                actual.columns, expected.columns,
+                "{release} migrated columns for table `{table}` differ from fresh database"
+            );
+            assert_eq!(
+                actual.indexes, expected.indexes,
+                "{release} migrated indexes for table `{table}` differ from fresh database"
+            );
+        }
+
+        let first_open_counts = table_row_counts(&migrated, fresh_schema.keys().cloned());
+        drop(migrated);
+
+        // Re-opening the migrated database must be idempotent for both row counts and schema.
+        let (reopened, second_aside) = Database::open_or_set_aside(&migrated_path).unwrap();
+        assert!(
+            second_aside.is_none(),
+            "{release} database was unexpectedly set aside on second open"
+        );
+        let second_open_counts = table_row_counts(&reopened, fresh_schema.keys().cloned());
+        assert_eq!(
+            second_open_counts, first_open_counts,
+            "{release} table row counts changed on second open"
+        );
+        let reopened_schema = database_schema(&reopened);
+        assert_eq!(
+            reopened_schema, fresh_schema,
+            "{release} schema changed on second open"
+        );
+    }
+}
