@@ -1,5 +1,5 @@
 import { detectPlatform } from './platform';
-import { formatNumber } from './i18n/format';
+import { formatNumber, translate, type Translator } from './i18n';
 import type {
   BenchmarkDeviceResult,
   BenchmarkResult,
@@ -409,9 +409,18 @@ function isRowVerified(row: BenchmarkDeviceResult): boolean {
   return Boolean(row.seconds_per_input_mp && row.seconds_per_input_mp > 0);
 }
 
+function formatFixed(value: number, digits: number): string {
+  return formatNumber(value, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    useGrouping: false,
+  });
+}
+
 export function summarizeBenchmark(
   result: BenchmarkResult | null | undefined,
   capabilities: CapabilityInfo | null | undefined,
+  tr: Translator = translate,
 ): FairBenchmarkSummary | null {
   if (!result) return null;
   if (result.workload_version && !BENCHMARK_REFERENCES[result.workload_version]) {
@@ -424,7 +433,7 @@ export function summarizeBenchmark(
   const tasks: BenchmarkTaskScore[] = rows.map((row) => {
     const preset = row.preset || 'quick';
     const modelId = row.model_id || result.model_id || '';
-    const modelName = row.model_name || result.model_name || 'Model';
+    const modelName = row.model_name || result.model_name || tr('benchmark.task.defaultModel');
     const verified = isRowVerified(row);
     const taskScore = verified
       ? scoreForTask(
@@ -435,11 +444,11 @@ export function summarizeBenchmark(
       : null;
     const label =
       preset === 'quick'
-        ? `Quick Upscale (${modelName})`
+        ? tr('benchmark.task.quickUpscale', { model: modelName })
         : preset === 'best'
-          ? `Best Upscale (${modelName})`
+          ? tr('benchmark.task.bestUpscale', { model: modelName })
           : preset === 'cleanup'
-            ? `Pipeline & Cleanup (${modelName})`
+            ? tr('benchmark.task.pipelineCleanup', { model: modelName })
             : modelName;
     return {
       id: `${preset}:${modelId}:${row.device}`,
@@ -509,13 +518,13 @@ export function summarizeBenchmark(
       secondsPerInputMp: avgSec,
       verified: verifiedTasks.length > 0,
       statusNote: failedTask
-        ? failedTask.statusNote || 'Failed accuracy check'
+        ? failedTask.statusNote || tr('benchmark.accel.failedAccuracy')
         : unsupportedOnly
-          ? 'Unsupported by installed models'
+          ? tr('benchmark.accel.unsupportedByModels')
           : verifiedTasks.length === 0
             ? fallbackName
-              ? 'Not measured'
-              : 'Not present'
+              ? tr('benchmark.accel.notMeasured')
+              : tr('benchmark.accel.notPresent')
             : '',
     };
   };
@@ -557,17 +566,20 @@ export function summarizeBenchmark(
   let ineligibleReason = '';
   if (!overallScore) {
     uploadEligible = false;
-    ineligibleReason = 'No verified device scores were recorded.';
+    ineligibleReason = tr('benchmark.ineligible.noVerified');
   } else if (suiteTier === 'cpu_only') {
     uploadEligible = false;
-    ineligibleReason =
-      'Install and run at least the Quick upscaler workload to submit to the leaderboard.';
+    ineligibleReason = tr('benchmark.ineligible.cpuOnly');
   } else if (!stable) {
     uploadEligible = false;
-    ineligibleReason = `Timing variance was too high (${maxCvPercent.toFixed(1)}% CV). Close heavy apps and re-run to submit.`;
+    ineligibleReason = tr('benchmark.ineligible.highVariance', {
+      cv: formatFixed(maxCvPercent, 1),
+    });
   } else if (throttled) {
     uploadEligible = false;
-    ineligibleReason = `Thermal throttling (${thermalState}) detected during the run. Let the system cool and re-run to submit.`;
+    ineligibleReason = tr('benchmark.ineligible.thermalThrottling', {
+      state: thermalState,
+    });
   }
 
   return {
@@ -883,6 +895,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
 export function formatEntryHardware(
   entry: LeaderboardEntry,
   bucket: LeaderboardBucket = 'overall',
+  tr: Translator = translate,
 ): {
   headline: string;
   details: string;
@@ -907,13 +920,20 @@ export function formatEntryHardware(
   }
   const memory: string[] = [];
   if (entry.ramGb > 0) {
-    memory.push(entry.unifiedMemory ? `${entry.ramGb} GB Unified` : `${entry.ramGb} GB RAM`);
+    const gb = formatNumber(entry.ramGb, { useGrouping: false });
+    memory.push(
+      entry.unifiedMemory
+        ? tr('benchmark.hardware.unifiedMemory', { gb })
+        : tr('benchmark.hardware.ramMemory', { gb }),
+    );
   }
   if (entry.os) memory.push(entry.os);
   const parts = [memory.join(', ')].filter(Boolean);
   const runs = entry.runs ?? 1;
   if (runs > 1) {
-    parts.push(`${formatNumber(runs)} results`);
+    parts.push(
+      tr('benchmark.leaderboard.resultCount', { count: runs, formatted: formatNumber(runs) }),
+    );
     if (
       bucket === 'overall' &&
       entry.minOverall &&
@@ -974,12 +994,9 @@ export function rankEntries(
   });
 }
 
-const BUCKET_LABEL: Record<LeaderboardBucket, string> = {
-  overall: 'Overall',
-  gpu: 'GPU',
-  cpu: 'CPU',
-  npu: 'NPU',
-};
+function bucketLabel(bucket: LeaderboardBucket, tr: Translator): string {
+  return bucket === 'overall' ? tr('benchmark.bucket.overall') : bucket.toUpperCase();
+}
 
 export function boardVersionFor(
   summary: Pick<FairBenchmarkSummary, 'benchmarkVersion'> | null,
@@ -1006,6 +1023,7 @@ export function computePlacement(
   summary: FairBenchmarkSummary | null,
   bucket: LeaderboardBucket = 'overall',
   options: ComputePlacementOptions = {},
+  tr: Translator = translate,
 ): LeaderboardPlacement {
   const {
     communityEntries = [],
@@ -1120,14 +1138,20 @@ export function computePlacement(
   let rankBox: RankBox | null = null;
   if (rank !== null) {
     rankBox = {
-      label: BUCKET_LABEL[bucket],
-      text: `${formatNumber(rank)} of ${formatNumber(rankTotal)}`,
+      label: bucketLabel(bucket, tr),
+      text: tr('benchmark.leaderboard.rankOf', {
+        rank: formatNumber(rank),
+        total: formatNumber(rankTotal),
+      }),
       wouldBe: false,
     };
   } else if (wouldBe) {
     rankBox = {
-      label: BUCKET_LABEL[bucket],
-      text: `would be ${formatNumber(wouldBe.rank)} of ${formatNumber(wouldBe.total)}`,
+      label: bucketLabel(bucket, tr),
+      text: tr('benchmark.leaderboard.wouldBeRankOf', {
+        rank: formatNumber(wouldBe.rank),
+        total: formatNumber(wouldBe.total),
+      }),
       wouldBe: true,
     };
   }
@@ -1149,8 +1173,10 @@ export function windowLeaderboardEntries(
   entries: PlacedLeaderboardEntry[],
   query: string,
   limit = 12,
+  tr: Translator = translate,
 ): WindowedLeaderboardResult {
   const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const currentSearchLabel = `this computer ${tr('benchmark.thisComputer')}`;
 
   const matched =
     tokens.length === 0
@@ -1163,7 +1189,7 @@ export function windowLeaderboardEntries(
             entry.gpuBackend ?? '',
             entry.npu ?? '',
             entry.os,
-            entry.isCurrent ? 'this computer' : '',
+            entry.isCurrent ? currentSearchLabel : '',
           ]
             .join(' ')
             .toLowerCase();
@@ -1215,19 +1241,51 @@ export function windowLeaderboardEntries(
 export function formatPlainBenchmarkSummary(
   summary: FairBenchmarkSummary,
   appVersion: string,
+  tr: Translator = translate,
 ): string {
+  const scoreValue = (score: number | null) =>
+    score !== null ? formatNumber(score, { useGrouping: false }) : '—';
   const lines = [
-    `LocalSR ${appVersion} Benchmark (${summary.benchmarkVersion} · ${summary.suiteTier})`,
-    `Hardware: ${summary.hardware.display}`,
-    `Overall score: ${summary.overallScore ?? '—'} (1,000 is a fixed reference score)`,
-    `CPU: ${summary.cpuScore ?? '—'} · GPU: ${summary.gpuScore ?? '—'} · NPU: ${summary.npuScore ?? '—'}`,
-    `Stability: ${summary.stable ? 'Stable' : 'Unstable'} (max CV ${summary.maxCvPercent.toFixed(1)}%, thermal: ${summary.thermalState})`,
+    tr('benchmark.plainSummary.header', {
+      version: appVersion,
+      benchmarkVersion: summary.benchmarkVersion,
+      suiteTier: summary.suiteTier,
+    }),
+    tr('benchmark.plainSummary.hardware', { hardware: summary.hardware.display }),
+    tr('benchmark.plainSummary.overallScore', {
+      score: scoreValue(summary.overallScore),
+      reference: formatNumber(REF_SCORE),
+    }),
+    tr('benchmark.plainSummary.subScores', {
+      cpu: scoreValue(summary.cpuScore),
+      gpu: scoreValue(summary.gpuScore),
+      npu: scoreValue(summary.npuScore),
+    }),
+    tr('benchmark.plainSummary.stability', {
+      status: tr(
+        summary.stable ? 'benchmark.plainSummary.stable' : 'benchmark.plainSummary.unstable',
+      ),
+      cv: formatFixed(summary.maxCvPercent, 1),
+      thermal: summary.thermalState,
+    }),
     '',
-    'Tasks:',
+    tr('benchmark.plainSummary.tasksHeading'),
     ...summary.tasks.map((t) => {
-      const rate = t.secondsPerInputMp ? `${t.secondsPerInputMp.toFixed(2)} s/MP` : '—';
-      const acc = t.verified ? (t.psnrDb ? `${t.psnrDb.toFixed(1)} dB` : 'verified') : t.status;
-      return `  - ${t.label} [${t.deviceName}]: ${t.score ?? '—'} pts (${rate}, ${acc})`;
+      const rate = t.secondsPerInputMp
+        ? tr('benchmark.plainSummary.rate', { seconds: formatFixed(t.secondsPerInputMp, 2) })
+        : '—';
+      const acc = t.verified
+        ? t.psnrDb
+          ? tr('benchmark.plainSummary.psnr', { db: formatFixed(t.psnrDb, 1) })
+          : tr('benchmark.plainSummary.verified')
+        : t.status;
+      return tr('benchmark.plainSummary.taskLine', {
+        label: t.label,
+        device: t.deviceName,
+        score: scoreValue(t.score),
+        rate,
+        accuracy: acc,
+      });
     }),
   ];
   return lines.join('\n');

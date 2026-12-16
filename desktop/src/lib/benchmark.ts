@@ -1,3 +1,4 @@
+import { formatNumber, translate, type Translator } from './i18n';
 import type { BenchmarkDeviceResult } from './types';
 
 export function benchmarkDeviceBarWidth(score: number, devices: BenchmarkDeviceResult[]): number {
@@ -18,23 +19,31 @@ export function benchmarkSpeedBarWidth(
   return Math.max(5, Math.min(100, (fastest / secondsPerInputMp) * 100));
 }
 
-export function benchmarkOneMpExample(secondsPerInputMp: number, scale = 4): string {
-  const outputMp = scale * scale;
-  const formatted =
+export function benchmarkOneMpExample(
+  secondsPerInputMp: number,
+  scale = 4,
+  tr: Translator = translate,
+): string {
+  const outputMp = formatNumber(scale * scale, { useGrouping: false });
+  const seconds =
     secondsPerInputMp < 1
-      ? secondsPerInputMp.toFixed(1)
-      : String(Math.max(1, Math.round(secondsPerInputMp)));
-  return `a 1 MP photo to ${outputMp} MP takes about ${formatted} s`;
+      ? formatNumber(secondsPerInputMp, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+          useGrouping: false,
+        })
+      : formatNumber(Math.max(1, Math.round(secondsPerInputMp)), { useGrouping: false });
+  return tr('benchmark.oneMpExample', { outputMp, seconds });
 }
 
-export function benchmarkSceneLabel(sceneId: string): string {
+export function benchmarkSceneLabel(sceneId: string, tr: Translator = translate): string {
   switch (sceneId) {
     case 's1-classroom':
-      return 'Classroom';
+      return tr('benchmark.scene.classroom');
     case 's2-gallery':
-      return 'Gallery · tiled';
+      return tr('benchmark.scene.galleryTiled');
     case 's3-gallery-encode':
-      return 'Gallery · encode';
+      return tr('benchmark.scene.galleryEncode');
     default:
       return sceneId;
   }
